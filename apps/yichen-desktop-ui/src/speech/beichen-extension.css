@@ -1,0 +1,106 @@
+.beichen-extension-settings {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
+.beichen-extension-tabs {
+  display: flex;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  border-block-end: 1px solid var(--color-border-subtle);
+}
+
+.beichen-extension-tabs button {
+  flex: 0 0 auto;
+  min-block-size: 42px;
+  padding: 6px 16px;
+  border: 0;
+  border-block-end: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.beichen-extension-tabs button[aria-selected="true"] {
+  border-block-end-color: var(--color-accent-fill);
+  color: var(--color-text-primary);
+}
+
+.speech-settings {
+  min-inline-size: 0;
+  max-inline-size: 760px;
+}
+
+.speech-settings h3 {
+  margin: 20px 0 12px;
+  font-size: 16px;
+}
+
+.speech-settings .settings-row,
+.speech-settings .surface-error {
+  inline-size: 100%;
+}
+
+.speech-settings .settings-row {
+  gap: 16px;
+}
+
+.speech-settings .settings-row > span {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.speech-settings .settings-row[role="status"] > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.speech-settings .settings-row input:not([type="checkbox"]):not([type="file"]),
+.speech-settings .settings-row select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  inline-size: 260px;
+  font-size: 13px;
+}
+
+.speech-settings .framework-settings-savebar > span { overflow-wrap: anywhere; }
+.speech-settings .settings-row > button { min-block-size: 36px; min-inline-size: 36px; }
+
+.automatic-voice-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-inline-size: 0;
+  margin: 12px 0;
+  padding: 0;
+  border: 0;
+}
+
+.automatic-voice-modes legend {
+  margin-block-end: 8px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.automatic-voice-modes label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+@media (max-width: 580px) {
+  .speech-settings .settings-row {
+    flex-wrap: wrap;
+    padding-block: 10px;
+  }
+  .speech-settings .settings-row > span {
+    flex: 1 1 160px;
+  }
+}

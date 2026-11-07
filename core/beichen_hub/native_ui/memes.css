@@ -1,0 +1,212 @@
+.memePage { min-width: 0; letter-spacing: 0; }
+.memePage ::selection { background: var(--accent-soft); color: var(--ink-strong); }
+.memePage :is(input, textarea) { caret-color: var(--accent-strong); }
+.memePage :is(button, input, select, textarea, summary):focus-visible { outline: 2px solid var(--accent-strong); outline-offset: 3px; }
+.memePage [hidden] { display: none !important; }
+.memePage button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; font-size: 12px; }
+.memeIcon { width: 17px; height: 17px; flex: none; vertical-align: middle; }
+.memePage .memeIconButton { width: 34px; height: 34px; min-width: 34px; padding: 7px; flex: none; }
+.memeIconButton > span { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.memePage .pageIntro { align-items: center; gap: 12px; }
+.memePage .pageIntro p, .memeRevision { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.memeHeaderActions { display: flex; gap: 10px; align-items: center; justify-content: flex-end; flex-wrap: wrap; min-width: 0; }
+.memeRevision { font-variant-numeric: tabular-nums; }
+.memeTabs { display: flex; flex-wrap: wrap; gap: 0; border-bottom: 1px solid var(--line); }
+.memeTabs button { border: 0; border-radius: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); padding: 8px 13px; }
+.memeTabs button[aria-selected="true"] { border-bottom-color: var(--accent); color: var(--accent-strong); background: var(--accent-soft); }
+.memeNotice { margin: 0; padding: 0; overflow-wrap: anywhere; }
+.memeNotice:not(:empty) { padding: 10px 0; }
+.memeWorkspace { display: grid; grid-template-columns: minmax(128px, 160px) minmax(0, 1fr) minmax(228px, 282px); min-height: 560px; border-bottom: 1px solid var(--line-soft); }
+.memeWorkspace > * { min-width: 0; }
+.memeFolders { padding: 16px 12px 20px 0; border-right: 1px solid var(--line-soft); }
+.memeFolders > header, .memeInspector > header { display: flex; align-items: center; justify-content: space-between; gap: 7px; min-height: 36px; margin-bottom: 12px; }
+.memePage h3 { font-size: 14px; margin: 0; overflow-wrap: anywhere; }
+#memeFolders { display: grid; gap: 3px; }
+#memeFolders button { width: 100%; justify-content: space-between; border: 1px solid transparent; border-radius: 4px; text-align: left; padding: 8px; color: var(--ink); background: transparent; font-weight: 500; }
+#memeFolders button > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+#memeFolders button small { display: block; color: var(--warning); font-size: 10px; }
+#memeFolders button:hover { background: var(--control-hover); }
+#memeFolders button[aria-pressed="true"] { color: var(--accent-strong); border-color: var(--accent); background: var(--accent-soft); }
+.memeCount { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; flex: none; }
+.memeCollection { padding: 16px; }
+.memeCollectionTitle { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; margin-bottom: 12px; }
+.memeCollectionTitle > div { min-width: 0; }
+.memeCollectionTitle > div > span { font-size: 11px; color: var(--muted); }
+.memeCollectionTitle button > span { color: inherit; }
+.memeSearch { display: grid; grid-template-columns: 17px minmax(0, 1fr) 34px; align-items: center; gap: 7px; }
+.memePage input:not([type="checkbox"]), .memePage select { min-height: 34px; margin: 0; font-size: 12px; }
+.memeSearch input { width: 100%; }
+.memeSearch > .memeIcon { color: var(--muted); }
+.memeFilterTags { border-bottom: 1px solid var(--line-soft); padding: 9px 0; }
+.memeFilterTags summary { cursor: pointer; font-size: 11px; color: var(--muted); }
+.memeTagField { padding: 0; margin: 12px 0 0; border: 0; min-width: 0; }
+.memeTagField legend { padding: 0; margin: 0 0 6px; font-size: 12px; font-weight: 600; }
+.memeTagChoices { display: flex; flex-wrap: wrap; gap: 5px 10px; max-height: 150px; overflow-y: auto; padding: 3px; scrollbar-color: var(--line) transparent; }
+.memeTagChoices label { display: inline-flex; align-items: flex-start; gap: 5px; margin: 0; font-size: 11px; font-weight: 400; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.memePage input[type="checkbox"] { flex: none; width: 14px; height: 14px; margin: 2px 0 0; accent-color: var(--accent-strong); }
+.memeSelectionBar { display: flex; gap: 12px; align-items: center; margin: 10px 0; flex-wrap: wrap; font-size: 11px; }
+.memeSelectionBar label { display: inline-flex; align-items: center; gap: 5px; margin: 0; font-size: 11px; }
+.memeSelectionBar button { margin-left: auto; font-size: 11px; min-height: 28px; padding: 3px 7px; }
+.memeBatch { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 10px 0; border-top: 1px solid var(--line-soft); border-bottom: 1px solid var(--line-soft); }
+.memeBatch label { margin: 0; font-size: 11px; }
+.memeBatch select { width: auto; max-width: 100%; }
+#memeBatchTags { flex-basis: 100%; }
+.memeGrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; align-items: start; }
+.memeCard { min-width: 0; position: relative; border: 1px solid var(--line-soft); border-radius: 5px; background: var(--raised); overflow: hidden; padding: 6px 6px 8px; }
+.memeCard.isFocused { border-color: var(--accent); outline: 1px solid var(--accent); }
+.memeCardSelect { position: absolute; z-index: 1; top: 8px; left: 8px; display: flex; margin: 0; padding: 4px; background: var(--raised); border: 1px solid var(--line-soft); border-radius: 3px; }
+.memeCardSelect input[type="checkbox"] { margin: 0; }
+.memePage .memeCardPreview { display: flex; flex-direction: column; align-items: stretch; width: 100%; padding: 0; border: 0; background: transparent; color: var(--ink); text-align: left; font-weight: 500; }
+.memeCardPreview:hover { color: var(--accent-strong); }
+.memeThumbnail { display: grid; place-items: center; width: 100%; aspect-ratio: 1; background: var(--panel); border-radius: 2px; overflow: hidden; }
+.memeThumbnail > *, .memeDetailPreview > * { grid-area: 1 / 1; }
+.memeThumbnail img, .memeDetailPreview img { width: 100%; height: 100%; min-height: 0; object-fit: contain; display: block; }
+.memeImageFallback { display: grid; justify-items: center; gap: 6px; color: var(--muted); font-size: 10px; text-align: center; padding: 8px; }
+.memeImageFallback > .memeIcon { width: 26px; height: 26px; }
+.memeCardPreview strong { display: block; width: 100%; font-size: 12px; line-height: 1.45; min-height: 2.9em; padding-top: 5px; overflow-wrap: anywhere; }
+.memeCardCategory, .memeCardTags, .memeAvailability { display: block; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere; color: var(--muted); }
+.memeCardTags { min-height: 1.5em; max-height: 3em; overflow: hidden; }
+.memeAvailability { color: var(--success); margin-top: 4px; }
+.memeAvailability.warn { color: var(--warning); }
+.memeAvailability.muted { color: var(--muted); }
+.memePager { display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 8px; padding-top: 18px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.memePager label { display: flex; align-items: center; gap: 5px; margin: 0; font-size: 11px; }
+.memePager select { width: 58px; }
+.memeInspector { border-left: 1px solid var(--line-soft); padding: 16px 0 24px 16px; }
+.memeDirty { font-size: 10px; color: var(--warning); }
+.memeDetailPreview { display: grid; place-items: center; width: 100%; aspect-ratio: 1; background: var(--raised); border: 1px solid var(--line-soft); border-radius: 4px; overflow: hidden; }
+.memePreviewActions { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.memePreviewActions span { color: var(--muted); font-size: 10px; }
+.memeMetadata { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 5px 8px; margin: 14px 0; font-size: 10px; }
+.memeMetadata dt { color: var(--muted); }
+.memeMetadata dd { margin: 0; overflow-wrap: anywhere; }
+.memeInspector form > label { font-size: 12px; margin-top: 12px; }
+.memeInspector form > input, .memeInspector form > select { width: 100%; }
+.memeEnabled { display: inline-flex !important; align-items: center; gap: 6px; font-size: 12px; margin: 12px 0; }
+.memeFormActions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 14px; }
+.memeFormActions > span { color: var(--muted); font-size: 11px; }
+.memeEmpty { display: grid; place-content: center; justify-items: center; min-height: 200px; gap: 8px; text-align: center; color: var(--muted); }
+.memeEmpty > .memeIcon { width: 28px; height: 28px; }
+.memeEmpty p { margin: 0; font-size: 12px; }
+.memeImport { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.memeImport header { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.memeImport header > span, .memeImportFiles span { color: var(--muted); font-size: 10px; }
+.memeImport label { font-size: 12px; }
+.memeImport select, .memeImport input[type="file"] { max-width: 100%; width: 100%; }
+.memeImportFiles, .memeImportResults { max-height: 140px; overflow-y: auto; padding-left: 20px; margin: 8px 0; font-size: 11px; overflow-wrap: anywhere; }
+.memeTaxonomy, .memeCommands { padding: 18px 0; }
+.memeTaxonomyForm { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; padding-bottom: 18px; }
+.memeTaxonomyForm h3 { flex-basis: 100%; }
+.memeTaxonomyForm > label, .memeTaxonomyForm .memeEnabled { margin: 0; font-size: 12px; }
+.memeTaxonomyForm > input { width: 220px; max-width: 100%; }
+.memeTableScroll { width: 100%; overflow-x: auto; }
+.memeTable { width: 100%; border-collapse: collapse; font-size: 12px; }
+.memeTable th, .memeTable td { text-align: left; padding: 11px 9px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
+.memeTable th { color: var(--muted); background: var(--toolbar); font-weight: 600; }
+.memeTable td:first-child { min-width: 150px; overflow-wrap: anywhere; }
+.memeTable td:first-child small { display: block; color: var(--muted); font-size: 10px; }
+.memeRowActions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.memeRowActions select { width: 130px; max-width: 100%; }
+.memeCommandFields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; max-width: 860px; }
+.memeCommandFields label { margin: 0; font-size: 12px; }
+.memeCommandFields input { display: block; width: 100%; margin-top: 6px !important; }
+.memeCommandPreview { margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--line-soft); }
+.memeCommandPreview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 75ch; font: 12px / 1.8 Consolas, monospace; }
+.memeDialog { width: min(480px, calc(100% - 32px)); max-height: calc(100% - 40px); padding: 20px; border: 1px solid var(--line); border-radius: 6px; background: var(--raised); color: var(--ink); box-shadow: var(--shadow-raised); }
+.memeDialog::backdrop { background: rgb(20 34 38 / 36%); }
+.memeDialog header, .memeDialog footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.memeDialog footer { justify-content: flex-end; margin-top: 18px; }
+.memeDialog p { font-size: 12px; color: var(--muted); }
+.memeDialog ul { max-height: 240px; overflow-y: auto; padding-left: 20px; font-size: 12px; overflow-wrap: anywhere; }
+.memeDialog .memeConfirmCheck { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; margin-top: 18px; color: var(--danger); }
+.memeLoading { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding-top: 24px; }
+.memeLoading span { display: block; height: 150px; border-radius: 4px; background: var(--control); }
+@media (max-width: 1180px) {
+  .memeWorkspace { grid-template-columns: 130px minmax(0, 1fr); }
+  .memeInspector { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--line-soft); padding: 18px 0; }
+  .memeInspector .memeDetailPreview { max-width: 260px; }
+  .memeInspector .memeMetadata { max-width: 560px; }
+  .memeInspector form { max-width: 560px; }
+  .memeInspector > .memeEmpty { min-height: 100px; }
+}
+@media (max-width: 650px) {
+  .memePage .pageIntro { flex-wrap: wrap; }
+  .memeHeaderActions { width: 100%; justify-content: space-between; }
+  .memeTabs button { padding: 8px 10px; }
+  .memeWorkspace { display: block; }
+  .memeFolders { padding: 12px 0; border-right: 0; border-bottom: 1px solid var(--line-soft); }
+  .memeFolders > header { margin-bottom: 6px; }
+  #memeFolders { display: flex; overflow-x: auto; gap: 5px; padding: 3px; scrollbar-width: thin; }
+  #memeFolders button { width: auto; flex: 0 0 auto; gap: 12px; max-width: 170px; }
+  .memeCollection { padding: 14px 0; }
+  .memeGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .memeCollectionTitle { align-items: flex-start; }
+  .memeCollectionTitle button { flex: none; }
+  .memeInspector .memeDetailPreview { max-width: 320px; margin: 0 auto; }
+  .memeTaxonomyForm > input { flex: 1 1 180px; width: auto; }
+  .memeTable { min-width: 540px; }
+  .memeCommandFields { grid-template-columns: minmax(0, 1fr); }
+  .memeBatch select { width: 100%; }
+}
+.memeInlineTaxonomy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.memeInlineTaxonomy input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.memeInlineTaxonomy button {
+  flex: 0 0 auto;
+}
+.memeWorkspace--trash { grid-template-columns: minmax(0, 1fr) minmax(228px, 282px); }
+.memeTagSelected { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; max-height: 110px; overflow-y: auto; }
+.memeTagSelected:empty { margin: 0; }
+.memePage .memeTagChip { min-height: 28px; max-width: 100%; padding: 3px 6px; font-size: 11px; }
+.memeTagChip > span { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.memeTagChip > .memeIcon { width: 13px; height: 13px; }
+.memeTagDropdown { min-width: 0; }
+.memeTagDropdown > summary { cursor: pointer; padding: 7px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--raised); color: var(--ink); font-size: 12px; }
+.memeTagMenu { border: 1px solid var(--line); border-top: 0; border-radius: 0 0 4px 4px; padding: 8px; background: var(--raised); }
+.memeTagMenu > input { display: block; width: 100%; margin-bottom: 8px !important; }
+.memeTagMenu > .memeTagChoices { display: grid; gap: 2px; max-height: 180px; margin-bottom: 8px; }
+.memeTagOption { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 0; }
+.memeTagOption > label { flex: 1; min-width: 0; align-items: center; font-size: 12px; }
+.memeTagNoMatch { padding: 8px 0; color: var(--muted); font-size: 12px; }
+.memeDialog.memeImportDialog { width: min(840px, calc(100% - 32px)); height: min(780px, calc(100dvh - 32px)); max-height: calc(100dvh - 32px); padding: 18px; }
+.memeImportDialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.memeImportDialog > header, .memeImportDialog > footer { flex: none; min-width: 0; }
+.memeImportDialog > header h3 { margin: 0; }
+.memeImportDialog > header p { margin: 5px 0 0; }
+.memeImportDialog > footer { border-top: 1px solid var(--line-soft); margin-top: 0; padding-top: 12px; flex-wrap: wrap; }
+.memeImportDialog > footer > span { font-size: 11px; color: var(--muted); }
+.memeImportDialog > footer .memeFormActions { margin: 0; }
+.memeImportDialog > .memeImport { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 2px 16px; border: 0; }
+.memeImportCategoryRow { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-bottom: 14px; }
+.memeImportCategoryRow > select { flex: 1 1 240px; min-width: 0; }
+.memeImportCategoryRow > button { flex: 0 0 auto; }
+.memeImportDialog .memeImportFiles { margin: 12px 0 0; padding: 0; max-height: none; overflow: visible; list-style: none; }
+.memeImportFile { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 12px; padding: 14px 0; border-top: 1px solid var(--line-soft); }
+.memeImportPreview { display: grid; place-items: center; width: 84px; height: 84px; background: var(--panel); border: 1px solid var(--line-soft); border-radius: 4px; overflow: hidden; }
+.memeImportPreview > * { grid-area: 1 / 1; }
+.memeImportPreview > img { width: 100%; height: 100%; object-fit: contain; }
+.memeImportPreview > .memeIcon { width: 26px; height: 26px; color: var(--muted); }
+.memeImportFileBody, .memeImportFileBody header > div { min-width: 0; }
+.memeImportFileBody > header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: nowrap; gap: 8px; }
+.memeImportFileBody strong { display: block; font-size: 12px; overflow-wrap: anywhere; }
+.memeImportFileBody small { display: block; font-size: 11px; color: var(--muted); }
+.memeImportFileStatus { margin: 8px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+.memeImportFileStatus.bad { color: var(--danger); }
+.memeImportFile.isConfirmed .memeImportFileStatus { color: var(--success); }
+.memeReadonlyTags { padding-top: 6px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.memeImportEmpty { padding: 36px 0; text-align: center; color: var(--muted); font-size: 12px; }
+.memeDialog form > input:not([type="checkbox"]) { width: 100%; }
+@media (max-width: 1180px) { .memeWorkspace--trash { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 650px) {
+  .memeDialog.memeImportDialog { width: calc(100% - 20px); padding: 12px; }
+  .memeImportFile { grid-template-columns: 64px minmax(0, 1fr); gap: 9px; }
+  .memeImportPreview { width: 64px; height: 64px; }
+  .memeImportDialog > footer .memeFormActions { gap: 5px; justify-content: flex-end; width: 100%; }
+}

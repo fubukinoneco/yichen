@@ -1,0 +1,16 @@
+{
+  "channel_id": "deepseek_new",
+  "provider_id": "deepseek",
+  "adapter": "deepseek",
+  "enabled": false,
+  "base_url": "https://api.deepseek.com",
+  "auth_kind": "bearer",
+  "api_key": "",
+  "max_concurrent": 1,
+  "headers": {},
+  "models": [],
+  "options": {},
+  "supported_roles": [
+    "chat"
+  ]
+}

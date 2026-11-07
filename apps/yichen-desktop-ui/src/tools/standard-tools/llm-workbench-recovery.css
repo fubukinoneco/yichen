@@ -1,0 +1,33 @@
+.component-task-recovery {
+  flex-shrink: 0;
+  min-width: 0;
+  border-bottom: 1px solid var(--color-border-subtle, #d3d8df);
+  font: inherit;
+  font-size: 12px;
+  letter-spacing: 0;
+  color: inherit;
+}
+.component-task-recovery > summary { padding: 10px 14px; cursor: pointer; }
+.component-task-recovery > summary:focus-visible,
+.component-task-recovery button:focus-visible { outline: 2px solid var(--color-focus-ring, #24756d); outline-offset: 2px; }
+.component-task-recovery__body { max-height: 40vh; overflow: auto; padding: 0 14px 10px; }
+.component-task-recovery__body header,
+.component-task-recovery li,
+.component-task-recovery__actions { display: flex; align-items: center; gap: 6px; }
+.component-task-recovery__body header,
+.component-task-recovery li { justify-content: space-between; min-width: 0; }
+.component-task-recovery ul { margin: 6px 0 0; padding: 0; list-style: none; }
+.component-task-recovery li { padding: 7px 0; border-top: 1px solid var(--color-border-subtle, #d3d8df); }
+.component-task-recovery li > span { min-width: 0; overflow-wrap: anywhere; }
+.component-task-recovery strong { display: block; font-size: 12px; font-weight: 600; }
+.component-task-recovery small { display: block; margin-top: 3px; font-size: 11px; }
+.component-task-recovery button {
+  display: inline-grid; place-items: center; width: 30px; height: 30px; flex-shrink: 0;
+  padding: 0; border: 1px solid var(--color-border-control, #bac3ce); border-radius: 4px;
+  background: var(--color-surface-control, #f4f6f8); color: inherit; cursor: pointer;
+}
+.component-task-recovery button:hover:not(:disabled) { background: var(--color-surface-hover, #e9eef2); }
+.component-task-recovery button:disabled { opacity: 0.45; cursor: default; }
+.component-task-recovery p { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.component-task-recovery p[role="alert"] { color: var(--color-text-danger, #a82432); }
+.component-task-recovery__report { margin-top: 12px; border-top: 1px solid var(--color-border-subtle, #d3d8df); padding-top: 8px; }

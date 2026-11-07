@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-file-pick"
+description = "Enables the client_file_pick command without any pre-configured scope."
+commands.allow = ["client_file_pick"]
+
+[[permission]]
+identifier = "deny-client-file-pick"
+description = "Denies the client_file_pick command without any pre-configured scope."
+commands.deny = ["client_file_pick"]

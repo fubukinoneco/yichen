@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "../src/env.d.ts",
+    "./system-job-status-store.test.ts",
+    "./standard-task-runtime.test.ts",
+    "./standard-task-panel.test.tsx",
+    "./system-job-status-view.test.tsx",
+    "./resource-manager-view.test.tsx"
+  ]
+}

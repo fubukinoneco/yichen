@@ -1,0 +1,95 @@
+{
+  "id": "timeline",
+  "type": "timeline",
+  "branch": "timeline.general.v2",
+  "title": "一个上午，我们怎样改变看法",
+  "note_id": "note-timeline",
+  "note_version": 2,
+  "audience": "中学生课堂",
+  "question": "我们的看法在什么时候变了？",
+  "prototype": "在虚构案例中，同学08:00看到“图书馆关闭”的转发，08:25发现截图日期有疑点，08:40找到当天公告，09:00把结论改成“一个阅览区暂停使用”。改变判断的理由是新材料限定了范围，而不只是时间过去了。",
+  "purpose": "辨认哪条信息先到、判断何时修正，而不推断因果",
+  "object": "虚构校园传言与判断更新",
+  "angle": "同一上午的信息和判断时间对应",
+  "source": "教学编写或模拟；非实测与史料",
+  "limits": "本课虚构校园事件，时间不是史料或真实日志。",
+  "data": {
+    "schema_version": 1,
+    "diagram_type": "timeline",
+    "meta": {
+      "title": "一个上午，我们怎样改变看法",
+      "locale": "zh-CN",
+      "quality_profile": "showcase",
+      "evidence": "illustrative",
+      "timezone": "Asia/Hong_Kong"
+    },
+    "layout": {
+      "width": 1050,
+      "breaks": "none"
+    },
+    "lanes": [
+      {
+        "id": "info",
+        "label": "收到的信息"
+      },
+      {
+        "id": "mind",
+        "label": "我们的判断"
+      }
+    ],
+    "events": [
+      {
+        "id": "rumor",
+        "at": "2026-10-27T08:00:00+08:00",
+        "title": "看到转发",
+        "detail": "有人说图书馆今天关闭。",
+        "lane": "info"
+      },
+      {
+        "id": "belief",
+        "at": "2026-10-27T08:10:00+08:00",
+        "title": "先信了消息",
+        "detail": "还没有检查日期。",
+        "lane": "mind"
+      },
+      {
+        "id": "doubt",
+        "at": "2026-10-27T08:25:00+08:00",
+        "title": "发现日期疑点",
+        "detail": "截图没有显示年份。",
+        "lane": "info",
+        "kind": "alert"
+      },
+      {
+        "id": "notice",
+        "at": "2026-10-27T08:40:00+08:00",
+        "title": "找到当天公告",
+        "detail": "公告说明只是一个阅览区暂停使用。",
+        "lane": "info",
+        "kind": "change"
+      },
+      {
+        "id": "revision",
+        "at": "2026-10-27T09:00:00+08:00",
+        "title": "修正并说明依据",
+        "detail": "把结论改成更准确的范围。",
+        "lane": "mind",
+        "kind": "recovery"
+      }
+    ],
+    "cards": [
+      {
+        "dot": "emerald",
+        "title": "虚构校园案例",
+        "items": [
+          "日期和事件均为课堂编写，不是实际发生的新闻。",
+          "先后顺序不自动证明因果；说明是谁提供了什么理由。"
+        ]
+      }
+    ]
+  },
+  "semantics": {
+    "time": "事件点按登记的时间排列；只按证据精度填写日期。",
+    "evidence": "课堂计划/模拟事件，不冒充历史记录；先后不自动构成因果。"
+  }
+}

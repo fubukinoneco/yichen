@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-current-core-tests" },
+  "include": [
+    "ipc-client.test.ts",
+    "runtime-error-text.test.ts",
+    "document-reader.test.ts",
+    "document-reader-random-access.test.ts",
+    "document-reader-xlsx.test.ts",
+    "mod-store-disabled.test.tsx",
+    "../src/tools/text-editor/formula.test.tsx",
+    "../src/env.d.ts"
+  ]
+}

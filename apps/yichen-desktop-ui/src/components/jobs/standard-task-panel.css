@@ -1,0 +1,142 @@
+.system-job-status__standard-tasks {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.system-job-status__task-filter,
+.system-job-status__task-filter label,
+.system-job-status__task-detail > header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.system-job-status__task-filter {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.system-job-status__task-filter select {
+  min-width: 120px;
+  max-width: 240px;
+  min-height: 32px;
+  padding: 4px 7px;
+  border: 1px solid var(--color-border-control);
+  border-radius: 6px;
+  background: var(--color-surface-control);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.system-job-status__task-filter small,
+.system-job-status__progress-label {
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
+.system-job-status__standard-tasks .system-job-status__jobs {
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.system-job-status__standard-tasks .system-job-status__jobs > article {
+  grid-template-columns: minmax(0, 1.8fr) 88px minmax(80px, 1fr) 124px;
+}
+
+.system-job-status__standard-tasks .system-job-status__jobs strong,
+.system-job-status__standard-tasks .system-job-status__jobs small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.system-job-status__task-detail {
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border-subtle);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.system-job-status__task-detail > header {
+  justify-content: space-between;
+}
+
+.system-job-status__task-detail h2,
+.system-job-status__task-detail h3 {
+  margin: 0;
+  font-size: 14px;
+  letter-spacing: 0;
+}
+
+.system-job-status__task-detail > header button {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border: 1px solid var(--color-border-control);
+  border-radius: 6px;
+  background: var(--color-surface-control);
+  color: inherit;
+}
+
+.system-job-status__task-detail dl {
+  display: grid;
+  gap: 6px;
+}
+
+.system-job-status__task-detail dl > div {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.system-job-status__task-detail dt {
+  color: var(--color-text-secondary);
+}
+
+.system-job-status__task-detail dd {
+  margin: 0;
+}
+
+.system-job-status__task-detail > .system-job-status__job-actions {
+  justify-content: flex-start;
+  margin: 10px 0;
+}
+
+.system-job-status__task-steps {
+  overflow-x: auto;
+}
+
+.system-job-status__task-steps table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.system-job-status__task-steps th,
+.system-job-status__task-steps td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.system-job-status__report-summary {
+  white-space: pre-wrap;
+}
+
+@container (max-width: 600px) {
+  .system-job-status__standard-tasks .system-job-status__jobs > article {
+    grid-template-columns: minmax(0, 1fr) 124px;
+  }
+
+  .system-job-status__standard-tasks .system-job-status__state {
+    text-align: right;
+  }
+}

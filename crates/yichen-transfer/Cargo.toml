@@ -1,0 +1,37 @@
+[package]
+name = "yichen-transfer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["host"]
+host = ["dep:getrandom", "dep:image", "dep:postgres", "dep:yichen-files", "dep:yichen-jobs", "dep:yichen-postgres-runtime", "dep:yichen-runtime"]
+
+[dependencies]
+getrandom = { version = "=0.4.3", optional = true }
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"], optional = true }
+postgres = { version = "=0.19.14", features = ["with-serde_json-1"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.10.9"
+yichen-contracts = { path = "../yichen-contracts" }
+yichen-files = { path = "../yichen-files", optional = true }
+yichen-jobs = { path = "../yichen-jobs", optional = true }
+yichen-postgres-runtime = { path = "../yichen-postgres-runtime", optional = true }
+yichen-runtime = { path = "../yichen-runtime", optional = true }
+
+[[test]]
+name = "real_postgres"
+required-features = ["host"]
+
+[[test]]
+name = "canonical_postgres"
+required-features = ["host"]
+
+[[example]]
+name = "meme_snapshot_store_fixture"
+required-features = ["host"]
+
+[lints]
+workspace = true

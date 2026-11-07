@@ -1,0 +1,1073 @@
+.floatChat {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  width: 360px;
+  height: 420px;
+  z-index: 1000;
+  background: rgb(247 249 250 / 98%);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: var(--shadow-raised);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.floatChatHead {
+  background: var(--toolbar);
+  color: var(--ink-strong);
+  padding: 9px 12px;
+  cursor: move;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.floatChatAvatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--line-soft);
+}
+.floatChatHead strong {
+  flex: 1;
+}
+.floatChatLog {
+  flex: 1;
+  overflow: auto;
+  padding: 10px;
+  background: #f7f9fa;
+  font-size: 13px;
+}
+.floatChatControls {
+  border-top: 1px solid var(--line);
+  padding: 8px;
+  background: #fff;
+}
+.floatChatControls textarea {
+  min-height: 60px;
+  font-size: 13px;
+}
+.floatChatResize {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 16px;
+  height: 16px;
+  border-right: 3px solid #536078;
+  border-bottom: 3px solid #536078;
+  cursor: nwse-resize;
+}
+.dialogActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+.dialogActions button {
+  margin: 0;
+}
+.pageShell {
+  display: grid;
+  gap: 14px;
+}
+.pageIntro {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.pageIntro h2 {
+  font-size: 20px;
+  line-height: 1.3;
+  margin: 0 0 4px;
+  color: var(--ink-strong);
+}
+.pageIntro p {
+  margin: 0;
+  color: var(--muted);
+  max-width: 760px;
+}
+.pageIntroActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pageIntroActions button {
+  margin: 0;
+}
+.surface {
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+}
+.sectionHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--toolbar);
+}
+.sectionHeader h2,
+.sectionHeader h3 {
+  margin: 0 0 3px;
+  color: var(--ink-strong);
+}
+.sectionHeader p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.sectionHeader > button {
+  margin: 0;
+}
+.sectionBody {
+  padding: 16px;
+}
+.fieldGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(220px, 1fr));
+  gap: 14px 18px;
+}
+.fieldGrid.three {
+  grid-template-columns: repeat(3, minmax(180px, 1fr));
+}
+.field {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  margin: 0;
+}
+.field > span {
+  font-weight: 600;
+}
+.field small {
+  font-weight: 400;
+  color: var(--muted);
+}
+.toggleGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(220px, 1fr));
+  gap: 8px 16px;
+}
+.toggleOption {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 0;
+  font-weight: 500;
+}
+.toggleOption input {
+  margin-top: 4px;
+  flex: 0 0 auto;
+}
+.formActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.formActions button {
+  margin: 0;
+}
+.formActions .status {
+  flex: 1;
+  min-width: 220px;
+}
+.statusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--control);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.statusPill.good {
+  border-color: #9bcbb3;
+  background: #edf8f2;
+  color: var(--success);
+}
+.statusPill.warn {
+  border-color: #e4c276;
+  background: #fff8e6;
+  color: var(--warning);
+}
+.statusPill.bad {
+  border-color: #e0aaaa;
+  background: #fff0f0;
+  color: var(--danger);
+}
+.summaryGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(150px, 1fr));
+  border: 1px solid var(--line-soft);
+  background: var(--panel);
+}
+.summaryItem {
+  padding: 14px 15px;
+  border-right: 1px solid var(--line-soft);
+}
+.summaryItem:last-child {
+  border-right: 0;
+}
+.summaryItem span {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.summaryItem strong {
+  display: block;
+  margin-top: 3px;
+  font-size: 17px;
+  color: var(--ink-strong);
+  overflow-wrap: anywhere;
+}
+.masterDetail {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  align-items: start;
+  border: 1px solid var(--line);
+  background: var(--raised);
+}
+.masterPane {
+  min-width: 0;
+  border-right: 1px solid var(--line);
+  background: var(--toolbar);
+}
+.masterPaneHeader {
+  padding: 15px;
+  border-bottom: 1px solid var(--line);
+}
+.masterPaneHeader h2 {
+  margin: 0 0 10px;
+}
+.masterPaneHeader button {
+  width: 100%;
+  margin: 0;
+}
+.masterList {
+  display: grid;
+  padding: 8px;
+}
+.masterList button {
+  width: 100%;
+  margin: 0;
+  padding: 10px;
+  text-align: left;
+  background: transparent;
+  color: var(--ink);
+  border-color: transparent;
+  font-weight: 500;
+}
+.masterList button:hover {
+  background: var(--control-hover);
+}
+.masterList button.selected {
+  background: #fff;
+  border-color: var(--line);
+  box-shadow: inset 3px 0 var(--accent);
+  color: var(--accent-strong);
+}
+.masterList button span {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.detailPane {
+  min-width: 0;
+  padding: 18px;
+}
+.modelList {
+  display: grid;
+  gap: 10px;
+}
+.modelRow {
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  background: var(--raised);
+}
+.modelRowHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  background: var(--toolbar);
+  border-bottom: 1px solid var(--line-soft);
+}
+.modelRowHeader strong {
+  font-size: 14px;
+}
+.modelRowHeader button {
+  margin: 0;
+}
+.modelRowBody {
+  padding: 13px;
+}
+.advancedFields {
+  margin-top: 14px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 12px;
+}
+.advancedFields summary,
+.technicalDetails summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink);
+}
+.advancedFields textarea {
+  min-height: 100px;
+}
+.configLayout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  align-items: start;
+}
+.configNav {
+  position: sticky;
+  top: 16px;
+  display: grid;
+  border: 1px solid var(--line);
+  background: var(--toolbar);
+}
+.configNav header {
+  padding: 13px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.configNav header strong {
+  font-size: 14px;
+}
+.configNav button {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  padding: 9px 14px;
+  font-weight: 500;
+}
+.configNav button:hover {
+  background: var(--control-hover);
+}
+.configNav button.active {
+  background: #fff;
+  color: var(--accent-strong);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.configBody {
+  min-width: 0;
+  display: grid;
+  gap: 14px;
+  padding-left: 14px;
+}
+.configSection {
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  scroll-margin-top: 16px;
+}
+.configSection > header {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--toolbar);
+}
+.configSection > header h3 {
+  margin: 0 0 3px;
+  font-size: 16px;
+}
+.configSection > header p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.configSectionBody {
+  padding: 16px;
+}
+.stickyActions {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  background: rgb(247 249 250 / 94%);
+  backdrop-filter: blur(8px);
+}
+.stickyActions button {
+  margin: 0;
+}
+.stickyActions .status {
+  flex: 1;
+}
+.outboundTargets {
+  display: grid;
+}
+.outboundTargetRow {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.65fr) minmax(180px, 1fr) minmax(
+      180px,
+      1fr
+    ) auto auto;
+  align-items: end;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.outboundTargetRow:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+.outboundTargetRow .toggleOption {
+  align-self: center;
+  padding: 8px 0;
+}
+.outboundTargetRow button {
+  margin: 0 0 2px;
+}
+.outboundTargetsEmpty {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.tableScroll {
+  width: 100%;
+  overflow: auto;
+  border: 1px solid var(--line-soft);
+}
+.tableScroll table {
+  min-width: 720px;
+}
+.emptyState {
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+  background: #f3f6f7;
+  border: 1px dashed var(--line);
+}
+.technicalDetails {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  background: var(--panel);
+}
+.technicalDetails pre {
+  margin-bottom: 0;
+}
+.automationTablePanel {
+  overflow: visible;
+}
+.automationTable {
+  table-layout: fixed;
+}
+.automationTable th:last-child,
+.automationTable td:last-child {
+  width: 118px;
+}
+.automationTable td {
+  overflow-wrap: anywhere;
+}
+.tablePager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 12px;
+  color: var(--muted);
+}
+.tablePager button {
+  margin: 0;
+}
+.automationEditor {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.automationEditor > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.automationEditor h3,
+.automationEditor h4 {
+  margin: 0 0 6px;
+}
+.automationEditor header p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.automationEditorGrid {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(260px, 1fr);
+  gap: 16px;
+  margin-top: 14px;
+}
+.automationSetting {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0;
+}
+.automationSetting.toggleOption {
+  display: flex;
+}
+.automationSetting input {
+  min-width: 0;
+}
+.automationPolicyToggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 8px;
+  color: var(--text);
+}
+.automationPolicyToggle input {
+  accent-color: var(--accent);
+}
+.automationEditorGrid section:last-child {
+  grid-column: 1 / -1;
+}
+.hubSettingsShell {
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  min-height: 680px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.hubSettingsNav {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--line);
+  background: var(--toolbar);
+  padding: 12px 0;
+}
+.hubSettingsNav header {
+  display: grid;
+  gap: 2px;
+  padding: 4px 16px 14px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 8px;
+}
+.hubSettingsNav header span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.hubSettingsNav button {
+  margin: 0;
+  padding: 10px 16px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+}
+.hubSettingsNav button:hover {
+  background: var(--control-hover);
+}
+.hubSettingsNav button[aria-current="page"] {
+  background: #fff;
+  color: var(--accent-strong);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.hubSettingsBody {
+  min-width: 0;
+  padding: 22px;
+  overflow: auto;
+  background: #f3f6f7;
+}
+.settingsPageHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 16px;
+}
+.settingsPageHeader h2 {
+  margin: 0 0 4px;
+  font-size: 20px;
+}
+.settingsPageHeader p {
+  margin: 0;
+  color: var(--muted);
+}
+.settingsPageHeader button {
+  margin: 0;
+}
+.hubSettingsForm {
+  display: grid;
+  gap: 16px;
+}
+.settingsFormGroup {
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--line-soft);
+  border-radius: 6px;
+  background: var(--raised);
+}
+.settingsFormGroup > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  margin-bottom: 14px;
+}
+.settingsFormGroup > header button {
+  margin: 0;
+}
+.settingsFormGroup h3 {
+  margin: 0 0 3px;
+  font-size: 16px;
+}
+.settingsFormGroup header p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.settingsFieldGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(220px, 1fr));
+  gap: 14px 18px;
+}
+.xingshiMigrationSettings {
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0;
+  padding: 16px 0;
+  background: transparent;
+}
+.module01RuntimeForm {
+  grid-template-columns: minmax(0, 1fr);
+}
+.module01RuntimeForm > .settingsFormGroup {
+  min-width: 0;
+}
+.xingshiMigrationSettings .settingsSaveBar {
+  position: static;
+  flex-wrap: wrap;
+  background: transparent;
+  backdrop-filter: none;
+}
+.xingshiMigrationSettings dd {
+  margin: 6px 0 0;
+}
+.xingshiMigrationSettings dd,
+.xingshiMigrationSettings .status,
+.xingshiMigrationSettings .mini {
+  overflow-wrap: anywhere;
+}
+.xingshiMigrationSettings [hidden] {
+  display: none !important;
+}
+.settingsField {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+}
+.settingsField span {
+  font-weight: 600;
+}
+.settingsField small {
+  color: var(--muted);
+}
+.avatarPreviewRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.avatarPreview {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid var(--line-soft);
+  background: var(--raised);
+}
+.hubIdentityCard {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 22px;
+  padding: 22px 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: linear-gradient(135deg, #ffffff 0%, #f5f9fa 100%);
+  box-shadow: 0 1px 3px rgb(16 24 40 / 5%);
+}
+.hubIdentityAvatar {
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 3px solid #ffffff;
+  background: var(--control);
+  box-shadow: 0 3px 10px rgb(16 24 40 / 14%);
+}
+.hubIdentityFields {
+  display: grid;
+  min-width: 0;
+  gap: 9px;
+}
+.hubIdentityFields h3 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--ink-strong);
+}
+.hubIdentityFields > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.hubIdentityFields .settingsField {
+  max-width: 380px;
+}
+.hubIdentityFields .settingsField input {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 14px;
+  border-radius: 6px;
+}
+.hubIdentityActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+.hubIdentityActions .filePick {
+  position: relative;
+  display: inline-flex;
+}
+.hubIdentityActions .filePick input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+.hubIdentityActions .filePick span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 5px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent, #fff);
+  font-weight: 600;
+  cursor: pointer;
+}
+.hubIdentityActions .filePick span:hover {
+  filter: brightness(1.06);
+}
+.hubIdentityActions button {
+  margin: 0;
+}
+@media (max-width: 620px) {
+  .hubIdentityCard {
+    grid-template-columns: 1fr;
+    justify-items: start;
+  }
+}
+.settingsLargeText {
+  min-height: 210px;
+}
+.workModeTable {
+  border: 1px solid var(--line);
+}
+.workModeHeader,
+.workModeRow {
+  display: grid;
+  grid-template-columns: 88px minmax(120px, 180px) minmax(180px, 1fr);
+  gap: 1px;
+  background: var(--line);
+}
+.workModeHeader span {
+  padding: 8px;
+  background: var(--toolbar);
+  font-weight: 600;
+}
+.workModeRow input,
+.workModeRow textarea {
+  border: 0;
+  border-radius: 0;
+  background: #fff;
+}
+.workModeRow input[readonly] {
+  background: var(--control);
+  color: var(--muted);
+}
+.workModeRow textarea {
+  min-height: 92px;
+}
+.basicPersonaForm .settingsField,
+.basicPersonaForm .hubIdentityFields {
+  min-width: 0;
+}
+.basicPersonaForm .workModeTable {
+  margin-top: 16px;
+}
+.basicPersonaForm [aria-invalid="true"] {
+  outline: 2px solid var(--danger, #b42318);
+  outline-offset: 1px;
+}
+.personaCoreAdmin {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.personaCoreWarning {
+  margin: 0 0 16px;
+  padding-left: 12px;
+  border-left: 3px solid var(--danger, #b42318);
+  color: var(--danger, #b42318);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.personaCoreEffects {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 16px 24px;
+  margin-bottom: 16px;
+}
+.personaCoreEffects h4 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+.personaCoreEffects p,
+.personaCoreBoundary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.personaCoreBoundary {
+  margin-bottom: 16px;
+  color: var(--muted);
+}
+.personaCoreAdmin .toggleOption {
+  align-items: center;
+}
+.personaCoreAdmin .toggleOption input {
+  margin: 0;
+}
+.personaCoreReason {
+  grid-column: 1 / -1;
+}
+.personaCoreAdmin .formActions {
+  margin-top: 14px;
+}
+.personaCoreAdmin .formActions .status {
+  min-width: 0;
+}
+.personaPromptDisplay textarea {
+  width: 100%;
+  min-height: 280px;
+}
+.personaPromptDisplay .muted {
+  overflow-wrap: anywhere;
+}
+.personaSaveDialog::backdrop {
+  background: rgb(8 10 12 / 58%);
+}
+.personaSaveDialog label {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+}
+.personaSaveDialog .status {
+  overflow-wrap: anywhere;
+}
+.promptPreviewGroup summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.promptPreviewGroup textarea {
+  min-height: 360px;
+  margin-top: 14px;
+}
+.settingsSaveBar {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  background: rgb(243 246 247 / 94%);
+  backdrop-filter: blur(8px);
+}
+.settingsSaveBar button {
+  margin: 0;
+}
+.settingsSaveBar .status {
+  flex: 1;
+}
+.statusSummaryTable {
+  min-width: 480px !important;
+  font-size: 14px;
+}
+.statusSummaryTable th:first-child {
+  width: 45%;
+}
+.activityStageGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.activityStage {
+  min-height: 112px;
+  padding: 13px;
+  border: 1px solid var(--line-soft);
+  border-top: 3px solid var(--accent);
+  border-radius: 6px;
+  background: var(--raised);
+}
+.activityStage strong {
+  display: block;
+  font-size: 13px;
+}
+.activityStage b {
+  display: block;
+  margin: 4px 0;
+  font-size: 25px;
+  color: var(--ink-strong);
+}
+.activityStage small {
+  display: block;
+  color: var(--muted);
+  line-height: 1.35;
+}
+.activitySection {
+  margin: 0 0 18px;
+}
+.activitySection > header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
+}
+.activitySection h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.activitySection header p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.activityTable {
+  min-width: 880px;
+}
+.activityTable td {
+  vertical-align: top;
+}
+.stageTag {
+  display: inline-block;
+  padding: 2px 7px;
+  border: 1px solid #8ba7a4;
+  border-radius: 999px;
+  background: #edf5f4;
+  color: #205c58;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.readonlyNotice {
+  padding: 11px 13px;
+  border-left: 3px solid #a36a1e;
+  background: #fff7e8;
+  color: #66420f;
+  font-size: 13px;
+}
+.runtimeMetricGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(150px, 1fr));
+  gap: 1px;
+  border: 1px solid var(--line-soft);
+  background: var(--line-soft);
+}
+.runtimeMetric {
+  min-height: 88px;
+  padding: 12px;
+  background: var(--raised);
+}
+.runtimeMetric span {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.runtimeMetric strong {
+  display: block;
+  margin-top: 5px;
+  font-size: 20px;
+}
+.budgetTable {
+  min-width: 620px;
+}
+.settingsField select,
+.settingsField input {
+  min-height: 36px;
+}
+.componentStatus {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.componentStatus strong {
+  overflow-wrap: anywhere;
+}
+.noteEditor {
+  min-width: 260px;
+  min-height: 96px;
+}
+.runResult {
+  margin-top: 12px;
+}
+.terminalConsole {
+  max-height: 420px;
+  overflow: auto;
+}
+.terminalPanel,
+.recordsPanel {
+  margin-top: 14px;
+  background: var(--raised);
+}
+.recordsPanel .sectionHeader > button,
+.terminalPanel .sectionHeader > button {
+  margin: 0;
+}
+.modelConnectionTest {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.modelConnectionTest button {
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  flex: 0 0 30px;
+}
+.modelConnectionTestState { overflow-wrap: anywhere; }

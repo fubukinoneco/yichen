@@ -1,0 +1,296 @@
+.capability-registry {
+  display: grid;
+  gap: 24px;
+  width: 100%;
+  color: inherit;
+}
+
+.capability-registry__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.capability-registry__header > div {
+  flex: 1 1 320px;
+}
+
+.capability-registry__header h2 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.3;
+  letter-spacing: 0;
+}
+
+.capability-registry__header p {
+  max-width: 720px;
+  margin: 6px 0 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.capability-registry__refresh,
+.capability-registry__save,
+.capability-registry__error button {
+  display: inline-flex;
+  min-height: 36px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 12px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 4px;
+  background: var(--color-surface-control);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.capability-registry__refresh:disabled {
+  cursor: wait;
+  opacity: 0.58;
+}
+
+.capability-registry__save {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-fill);
+  color: var(--color-text-on-accent);
+}
+
+.capability-registry__save:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+
+.capability-registry__saved,
+.capability-registry__progress {
+  margin: 0;
+  padding: 10px 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.capability-registry__status {
+  display: flex;
+  min-height: 32px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 7px 0;
+  border-block: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.capability-registry__status [data-state="stale"],
+.capability-registry__status [data-state="unavailable"] {
+  color: #9a4d21;
+}
+
+.capability-registry__tabs {
+  display: flex;
+  flex-wrap: wrap;
+  min-height: 42px;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.capability-registry__tabs button {
+  display: flex;
+  min-width: 0;
+  min-height: 42px;
+  padding: 9px 14px;
+  overflow-wrap: anywhere;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.capability-registry__tabs button[aria-selected="true"] {
+  border-bottom-color: var(--color-accent-fill);
+  color: var(--color-text-strong);
+}
+
+.capability-registry__tab-count {
+  min-width: 20px;
+  color: var(--color-text-faint);
+  font-size: 11px;
+  text-align: center;
+}
+
+.capability-registry__list {
+  display: grid;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.capability-registry-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 20px;
+  min-height: 104px;
+  padding: 16px 2px;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.capability-registry-entry__body {
+  min-width: 0;
+}
+
+.capability-registry-entry__title,
+.capability-registry-entry__meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.capability-registry-entry__title strong {
+  overflow-wrap: anywhere;
+  font-size: 15px;
+}
+
+.capability-registry-entry__title span {
+  color: #24613c;
+  font-size: 11px;
+}
+
+.capability-registry-entry__title span[data-availability="disabled"],
+.capability-registry-entry__title span[data-availability="unavailable"] {
+  color: #9a4d21;
+}
+
+.capability-registry-entry p {
+  margin: 7px 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.capability-registry-entry__meta {
+  color: var(--color-text-faint);
+  font-size: 11px;
+}
+
+.capability-registry-entry__meta code {
+  overflow-wrap: anywhere;
+}
+
+.capability-registry-entry__toggle {
+  display: grid;
+  grid-template-columns: max-content;
+  justify-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.capability-registry-entry__toggle input {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  opacity: 0;
+}
+
+.capability-registry-entry__toggle > span {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 11px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  transition: background 140ms ease;
+}
+
+.capability-registry-entry__toggle > span::after {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--color-surface-raised);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 24%);
+  content: "";
+  transition: transform 140ms ease;
+}
+
+.capability-registry-entry__toggle input:checked + span {
+  background: #287a54;
+}
+
+.capability-registry-entry__toggle input:checked + span::after {
+  transform: translateX(16px);
+}
+
+.capability-registry-entry__toggle input:focus-visible + span {
+  outline: 2px solid #2b6f9e;
+  outline-offset: 2px;
+}
+
+.capability-registry-entry__toggle input:disabled + span {
+  opacity: 0.42;
+}
+
+.capability-registry-entry__toggle em {
+  color: var(--color-text-faint);
+  font-size: 11px;
+  font-style: normal;
+  white-space: nowrap;
+}
+
+.capability-registry__empty,
+.capability-registry__error {
+  margin: 0;
+  padding: 22px 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.capability-registry__error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  color: #9a342f;
+  padding: 12px 14px;
+  border-left: 3px solid currentColor;
+  background: var(--color-surface-control);
+}
+
+.capability-registry__error p {
+  margin: 5px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+@media (max-width: 720px) {
+  .capability-registry__header,
+  .capability-registry-entry {
+    grid-template-columns: 1fr;
+  }
+
+  .capability-registry__header {
+    display: grid;
+  }
+
+  .capability-registry__refresh {
+    justify-self: start;
+  }
+
+  .capability-registry-entry__toggle {
+    grid-template-columns: 38px auto;
+    justify-self: start;
+    align-items: center;
+  }
+}

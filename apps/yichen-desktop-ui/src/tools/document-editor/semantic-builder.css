@@ -1,0 +1,97 @@
+@charset "UTF-8";
+
+.semantic-builder { --sb-line:#dce5de; --sb-ink:#2b4035; --sb-muted:#5d7164; --sb-green:#276b55; --sb-teal:#317f83; color:var(--sb-ink); min-width:0; font-size:12px; letter-spacing:0; }
+.semantic-builder *, .semantic-builder *::before, .semantic-builder *::after { box-sizing:border-box; }
+.semantic-builder button, .semantic-builder input, .semantic-builder textarea, .semantic-builder select { font:inherit; letter-spacing:0; }
+.semantic-builder button { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:29px; border:1px solid var(--sb-line); border-radius:4px; background:#fff; color:var(--sb-ink); cursor:pointer; transition:background-color 150ms ease-out; }
+.semantic-builder button:hover:not(:disabled) { background:#eaf2ec; color:#215c46; }
+.semantic-builder button:disabled { opacity:.42; cursor:not-allowed; }
+.semantic-builder button:focus-visible, .semantic-builder input:focus-visible, .semantic-builder textarea:focus-visible, .semantic-builder select:focus-visible, .semantic-stage:focus-visible, .semantic-node:focus-visible { outline:2px solid var(--sb-teal); outline-offset:2px; }
+.semantic-builder ::selection { background:#c9e3d5; color:#193c2d; }
+.semantic-builder ::-webkit-scrollbar { width:6px; height:6px; }
+.semantic-builder ::-webkit-scrollbar-thumb { background:#bfcfc4; border-radius:3px; }
+.semantic-builder input:not([type=checkbox]):not([type=color]):not([type=file]), .semantic-builder textarea, .semantic-builder select { width:100%; min-width:0; padding:6px 8px; border:1px solid #c9d6cc; border-radius:4px; background:#fff; color:var(--sb-ink); caret-color:var(--sb-green); }
+.semantic-builder textarea { line-height:1.65; resize:vertical; white-space:pre-wrap; overflow-wrap:anywhere; }
+.semantic-builder label { display:flex; flex-direction:column; gap:5px; min-width:0; color:#52695b; }
+.semantic-builder-heading { display:flex; align-items:flex-end; justify-content:space-between; gap:16px; padding-bottom:12px; }
+.semantic-builder-heading > label { flex:1; max-width:450px; }
+.semantic-history { display:flex; gap:5px; }
+.semantic-history button { width:30px; padding:0; }
+.semantic-builder-tools { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding:9px 0; border-block:1px solid var(--sb-line); }
+.semantic-constituent-tools { display:flex; flex-wrap:wrap; gap:3px; }
+.semantic-constituent-tools button { border:0; min-width:30px; padding:5px 7px; }
+.semantic-constituent-tools button span { font-size:11px; }
+.semantic-layout { flex-direction:row !important; align-items:center; gap:5px !important; flex:none; }
+.semantic-layout select { width:118px; padding:5px !important; }
+.semantic-builder-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(220px,280px); min-height:420px; align-items:stretch; }
+.semantic-work-area { min-width:0; padding-right:16px; }
+.semantic-local-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:41px; color:var(--sb-muted); }
+.semantic-local-actions > div { display:flex; gap:3px; }
+.semantic-local-actions button { width:27px; min-height:26px; padding:0; border:0; }
+.semantic-stage-viewport { position:relative; height:340px; min-height:240px; overflow:auto; padding:14px; background-color:#f0f4f0; scrollbar-width:thin; scrollbar-color:#bfcfc4 transparent; }
+.semantic-stage { position:relative; min-width:80px; background:#fff; background-image:radial-gradient(#dbe4de .7px,transparent .7px); background-size:16px 16px; box-shadow:0 2px 7px #1b453016; touch-action:none; }
+.semantic-node { position:absolute; min-width:0; outline:none; cursor:move; user-select:none; border:1px solid transparent; }
+.semantic-node:hover { outline:1px dashed #9cbba9; }
+.semantic-node.is-selected { outline:1.5px solid var(--sb-teal); }
+.semantic-node.is-grouped.is-selected { outline-style:dashed; }
+.semantic-node svg { display:block; pointer-events:none; overflow:visible; }
+.semantic-node-source { transform-origin:top left; overflow:hidden; white-space:pre-wrap; font-size:16px; line-height:1.5; pointer-events:none; }
+.semantic-node-source img { display:block; width:100%; height:100%; object-fit:contain; }
+.semantic-node-source table { border-collapse:collapse; width:100%; height:100%; font-size:14px; }
+.semantic-node .semantic-source-underlines { position:absolute; inset:0; }
+.semantic-stage .semantic-inline-input { position:absolute; z-index:110001; display:block; min-width:0; padding:1px 3px !important; border:1px solid #82a799 !important; border-bottom:2px solid #317f83 !important; border-radius:0 !important; background:#fff !important; color:#253b33; line-height:1.5; resize:none; overflow:auto; user-select:text; touch-action:auto; }
+.semantic-node-source td { border:1px solid #a8b8af; padding:4px; vertical-align:top; white-space:pre-wrap; overflow-wrap:anywhere; }
+.semantic-node-label { position:absolute; left:-1px; top:-20px; max-width:180px; padding:2px 5px; background:var(--sb-teal); color:#fff; font-size:10px; line-height:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none; }
+.semantic-node .semantic-resize { position:absolute; right:-5px; bottom:-5px; width:9px; height:9px; min-height:0; padding:0; border:1px solid #fff; border-radius:1px; background:var(--sb-teal); cursor:nwse-resize; }
+.semantic-selection-box { position:absolute; z-index:110000; border:1px solid var(--sb-teal); background:#317f831f; pointer-events:none; }
+.semantic-placement { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; min-height:46px; padding:8px 0; }
+.semantic-placement > label { display:flex; flex-direction:row; align-items:center; gap:6px; white-space:nowrap; }
+.semantic-placement input[type=number] { width:68px !important; font-variant-numeric:tabular-nums; }
+.semantic-placement input[type=checkbox] { accent-color:var(--sb-green); }
+.semantic-layer-list { padding:9px 0; border-top:1px solid var(--sb-line); }
+.semantic-layer-list summary { display:flex; align-items:center; gap:5px; cursor:pointer; color:var(--sb-muted); }
+.semantic-layer-list ol { list-style:none; margin:8px 0 0; padding:0; max-height:150px; overflow:auto; }
+.semantic-layer-list li { display:flex; align-items:center; gap:2px; border-bottom:1px solid #edf1ed; }
+.semantic-layer-list li > button:first-child { flex:1; justify-content:flex-start; min-width:0; border:0; border-radius:0; padding:6px; text-align:left; overflow-wrap:anywhere; }
+.semantic-layer-list li > button:first-child small { margin-left:auto; color:var(--sb-muted); font-size:11px; }
+.semantic-layer-list li > button:first-child.is-selected { background:#e8f2eb; color:var(--sb-green); }
+.semantic-layer-list li > button:not(:first-child) { width:26px; border:0; }
+.semantic-builder-inspector { min-width:0; border-left:1px solid var(--sb-line); }
+.semantic-inspector-tabs { display:grid; grid-template-columns:1fr 1fr; padding-left:12px; border-bottom:1px solid var(--sb-line); }
+.semantic-inspector-tabs button { min-height:41px; padding:7px 4px; border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; color:var(--sb-muted); }
+.semantic-inspector-tabs button.is-active { border-bottom-color:var(--sb-green); color:var(--sb-green); font-weight:650; }
+.semantic-node-properties, .semantic-output-editor { display:flex; flex-direction:column; gap:13px; min-width:0; max-height:470px; overflow:auto; padding:13px 0 8px 14px; scrollbar-width:thin; }
+.semantic-geometry { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }
+.semantic-geometry input { font-variant-numeric:tabular-nums; }
+.semantic-source-fields { display:flex; flex-direction:column; gap:11px; }
+.semantic-source-fields label { color:#52695b; }
+.semantic-source-fields fieldset { min-width:0; margin:0 0 7px; padding:7px; border:1px solid var(--sb-line); border-radius:3px; }
+.semantic-source-fields legend { color:var(--sb-muted); font-size:11px; }
+.semantic-source-nested { display:flex; flex-direction:column; gap:7px; padding-block:5px; }
+.semantic-source-nested > span { color:#426651; font-weight:600; }
+.semantic-source-nested button { align-self:flex-start; padding:4px 7px; }
+.semantic-source-nested pre { margin:0; max-height:85px; overflow:auto; white-space:pre-wrap; font:12px/1.6 inherit; color:var(--sb-muted); }
+.semantic-source-image img { display:block; max-width:100%; max-height:120px; margin-bottom:9px; object-fit:contain; }
+.semantic-secondary { align-self:flex-start; padding:5px 8px; font-size:11px !important; }
+.semantic-style-fields { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; }
+.semantic-style-fields input[type=color] { width:100%; height:30px; border:1px solid #c9d6cc; border-radius:3px; padding:2px; background:#fff; }
+.semantic-node-id { color:#64786b; font-size:10px; overflow-wrap:anywhere; }
+.semantic-nothing-selected { display:flex; flex-direction:column; justify-content:center; align-items:center; gap:10px; min-height:280px; padding:18px; color:#677e6e; }
+.semantic-reference-list { display:flex; gap:4px; flex-wrap:wrap; max-height:100px; overflow:auto; }
+.semantic-reference-list button { min-width:0; min-height:24px; padding:3px 5px; font-size:11px; overflow-wrap:anywhere; text-align:left; }
+.semantic-output-editor h4 { margin:3px 0 -5px; font-size:12px; font-weight:650; }
+.semantic-actual-output { min-height:78px; max-height:180px; overflow:auto; margin:0; padding:10px; border:1px solid #dbe7dc; border-radius:4px; background:#f1f7f0; color:#294e37; white-space:pre-wrap; overflow-wrap:anywhere; font:13px/1.75 "Microsoft YaHei",sans-serif; }
+.semantic-rule-errors { margin:0; padding:8px 10px 8px 23px; border-radius:3px; background:#fbefea; color:#954a37; font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+p.semantic-rule-errors { margin-top:10px; padding:8px 10px; }
+.semantic-builder-footer { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:10px; padding-top:12px; border-top:1px solid var(--sb-line); }
+.semantic-builder-footer > span { min-width:0; color:#64786a; font-size:11px; line-height:1.6; }
+.semantic-builder-footer > div { display:flex; gap:8px; flex:none; }
+.semantic-builder-footer button { min-height:32px; padding:6px 11px; }
+.semantic-builder-footer .semantic-save { background:var(--sb-green); border-color:var(--sb-green); color:#fff; }
+.semantic-builder-footer .semantic-save:hover:not(:disabled) { background:#205b47; }
+.semantic-builder-footer .semantic-save:hover:not(:disabled) { color:#fff; }
+.semantic-nested-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; padding-bottom:10px; border-bottom:1px solid #dce5de; font-size:12px; color:#52695b; }
+.semantic-nested-heading button { display:flex; align-items:center; gap:4px; border:0; background:transparent; color:#276b55; cursor:pointer; }
+@media(max-width:760px) { .semantic-builder-body { grid-template-columns:minmax(0,1fr) minmax(190px,230px); } .semantic-constituent-tools button { padding:5px; } .semantic-constituent-tools button span { display:none; } .semantic-work-area { padding-right:11px; } }
+@media(max-width:560px) { .semantic-builder-body { display:flex; flex-direction:column; } .semantic-work-area { padding-right:0; } .semantic-stage-viewport { height:260px; } .semantic-builder-inspector { border-left:0; border-top:1px solid var(--sb-line); } .semantic-inspector-tabs { padding-left:0; } .semantic-node-properties,.semantic-output-editor { padding-left:0; max-height:300px; } .semantic-builder-footer { align-items:flex-start; flex-wrap:wrap; } .semantic-builder-footer > div { margin-left:auto; } }
+@media(prefers-reduced-motion:reduce) { .semantic-builder * { transition:none !important; } }

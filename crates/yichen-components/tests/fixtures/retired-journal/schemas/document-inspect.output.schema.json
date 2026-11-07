@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "yichen://schemas/component/yichen.journal/document-inspect.output.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["instance_id", "revision", "title", "format_id", "text", "truncated"],
+  "properties": {
+    "instance_id": { "type": "string" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "title": { "type": ["string", "null"] },
+    "format_id": { "type": "string" },
+    "text": { "type": "string" },
+    "truncated": { "type": "boolean" }
+  }
+}

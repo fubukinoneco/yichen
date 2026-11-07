@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "yichen://schemas/component/yichen.journal/document-inspect.input.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["instance_id"],
+  "properties": {
+    "instance_id": { "type": "string", "minLength": 1, "maxLength": 192 },
+    "start": { "type": "integer", "minimum": 0 },
+    "end": { "type": ["integer", "null"], "minimum": 0 },
+    "max_chars": { "type": "integer", "minimum": 1, "maximum": 32768 }
+  }
+}

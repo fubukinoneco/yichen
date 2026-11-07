@@ -1,0 +1,434 @@
+{
+  "schema_version": 2,
+  "composition_packages": [
+    "yichen-desktop",
+    "yichen-remote-client",
+    "yichen-data-chart-renderer"
+  ],
+  "forbidden_package_name_fragments": [
+    "application",
+    "common",
+    "domain",
+    "helpers",
+    "utils"
+  ],
+  "dependency_edges": [
+    {
+      "source": "yichen-data-chart-renderer",
+      "package": "yichen-process-native",
+      "target": "cfg(windows)"
+    },
+    {
+      "source": "yichen-data-chart-renderer",
+      "package": "yichen-file-native",
+      "target": "cfg(windows)"
+    },
+    {
+      "source": "yichen-data-chart-renderer",
+      "package": "yichen-webview-native",
+      "target": "cfg(windows)",
+      "feature_requests": { "exit-diagnostics": ["browser-exit-diagnostics"] }
+    },
+    {
+      "source": "yichen-desktop",
+      "package": "yichen-resource",
+      "feature_requests": { "temporary-auth-bypass": ["temporary-auth-bypass"] }
+    },
+    {
+      "source": "yichen-desktop",
+      "package": "yichen-platform-windows",
+      "feature_requests": { "f14-real-thread-diagnostics": ["f14-real-thread-diagnostics"] }
+    },
+    {
+      "source": "yichen-desktop",
+      "package": "yichen-ai-avatar-renderer-probe",
+      "alias": "yichen-ai-avatar-vrm-runtime"
+    },
+    {
+      "source": "yichen-desktop",
+      "package": "yichen-remote-client",
+      "kind": "dev",
+      "default_features": false,
+      "features": ["owned-consumer-fixture"]
+    },
+    {
+      "source": "yichen-desktop",
+      "package": "yichen-components",
+      "kind": "dev",
+      "features": ["legacy-test-fixtures"]
+    },
+    {
+      "source": "yichen-maintenance",
+      "package": "yichen-file-native",
+      "target": "cfg(windows)"
+    },
+    {
+      "source": "yichen-remote-client",
+      "package": "yichen-transfer",
+      "default_features": false
+    },
+    {
+      "source": "yichen-remote-client",
+      "package": "yichen-file-native",
+      "target": "cfg(windows)"
+    },
+    {
+      "source": "yichen-remote-client",
+      "package": "yichen-file-worker",
+      "target": "cfg(windows)"
+    },
+    {
+      "source": "yichen-remote-client",
+      "package": "yichen-webview-native",
+      "target": "cfg(windows)"
+    },
+    {
+      "source": "yichen-remote-client",
+      "package": "yichen-component-realm",
+      "target": "cfg(windows)",
+      "optional": true,
+      "activated_by": ["custom-protocol", "default", "shell"]
+    },
+    {
+      "source": "yichen-component-realm",
+      "package": "yichen-webview-native",
+      "target": "cfg(windows)"
+    },
+    {
+      "source": "yichen-remote-client",
+      "package": "yichen-file-native",
+      "target": "cfg(any(target_os = \"macos\", target_os = \"linux\"))"
+    },
+    {
+      "source": "yichen-file-worker",
+      "package": "yichen-file-native",
+      "feature_requests": { "read-diagnostics": ["read-diagnostics"] }
+    },
+    {
+      "source": "yichen-jobs",
+      "package": "yichen-runtime",
+      "kind": "dev"
+    },
+    {
+      "source": "yichen-journal",
+      "package": "yichen-runtime",
+      "kind": "dev"
+    },
+    {
+      "source": "yichen-mod-store",
+      "package": "yichen-runtime",
+      "kind": "dev"
+    },
+    {
+      "source": "yichen-local-files",
+      "package": "yichen-file-native",
+      "feature_requests": { "read-diagnostics": ["read-diagnostics"] }
+    },
+    {
+      "source": "yichen-local-files",
+      "package": "yichen-file-worker",
+      "feature_requests": {
+        "read-diagnostics": ["read-diagnostics"],
+        "worker-proof": ["worker-proof"]
+      }
+    },
+    {
+      "source": "yichen-local-files",
+      "package": "yichen-transfer",
+      "default_features": false,
+      "features": ["host"]
+    },
+    {
+      "source": "yichen-local-files",
+      "package": "yichen-runtime",
+      "kind": "dev"
+    },
+    {
+      "source": "yichen-local-files",
+      "package": "yichen-server",
+      "kind": "dev"
+    },
+    {
+      "source": "yichen-local-files",
+      "package": "yichen-transfer",
+      "kind": "dev",
+      "default_features": false,
+      "features": ["host"]
+    },
+    {
+      "source": "yichen-planning",
+      "package": "yichen-runtime",
+      "kind": "dev"
+    },
+    {
+      "source": "yichen-platform-windows",
+      "package": "yichen-platform-credentials",
+      "feature_requests": { "f14-real-thread-diagnostics": ["f14-real-thread-diagnostics"] }
+    },
+    {
+      "source": "yichen-platform-credentials",
+      "package": "yichen-process-native",
+      "optional": true,
+      "activated_by": ["f14-real-thread-diagnostics"],
+      "feature_requests": { "f14-real-thread-diagnostics": ["f14-real-thread-diagnostics"] }
+    },
+    {
+      "source": "yichen-postgres-runtime",
+      "package": "yichen-postgres-win-spawn",
+      "feature_requests": { "tcp-table-diagnostics": ["tcp-table-diagnostics"] }
+    },
+    {
+      "source": "yichen-resource",
+      "package": "yichen-runtime",
+      "kind": "dev"
+    },
+    {
+      "source": "yichen-server",
+      "package": "yichen-runtime",
+      "kind": "dev"
+    },
+    {
+      "source": "yichen-server",
+      "package": "yichen-transfer",
+      "kind": "dev"
+    },
+    {
+      "source": "yichen-transfer",
+      "package": "yichen-files",
+      "optional": true,
+      "activated_by": ["default", "host"]
+    },
+    {
+      "source": "yichen-transfer",
+      "package": "yichen-jobs",
+      "optional": true,
+      "activated_by": ["default", "host"]
+    },
+    {
+      "source": "yichen-transfer",
+      "package": "yichen-postgres-runtime",
+      "optional": true,
+      "activated_by": ["default", "host"]
+    },
+    {
+      "source": "yichen-transfer",
+      "package": "yichen-runtime",
+      "optional": true,
+      "activated_by": ["default", "host"]
+    },
+    {
+      "source": "yichen-xingshi-bridge",
+      "package": "yichen-runtime",
+      "kind": "dev"
+    },
+    {
+      "source": "yichen-xingshi-runtime",
+      "package": "yichen-identity",
+      "kind": "dev"
+    },
+    {
+      "source": "yichen-xingshi-runtime",
+      "package": "yichen-postgres-win-spawn",
+      "kind": "dev",
+      "features": ["process-times-diagnostics"]
+    },
+    {
+      "source": "yichen-xingshi-runtime",
+      "package": "yichen-runtime",
+      "kind": "dev"
+    }
+  ],
+  "internal_dependencies": {
+    "yichen-beichen-sidecar": [
+      "yichen-managed-sidecar",
+      "yichen-runtime"
+    ],
+    "yichen-component-realm": [
+      "yichen-webview-native"
+    ],
+    "yichen-components": [
+      "yichen-contracts"
+    ],
+    "yichen-contracts": [],
+    "yichen-data-chart-renderer": [
+      "yichen-file-native",
+      "yichen-process-native",
+      "yichen-webview-native"
+    ],
+    "yichen-desktop": [
+      "yichen-ai-avatar-renderer-probe",
+      "yichen-beichen-sidecar",
+      "yichen-component-realm",
+      "yichen-components",
+      "yichen-contracts",
+      "yichen-document-native",
+      "yichen-file-native",
+      "yichen-file-worker",
+      "yichen-files",
+      "yichen-identity",
+      "yichen-instance-runtime",
+      "yichen-interconnect",
+      "yichen-jobs",
+      "yichen-journal",
+      "yichen-kernel",
+      "yichen-llm-toolbox",
+      "yichen-local-files",
+      "yichen-maintenance",
+      "yichen-managed-sidecar",
+      "yichen-mod-store",
+      "yichen-notebook",
+      "yichen-platform-windows",
+      "yichen-planning",
+      "yichen-postgres-runtime",
+      "yichen-resource",
+      "yichen-runtime",
+      "yichen-server",
+      "yichen-sqlite-native",
+      "yichen-standard-tools",
+      "yichen-tool-executor",
+      "yichen-tool-gateway",
+      "yichen-tool-registry",
+      "yichen-transfer",
+      "yichen-webview-native",
+      "yichen-xingshi-bridge",
+      "yichen-xingshi-runtime"
+    ],
+    "yichen-document-native": [],
+    "yichen-file-native": [],
+    "yichen-sqlite-native": [],
+    "yichen-file-worker": [
+      "yichen-file-native",
+      "yichen-process-native",
+      "yichen-runtime"
+    ],
+    "yichen-files": [
+      "yichen-contracts",
+      "yichen-file-native"
+    ],
+    "yichen-identity": [],
+    "yichen-instance-runtime": [
+      "yichen-contracts"
+    ],
+    "yichen-interconnect": [
+      "yichen-contracts",
+      "yichen-identity"
+    ],
+    "yichen-jobs": [
+      "yichen-contracts",
+      "yichen-postgres-runtime"
+    ],
+    "yichen-journal": [
+      "yichen-postgres-runtime"
+    ],
+    "yichen-kernel": [],
+    "yichen-llm-toolbox": [
+      "yichen-contracts",
+      "yichen-jobs"
+    ],
+    "yichen-local-files": [
+      "yichen-contracts",
+      "yichen-file-native",
+      "yichen-file-worker",
+      "yichen-postgres-runtime",
+      "yichen-transfer"
+    ],
+    "yichen-maintenance": [
+      "yichen-file-native",
+      "yichen-webview-native"
+    ],
+    "yichen-managed-sidecar": [
+      "yichen-contracts",
+      "yichen-runtime",
+      "yichen-webview-native"
+    ],
+    "yichen-mod-store": [
+      "yichen-contracts",
+      "yichen-postgres-runtime"
+    ],
+    "yichen-notebook": [
+      "yichen-contracts"
+    ],
+    "yichen-platform-windows": [
+      "yichen-contracts",
+      "yichen-identity",
+      "yichen-platform-credentials",
+      "yichen-resource"
+    ],
+    "yichen-platform-credentials": [
+      "yichen-identity",
+      "yichen-process-native"
+    ],
+    "yichen-planning": [
+      "yichen-contracts",
+      "yichen-postgres-runtime"
+    ],
+    "yichen-postgres-runtime": [
+      "yichen-contracts",
+      "yichen-postgres-win-spawn",
+      "yichen-runtime"
+    ],
+    "yichen-postgres-win-spawn": [],
+    "yichen-process-native": [],
+    "yichen-resource": [
+      "yichen-contracts",
+      "yichen-files",
+      "yichen-llm-toolbox",
+      "yichen-postgres-runtime"
+    ],
+    "yichen-runtime": [],
+    "yichen-remote-client": [
+      "yichen-component-realm",
+      "yichen-contracts",
+      "yichen-file-native",
+      "yichen-file-worker",
+      "yichen-files",
+      "yichen-identity",
+      "yichen-interconnect",
+      "yichen-platform-credentials",
+      "yichen-standard-tools",
+      "yichen-transfer",
+      "yichen-webview-native"
+    ],
+    "yichen-server": [
+      "yichen-contracts",
+      "yichen-identity",
+      "yichen-interconnect",
+      "yichen-postgres-runtime"
+    ],
+    "yichen-standard-tools": [
+      "yichen-contracts"
+    ],
+    "yichen-tool-executor": [
+      "yichen-contracts",
+      "yichen-tool-registry"
+    ],
+    "yichen-tool-gateway": [
+      "yichen-contracts",
+      "yichen-tool-executor",
+      "yichen-tool-registry"
+    ],
+    "yichen-tool-registry": [
+      "yichen-contracts"
+    ],
+    "yichen-transfer": [
+      "yichen-contracts",
+      "yichen-files",
+      "yichen-jobs",
+      "yichen-postgres-runtime",
+      "yichen-runtime"
+    ],
+    "yichen-ai-avatar-renderer-probe": [],
+    "yichen-webview-native": [
+      "yichen-process-native"
+    ],
+    "yichen-xingshi-bridge": [
+      "yichen-contracts",
+      "yichen-postgres-runtime"
+    ],
+    "yichen-xingshi-runtime": [
+      "yichen-contracts",
+      "yichen-jobs",
+      "yichen-postgres-runtime"
+    ]
+  }
+}

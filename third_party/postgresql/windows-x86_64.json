@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "product": "PostgreSQL",
+  "version": "17.10",
+  "major_version": 17,
+  "platform": "windows-x86_64",
+  "distribution_provider": "EnterpriseDB",
+  "source_url": "https://sbp.enterprisedb.com/getfile.jsp?fileid=1260307",
+  "source_page": "https://www.postgresql.org/download/windows/",
+  "archive_file": "postgresql-17.10-1-windows-x64-binaries.zip",
+  "archive_size_bytes": 333927270,
+  "archive_sha256": "ef9b1e5e23d2e8a83914ba13d9dc536a72210fba53fd1808ff1f7e06bb22b106",
+  "archive_root": "pgsql/",
+  "included_paths": [
+    "bin/",
+    "lib/",
+    "share/",
+    "server_license.txt",
+    "commandlinetools_3rd_party_licenses.txt"
+  ],
+  "excluded_paths": [
+    "bin/stackbuilder.exe",
+    "bin/wx*.dll"
+  ],
+  "required_files": [
+    "bin/postgres.exe",
+    "bin/initdb.exe",
+    "bin/pg_ctl.exe",
+    "bin/pg_isready.exe",
+    "bin/psql.exe",
+    "share/postgres.bki",
+    "share/postgresql.conf.sample",
+    "server_license.txt",
+    "commandlinetools_3rd_party_licenses.txt"
+  ],
+  "version_probe": {
+    "executable": "bin/postgres.exe",
+    "arguments": ["--version"],
+    "expected_output": "postgres (PostgreSQL) 17.10"
+  },
+  "release_directory": "runtime/postgresql",
+  "generated_directory": "var/vendor/postgresql-17.10-windows-x86_64"
+}

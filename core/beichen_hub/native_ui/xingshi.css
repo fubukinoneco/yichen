@@ -1,0 +1,712 @@
+.xingshiDataPage {
+  display: grid;
+  gap: 14px;
+}
+.xingshiDataIntro {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.xingshiDataIntro h2 {
+  margin: 0 0 4px;
+  font-size: 20px;
+  color: var(--ink-strong);
+}
+.xingshiDataIntro p {
+  margin: 0;
+  color: var(--muted);
+  max-width: 760px;
+}
+.xingshiDataIntro button {
+  margin: 0;
+}
+.xingshiDataLayout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+.xingshiDataNav {
+  display: grid;
+  border: 1px solid var(--line);
+  background: var(--toolbar);
+  position: sticky;
+  top: 16px;
+}
+.xingshiDataNav header {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.xingshiDataNav header strong {
+  display: block;
+  font-size: 14px;
+}
+.xingshiDataNav header span {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.xingshiDataNavGroup {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.xingshiDataNavGroup:last-child {
+  border-bottom: 0;
+}
+.xingshiDataNavGroup h3 {
+  margin: 0;
+  padding: 6px 14px 3px;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 650;
+}
+.xingshiDataNav button {
+  margin: 0;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  padding: 8px 14px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.xingshiDataNav button:hover {
+  background: var(--control-hover);
+}
+.xingshiDataNav button[aria-current="page"] {
+  background: #fff;
+  color: var(--accent-strong);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.xingshiDataContent {
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+}
+.xingshiDataHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--toolbar);
+}
+.xingshiDataHeader h2 {
+  margin: 0 0 3px;
+  font-size: 18px;
+}
+.xingshiDataHeader p {
+  margin: 0;
+  color: var(--muted);
+}
+.xingshiDataHeader button {
+  margin: 0;
+}
+.xingshiDataMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+  background: #f3f6f7;
+}
+.xingshiDataMeta span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.xingshiDataBody {
+  padding: 16px;
+  min-width: 0;
+}
+.xingshiDataUnavailable {
+  padding: 14px;
+  border-left: 3px solid var(--warning);
+  background: #fff8e6;
+  color: #66420f;
+}
+.xingshiDataUnavailable strong {
+  display: block;
+  margin-bottom: 3px;
+}
+.xingshiDataUnavailable code {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  overflow-wrap: anywhere;
+}
+.xingshiDataTable td {
+  overflow-wrap: anywhere;
+}
+.xingshiDataTable td:last-child {
+  width: 82px;
+}
+.xingshiDataDetail {
+  margin-top: 12px;
+  padding: 12px;
+  border-top: 1px solid var(--line-soft);
+  background: #f3f6f7;
+}
+.xingshiDataDetail pre {
+  margin: 0;
+}
+.xingshiSocialTabs {
+  display: inline-flex;
+  margin: 0 0 14px;
+  border: 1px solid var(--line);
+  background: var(--toolbar);
+}
+.xingshiSocialTabs button {
+  min-width: 96px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+}
+.xingshiSocialTabs button + button {
+  border-left: 1px solid var(--line);
+}
+.xingshiSocialTabs button[aria-selected="true"] {
+  background: #fff;
+  color: var(--accent-strong);
+  box-shadow: inset 0 -3px var(--accent);
+}
+.xingshiPersonList {
+  display: grid;
+  border-top: 1px solid var(--line-soft);
+}
+.xingshiPersonRecord {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.xingshiPersonRecord > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.xingshiPersonRecord h3 {
+  margin: 0;
+  font-size: 17px;
+}
+.xingshiPersonFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+}
+.xingshiPersonField {
+  min-width: 0;
+}
+.xingshiPersonField.wide {
+  grid-column: 1 / -1;
+}
+.xingshiPersonField h4 {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.xingshiPersonField p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.xingshiPermissionField {
+  padding-top: 9px;
+  border-top: 1px solid var(--line-soft);
+}
+.xingshiRelationLabels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.xingshiRelationLabels span {
+  padding: 2px 6px;
+  border: 1px solid var(--line-soft);
+  background: var(--toolbar);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.xingshiOrganizationDetail {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+.xingshiOrganizationDetail > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.xingshiOrganizationDetail h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.xingshiOrganizationMembers {
+  display: grid;
+  gap: 0;
+  margin-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.xingshiOrganizationMember {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(180px, 2fr);
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.xingshiOrganizationMember strong,
+.xingshiOrganizationMember span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.xingshiOtherOrganizations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.xingshiOtherOrganizations button {
+  margin: 0;
+  padding: 5px 8px;
+}
+.xingshiNotebookGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  border: 1px solid var(--line-soft);
+  background: var(--line-soft);
+}
+.xingshiNotebookSection {
+  min-width: 0;
+  padding: 14px;
+  background: var(--raised);
+  border-right: 1px solid var(--line-soft);
+}
+.xingshiNotebookSection:last-child {
+  border-right: 0;
+}
+.xingshiNotebookSection h3 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+.xingshiNotebookSection > p {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.xingshiNotebookEntry {
+  padding: 10px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.xingshiNotebookEntry:first-of-type {
+  border-top: 0;
+}
+.xingshiNotebookEntry strong,
+.xingshiNotebookEntry span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.xingshiNotebookEntry span {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.xingshiNotebookEntry p {
+  margin: 5px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.xingshiNotebookEmpty {
+  padding: 10px 0;
+  color: var(--muted);
+  font-size: 13px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.xingshiBusinessPage,
+.xingshiRecordDialog,
+.xingshiProtectedSave {
+  letter-spacing: 0;
+}
+.xingshiBusinessToolbar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.xingshiBusinessToolbar > .field {
+  width: 280px;
+  max-width: 100%;
+  margin: 0;
+}
+.xingshiBusinessToolbar .toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.xingshiBusinessToolbar button {
+  margin: 0;
+}
+.xingshiBusinessToolbar .toolbar > * {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.xingshiBusinessPage .xingshiSummaryTable {
+  display: table;
+  overflow: visible;
+  white-space: normal;
+}
+.xingshiSummaryTable {
+  width: 100%;
+  min-width: 780px;
+  table-layout: fixed;
+}
+.xingshiBusinessPage .xingshiNotebookTable {
+  min-width: 600px;
+}
+.xingshiNotebookTable th:first-child {
+  width: 170px;
+}
+.xingshiSummaryTable td {
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.xingshiSummaryTable th:last-child,
+.xingshiSummaryTable td:last-child {
+  position: sticky;
+  right: 0;
+  width: 76px;
+  background: var(--raised);
+  box-shadow: -1px 0 0 var(--line-soft);
+}
+.xingshiSummaryTable th:nth-last-child(2) {
+  width: 164px;
+}
+.xingshiSummaryTable th.xingshiSelectionCell {
+  width: 44px;
+}
+.xingshiSummaryTable .xingshiSelectionCell {
+  text-align: center;
+}
+.xingshiSelectionCell input,
+.xingshiPickerRow input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  accent-color: var(--accent-strong);
+}
+.xingshiSummaryTable tr:has(input:checked) td {
+  background: var(--accent-soft, #eaf3f1);
+}
+.xingshiRecordPreview,
+.formalMemoryPreview {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+.xingshiRecordTime {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+body.v3-shell .v3PageContent .xingshiRecordActions > button {
+  width: 48px;
+  height: 32px;
+  margin: 0;
+  min-height: 32px;
+  padding: 5px 8px;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.xingshiRecordDialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(1040px, calc(100vw - 40px));
+  max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
+  padding: 0;
+  overflow: hidden;
+}
+.xingshiRecordDialog::backdrop,
+.xingshiProtectedSave::backdrop {
+  background: rgb(8 10 12 / 58%);
+}
+.xingshiRecordDialogHeader,
+.xingshiRecordDialogFooter {
+  flex: 0 0 auto;
+  padding: 14px 18px;
+}
+.xingshiRecordDialogHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.xingshiRecordDialogHeader > div {
+  min-width: 0;
+}
+.xingshiRecordDialogHeader h3 {
+  margin: 0 0 5px;
+  font-size: 18px;
+  line-height: 1.45;
+}
+.xingshiRecordDialogHeader small,
+.xingshiRecordDialog .status,
+.xingshiProtectedSave .status {
+  overflow-wrap: anywhere;
+}
+.xingshiRecordDialogHeader small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.xingshiRecordDialogHeader > button {
+  flex: 0 0 auto;
+  margin: 0;
+}
+.xingshiRecordDialogBody {
+  min-height: 0;
+  padding: 4px 18px 18px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.xingshiRecordDialogFooter {
+  border-top: 1px solid var(--line);
+  background: var(--toolbar);
+}
+.xingshiRecordDialogFooter .dialogActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+}
+.xingshiRecordDialogFooter button {
+  margin: 0;
+}
+.xingshiRecordDialogFooter .status {
+  padding: 8px 0 0;
+  margin: 0;
+}
+.xingshiRecordDialog .status:empty {
+  display: none;
+}
+.xingshiDetailGroup {
+  min-width: 0;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.xingshiDetailGroup h4 {
+  margin: 0 0 10px;
+  font-size: 14px;
+}
+.xingshiDetailGroup > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.xingshiDetailGroup > header h4,
+.xingshiDetailGroup > header button {
+  margin: 0;
+}
+.xingshiDetailGroup dl {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+}
+.xingshiDetailGroup dl > div {
+  display: grid;
+  grid-template-columns: 144px minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+.xingshiDetailGroup dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.xingshiDetailGroup dd {
+  min-width: 0;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.xingshiRecordDialog pre {
+  margin: 8px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.xingshiRawRecord {
+  margin-top: 14px;
+}
+.xingshiBusinessEditor {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 18px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px 0;
+  border: 0;
+}
+.xingshiBusinessEditor > .field {
+  min-width: 0;
+  margin: 0;
+}
+.xingshiBusinessEditor > .xStructuredField,
+.xingshiBusinessEditor > .xStructuredEditor,
+.xingshiBusinessEditor > .xingshiBusinessFields,
+.xingshiBusinessEditor > label:has(textarea),
+.xingshiBusinessEditor > section {
+  grid-column: 1 / -1;
+}
+.xingshiBusinessFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 18px;
+  min-width: 0;
+}
+.xingshiBusinessFields > .field {
+  min-width: 0;
+  margin: 0;
+}
+.xingshiBusinessFields > .field:has(textarea) {
+  grid-column: 1 / -1;
+}
+.xingshiJournalFields > .field:has([data-field="title"]) {
+  grid-column: 1 / -1;
+}
+.xingshiBusinessEditor textarea {
+  min-height: 128px;
+}
+.xingshiRecordDialog .xStructuredField,
+.xingshiRecordDialog .xStructuredReadonly {
+  max-width: 100%;
+  overflow: auto;
+}
+.xingshiRecordPicker[open],
+.xingshiMemberDialog[open] {
+  width: min(760px, calc(100vw - 40px));
+}
+.xingshiPickerRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 0;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-weight: 400;
+  cursor: pointer;
+}
+.xingshiPickerRow input {
+  margin-top: 3px;
+}
+.xingshiPickerRow span {
+  min-width: 0;
+}
+.xingshiPickerRow strong,
+.xingshiPickerRow small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.xingshiPickerRow small {
+  margin-top: 4px;
+  color: var(--muted);
+}
+.xingshiBatchResults {
+  margin: 0;
+  padding-left: 22px;
+}
+.xingshiBatchResults li {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.xingshiBatchResults strong,
+.xingshiBatchResults small,
+.xingshiBatchResults span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.xingshiBatchResults small {
+  margin: 4px 0 8px;
+  color: var(--muted);
+}
+.xingshiPromptMetadata {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 14px 0 0;
+  font-size: 12px;
+}
+.xingshiPromptMetadata dt {
+  color: var(--muted);
+}
+.xingshiPromptMetadata dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.xingshiProtectedSave output {
+  display: block;
+  margin-top: 6px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.xingshiProtectedSave p {
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+@media (max-width: 620px) {
+  .xingshiBusinessToolbar > .field {
+    width: 100%;
+  }
+  .xingshiBusinessToolbar .toolbar {
+    width: 100%;
+  }
+  .xingshiBusinessToolbar .toolbar > button {
+    flex: 1 1 auto;
+  }
+  .xingshiRecordDialog[open],
+  .xingshiRecordPicker[open],
+  .xingshiMemberDialog[open] {
+    width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+  .xingshiRecordDialogHeader,
+  .xingshiRecordDialogFooter {
+    padding: 12px;
+  }
+  .xingshiRecordDialogBody {
+    padding: 0 12px 12px;
+  }
+  .xingshiBusinessEditor,
+  .xingshiBusinessFields,
+  .xingshiDetailGroup dl > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .xingshiDetailGroup dl > div {
+    gap: 5px;
+  }
+  .xingshiPromptMetadata {
+    grid-template-columns: 110px minmax(0, 1fr);
+    gap: 8px;
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "product": "yichen",
+  "platform": "windows-x86_64",
+  "postgres_major_version": 17,
+  "database_scopes": {
+    "workspace": {
+      "minimum_readable": 0,
+      "modules": [
+        {"module": "beichen.governance", "target_version": 3},
+        {"module": "yichen.jobs", "target_version": 1},
+        {"module": "yichen.journal", "target_version": 2},
+        {"module": "yichen.localfiles", "target_version": 18},
+        {"module": "yichen.planning", "target_version": 7},
+        {"module": "yichen.modstore", "target_version": 4},
+        {"module": "yichen.resource", "target_version": 50},
+        {"module": "yichen.resource.externalcollection", "target_version": 9},
+        {"module": "yichen.server", "target_version": 35},
+        {"module": "yichen.transfer", "target_version": 9},
+        {"module": "yichen.xingshi.formal", "target_version": 6},
+        {"module": "yichen.xingshi.memoryrepair", "target_version": 1},
+        {"module": "yichen.xingshi.knowledge", "target_version": 5},
+        {"module": "yichen.xingshi.migration", "target_version": 1},
+        {"module": "yichen.xingshi.resource", "target_version": 2}
+      ]
+    }
+  }
+}

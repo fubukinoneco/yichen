@@ -1,0 +1,219 @@
+.server-network-firewall {
+  display: flex;
+  width: min(760px, 100%);
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 12px;
+}
+
+.server-network-firewall > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.server-network-firewall h2,
+.server-network-firewall p {
+  margin: 0;
+}
+
+.server-network-firewall h2 {
+  color: var(--color-text-primary);
+  font-size: 14px;
+}
+
+.server-network-firewall > header p {
+  margin-top: 4px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.server-network-firewall-detect-command {
+  display: inline-flex;
+  min-width: 104px;
+  height: 32px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 11px;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-control);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.server-network-firewall-detect-command:hover:not(:disabled),
+.server-network-firewall-detect-command:focus-visible:not(:disabled) {
+  border-color: var(--color-accent-border);
+  color: var(--color-text-strong);
+}
+
+.server-network-firewall-rule-list {
+  display: grid;
+}
+
+.server-network-firewall-rule-row {
+  display: grid;
+  min-height: 66px;
+  grid-template-columns: 24px minmax(0, 1fr) 20px 22px;
+  align-items: center;
+  gap: 10px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.server-network-firewall-rule-row > span {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.server-network-firewall-rule-row strong {
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+
+.server-network-firewall-rule-row small {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.server-network-firewall-rule-row input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+
+.server-network-firewall-consistency-warning {
+  display: flex;
+  min-height: 38px;
+  align-items: center;
+  gap: 8px;
+  border-left: 3px solid var(--color-warning-border);
+  padding: 7px 10px;
+  background: color-mix(
+    in srgb,
+    var(--color-warning-border) 10%,
+    var(--color-surface-content)
+  );
+  color: var(--color-warning-text);
+  font-size: 11px;
+}
+
+.server-network-firewall-status {
+  display: flex;
+  min-height: 160px;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.server-network-firewall-elevation-note {
+  padding-top: 10px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.server-network-firewall-error {
+  color: var(--color-danger-text);
+  font-size: 12px;
+}
+
+.server-network-firewall-install {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  color: var(--color-text-secondary);
+}
+
+.server-network-firewall-install a {
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.server-network-firewall-install-command {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 32px;
+  align-items: center;
+  gap: 8px;
+}
+
+.server-network-firewall-install-command code {
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.server-network-firewall-install-command button {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-control);
+  color: var(--color-text-primary);
+}
+
+.server-network-operation-progress-layer {
+  position: fixed;
+  z-index: 240;
+  display: grid;
+  background: var(--overlay-modal);
+  inset: 0;
+  place-items: center;
+}
+
+.server-network-operation-progress-dialog {
+  display: grid;
+  width: min(360px, calc(100vw - 32px));
+  min-height: 116px;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 18px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 6px;
+  background: var(--color-surface-panel);
+  box-shadow: var(--shadow-system-layer);
+  color: var(--color-text-primary);
+}
+
+.server-network-operation-progress-dialog > div {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.server-network-operation-progress-dialog strong {
+  font-size: 13px;
+}
+
+.server-network-operation-progress-dialog span,
+.server-network-operation-progress-dialog time {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.server-network-operation-progress-dialog time {
+  min-width: 58px;
+  text-align: right;
+}
+
+@media (max-width: 520px) {
+  .server-network-operation-progress-dialog {
+    grid-template-columns: 30px minmax(0, 1fr);
+  }
+
+  .server-network-operation-progress-dialog time {
+    grid-column: 2;
+    text-align: left;
+  }
+}

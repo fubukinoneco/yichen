@@ -1,0 +1,319 @@
+.vision-control-summary {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 12px;
+}
+.vision-control-summary div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-border, rgba(0, 0, 0, 0.08));
+}
+.vision-control-summary dt {
+  color: var(--color-text-muted, #54676c);
+}
+.vision-control-summary dd[data-on="true"] {
+  color: #1a7f4b;
+}
+.vision-control-summary dd {
+  max-width: 62%;
+  margin: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+.vision-control-target-warning,
+.vision-control-dialog-error {
+  margin: 0 0 12px;
+  color: var(--color-danger, #a22929);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.vision-control-sidebar-controls {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--color-border, rgba(0, 0, 0, 0.08));
+  border-bottom: 1px solid var(--color-border, rgba(0, 0, 0, 0.08));
+}
+.vision-control-sidebar-controls label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(88px, 124px);
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.vision-control-sidebar-controls select,
+.vision-control-sidebar-controls input[type="number"] {
+  width: 100%;
+  min-width: 0;
+}
+.vision-control-sidebar-controls .vision-control-sidebar-toggle {
+  grid-template-columns: minmax(0, 1fr) 24px;
+}
+.vision-control-status-chip[data-state="enabled"] {
+  color: #1a7f4b;
+}
+.vision-control-status-chip[data-state="disabled"] {
+  color: var(--color-text-muted, #54676c);
+}
+.vision-control-settings {
+  display: grid;
+  gap: 0;
+  max-width: 780px;
+}
+.vision-control-settings textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 64px;
+}
+.vision-control-text-row {
+  align-items: flex-start;
+}
+.vision-control-settings-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 16px;
+}
+
+.vision-control-sidebar-actions {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.vision-control-sidebar-actions .sidebar-primary-command {
+  width: 100%;
+  justify-content: center;
+}
+.sidebar-secondary-command {
+  width: 100%;
+  min-height: 34px;
+  border: 1px solid var(--color-border, rgba(0, 0, 0, 0.12));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text, #222);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.sidebar-secondary-command:hover {
+  background: rgba(0, 0, 0, 0.04);
+}
+.vision-control-settings-section {
+  border-bottom: 1px solid var(--color-border, rgba(0, 0, 0, 0.08));
+  padding: 18px 0;
+  display: grid;
+  gap: 12px;
+}
+.vision-control-settings-section h2 {
+  font-size: 14px;
+  margin: 0 0 2px;
+}
+.vision-control-inline-state {
+  color: var(--color-text-muted, #54676c);
+  font-size: 12px;
+}
+.vision-control-runtime-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.vision-control-runtime-actions button,
+.vision-control-settings-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.vision-control-stop-command {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border, rgba(0, 0, 0, 0.12));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.vision-control-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(0, 0, 0, 0.35);
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.vision-control-dialog {
+  background: var(--color-surface, #fff);
+  color: var(--color-text, #222);
+  border-radius: 8px;
+  padding: 16px;
+  width: min(620px, 100%);
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.2);
+  display: grid;
+  gap: 14px;
+}
+.vision-control-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.vision-control-dialog-header h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.vision-control-dialog-header button {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+  padding: 4px;
+}
+.vision-control-dialog-note {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-text-muted, #54676c);
+  margin: 0;
+}
+.vision-control-dialog-step {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 10px;
+}
+.vision-control-dialog-step:disabled {
+  opacity: 0.5;
+}
+.vision-control-dialog-step legend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+.vision-control-dialog-step legend > span {
+  width: 22px;
+  height: 22px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--color-border, rgba(0, 0, 0, 0.16));
+  border-radius: 6px;
+  font-size: 12px;
+}
+.vision-control-choice-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.vision-control-choice-grid label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--color-border, rgba(0, 0, 0, 0.12));
+  border-radius: 8px;
+  cursor: pointer;
+}
+.vision-control-choice-grid label[data-selected="true"] {
+  border-color: #1a7f4b;
+  background: rgba(26, 127, 75, 0.07);
+}
+.vision-control-choice-grid input {
+  margin-top: 3px;
+  accent-color: #1a7f4b;
+}
+.vision-control-choice-grid label > span {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.vision-control-choice-grid strong,
+.vision-control-choice-grid small {
+  overflow-wrap: anywhere;
+}
+.vision-control-choice-grid small {
+  color: var(--color-text-muted, #54676c);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.vision-control-dialog-refresh-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--color-text-muted, #54676c);
+  font-size: 12px;
+}
+.vision-control-dialog-refresh-row button {
+  width: 30px;
+  height: 30px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--color-border, rgba(0, 0, 0, 0.12));
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.vision-control-target-picker {
+  display: grid;
+  grid-template-columns: minmax(90px, 140px) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+}
+.vision-control-target-picker select {
+  width: 100%;
+  min-width: 0;
+}
+.vision-control-dialog-error {
+  margin-bottom: 0;
+}
+.vision-control-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.vision-control-dialog-actions button {
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--color-border, rgba(0, 0, 0, 0.12));
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+}
+.vision-control-dialog-actions .surface-command {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 640px) {
+  .vision-control-dialog-backdrop {
+    align-items: end;
+    padding: 12px;
+  }
+  .vision-control-dialog {
+    max-height: calc(100dvh - 24px);
+  }
+  .vision-control-choice-grid {
+    grid-template-columns: 1fr;
+  }
+  .vision-control-target-picker {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}

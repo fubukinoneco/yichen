@@ -1,0 +1,7 @@
+{
+  "provider_id": "glm",
+  "name": "Zhipu GLM",
+  "module": "core.llm_core.remote_call.providers.glm.adapter",
+  "class": "GLMAdapter"
+}
+

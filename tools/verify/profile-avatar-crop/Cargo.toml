@@ -1,0 +1,16 @@
+[package]
+name = "yichen-profile-avatar-crop-verification"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+serde_json = "1"
+yichen-contracts = { path = "../../../crates/yichen-contracts" }
+
+[profile.test]
+debug = 0
+incremental = false

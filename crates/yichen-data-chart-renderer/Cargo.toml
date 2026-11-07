@@ -1,0 +1,23 @@
+[package]
+name = "yichen-data-chart-renderer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+exit-diagnostics = ["yichen-webview-native/browser-exit-diagnostics"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+wry = { version = "=0.55.1", default-features = false, features = ["protocol", "os-webview"] }
+tao = { version = "=0.35.3", default-features = false, features = ["rwh_06"] }
+yichen-webview-native = { path = "../yichen-webview-native" }
+yichen-file-native = { path = "../yichen-file-native" }
+yichen-process-native = { path = "../yichen-process-native" }
+
+[lints]
+workspace = true

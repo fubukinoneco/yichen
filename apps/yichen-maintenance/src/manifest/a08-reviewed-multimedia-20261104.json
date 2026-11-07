@@ -1,0 +1,104 @@
+{
+  "owner": "beichen.multimedia",
+  "leaves": [
+    {
+      "leaf_id": "materials",
+      "parent": "record",
+      "root_binding": {
+        "root_id": "BEICHEN",
+        "paths": [
+          "runtime_state/beichen_hub/multimedia_cache/media_{id}/captions.txt",
+          "runtime_state/beichen_hub/multimedia_cache/media_{id}/frame-{hash}.png",
+          "runtime_state/beichen_hub/multimedia_cache/media_{id}/platform-video.media",
+          "runtime_state/beichen_hub/multimedia_cache/media_{id}/provided-captions.txt",
+          "runtime_state/beichen_hub/multimedia_cache/media_{id}/source.media",
+          "runtime_state/beichen_hub/multimedia_cache/media_{id}/stt-block.wav"
+        ],
+        "construction_sources": [
+          "s0247",
+          "s0304",
+          "s0305",
+          "s0306"
+        ]
+      },
+      "scope_binding": "identity_sidecar",
+      "writer_bindings": [
+        "s0305",
+        "s0307"
+      ],
+      "reader_bindings": [
+        "s0305",
+        "s0307"
+      ],
+      "format_descriptor": {
+        "kind": "opaque_bytes"
+      },
+      "codec_bindings": [
+        "s0304",
+        "s0305",
+        "s0307",
+        "s0308"
+      ],
+      "dependencies": [
+        "leaf:beichen.multimedia/record"
+      ],
+      "preservation": "pending_responsibility",
+      "probe_binding": {
+        "reader_bindings": [
+          "s0304",
+          "s0305",
+          "s0307"
+        ],
+        "runtime_status": "not_runtime_verified",
+        "gap": "Only private copies and derived/intermediate files inside exact media_<32 lowercase hex> entries; frame hashes have 24 lowercase hex digits. Original files are outside this leaf. Existing owner cleanup retains its fixed 600-second deadline and path checks; this declaration grants no framework deletion authority. Authenticated runtime decode/readback and upgrade remain unverified."
+      },
+      "admission_status": "same_contract_only"
+    },
+    {
+      "leaf_id": "record",
+      "parent": null,
+      "root_binding": {
+        "root_id": "BEICHEN",
+        "paths": [
+          "runtime_state/beichen_hub/multimedia_cache/media_{id}/record.json",
+          "runtime_state/beichen_hub/multimedia_cache/media_{id}/record.tmp"
+        ],
+        "construction_sources": [
+          "s0247",
+          "s0304",
+          "s0305",
+          "s0306"
+        ]
+      },
+      "scope_binding": "identity_sidecar",
+      "writer_bindings": [
+        "s0304",
+        "s0305"
+      ],
+      "reader_bindings": [
+        "s0304",
+        "s0305"
+      ],
+      "format_descriptor": {
+        "kind": "unversioned_codec"
+      },
+      "codec_bindings": [
+        "s0304",
+        "s0305",
+        "s0307",
+        "s0308"
+      ],
+      "dependencies": [],
+      "preservation": "pending_responsibility",
+      "probe_binding": {
+        "reader_bindings": [
+          "s0304",
+          "s0305"
+        ],
+        "runtime_status": "not_runtime_verified",
+        "gap": "Unversioned tool-private JSON records and atomic replacement only, not a new schema version. The original owner binds conversation scope and a nonrenewing 600-second expiry, including interrupted preparation; this declaration changes neither authorization nor cleanup rights. Authenticated nonempty readback, expiry recovery and upgrade remain unverified."
+      },
+      "admission_status": "same_contract_only"
+    }
+  ]
+}

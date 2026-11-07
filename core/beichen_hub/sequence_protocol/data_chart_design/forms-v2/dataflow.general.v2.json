@@ -1,0 +1,17 @@
+{
+  "id": "dataflow.general.v2",
+  "name": "数据流图",
+  "notationScope": "自定义分阶段数据流；参考DFD概念，未实现全部标准DFD符号。",
+  "semanticFields": {
+    "boundary": "逻辑/物理视角、系统边界和分解层级？",
+    "roles": "哪些是外部实体、处理、存储？每条流携带什么材料，跨层是否一致？"
+  },
+  "dataContract": [
+    "stages:[{label}]；nodes:[{id,label,type,stage,row}]；stage/row从0开始",
+    "type=external表示来源或去向、backend表示处理、database表示存储；flows:[{from,to,label}]；label写数据内容而非控制动作"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://www.ibm.com/think/topics/data-flow-diagram"
+  ]
+}

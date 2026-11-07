@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/mod-store-review-tests" },
+  "include": [
+    "mod-store-review-runtime.test.ts",
+    "mod-store-installed-projection.test.ts",
+    "mod-store-unsuccessful-review.test.ts",
+    "mod-store-disabled.test.tsx",
+    "../src/components/mod-store/mod-store-panel.tsx",
+    "../src/ui/desktop-shell.tsx",
+    "../src/env.d.ts"
+  ]
+}

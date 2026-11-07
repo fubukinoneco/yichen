@@ -1,0 +1,55 @@
+.pixel-tools-character-contact-editor {
+  border-top: 1px solid var(--color-border-subtle, #dce5df);
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.pixel-tools-character-contact-editor summary {
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pixel-tools-character-contact-canvas {
+  position: relative;
+  width: 224px;
+  max-width: 100%;
+  aspect-ratio: 1;
+  margin: 12px auto;
+  touch-action: none;
+  border: 1px solid var(--color-border-default, #c7d4ce);
+  background:
+    repeating-conic-gradient(#e8ede9 0% 25%, #fafcfb 0% 50%) 50% / 16px 16px;
+}
+.pixel-tools-character-contact-canvas > .pixel-scene-sprite-avatar {
+  width: 100% !important;
+  height: 100% !important;
+}
+.pixel-tools-character-contact-marker {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  color: #b82362;
+  background: #ffffffd9;
+  border-radius: 50%;
+  cursor: move;
+}
+.pixel-tools-character-contact-controls {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.pixel-tools-character-contact-controls label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 12px;
+}
+.pixel-tools-character-contact-controls input {
+  width: 72px;
+  min-height: 30px;
+}

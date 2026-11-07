@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-forum-mutate"
+description = "Enables the client_forum_mutate command without any pre-configured scope."
+commands.allow = ["client_forum_mutate"]
+
+[[permission]]
+identifier = "deny-client-forum-mutate"
+description = "Denies the client_forum_mutate command without any pre-configured scope."
+commands.deny = ["client_forum_mutate"]

@@ -1,0 +1,83 @@
+[
+  {
+    "code": "validation.invalid_input",
+    "category": "validation",
+    "message_key": "error.validation.invalid_input",
+    "retryability": "manual",
+    "severity": "warning",
+    "trace_id": "00000000000000000000000000000001"
+  },
+  {
+    "code": "identity.invalid_credential",
+    "category": "authentication",
+    "message_key": "error.identity.invalid_credential",
+    "retryability": "manual",
+    "severity": "warning",
+    "trace_id": "00000000000000000000000000000002"
+  },
+  {
+    "code": "workspace.access_denied",
+    "category": "authorization",
+    "message_key": "error.workspace.access_denied",
+    "retryability": "never",
+    "severity": "warning",
+    "trace_id": "00000000000000000000000000000003"
+  },
+  {
+    "code": "resource.not_found",
+    "category": "not_found",
+    "message_key": "error.resource.not_found",
+    "retryability": "never",
+    "severity": "warning",
+    "trace_id": "00000000000000000000000000000004"
+  },
+  {
+    "code": "conflict.revision_mismatch",
+    "category": "conflict",
+    "message_key": "error.conflict.revision_mismatch",
+    "retryability": "manual",
+    "severity": "warning",
+    "trace_id": "00000000000000000000000000000005",
+    "current_revision": 3
+  },
+  {
+    "code": "network.rate_limited",
+    "category": "rate_limited",
+    "message_key": "error.network.rate_limited",
+    "retryability": "after_condition",
+    "severity": "warning",
+    "trace_id": "00000000000000000000000000000006"
+  },
+  {
+    "code": "workspace.temporarily_unavailable",
+    "category": "temporarily_unavailable",
+    "message_key": "error.workspace.temporarily_unavailable",
+    "retryability": "automatic",
+    "severity": "error",
+    "trace_id": "00000000000000000000000000000007"
+  },
+  {
+    "code": "component.dependency_unavailable",
+    "category": "dependency_unavailable",
+    "message_key": "error.component.dependency_unavailable",
+    "retryability": "after_condition",
+    "severity": "error",
+    "trace_id": "00000000000000000000000000000008"
+  },
+  {
+    "code": "resource.credential_corrupt",
+    "category": "integrity",
+    "message_key": "error.resource.credential_corrupt",
+    "retryability": "never",
+    "severity": "error",
+    "trace_id": "00000000000000000000000000000009"
+  },
+  {
+    "code": "system.internal",
+    "category": "internal",
+    "message_key": "error.system.internal",
+    "retryability": "never",
+    "severity": "fatal",
+    "trace_id": "0000000000000000000000000000000a"
+  }
+]

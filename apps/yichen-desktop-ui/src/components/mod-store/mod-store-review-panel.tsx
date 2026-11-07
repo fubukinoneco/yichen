@@ -1,0 +1,745 @@
+import { Check, FileSearch, Play, RotateCw, Save, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { ModPendingInstallRecord } from "../../../../../.tmp/yichen-contracts/index.js";
+import { effectAttributes } from "../../design/effects.js";
+import {
+  createModStoreConfirmationRequest,
+  type ModStoreActivateRequest,
+  type ModStoreActivationReceipt,
+  type ModStoreConfirmationCursor,
+  type ModStoreConfirmRequest,
+  type ModStoreLocalConfirmation,
+  type ModStoreReviewCursor,
+  type ModStoreReviewMaterial,
+  type ModStoreReviewPersisted,
+  type ModStoreReviewRun,
+  type ModStoreSavedReview,
+  modStoreFeatureKey,
+  modStoreInstallationRuntime,
+  modStoreReviewRuntime,
+  reviewTaskSummary,
+  submitModStoreReview,
+  unsuccessfulModStoreReviewReason,
+} from "../../platform/mod-store-review-runtime.js";
+import "./mod-store-review.css";
+
+type ReviewView = ModStoreReviewRun & {
+  snapshot?: unknown;
+  notice?: string;
+  error?: string;
+  persisted?: ModStoreReviewPersisted;
+  submitAttempted?: boolean;
+};
+
+export function ModStoreReviewPanel({
+  records,
+  onInstalled,
+}: {
+  records: readonly ModPendingInstallRecord[];
+  onInstalled: () => Promise<void>;
+}) {
+  const [runs, setRuns] = useState<readonly ReviewView[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [listError, setListError] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const gate = useRef(false);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    let active = true;
+    void modStoreReviewRuntime
+      .list()
+      .then((values) => {
+        if (active) {
+          setRuns(values);
+          setLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (active) setListError(true);
+      });
+    // Closing the projection never cancels, releases, or retries its original Run.
+    return () => {
+      active = false;
+      mounted.current = false;
+    };
+  }, []);
+
+  function update(run: ModStoreReviewRun, fields: Partial<ReviewView>) {
+    if (!mounted.current) return;
+    setRuns((values) => {
+      const found = values.some((value) => value.run_ref === run.run_ref);
+      return found
+        ? values.map((value) =>
+            value.run_ref === run.run_ref ? { ...value, ...fields } : value,
+          )
+        : [...values, { ...run, ...fields }];
+    });
+  }
+
+  async function action(key: string, execute: () => Promise<void>) {
+    if (gate.current) return;
+    gate.current = true;
+    setBusy(key);
+    try {
+      await execute();
+    } finally {
+      gate.current = false;
+      if (mounted.current) setBusy(null);
+    }
+  }
+
+  async function refreshList() {
+    await action("list", async () => {
+      try {
+        const values = await modStoreReviewRuntime.list();
+        if (mounted.current) {
+          setRuns((old) =>
+            values.map(
+              (value) =>
+                old.find((entry) => entry.run_ref === value.run_ref) ?? value,
+            ),
+          );
+          setLoaded(true);
+          setListError(false);
+        }
+      } catch {
+        if (mounted.current) setListError(true);
+      }
+    });
+  }
+
+  async function start(record: ModPendingInstallRecord) {
+    await action(record.pending_id, async () => {
+      let run: ModStoreReviewRun | null = null;
+      let attempted = false;
+      try {
+        run = await modStoreReviewRuntime.capture(record.pending_id);
+        update(run, { notice: "正在准备只读审查" });
+        const original = run;
+        const snapshot = await submitModStoreReview(run.run_ref, () => {
+          attempted = true;
+          update(original, { submitAttempted: true });
+        });
+        const summary = reviewTaskSummary(snapshot);
+        update(run, {
+          snapshot,
+          notice:
+            summary.admission === "admitted"
+              ? "任务已受理，本次仅审查"
+              : summary.admission === "rejected"
+                ? "本次提交未受理，原审查仍保留"
+                : "提交结果未确认，原审查仍保留",
+        });
+      } catch {
+        if (run)
+          update(run, {
+            error: attempted
+              ? "提交结果未确认。请读取原任务状态；未取消或重新提交。"
+              : "审查准备未完成。原审查仍保留，可显式放弃尚未提交的准备。",
+            notice: "本次仅审查",
+          });
+        else if (mounted.current) setListError(true);
+      }
+    });
+  }
+
+  async function operate(
+    run: ReviewView,
+    operation: "get" | "persist" | "release" | "finish",
+  ) {
+    if (
+      operation === "finish" &&
+      unsuccessfulModStoreReviewReason(run.snapshot) === null
+    )
+      return;
+    await action(run.run_ref, async () => {
+      try {
+        if (operation === "get") {
+          const snapshot = await modStoreReviewRuntime.get(run.run_ref);
+          update(run, {
+            snapshot,
+            error: "",
+            notice: "已读取原任务状态，本次未执行安装",
+          });
+        } else if (operation === "persist") {
+          const persisted = await modStoreReviewRuntime.persist(run.run_ref);
+          update(run, {
+            persisted,
+            error: "",
+            notice: "审查材料已保存并读回，本操作未执行安装",
+          });
+        } else if (operation === "finish") {
+          const result = await modStoreReviewRuntime.finishUnsuccessful(
+            run.run_ref,
+          );
+          if (result.released && mounted.current) {
+            setRuns((values) =>
+              values.filter((value) => value.run_ref !== run.run_ref),
+            );
+          } else {
+            update(run, {
+              error:
+                "本次未通过审查的结束结果已返回，但原授权尚未确认归还，原审查仍保留；不代表安装批准。",
+            });
+          }
+        } else {
+          const released = await modStoreReviewRuntime.releaseUnsubmitted(
+            run.run_ref,
+          );
+          if (released && mounted.current)
+            setRuns((values) =>
+              values.filter((value) => value.run_ref !== run.run_ref),
+            );
+          else update(run, { error: "尚未确认完整归还，原审查仍保留。" });
+        }
+      } catch {
+        update(run, {
+          error:
+            operation === "finish"
+              ? "结束本次未通过审查的结果未确认，原审查仍保留；未取消任务或批准安装。"
+              : operation === "release"
+                ? "未获准放弃准备，原审查仍保留。已尝试提交的任务不能由此取消。"
+                : operation === "persist"
+                  ? "保存或归还未确认，原审查仍保留；请读取原任务状态。"
+                  : "无法读取原任务状态，原审查仍保留；不代表任务已取消。",
+        });
+      }
+    });
+  }
+
+  return (
+    <section
+      className="mod-store-review"
+      aria-label="组件包审查"
+      aria-busy={busy !== null}
+    >
+      <div className="mod-store-review-heading">
+        <strong>组件包审查</strong>
+        <button
+          type="button"
+          aria-label="刷新原审查列表"
+          data-tooltip="刷新原审查列表"
+          disabled={busy !== null}
+          onClick={() => void refreshList()}
+          {...effectAttributes("press_feedback")}
+        >
+          <RotateCw size={16} aria-hidden="true" />
+        </button>
+      </div>
+      {listError && (
+        <p role="alert">无法读取或获取原审查，请刷新列表。未取消任何任务。</p>
+      )}
+      {!loaded && !listError && <p role="status">正在读取原审查</p>}
+      {records.map((record) => (
+        <div className="mod-store-row" key={record.pending_id}>
+          <div>
+            <strong>{record.package.display_name}</strong>
+            <small>组件 · {record.status}</small>
+          </div>
+          <button
+            type="button"
+            disabled={
+              !loaded ||
+              listError ||
+              busy !== null ||
+              runs.some((run) => run.pending_id === record.pending_id)
+            }
+            onClick={() => void start(record)}
+            {...effectAttributes("press_feedback")}
+          >
+            <FileSearch size={16} aria-hidden="true" />
+            审查
+          </button>
+        </div>
+      ))}
+      {runs.map((run) => {
+        const task = reviewTaskSummary(run.snapshot);
+        const unsuccessful = unsuccessfulModStoreReviewReason(run.snapshot);
+        const saved = run.persisted;
+        return (
+          <article className="mod-store-review-run" key={run.run_ref}>
+            <strong>
+              {records.find((record) => record.pending_id === run.pending_id)
+                ?.package.display_name ?? run.pending_id}
+            </strong>
+            <small className="mod-store-review-ref">{run.run_ref}</small>
+            <p role="status">{run.notice ?? "原审查已保留，提交状态待核对"}</p>
+            {task.lifecycle && (
+              <p>
+                Task：{task.lifecycle}
+                {unsuccessful && unsuccessful !== "submission_rejected"
+                  ? ` · ${unsuccessful}`
+                  : ""}
+              </p>
+            )}
+            {task.executionRef && (
+              <small className="mod-store-review-ref">
+                {task.executionRef}
+              </small>
+            )}
+            {saved && (
+              <dl>
+                <dt>已保存材料对应组件</dt>
+                <dd>
+                  {saved.preview.component_id} ·{" "}
+                  {saved.preview.component_version}
+                </dd>
+                <dt>提供方</dt>
+                <dd>{saved.preview.provider_id}</dd>
+                <dt>包 SHA-256</dt>
+                <dd>{saved.preview.zip_sha256}</dd>
+                <dt>版本摘要</dt>
+                <dd>{saved.preview.version_digest}</dd>
+                <dt>权限摘要</dt>
+                <dd>{saved.preview.permissions_digest}</dd>
+                <dt>请求能力</dt>
+                <dd>
+                  {saved.preview.requested_features
+                    .map(
+                      ({ feature, required }) =>
+                        `${feature.package_id} / ${feature.feature_slice}${required ? "（必需）" : "（可选）"}`,
+                    )
+                    .join("、") || "无"}
+                </dd>
+              </dl>
+            )}
+            <p>
+              {saved?.released
+                ? "原授权已归还；审查不等于安装或激活"
+                : "原授权尚未确认归还"}
+            </p>
+            {run.error && <p role="alert">{run.error}</p>}
+            {unsuccessful && !saved?.released && (
+              <p>
+                结束本次未通过审查时，如有未通过报告将予以丢弃，不表示安装批准。
+              </p>
+            )}
+            {!saved?.released && (
+              <div className="mod-store-review-actions">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void operate(run, "get")}
+                  {...effectAttributes("press_feedback")}
+                >
+                  <RotateCw size={16} aria-hidden="true" />
+                  读取状态
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null || unsuccessful !== null}
+                  onClick={() => void operate(run, "persist")}
+                  {...effectAttributes("press_feedback")}
+                >
+                  <Save size={16} aria-hidden="true" />
+                  保存审查材料并归还
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null || run.submitAttempted === true}
+                  onClick={() => void operate(run, "release")}
+                  {...effectAttributes("press_feedback")}
+                >
+                  <X size={16} aria-hidden="true" />
+                  放弃未提交准备
+                </button>
+                {unsuccessful && (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => void operate(run, "finish")}
+                    {...effectAttributes("press_feedback")}
+                  >
+                    <X size={16} aria-hidden="true" />
+                    结束未通过的本次审查
+                  </button>
+                )}
+              </div>
+            )}
+          </article>
+        );
+      })}
+      <SavedReviewInstallation records={records} onInstalled={onInstalled} />
+    </section>
+  );
+}
+
+function SavedReviewInstallation({
+  records,
+  onInstalled,
+}: {
+  records: readonly ModPendingInstallRecord[];
+  onInstalled: () => Promise<void>;
+}) {
+  const [pendingId, setPendingId] = useState("");
+  const [reviews, setReviews] = useState<readonly ModStoreSavedReview[]>([]);
+  const [cursor, setCursor] = useState<ModStoreReviewCursor | null>(null);
+  const [material, setMaterial] = useState<ModStoreReviewMaterial | null>(null);
+  const [ack, setAck] = useState(false);
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  const [consent, setConsent] = useState(false);
+  const [confirmRequest, setConfirmRequest] =
+    useState<ModStoreConfirmRequest | null>(null);
+  const [confirmation, setConfirmation] =
+    useState<ModStoreLocalConfirmation | null>(null);
+  const [activation, setActivation] = useState<ModStoreActivateRequest | null>(
+    null,
+  );
+  const [receipt, setReceipt] = useState<ModStoreActivationReceipt | null>(
+    null,
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const gate = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  async function perform(operation: () => Promise<void>, message: string) {
+    if (gate.current) return;
+    gate.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      await operation();
+    } catch {
+      if (mounted.current) setError(message);
+    } finally {
+      gate.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+
+  async function loadReviews(id: string, after: ModStoreReviewCursor | null) {
+    await perform(async () => {
+      const page = await modStoreInstallationRuntime.savedReviews(id, after);
+      if (!mounted.current) return;
+      setPendingId(id);
+      setReviews(page.reviews);
+      setCursor(page.next_cursor);
+    }, "已保存审查读取失败，请显式重试。原任务不受影响。");
+  }
+
+  async function readMaterial(
+    review: ModStoreSavedReview,
+    afterConfirmation: ModStoreConfirmationCursor | null = null,
+  ) {
+    await perform(async () => {
+      const result = await modStoreInstallationRuntime.reviewMaterial(
+        pendingId,
+        review.review_id,
+        afterConfirmation,
+      );
+      if (!mounted.current) return;
+      setMaterial(result);
+      setAck(review.accepted_ack_stored);
+      setChecked(new Set());
+      setConsent(false);
+      setConfirmRequest(null);
+      setConfirmation(null);
+      setActivation(null);
+      setReceipt(null);
+    }, "无法读取原审查材料，未授予安装许可。");
+  }
+
+  async function confirm() {
+    if (gate.current || !material || !ack || !consent) return;
+    const request =
+      confirmRequest ??
+      createModStoreConfirmationRequest(
+        material,
+        ack,
+        consent,
+        checked,
+        `mod-confirm:${crypto.randomUUID()}`,
+      );
+    setConfirmRequest(request);
+    await perform(async () => {
+      const result = await modStoreInstallationRuntime.confirmLocal(request);
+      if (mounted.current) setConfirmation(result);
+    }, "本机确认结果未确认。权限选择已保留，仅可沿原请求核对，不代表已安装。");
+  }
+
+  async function activate() {
+    if (gate.current || !confirmation || !ack) return;
+    const request: ModStoreActivateRequest = activation ?? {
+      contract_version: 1,
+      confirmation_id: confirmation.confirmation_id,
+    };
+    setActivation(request);
+    await perform(async () => {
+      const result =
+        await modStoreInstallationRuntime.activateConfirmed(request);
+      if (!mounted.current) return;
+      setReceipt(result);
+      try {
+        await onInstalled();
+      } catch {
+        if (mounted.current)
+          setError(
+            "已取得原激活回执，但目录刷新失败。请重新打开仓库核对，不必重新安装。",
+          );
+      }
+    }, "激活结果未确认。原激活编号已保留，请沿同一编号核对，不要重新发起安装。");
+  }
+
+  const locked = busy || confirmRequest !== null || confirmation !== null;
+  return (
+    <section
+      className="mod-store-saved-reviews"
+      aria-label="已保存审查与安装"
+      aria-busy={busy}
+    >
+      <strong>已保存审查</strong>
+      <div className="mod-store-review-actions">
+        <select
+          aria-label="选择候选组件的审查历史"
+          value={pendingId}
+          disabled={busy || confirmRequest !== null}
+          onChange={(event) => {
+            const id = event.target.value;
+            setPendingId(id);
+            setMaterial(null);
+            setReviews([]);
+            setCursor(null);
+            if (id) void loadReviews(id, null);
+          }}
+        >
+          <option value="">选择候选组件</option>
+          {records.map((record) => (
+            <option key={record.pending_id} value={record.pending_id}>
+              {record.package.display_name}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          disabled={!pendingId || busy || confirmRequest !== null}
+          onClick={() => void loadReviews(pendingId, null)}
+          {...effectAttributes("press_feedback")}
+        >
+          <RotateCw size={16} aria-hidden="true" />
+          读取历史
+        </button>
+        {cursor && (
+          <button
+            type="button"
+            disabled={busy || confirmRequest !== null}
+            onClick={() => void loadReviews(pendingId, cursor)}
+            {...effectAttributes("press_feedback")}
+          >
+            下一页
+          </button>
+        )}
+      </div>
+      {pendingId && reviews.length === 0 && !busy && (
+        <p>当前页没有已保存审查</p>
+      )}
+      {reviews.map((review) => (
+        <div className="mod-store-row" key={review.review_id}>
+          <div>
+            <strong>
+              {new Date(review.collected_at_unix_ms).toLocaleString()}
+            </strong>
+            <small>
+              {review.accepted_ack_stored
+                ? "原 ACK 已保存"
+                : "材料已保存，原 ACK 未确认"}
+            </small>
+          </div>
+          <button
+            type="button"
+            disabled={busy || confirmRequest !== null}
+            onClick={() => void readMaterial(review)}
+            {...effectAttributes("press_feedback")}
+          >
+            <FileSearch size={16} aria-hidden="true" />
+            查看摘要与权限
+          </button>
+        </div>
+      ))}
+      {material && (
+        <section
+          className="mod-store-review-material"
+          aria-label="原审查摘要与本机确认"
+        >
+          <strong>
+            {material.preview.component_id} ·{" "}
+            {material.preview.component_version}
+          </strong>
+          <small className="mod-store-review-ref">
+            {material.material.review_id} · {material.pending_status}
+          </small>
+          <h3>原审查摘要</h3>
+          <p className="mod-store-review-summary">
+            {material.result_summary ?? "原报告未提供审查摘要"}
+          </p>
+          <dl>
+            <dt>提供方</dt>
+            <dd>{material.preview.provider_id}</dd>
+            <dt>包 SHA-256</dt>
+            <dd>{material.preview.zip_sha256}</dd>
+            <dt>版本摘要</dt>
+            <dd>{material.preview.version_digest}</dd>
+            <dt>权限摘要</dt>
+            <dd>{material.preview.permissions_digest}</dd>
+          </dl>
+          <fieldset disabled={locked || !ack}>
+            <legend>安装权限</legend>
+            {material.preview.requested_features.map(
+              ({ feature, required }) => (
+                <label key={modStoreFeatureKey(feature)}>
+                  <input
+                    type="checkbox"
+                    checked={
+                      required || checked.has(modStoreFeatureKey(feature))
+                    }
+                    disabled={required || locked || !ack}
+                    onChange={(event) => {
+                      const selected = new Set(checked);
+                      if (event.target.checked)
+                        selected.add(modStoreFeatureKey(feature));
+                      else selected.delete(modStoreFeatureKey(feature));
+                      setChecked(selected);
+                    }}
+                  />
+                  <span>
+                    {feature.package_id} / {feature.feature_slice} ·{" "}
+                    {required ? "必需" : "可选"}
+                  </span>
+                </label>
+              ),
+            )}
+            {material.preview.requested_features.length === 0 && (
+              <p>未请求附加能力</p>
+            )}
+          </fieldset>
+          {!ack && (
+            <p role="status">原 ACK 尚未确认，当前材料不能用于本机安装确认。</p>
+          )}
+          <label className="mod-store-install-consent">
+            <input
+              type="checkbox"
+              checked={consent}
+              disabled={locked || !ack}
+              onChange={(event) => setConsent(event.target.checked)}
+            />
+            <span>
+              我已核对原审查摘要、组件版本与以上权限，明确同意在本机安装。
+            </span>
+          </label>
+          <div className="mod-store-review-actions">
+            {!confirmation && (
+              <button
+                type="button"
+                disabled={busy || !ack || !consent}
+                onClick={() => void confirm()}
+                {...effectAttributes("press_feedback")}
+              >
+                <Check size={16} aria-hidden="true" />
+                {confirmRequest ? "按原请求核对本机确认" : "确认本机安装权限"}
+              </button>
+            )}
+            {confirmation && !receipt && (
+              <button
+                type="button"
+                disabled={busy || !ack}
+                onClick={() => void activate()}
+                {...effectAttributes("press_feedback")}
+              >
+                <Play size={16} aria-hidden="true" />
+                {activation ? "按原编号核对激活" : "安装并激活"}
+              </button>
+            )}
+          </div>
+          {confirmation && (
+            <p>
+              本机确认已保存；
+              {receipt ? "原激活回执已取得" : "尚未取得激活回执"}
+            </p>
+          )}
+          {activation && (
+            <small className="mod-store-review-ref">
+              原确认：{activation.confirmation_id}
+            </small>
+          )}
+          {receipt && (
+            <p role="status">
+              原激活回执：{receipt.component_id} · {receipt.component_version}
+              ，代次 {receipt.generation}
+            </p>
+          )}
+          {material.confirmations.length > 0 && <strong>原本机确认记录</strong>}
+          {material.confirmations.map((saved) => (
+            <div
+              className="mod-store-row"
+              key={saved.confirmation.confirmation_id}
+            >
+              <div>
+                <strong>
+                  {new Date(
+                    saved.confirmation.confirmed_at_unix_ms,
+                  ).toLocaleString()}
+                </strong>
+                <small>{saved.receipt ? "已有原激活回执" : "激活未确认"}</small>
+                <small className="mod-store-review-ref">
+                  {saved.activation_id}
+                </small>
+              </div>
+              <button
+                type="button"
+                disabled={busy || confirmRequest !== null}
+                onClick={() => {
+                  setConfirmation(saved.confirmation);
+                  setActivation({
+                    contract_version: 1,
+                    confirmation_id: saved.confirmation.confirmation_id,
+                  });
+                  setReceipt(saved.receipt);
+                  setConsent(false);
+                  setChecked(
+                    new Set(
+                      saved.confirmation.approved_features.map(
+                        modStoreFeatureKey,
+                      ),
+                    ),
+                  );
+                }}
+                {...effectAttributes("press_feedback")}
+              >
+                <FileSearch size={16} aria-hidden="true" />
+                查看原确认
+              </button>
+            </div>
+          ))}
+          {material.next_confirmation_cursor && (
+            <button
+              type="button"
+              disabled={busy || confirmRequest !== null}
+              onClick={() => {
+                const selected = reviews.find(
+                  (review) => review.review_id === material.material.review_id,
+                );
+                if (selected)
+                  void readMaterial(
+                    selected,
+                    material.next_confirmation_cursor,
+                  );
+              }}
+              {...effectAttributes("press_feedback")}
+            >
+              下一页确认记录
+            </button>
+          )}
+        </section>
+      )}
+      {error && <p role="alert">{error}</p>}
+    </section>
+  );
+}

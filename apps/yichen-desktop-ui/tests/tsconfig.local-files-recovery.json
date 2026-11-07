@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.test.json",
+  "include": [
+    "../src/env.d.ts",
+    "./local-files-transfer-reference.test.tsx",
+    "./local-files-actions.test.ts",
+    "./local-files-recycle.test.tsx",
+    "./local-files-actions-ui.test.tsx",
+    "./local-files-download.test.ts"
+  ]
+}

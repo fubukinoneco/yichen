@@ -1,0 +1,14 @@
+[package]
+name = "yichen-journal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+yichen-postgres-runtime = { path = "../yichen-postgres-runtime" }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+yichen-runtime = { path = "../yichen-runtime" }

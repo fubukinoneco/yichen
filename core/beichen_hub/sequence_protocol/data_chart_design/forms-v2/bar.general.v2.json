@@ -1,0 +1,17 @@
+{
+  "id": "bar.general.v2",
+  "name": "柱状图",
+  "notationScope": "统计图指南；柱长以零为基准，负数允许；当前分支单序列。",
+  "semanticFields": {
+    "measurement": "类别、总体、时期、计数/率/差值及单位分母是否可比？",
+    "ordering": "自然顺序还是按值排序？缺失类别怎样处理？当前工具拒绝null，不能删掉或补零。"
+  },
+  "dataContract": [
+    "source,unit,xLabel,yLabel；values:[{x:类别字符串,y:有限数}]",
+    "数值已经聚合，不再自动count；显示顺序按输入；负数可用，null须先澄清"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://service-manual.ons.gov.uk/data-visualisation/chart-types/bar-charts"
+  ]
+}

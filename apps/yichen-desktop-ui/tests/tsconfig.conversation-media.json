@@ -1,0 +1,22 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-meme-ui-tests" },
+  "include": [
+    "../src/env.d.ts",
+    "../src/app/use-app-controller.ts",
+    "conversation-media-content.test.tsx",
+    "conversation-history-window.test.ts",
+    "ai-floating-view.test.tsx",
+    "ai-conversation-timeline.test.ts",
+    "ai-conversation-request-scope.test.ts",
+    "ai-conversation-subagent.test.ts",
+    "ai-attachment-actions.test.ts",
+    "ai-attachment-preview.test.ts",
+    "personal-conversation.test.tsx",
+    "server-conversation-runtime.test.ts",
+    "framework-conversation-runtime.test.ts",
+    "framework-conversation-state.test.tsx",
+    "conversation-module.test.tsx",
+    "../../../.tmp/yichen-contracts/**/*.ts"
+  ]
+}

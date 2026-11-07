@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "yichen://schemas/component/yichen.journal/instance-status.v1",
+  "$comment": "Normalized projection, not the raw InstanceStatusDraft JSON: title, dirty, and selection_reference come from top-level status fields (selection_reference maps from selection_ref); draft_presence is host-derived and is never a safe_fields key; active_surface_id, document_format, has_unsaved_changes, and word_count come from safe_fields after the required yichen.journal. prefix is stripped.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "active_surface_id",
+    "document_format",
+    "draft_presence",
+    "dirty",
+    "has_unsaved_changes",
+    "selection_reference",
+    "title",
+    "word_count"
+  ],
+  "properties": {
+    "active_surface_id": {
+      "const": "yichen.journal.surface.document"
+    },
+    "document_format": {
+      "type": "string",
+      "enum": [
+        "doc",
+        "docx",
+        "html",
+        "markdown",
+        "plain_text",
+        "rich_text",
+        "wps"
+      ]
+    },
+    "draft_presence": {
+      "type": "boolean"
+    },
+    "dirty": {
+      "type": "boolean"
+    },
+    "has_unsaved_changes": {
+      "type": "boolean"
+    },
+    "selection_reference": {
+      "type": ["object", "null"]
+    },
+    "title": {
+      "type": ["string", "null"],
+      "maxLength": 120
+    },
+    "word_count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8388608
+    }
+  }
+}

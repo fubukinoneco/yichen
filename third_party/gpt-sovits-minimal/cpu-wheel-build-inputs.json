@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "purpose": "sovits_cpu_local_wheel_preparation_only",
+  "download_bytes": 27926530,
+  "python_version": "3.10.16",
+  "uv_version": "0.6.10",
+  "setuptools_version": "84.0.0",
+  "msvc_directory_version": "14.44.35207",
+  "msvc_file_version": "19.44.35228.0",
+  "windows_sdk_version": "10.0.26100.0",
+  "inputs": [
+    {
+      "name": "jieba-fast", "version": "0.53", "kind": "sdist", "license": "MIT",
+      "filename": "jieba_fast-0.53.tar.gz", "size": 7511421,
+      "source_root": "jieba_fast-0.53",
+      "sha256": "e92089d52faa91d51b6a7c1e6e4c4c85064a0e36f6a29257af2254b9e558ddd0",
+      "url": "https://files.pythonhosted.org/packages/87/6f/9c22f7b0ecc043f8e7d324e30767fdc9ce8d3cf5fd66e60823dd2b84432e/jieba_fast-0.53.tar.gz",
+      "expected_wheel_tag": "cp310-cp310-win_amd64"
+    },
+    {
+      "name": "jieba", "version": "0.42.1", "kind": "sdist", "license": "MIT",
+      "filename": "jieba-0.42.1.tar.gz", "size": 19214172,
+      "source_root": "jieba-0.42.1",
+      "sha256": "055ca12f62674fafed09427f176506079bc135638a14e23e25be909131928db2",
+      "url": "https://files.pythonhosted.org/packages/c6/cb/18eeb235f833b726522d7ebed54f2278ce28ba9438e3135ab0278d9792a2/jieba-0.42.1.tar.gz",
+      "expected_wheel_tag": "py3-none-any"
+    },
+    {
+      "name": "distance", "version": "0.1.3", "kind": "sdist", "license": "GPL-2.0",
+      "filename": "Distance-0.1.3.tar.gz", "size": 180271,
+      "source_root": "distance",
+      "sha256": "60807584f5b6003f5c521aa73f39f51f631de3be5cccc5a1d67166fcbf0d4551",
+      "url": "https://files.pythonhosted.org/packages/5c/1a/883e47df323437aefa0d0a92ccfb38895d9416bd0b56262c2e46a47767b8/Distance-0.1.3.tar.gz",
+      "expected_wheel_tag": "py3-none-any"
+    },
+    {
+      "name": "setuptools", "version": "84.0.0", "kind": "build_wheel", "license": "MIT",
+      "filename": "setuptools-84.0.0-py3-none-any.whl", "size": 818216,
+      "sha256": "51a52592b3b99e102b609654876bd65f19f999935166d1352678931132b0c670",
+      "url": "https://files.pythonhosted.org/packages/95/9c/c510029fc6ef33a6275cd2c5d3cecd6613dfd6aa401d57c54f1c18852ccf/setuptools-84.0.0-py3-none-any.whl"
+    },
+    {
+      "name": "wheel", "version": "0.45.1", "kind": "build_wheel", "license": "MIT",
+      "filename": "wheel-0.45.1-py3-none-any.whl", "size": 72494,
+      "sha256": "708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248",
+      "url": "https://files.pythonhosted.org/packages/0b/2c/87f3254fd8ffd29e4c02732eee68a83a1d3c346ae39bc6822dcbcb697f2b/wheel-0.45.1-py3-none-any.whl"
+    },
+    {
+      "name": "packaging", "version": "26.3", "kind": "build_wheel", "license": "Apache-2.0 OR BSD-2-Clause",
+      "filename": "packaging-26.3-py3-none-any.whl", "size": 129956,
+      "sha256": "d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c",
+      "url": "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl"
+    }
+  ]
+}

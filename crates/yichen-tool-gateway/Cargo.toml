@@ -1,0 +1,16 @@
+[package]
+name = "yichen-tool-gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+getrandom = "=0.3.4"
+jsonschema = { version = "=0.46.6", default-features = false }
+serde_json = "=1.0.149"
+yichen-contracts = { path = "../yichen-contracts" }
+yichen-tool-executor = { path = "../yichen-tool-executor" }
+yichen-tool-registry = { path = "../yichen-tool-registry" }
+
+[lints]
+workspace = true

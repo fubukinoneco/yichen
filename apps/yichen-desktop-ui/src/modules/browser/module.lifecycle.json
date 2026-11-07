@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "module_id": "system.browser",
+  "aliases": [],
+  "window_kinds": ["browser"],
+  "display_name": "\u6d4f\u89c8\u5668",
+  "lifecycle": {
+    "execution_owner": "projection_leases",
+    "close_behavior": "freeze_reload_surface",
+    "inactive_desktop_behavior": "freeze_retain",
+    "minimized_behavior": "continue"
+  }
+}

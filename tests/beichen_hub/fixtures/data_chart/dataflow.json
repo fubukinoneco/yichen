@@ -1,0 +1,150 @@
+{
+  "id": "dataflow",
+  "type": "dataflow",
+  "branch": "dataflow.general.v2",
+  "title": "一句传言怎样变成可检查的信息",
+  "note_id": "note-dataflow",
+  "note_version": 2,
+  "audience": "中学生课堂",
+  "question": "很多转发，算很多证据吗？",
+  "prototype": "十个人转发同一张截图，不等于十份独立证据。先从截图中提取一个待查主张，再寻找原始来源和日期，检查材料是否真的支持该主张。最后说清楚已确认的部分和仍然不知道的部分，而不是把转发量当作可信度。材料必须来自外部公告或原文，不能靠处理步骤凭空产生；找不到来源时，应在结论中保留未知。",
+  "purpose": "防止把多次转发误当多个来源或凭空出现证据",
+  "object": "传言核查中的消息、待查问题与原始材料",
+  "angle": "材料从何而来、如何转换、缺失去哪",
+  "source": "教学编写或模拟；非实测与史料",
+  "limits": "这是核查信息的教学模型，不是认知心理学的脑内过程图。",
+  "data": {
+    "schema_version": 1,
+    "diagram_type": "dataflow",
+    "meta": {
+      "title": "一句传言怎样变成可检查的信息",
+      "locale": "zh-CN",
+      "quality_profile": "showcase"
+    },
+    "stages": [
+      {
+        "label": "接收"
+      },
+      {
+        "label": "拆解"
+      },
+      {
+        "label": "取证"
+      },
+      {
+        "label": "比较"
+      },
+      {
+        "label": "表达"
+      }
+    ],
+    "nodes": [
+      {
+        "id": "post",
+        "type": "external",
+        "icon": "none",
+        "label": "群聊消息",
+        "sublabel": "很多人都在转",
+        "stage": 0,
+        "row": 0
+      },
+      {
+        "id": "claim",
+        "type": "backend",
+        "icon": "none",
+        "label": "提取主张",
+        "sublabel": "它到底声称什么",
+        "stage": 1,
+        "row": 0
+      },
+      {
+        "id": "source",
+        "type": "backend",
+        "icon": "none",
+        "label": "寻找原始来源",
+        "sublabel": "作者与时间",
+        "stage": 2,
+        "row": 0
+      },
+      {
+        "id": "compare",
+        "type": "backend",
+        "icon": "none",
+        "label": "核对证据",
+        "sublabel": "是否真的支持主张",
+        "stage": 3,
+        "row": 0
+      },
+      {
+        "id": "statement",
+        "type": "frontend",
+        "icon": "none",
+        "label": "标明确定程度",
+        "sublabel": "保留未知与疑点",
+        "stage": 4,
+        "row": 0
+      },
+      {
+        "id": "external-source",
+        "label": "公告或原文",
+        "sublabel": "外部可检查的材料",
+        "type": "external",
+        "icon": "none",
+        "stage": 1,
+        "row": 1
+      }
+    ],
+    "flows": [
+      {
+        "id": "post-claim",
+        "from": "post",
+        "to": "claim",
+        "label": "原文"
+      },
+      {
+        "id": "claim-source",
+        "from": "claim",
+        "to": "source",
+        "label": "待查问题"
+      },
+      {
+        "id": "source-compare",
+        "from": "source",
+        "to": "compare",
+        "label": "原始材料"
+      },
+      {
+        "id": "compare-statement",
+        "from": "compare",
+        "to": "statement",
+        "label": "证据与疑点"
+      },
+      {
+        "id": "external-source-search",
+        "from": "external-source",
+        "to": "source",
+        "label": "原始材料"
+      },
+      {
+        "id": "source-unknown",
+        "from": "source",
+        "to": "statement",
+        "label": "未检索到来源的结果"
+      }
+    ],
+    "cards": [
+      {
+        "dot": "emerald",
+        "title": "信息多，不等于证据强",
+        "items": [
+          "转发次数不是独立证据；多条消息可能抄自同一个来源。",
+          "找到了来源，也还需要判断内容是否可靠。"
+        ]
+      }
+    ]
+  },
+  "semantics": {
+    "boundary": "核查消息的信息系统教学模型；消息与原始来源在边界外。",
+    "roles": "提取、检索和比较转换数据；找不到来源的边是检索结果数据，不是控制条件。"
+  }
+}

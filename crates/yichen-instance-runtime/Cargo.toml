@@ -1,0 +1,11 @@
+[package]
+name = "yichen-instance-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+yichen-contracts = { path = "../yichen-contracts" }
+
+[lints]
+workspace = true

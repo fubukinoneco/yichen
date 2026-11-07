@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-account-logout"
+description = "Enables the client_account_logout command without any pre-configured scope."
+commands.allow = ["client_account_logout"]
+
+[[permission]]
+identifier = "deny-client-account-logout"
+description = "Denies the client_account_logout command without any pre-configured scope."
+commands.deny = ["client_account_logout"]

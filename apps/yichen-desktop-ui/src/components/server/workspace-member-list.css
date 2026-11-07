@@ -1,0 +1,92 @@
+.workspace-member-list {
+  min-width: 0;
+  padding: 8px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+.workspace-member-list > header {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-size: 0.85rem;
+}
+.workspace-member-list > header strong {
+  flex: 1;
+}
+.workspace-member-list > header button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 5px;
+  background: var(--color-surface-control);
+  color: inherit;
+  cursor: pointer;
+}
+.workspace-member-list ul {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0;
+}
+.workspace-member-list li {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 3px 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+  align-items: start;
+}
+.workspace-member-list__avatar {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 50%;
+  background: var(--color-surface-control);
+  color: var(--color-text-secondary);
+  grid-row: span 2;
+}
+.workspace-member-list
+  li[data-state="connected"]
+  .workspace-member-list__avatar {
+  color: var(--color-accent-text);
+  background: var(--color-accent-surface);
+}
+.workspace-member-list__names {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+.workspace-member-list__names small,
+.workspace-member-list__coverage {
+  color: var(--color-text-secondary);
+  font-size: 0.75rem;
+}
+.workspace-member-list__state {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  grid-column: 2;
+  color: var(--color-text-secondary);
+  font-size: 0.72rem;
+}
+.workspace-member-list__state i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+.workspace-member-list
+  li[data-state="connected"]
+  .workspace-member-list__state {
+  color: var(--color-success-text);
+}
+.workspace-member-list > p {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}

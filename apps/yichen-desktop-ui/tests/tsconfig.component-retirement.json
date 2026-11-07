@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "noEmit": true },
+  "include": [
+    "../src/env.d.ts",
+    "component-author-host-api.test.ts",
+    "component-author-runtime.test.ts",
+    "text-editor-view.test.tsx"
+  ]
+}

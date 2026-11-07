@@ -1,0 +1,2837 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import mimetypes
+import os
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import CancelledError as FutureCancelledError
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
+
+from core.llm_core.artifacts import ArtifactManager
+from core.llm_core.contracts import MediaAsset, MediaSettings, MediaSource, MediaSourceType
+
+from ..bounded_call import BoundedBlockingCall
+from ..contracts import (
+    AssetRef,
+    EventType,
+    HubRunStatus,
+    InboundEvent,
+    InteractionDecision,
+    InteractionKind,
+    InteractionInputModality,
+    InteractionResponsePayload,
+    MessagePayload,
+    OutputDeliveryModality,
+    PayloadPart,
+    PayloadPartType,
+    ResponseDelivery,
+    ResponseDeliveryStatus,
+    StandardInformation,
+    utc_now,
+)
+from .napcat import (
+    NAPCAT_CONNECTOR_ID,
+    NapCatQQConnector,
+    NapCatSettingsCorruptError,
+    NapCatSettingsStore,
+)
+
+if TYPE_CHECKING:
+    from ..state_store.connector_ingress import SQLiteConnectorIngressRepository
+
+
+_MEDIA_PREPROCESS_NOTICES_FIELD = "_beichen_media_preprocess_notices"
+_MEDIA_PREPROCESSING_SOURCE = "onebot_media_preprocessing"
+_QQ_IMAGE_MATERIALIZATION_FAILED = (
+    "内部信息：已收到 QQ 图片，但无法安全读取该图片内容。"
+)
+_QQ_FILE_MATERIALIZATION_FAILED = (
+    "内部信息：已收到 QQ 文件信息，但未能取得可安全读取的文件内容；不能据文件名推测内容。"
+)
+_MAX_FILE_BYTES = 64 * 1024 * 1024
+_MAX_MESSAGE_FILE_BYTES = 256 * 1024 * 1024
+_QQ_SPEECH_STT_DISABLED = (
+    "内部信息：已收到 QQ 语音，但语音识别未启用，无法读取其内容。"
+)
+_QQ_SPEECH_STT_UNAVAILABLE = (
+    "内部信息：已收到 QQ 语音，但语音识别当前不可用，无法读取其内容。"
+)
+_QQ_SPEECH_TRANSCRIPTION_FAILED = (
+    "内部信息：已收到 QQ 语音，但转录失败，无法读取其内容。"
+)
+_MAX_SPEECH_WAV_BYTES = 8 * 1024 * 1024
+_LOGIN_IDENTITY_ACTION_TIMEOUT_SECONDS = 5.0
+_LOGIN_IDENTITY_CALL_TIMEOUT_SECONDS = _LOGIN_IDENTITY_ACTION_TIMEOUT_SECONDS + 1.0
+_LOGIN_IDENTITY_MAX_NICKNAME_CHARACTERS = 128
+
+
+@dataclass(frozen=True, slots=True)
+class _OneBotLoginIdentity:
+    user_id: str
+    nickname: str | None
+    observed_at: float
+    connection_generation: int
+
+
+class OneBotReverseWebSocketServer:
+    component_name = "onebot_reverse_websocket"
+
+    def __init__(
+        self,
+        *,
+        connector: NapCatQQConnector,
+        settings_store: NapCatSettingsStore,
+        claim_responses: Callable[..., tuple[ResponseDelivery, ...]],
+        ack_response: Callable[..., Any],
+        nack_response: Callable[..., Any],
+        save_response_preparation: Callable[..., Any] | None = None,
+        speech_failure_feedback: Callable[[Any, str], Any] | None = None,
+        automatic_speech_enabled: Callable[[Any], bool] | None = None,
+        is_response_cancelled: Callable[[Any], bool] | None = None,
+        mark_response_publication_started: Callable[..., Any] | None = None,
+        mark_response_publication_uncertain: Callable[..., Any] | None = None,
+        claim_outbound: Callable[..., tuple[Any, ...]] | None = None,
+        begin_outbound: Callable[..., Any] | None = None,
+        fail_outbound_before_send: Callable[..., Any] | None = None,
+        settle_outbound: Callable[..., Any] | None = None,
+        recorder: Any | None = None,
+        transcribe_audio: Callable[[str, str, str], str] | None = None,
+        synthesize_text: Callable[[str, str, str, str | None, str], str] | None = None,
+        connector_ingress_submitter: Callable[[Any], Any] | None = None,
+        ingress_repository: SQLiteConnectorIngressRepository | None = None,
+        list_waiting_runs: Callable[[], tuple[Any, ...]] | None = None,
+        inspect_run_responses: Callable[[str], tuple[Any, ...]] | None = None,
+        consumer_id: str = "napcat.qq.main.onebot",
+        poll_interval_seconds: float = 0.2,
+        lease_seconds: float = 30.0,
+        action_timeout_seconds: float = 15.0,
+        ingress_capacity: int = 256,
+        speech_timeout_seconds: float = 90.0,
+        submit_timeout_seconds: float = 5.0,
+        artifact_dir: str | Path | None = None,
+        artifact_max_inline_bytes: int = 5 * 1024 * 1024,
+    ) -> None:
+        if ingress_capacity < 1:
+            raise ValueError("OneBot ingress capacity must be positive")
+        if speech_timeout_seconds <= 0 or submit_timeout_seconds <= 0:
+            raise ValueError("OneBot processing timeouts must be positive")
+        if artifact_max_inline_bytes <= 0:
+            raise ValueError("OneBot artifact inline limit must be positive")
+        if (mark_response_publication_started is None) != (
+            mark_response_publication_uncertain is None
+        ):
+            raise ValueError("OneBot response publication callbacks must be paired")
+        self._connector = connector
+        self._settings_store = settings_store
+        self._claim_responses = claim_responses
+        self._ack_response = ack_response
+        self._nack_response = nack_response
+        self._save_response_preparation = save_response_preparation
+        self._speech_failure_feedback = speech_failure_feedback
+        self._automatic_speech_enabled = automatic_speech_enabled
+        self._is_response_cancelled = is_response_cancelled
+        self._mark_response_publication_started = mark_response_publication_started
+        self._mark_response_publication_uncertain = (
+            mark_response_publication_uncertain
+        )
+        self._claim_outbound = claim_outbound
+        self._begin_outbound = begin_outbound
+        self._fail_outbound_before_send = fail_outbound_before_send
+        self._settle_outbound = settle_outbound
+        self._recorder = recorder
+        self._transcribe_audio = transcribe_audio
+        self._synthesize_text = synthesize_text
+        self._consumer_id = consumer_id
+        self._poll_interval_seconds = poll_interval_seconds
+        self._delivery_send_budget = max(60.0, action_timeout_seconds)
+        self._lease_seconds = max(
+            lease_seconds, speech_timeout_seconds + self._delivery_send_budget + 10.0,
+        )
+        self._action_timeout_seconds = action_timeout_seconds
+        self._ingress_capacity = ingress_capacity
+        self._speech_timeout_seconds = speech_timeout_seconds
+        self._submit_timeout_seconds = submit_timeout_seconds
+        self._artifact_dir = Path(artifact_dir) if artifact_dir is not None else None
+        self._artifact_max_inline_bytes = artifact_max_inline_bytes
+        self._stt_call = BoundedBlockingCall("onebot-stt")
+        self._tts_call = BoundedBlockingCall("onebot-tts")
+        self._submit_call = BoundedBlockingCall("onebot-submit")
+
+        self._submit_event: Callable[[Any], Any] | None = None
+        self._get_run: Callable[[str], Any] | None = None
+        self._connector_ingress_submitter = connector_ingress_submitter
+        self._ingress_repository = ingress_repository
+        self._list_waiting_runs = list_waiting_runs
+        self._inspect_run_responses = inspect_run_responses
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._thread: threading.Thread | None = None
+        self._started = threading.Event()
+        self._last_error: BaseException | None = None
+        self._bind_fallback_error: str | None = None
+        self._bound_port: int | None = None
+        self._bound_host: str | None = None
+        self._bound_path: str | None = None
+        self._connected_count = 0
+        self._accepted_events = 0
+        self._delivered_responses = 0
+        self._failed_deliveries = 0
+        self._dropped_events = 0
+        self._last_connected_at: float | None = None
+        self._last_event_at: float | None = None
+        self._last_delivery_at: float | None = None
+        self._lock = threading.RLock()
+        self._pending_echo: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._ingress_queue: asyncio.Queue[
+            tuple[Any, dict[str, Any] | None]
+        ] | None = None
+        self._active_ingress_websocket: Any | None = None
+        self._connection_generation = 0
+        self._login_identity: _OneBotLoginIdentity | None = None
+        self._login_identity_error: tuple[int, str] | None = None
+        self._speech_output_paths: dict[str, Path] = {}
+        self._speech_output_inline_values: dict[str, str] = {}
+        self._speech_output_errors: dict[str, str] = {}
+        self._pending_interactions: dict[str, list[dict[str, str]]] = {}
+
+    def start(
+        self,
+        *,
+        submit_event: Callable[[Any], Any],
+        get_run: Callable[[str], Any],
+    ) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._submit_event = self._connector_ingress_submitter or submit_event
+            self._get_run = get_run
+            self._restore_delivered_interactions()
+            self._started.clear()
+            self._last_error = None
+            self._bind_fallback_error = None
+            self._bound_host = None
+            self._bound_port = None
+            self._bound_path = None
+            self._active_ingress_websocket = None
+            self._advance_connection_generation_locked()
+            self._thread = threading.Thread(
+                target=self._run_loop,
+                name="beichen-onebot-reverse-ws",
+                daemon=True,
+            )
+            self._thread.start()
+        if not self._started.wait(timeout=5):
+            raise RuntimeError("OneBot reverse WebSocket server did not start.")
+        if self._last_error is not None:
+            return
+
+    def stop(self) -> None:
+        loop = self._loop
+        stop_event = self._stop_event
+        if loop is not None and stop_event is not None and loop.is_running():
+            loop.call_soon_threadsafe(stop_event.set)
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=5)
+        with self._lock:
+            self._thread = None
+            self._loop = None
+            self._stop_event = None
+            self._ingress_queue = None
+            self._active_ingress_websocket = None
+            self._advance_connection_generation_locked()
+            self._connected_count = 0
+            self._get_run = None
+            self._pending_interactions.clear()
+        self._cleanup_all_speech_outputs()
+
+    def health(self) -> dict[str, Any]:
+        settings_error: dict[str, str] | None = None
+        try:
+            settings = self._settings_store.load()
+        except NapCatSettingsCorruptError as exc:
+            settings = self._connector.settings
+            settings_error = {"code": exc.code, "reason": exc.reason}
+        reverse_ws = settings.reverse_websocket
+        running = self._thread is not None and self._thread.is_alive()
+        stt_worker = self._stt_call.health()
+        tts_worker = self._tts_call.health()
+        submit_worker = self._submit_call.health()
+        processing_degraded = bool(
+            stt_worker["abandoned_running"]
+            or tts_worker["abandoned_running"]
+            or submit_worker["abandoned_running"]
+        )
+        status = "stopped"
+        if settings_error is not None or self._last_error:
+            status = "failed"
+        elif running and (self._bind_fallback_error or processing_degraded):
+            status = "degraded"
+        elif running:
+            status = "healthy"
+        durable_ingress: dict[str, Any] = {
+            "enabled": self._ingress_repository is not None
+        }
+        if self._ingress_repository is not None:
+            try:
+                durable_ingress.update(
+                    self._ingress_repository.health(
+                        connector_instance_id=self._connector.runtime_instance_id
+                    )
+                )
+            except Exception as exc:
+                durable_ingress["error"] = type(exc).__name__
+        login_identity = self._login_identity_health_payload()
+        return {
+            "status": status,
+            "host": reverse_ws.host,
+            "port": reverse_ws.port,
+            "path": reverse_ws.path,
+            "url": f"ws://<host>:{reverse_ws.port}{reverse_ws.path}",
+            "bound_host": self._bound_host,
+            "bound_port": self._bound_port,
+            "bound_path": self._bound_path,
+            "connected_clients": self._connected_count,
+            "accepted_events": self._accepted_events,
+            "delivered_responses": self._delivered_responses,
+            "failed_deliveries": self._failed_deliveries,
+            "ingress_queue_depth": (
+                self._ingress_queue.qsize() if self._ingress_queue is not None else 0
+            ),
+            "ingress_capacity": self._ingress_capacity,
+            "dropped_events": self._dropped_events,
+            "durable_ingress": durable_ingress,
+            "stt_worker": stt_worker,
+            "tts_worker": tts_worker,
+            "submit_worker": submit_worker,
+            "submit_timeout_seconds": self._submit_timeout_seconds,
+            "speech_timeout_seconds": self._speech_timeout_seconds,
+            "last_connected_at": self._last_connected_at,
+            "last_event_at": self._last_event_at,
+            "last_delivery_at": self._last_delivery_at,
+            "last_error": (
+                f"{type(self._last_error).__name__}: {self._last_error}"
+                if self._last_error
+                else None
+            ),
+            "settings_error": settings_error,
+            "bind_fallback_error": self._bind_fallback_error,
+            "login_identity": login_identity,
+        }
+
+    def refresh_login_identity(self) -> dict[str, Any]:
+        """Query the active OneBot connection for its actual login identity.
+
+        This synchronous host entry is intentionally narrow: it can only issue
+        ``get_login_info`` through the active reverse WebSocket and never
+        exposes a generic OneBot action channel.
+        """
+
+        loop = self._loop
+        if loop is None or loop.is_closed() or not loop.is_running():
+            return self._login_identity_unavailable_payload(
+                "onebot.login_identity_connection_unavailable"
+            )
+        try:
+            if asyncio.get_running_loop() is loop:
+                return self._login_identity_unavailable_payload(
+                    "onebot.login_identity_refresh_unavailable"
+                )
+        except RuntimeError:
+            pass
+        coroutine = self._refresh_login_identity_on_loop()
+        try:
+            future = asyncio.run_coroutine_threadsafe(coroutine, loop)
+        except RuntimeError:
+            coroutine.close()
+            return self._login_identity_unavailable_payload(
+                "onebot.login_identity_connection_unavailable"
+            )
+        try:
+            return future.result(timeout=_LOGIN_IDENTITY_CALL_TIMEOUT_SECONDS)
+        except FutureTimeoutError:
+            future.cancel()
+            return self._login_identity_unavailable_payload(
+                "onebot.login_identity_timeout"
+            )
+        except FutureCancelledError:
+            return self._login_identity_unavailable_payload(
+                "onebot.login_identity_connection_unavailable"
+            )
+
+    async def _refresh_login_identity_on_loop(self) -> dict[str, Any]:
+        websocket = self._active_ingress_websocket
+        connection_generation = self._connection_generation
+        if websocket is None or connection_generation < 1:
+            return self._login_identity_unavailable_payload(
+                "onebot.login_identity_connection_unavailable"
+            )
+        try:
+            result = await self._request_onebot_action(
+                websocket,
+                {"action": "get_login_info", "params": {}},
+                timeout_seconds=_LOGIN_IDENTITY_ACTION_TIMEOUT_SECONDS,
+                echo_prefix="beichen:login-info",
+            )
+        except asyncio.TimeoutError:
+            return self._login_identity_failure_for_connection(
+                websocket,
+                connection_generation,
+                "onebot.login_identity_timeout",
+            )
+        except Exception:
+            return self._login_identity_failure_for_connection(
+                websocket,
+                connection_generation,
+                "onebot.login_identity_request_failed",
+            )
+        identity = self._login_identity_from_action_result(result)
+        if identity is None:
+            return self._login_identity_failure_for_connection(
+                websocket,
+                connection_generation,
+                "onebot.login_identity_response_invalid",
+            )
+        with self._lock:
+            if (
+                self._active_ingress_websocket is not websocket
+                or self._connection_generation != connection_generation
+            ):
+                return self._login_identity_unavailable_payload_locked(
+                    "onebot.login_identity_connection_changed"
+                )
+            self._login_identity = _OneBotLoginIdentity(
+                user_id=identity[0],
+                nickname=identity[1],
+                observed_at=time.time(),
+                connection_generation=connection_generation,
+            )
+            self._login_identity_error = None
+            return self._login_identity_payload_locked()
+
+    def _login_identity_failure_for_connection(
+        self,
+        websocket: Any,
+        connection_generation: int,
+        error_code: str,
+    ) -> dict[str, Any]:
+        with self._lock:
+            if (
+                self._active_ingress_websocket is not websocket
+                or self._connection_generation != connection_generation
+            ):
+                return self._login_identity_unavailable_payload_locked(
+                    "onebot.login_identity_connection_changed"
+                )
+            self._login_identity = None
+            self._login_identity_error = (connection_generation, error_code)
+            return self._login_identity_unavailable_payload_locked(error_code)
+
+    @staticmethod
+    def _login_identity_from_action_result(
+        result: dict[str, Any],
+    ) -> tuple[str, str | None] | None:
+        data = result.get("data")
+        if not isinstance(data, dict):
+            return None
+        raw_user_id = data.get("user_id")
+        if isinstance(raw_user_id, bool):
+            return None
+        if isinstance(raw_user_id, int):
+            user_id = str(raw_user_id)
+        elif isinstance(raw_user_id, str):
+            user_id = raw_user_id
+        else:
+            return None
+        if (
+            not user_id.isascii()
+            or not user_id.isdigit()
+            or not 5 <= len(user_id) <= 20
+            or user_id.startswith("0")
+        ):
+            return None
+        raw_nickname = data.get("nickname")
+        if raw_nickname is None:
+            nickname = None
+        elif (
+            not isinstance(raw_nickname, str)
+            or len(raw_nickname) > _LOGIN_IDENTITY_MAX_NICKNAME_CHARACTERS
+            or not raw_nickname.isprintable()
+        ):
+            return None
+        else:
+            nickname = raw_nickname.strip() or None
+        return user_id, nickname
+
+    def _login_identity_health_payload(self) -> dict[str, Any]:
+        with self._lock:
+            return self._login_identity_payload_locked()
+
+    def _login_identity_unavailable_payload(self, error_code: str) -> dict[str, Any]:
+        with self._lock:
+            return self._login_identity_unavailable_payload_locked(error_code)
+
+    def _login_identity_payload_locked(self) -> dict[str, Any]:
+        identity = self._login_identity
+        if (
+            identity is not None
+            and self._active_ingress_websocket is not None
+            and identity.connection_generation == self._connection_generation
+        ):
+            return {
+                "status": "available",
+                "user_id": identity.user_id,
+                "nickname": identity.nickname,
+                "observed_at": identity.observed_at,
+                "connection_generation": identity.connection_generation,
+                "error_code": None,
+            }
+        error_code = None
+        if (
+            self._login_identity_error is not None
+            and self._active_ingress_websocket is not None
+            and self._login_identity_error[0] == self._connection_generation
+        ):
+            error_code = self._login_identity_error[1]
+        return self._login_identity_unavailable_payload_locked(error_code)
+
+    def _login_identity_unavailable_payload_locked(
+        self,
+        error_code: str | None,
+    ) -> dict[str, Any]:
+        return {
+            "status": "unavailable",
+            "user_id": None,
+            "nickname": None,
+            "observed_at": None,
+            "connection_generation": (
+                self._connection_generation
+                if self._active_ingress_websocket is not None
+                else None
+            ),
+            "error_code": error_code,
+        }
+
+    def _advance_connection_generation_locked(self) -> None:
+        self._connection_generation += 1
+        self._login_identity = None
+        self._login_identity_error = None
+
+    def _run_loop(self) -> None:
+        loop = asyncio.new_event_loop()
+        self._loop = loop
+        asyncio.set_event_loop(loop)
+        self._stop_event = asyncio.Event()
+        try:
+            loop.run_until_complete(self._serve())
+        except BaseException as exc:
+            self._last_error = exc
+            self._record_error(
+                "onebot.server.failed",
+                {"exception_type": type(exc).__name__, "exception_message": str(exc)},
+            )
+            self._started.set()
+        finally:
+            pending = asyncio.all_tasks(loop)
+            for task in pending:
+                task.cancel()
+            if pending:
+                loop.run_until_complete(
+                    asyncio.gather(*pending, return_exceptions=True)
+                )
+            loop.close()
+
+    async def _serve(self) -> None:
+        settings = self._settings_store.load()
+        self._connector.update_settings(settings)
+        reverse_ws = settings.reverse_websocket
+        ping_interval = max(reverse_ws.heartbeat_interval_ms / 1000.0, 0.1)
+        try:
+            await self._serve_bound(
+                host=reverse_ws.host,
+                port=reverse_ws.port,
+                path=reverse_ws.path,
+                ping_interval=ping_interval,
+            )
+        except OSError as exc:
+            if reverse_ws.host not in {"0.0.0.0", "::"}:
+                raise
+            self._bind_fallback_error = (
+                f"{type(exc).__name__}: {exc}; fallback to 127.0.0.1"
+            )
+            self._record_error(
+                "onebot.server.bind_fallback",
+                {
+                    "configured_host": reverse_ws.host,
+                    "fallback_host": "127.0.0.1",
+                    "port": reverse_ws.port,
+                    "exception_type": type(exc).__name__,
+                    "exception_message": str(exc),
+                },
+            )
+            await self._serve_bound(
+                host="127.0.0.1",
+                port=reverse_ws.port,
+                path=reverse_ws.path,
+                ping_interval=ping_interval,
+            )
+
+    async def _serve_bound(
+        self,
+        *,
+        host: str,
+        port: int,
+        path: str,
+        ping_interval: float,
+    ) -> None:
+        import websockets
+
+        async with websockets.serve(
+            self._handle_connection,
+            host,
+            port,
+            ping_interval=ping_interval,
+            ping_timeout=max(ping_interval * 3, 1.0),
+        ) as server:
+            self._ingress_queue = asyncio.Queue(maxsize=self._ingress_capacity)
+            ingress_worker = asyncio.create_task(self._ingress_worker())
+            self._bound_host = host
+            self._bound_path = path
+            if server.sockets:
+                self._bound_port = int(server.sockets[0].getsockname()[1])
+            else:
+                self._bound_port = port
+            self._record_event(
+                {
+                    "event": "onebot.server.started",
+                    "component": self.component_name,
+                    "host": self._bound_host,
+                    "port": self._bound_port,
+                    "path": self._bound_path,
+                }
+            )
+            self._started.set()
+            assert self._stop_event is not None
+            try:
+                await self._stop_event.wait()
+            finally:
+                ingress_worker.cancel()
+                await asyncio.gather(ingress_worker, return_exceptions=True)
+                if self._ingress_repository is not None:
+                    try:
+                        self._ingress_repository.release_consumer(
+                            connector_instance_id=self._connector.runtime_instance_id,
+                            consumer_id=self._consumer_id,
+                        )
+                    except Exception as exc:
+                        self._record_error(
+                            "onebot.event.ingress_release_failed",
+                            {"exception_type": type(exc).__name__},
+                        )
+                self._ingress_queue = None
+            self._record_event(
+                {
+                    "event": "onebot.server.stopped",
+                    "component": self.component_name,
+                }
+            )
+
+    async def _handle_connection(self, websocket: Any, path: str | None = None) -> None:
+        actual_path = self._connection_path(websocket, path)
+        settings = self._settings_store.load()
+        self._connector.update_settings(settings)
+        expected_path = settings.reverse_websocket.path
+        if urlparse(actual_path).path != expected_path:
+            await websocket.close(code=1008, reason="unexpected path")
+            return
+        if not self._authorized(websocket, actual_path):
+            await websocket.close(code=1008, reason="unauthorized")
+            return
+        with self._lock:
+            self._connected_count += 1
+            self._last_connected_at = time.time()
+        self._record_event(
+            {
+                "event": "onebot.client.connected",
+                "component": self.component_name,
+                "path": actual_path,
+            }
+        )
+        sender = asyncio.create_task(self._send_pending_loop(websocket))
+        with self._lock:
+            self._active_ingress_websocket = websocket
+            self._advance_connection_generation_locked()
+        try:
+            if self._ingress_repository is not None:
+                queue = self._ingress_queue
+                if queue is not None:
+                    await queue.put((websocket, None))
+            async for message in websocket:
+                await self._handle_message(websocket, message)
+        finally:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+            self._fail_pending_echoes("connection_closed")
+            with self._lock:
+                if self._active_ingress_websocket is websocket:
+                    self._active_ingress_websocket = None
+                    self._advance_connection_generation_locked()
+                self._connected_count = max(0, self._connected_count - 1)
+            self._record_event(
+                {
+                    "event": "onebot.client.disconnected",
+                    "component": self.component_name,
+                }
+            )
+
+    async def _handle_message(self, websocket: Any, message: Any) -> None:
+        try:
+            payload = json.loads(message)
+        except (TypeError, json.JSONDecodeError) as exc:
+            self._record_error(
+                "onebot.message.invalid_json",
+                {"exception_type": type(exc).__name__, "raw": str(message)[:2000]},
+            )
+            return
+        if not isinstance(payload, dict):
+            self._record_error("onebot.message.invalid_payload", {"payload": payload})
+            return
+        echo = payload.get("echo")
+        if echo is not None and "post_type" not in payload:
+            future = self._pending_echo.pop(str(echo), None)
+            if future is not None and not future.done():
+                future.set_result(payload)
+            return
+        if "post_type" not in payload:
+            self._record_event(
+                {
+                    "event": "onebot.message.ignored",
+                    "component": self.component_name,
+                    "keys": sorted(str(key) for key in payload),
+                }
+            )
+            return
+        queue = self._ingress_queue
+        if queue is None:
+            self._record_error(
+                "onebot.event.ingress_unavailable",
+                {
+                    "post_type": payload.get("post_type"),
+                    "message_type": payload.get("message_type"),
+                    "message_id": payload.get("message_id"),
+                },
+            )
+            return
+        queued_payload: dict[str, Any] | None = payload
+        if self._ingress_repository is not None:
+            try:
+                self._ingress_repository.append(
+                    stable_event_id=self._stable_event_id(payload),
+                    connector_instance_id=self._connector.runtime_instance_id,
+                    config_revision=self._config_revision(),
+                    raw_payload=payload,
+                )
+            except Exception as exc:
+                self._record_error(
+                    "onebot.event.ingress_persist_failed",
+                    {
+                        "exception_type": type(exc).__name__,
+                        "exception_message": str(exc),
+                        "post_type": payload.get("post_type"),
+                        "message_type": payload.get("message_type"),
+                        "message_id": payload.get("message_id"),
+                    },
+                )
+                return
+            queued_payload = None
+        # Waiting here intentionally applies transport backpressure. The event is
+        # already durable when a repository is configured, and is never dropped.
+        await queue.put((websocket, queued_payload))
+
+    async def _ingress_worker(self) -> None:
+        queue = self._ingress_queue
+        if queue is None:
+            return
+        while True:
+            queued = False
+            try:
+                websocket, payload = await asyncio.wait_for(
+                    queue.get(), timeout=self._poll_interval_seconds
+                )
+                queued = True
+            except asyncio.TimeoutError:
+                websocket = self._active_ingress_websocket
+                payload = None
+                if websocket is None or self._ingress_repository is None:
+                    continue
+            try:
+                if self._ingress_repository is not None and payload is None:
+                    await self._drain_durable_ingress(websocket)
+                elif payload is not None:
+                    await self._process_event(websocket, payload)
+            except Exception as exc:
+                self._record_error(
+                    "onebot.event.ingress_worker_failed",
+                    {
+                        "exception_type": type(exc).__name__,
+                        "exception_message": str(exc),
+                        "message_id": (
+                            payload.get("message_id")
+                            if payload is not None
+                            else None
+                        ),
+                    },
+                )
+            finally:
+                if queued:
+                    queue.task_done()
+
+    async def _drain_durable_ingress(self, websocket: Any) -> None:
+        repository = self._ingress_repository
+        if repository is None:
+            return
+        while True:
+            record = repository.claim_next(
+                connector_instance_id=self._connector.runtime_instance_id,
+                consumer_id=self._consumer_id,
+                lease_seconds=self._lease_seconds,
+            )
+            if record is None:
+                return
+            try:
+                accepted = await self._process_event(
+                    websocket,
+                    record.raw_payload(),
+                )
+                if accepted:
+                    repository.complete(
+                        record.spool_id,
+                        consumer_id=self._consumer_id,
+                        lease_id=str(record.lease_id),
+                    )
+                else:
+                    repository.retry(
+                        record.spool_id,
+                        consumer_id=self._consumer_id,
+                        lease_id=str(record.lease_id),
+                        error="onebot_submit_failed",
+                        retry_delay_seconds=1.0,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                try:
+                    repository.retry(
+                        record.spool_id,
+                        consumer_id=self._consumer_id,
+                        lease_id=str(record.lease_id),
+                        error=f"onebot_ingress_{type(exc).__name__}",
+                        retry_delay_seconds=1.0,
+                    )
+                except Exception as settlement_error:
+                    self._record_error(
+                        "onebot.event.ingress_settlement_failed",
+                        {
+                            "exception_type": type(settlement_error).__name__,
+                            "spool_id": record.spool_id,
+                        },
+                    )
+                self._record_error(
+                    "onebot.event.ingress_worker_failed",
+                    {
+                        "exception_type": type(exc).__name__,
+                        "exception_message": str(exc),
+                        "spool_id": record.spool_id,
+                    },
+                )
+
+    async def _process_event(
+        self,
+        websocket: Any,
+        payload: dict[str, Any],
+    ) -> bool:
+        submit_event = self._submit_event
+        if submit_event is None:
+            self._record_error(
+                "onebot.event.no_submitter",
+                {
+                    "post_type": payload.get("post_type"),
+                    "message_type": payload.get("message_type"),
+                    "message_id": payload.get("message_id"),
+                },
+            )
+            return False
+        try:
+            # This private field is server-owned. Drop a same-named platform
+            # field before preprocessing so a sender cannot forge a system hint.
+            payload = dict(payload)
+            payload.pop(_MEDIA_PREPROCESS_NOTICES_FIELD, None)
+            payload = await self._with_materialized_images(websocket, payload)
+            payload = await self._with_materialized_files(websocket, payload)
+            payload = await self._with_speech_transcript(websocket, payload)
+            input_modality = payload.pop("_beichen_input_modality", None)
+            media_notices = self._consume_media_preprocess_notices(payload)
+            information = self._connector.information_from_onebot_event(payload)
+            if (
+                input_modality == "voice"
+                and isinstance(information, StandardInformation)
+            ):
+                information = information.model_copy(
+                    update={"input_modality": InteractionInputModality.VOICE}
+                )
+            information = self._with_media_preprocess_hints(
+                information,
+                media_notices,
+            )
+            inbound = self._connector.bridge.to_inbound_event(information)
+            inbound = await self._interaction_response_event(websocket, inbound)
+            if inbound is None:
+                return True
+        except NapCatSettingsCorruptError as exc:
+            # Settings can be repaired without changing the queued platform
+            # event, so leave this record pending for the next drain attempt.
+            self._record_error(
+                "onebot.event.settings_unavailable",
+                {
+                    "exception_type": type(exc).__name__,
+                    "exception_message": str(exc),
+                    "post_type": payload.get("post_type"),
+                    "message_type": payload.get("message_type"),
+                    "message_id": payload.get("message_id"),
+                },
+            )
+            return False
+        except ValueError as exc:
+            # Replaying identical durable evidence cannot repair a deterministic
+            # contract violation. Consume it once so one malformed event cannot
+            # starve every later connector event, while retaining a diagnostic.
+            self._record_error(
+                "onebot.event.payload_rejected",
+                {
+                    "exception_type": type(exc).__name__,
+                    "exception_message": str(exc),
+                    "post_type": payload.get("post_type"),
+                    "message_type": payload.get("message_type"),
+                    "message_id": payload.get("message_id"),
+                },
+            )
+            return True
+        try:
+            result = await self._submit_call.call_async(
+                submit_event,
+                inbound,
+                timeout=self._submit_timeout_seconds,
+            )
+            if isinstance(
+                getattr(inbound, "payload", None), InteractionResponsePayload
+            ):
+                self._forget_submitted_interaction(inbound)
+        except Exception as exc:
+            self._record_error(
+                "onebot.event.submit_failed",
+                {
+                    "exception_type": type(exc).__name__,
+                    "exception_message": str(exc),
+                    "post_type": payload.get("post_type"),
+                    "message_type": payload.get("message_type"),
+                    "message_id": payload.get("message_id"),
+                },
+            )
+            return False
+        with self._lock:
+            self._accepted_events += 1
+            self._last_event_at = time.time()
+        self._record_event(
+            {
+                "event": "onebot.event.accepted",
+                "component": self.component_name,
+                "event_id": result.event_id,
+                "run_id": result.run_id,
+                "scheduled": result.scheduled,
+                "duplicate": result.duplicate,
+                "current_status": result.current_status.value,
+            }
+        )
+        return True
+
+    @staticmethod
+    def _with_media_preprocess_notice(
+        payload: dict[str, Any],
+        *,
+        code: str,
+        message: str,
+    ) -> dict[str, Any]:
+        """Attach one server-originated notice without creating another event."""
+
+        existing = payload.get(_MEDIA_PREPROCESS_NOTICES_FIELD)
+        notices = (
+            [item for item in existing if isinstance(item, dict)]
+            if isinstance(existing, list)
+            else []
+        )
+        if not any(item.get("code") == code for item in notices):
+            notices.append({"code": code, "message": message})
+        return {**payload, _MEDIA_PREPROCESS_NOTICES_FIELD: notices}
+
+    @staticmethod
+    def _consume_media_preprocess_notices(
+        payload: dict[str, Any],
+    ) -> tuple[dict[str, str], ...]:
+        raw = payload.pop(_MEDIA_PREPROCESS_NOTICES_FIELD, None)
+        if not isinstance(raw, list):
+            return ()
+        notices: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            code = item.get("code")
+            message = item.get("message")
+            if (
+                not isinstance(code, str)
+                or not code
+                or not isinstance(message, str)
+                or not message
+                or code in seen
+            ):
+                continue
+            seen.add(code)
+            notices.append({"code": code, "message": message})
+        return tuple(notices)
+
+    @staticmethod
+    def _with_media_preprocess_hints(
+        information: Any,
+        notices: tuple[dict[str, str], ...],
+    ) -> Any:
+        if not notices or not isinstance(information, StandardInformation):
+            return information
+        payload_parts = [
+            part
+            for part in information.payload_parts
+            if not (
+                part.part_type == PayloadPartType.SYSTEM_HINT
+                and part.content == "empty onebot message"
+            )
+        ]
+        payload_parts.extend(
+            PayloadPart(
+                part_type=PayloadPartType.SYSTEM_HINT,
+                content=notice["message"],
+                metadata={
+                    "source": _MEDIA_PREPROCESSING_SOURCE,
+                    "code": notice["code"],
+                },
+            )
+            for notice in notices
+        )
+        return information.model_copy(
+            update={
+                "payload_parts": payload_parts,
+                "metadata": {
+                    **information.metadata,
+                    "media_preprocessing": [
+                        {
+                            "source": _MEDIA_PREPROCESSING_SOURCE,
+                            "code": notice["code"],
+                        }
+                        for notice in notices
+                    ],
+                },
+            }
+        )
+
+    async def _with_materialized_files(self, websocket: Any, payload: dict[str, Any]) -> dict[str, Any]:
+        message = payload.get("message")
+        if not isinstance(message, list):
+            return payload
+        rewritten: list[Any] = []
+        count = 0
+        total = 0
+        for index, segment in enumerate(message):
+            if not isinstance(segment, dict) or segment.get("type") != "file":
+                rewritten.append(segment)
+                continue
+            count += 1
+            try:
+                if count > 16:
+                    raise ValueError("Too many QQ file attachments")
+                data = segment.get("data")
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid QQ file attachment")
+                remaining = _MAX_MESSAGE_FILE_BYTES - total
+                if remaining <= 0:
+                    raise ValueError("QQ file attachments exceed the message limit")
+                materialized = await self._materialize_onebot_file(
+                    websocket, payload, data, maximum_bytes=min(_MAX_FILE_BYTES, remaining),
+                )
+                total += materialized["size_bytes"]
+                rewritten.append({**segment, "data": materialized})
+            except Exception as exc:
+                self._record_error("onebot.file.materialization_failed", {
+                    "exception_type": type(exc).__name__, "exception_message": str(exc),
+                    "message_id": payload.get("message_id"), "segment_index": index,
+                })
+                payload = self._with_media_preprocess_notice(
+                    payload, code="file_materialization_failed", message=_QQ_FILE_MATERIALIZATION_FAILED,
+                )
+        return {**payload, "message": rewritten}
+
+    async def _materialize_onebot_file(self, websocket: Any, payload: dict[str, Any], data: dict[str, Any], *, maximum_bytes: int = _MAX_FILE_BYTES) -> dict[str, Any]:
+        token = str(data.get("file_id") or data.get("file") or "")
+        if not token:
+            raise ValueError("QQ file attachment lacks a file ID")
+        declared_size = data.get("file_size", data.get("size_bytes"))
+        if declared_size is not None and not 0 <= int(declared_size) <= maximum_bytes:
+            raise ValueError("QQ file attachment exceeds the size limit")
+        actions = [{"action": "get_file", "params": {"file_id": token}}]
+        if payload.get("group_id") is not None:
+            params = {"group_id": int(payload["group_id"]), "file_id": token}
+            if data.get("busid") is not None:
+                params["busid"] = int(data["busid"])
+            actions.append({"action": "get_group_file_url", "params": params})
+        else:
+            actions.append({"action": "get_private_file_url", "params": {"file_id": token}})
+        last_error: Exception | None = None
+        for action in actions:
+            try:
+                result = await self._request_onebot_action(websocket, action, echo_prefix="beichen:file")
+                return await asyncio.to_thread(self._file_data_from_action_result, data, result.get("data"), maximum_bytes=maximum_bytes)
+            except Exception as exc:
+                last_error = exc
+        if self._is_http_url(data.get("url")):
+            return await asyncio.to_thread(self._file_data_from_action_result, data, {"url": data["url"]}, maximum_bytes=maximum_bytes)
+        raise ValueError("NapCat did not export readable file content") from last_error
+
+    def _file_data_from_action_result(self, original: dict[str, Any], result_data: Any, *, maximum_bytes: int = _MAX_FILE_BYTES) -> dict[str, Any]:
+        if self._artifact_dir is None:
+            raise ValueError("QQ file artifact root is unavailable")
+        result = result_data if isinstance(result_data, dict) else {"file": result_data}
+        roots = self._settings_store.load().media.file_allowed_roots
+        manager = ArtifactManager(MediaSettings(
+            artifact_dir=str(self._artifact_dir.resolve()),
+            allowed_local_roots=[str(self._artifact_dir.resolve()), *roots],
+            max_inline_bytes=maximum_bytes,
+        ))
+        encoded = result.get("base64")
+        candidates = (result.get("url"), result.get("file"), result.get("file_path"))
+        url = next((value for value in candidates if self._is_http_url(value)), None)
+        local = next((value for value in candidates if isinstance(value, str) and value.strip()), None)
+        filename = str(original.get("file_name") or original.get("name") or original.get("file") or "attachment.bin")
+        filename = Path(filename.replace("\\", "/")).name
+        if isinstance(encoded, str):
+            content = self._decode_bounded_base64(encoded, maximum_bytes, allow_empty=True)
+        elif url:
+            source = MediaSource(kind=MediaSourceType.URL, value=url)
+            content, _, _ = manager.read_bytes(MediaAsset(
+                asset_id=f"qq-file-{uuid4().hex}", media_type="file", sources=[source], filename=filename,
+            ))
+        elif local:
+            lexical = Path(local).expanduser().absolute()
+            if any(item.is_symlink() or bool(getattr(os.path, "isjunction", lambda _: False)(item))
+                   for item in (lexical, *lexical.parents)):
+                raise ValueError("QQ file export uses a symbolic link or junction")
+            path = manager.validate_local_path(local)
+            if path.stat().st_size > maximum_bytes:
+                raise ValueError("QQ file export exceeds the size limit")
+            return self._materialized_file_data(original, filename, path, path.stat().st_size)
+        else:
+            raise ValueError("NapCat file export did not provide usable content")
+        suffix = Path(filename).suffix
+        if not suffix.isascii() or len(suffix) > 16:
+            suffix = ".bin"
+        target = manager.artifact_dir / f"qq-file-{uuid4().hex}{suffix}"
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile("wb", dir=manager.artifact_dir, delete=False) as handle:
+                temporary = Path(handle.name)
+                handle.write(content)
+            os.replace(temporary, target)
+            return self._materialized_file_data(original, filename, target, len(content))
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    @staticmethod
+    def _materialized_file_data(original: dict[str, Any], filename: str, target: Path, size: int) -> dict[str, Any]:
+        declared = original.get("file_size", original.get("size_bytes"))
+        if declared is not None and int(declared) != size:
+            raise ValueError("QQ file export size does not match the attachment")
+        return {**original, "url": str(target), "file_name": filename,
+                "mime_type": mimetypes.guess_type(filename)[0] or "application/octet-stream",
+                "size_bytes": size, "beichen_materialized": True}
+
+    async def _with_materialized_images(
+        self,
+        websocket: Any,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        message = payload.get("message")
+        if not isinstance(message, list):
+            return payload
+        if not any(
+            isinstance(segment, dict)
+            and segment.get("type") == "image"
+            and not self._is_http_url(
+                (segment.get("data") or {}).get("url")
+                if isinstance(segment.get("data"), dict)
+                else None
+            )
+            for segment in message
+        ):
+            return payload
+
+        media = self._settings_store.load().media
+        rewritten: list[Any] = []
+        for index, segment in enumerate(message):
+            if not isinstance(segment, dict) or segment.get("type") != "image":
+                rewritten.append(segment)
+                continue
+            raw_data = segment.get("data")
+            data = raw_data if isinstance(raw_data, dict) else {}
+            if self._is_http_url(data.get("url")):
+                rewritten.append(segment)
+                continue
+            try:
+                rewritten_data = await self._materialize_onebot_image(
+                    websocket,
+                    data,
+                    allowed_roots=media.image_allowed_roots,
+                    maximum_bytes=min(
+                        media.max_inline_bytes,
+                        self._artifact_max_inline_bytes,
+                    ),
+                )
+                rewritten.append(
+                    {
+                        **segment,
+                        "data": rewritten_data,
+                    }
+                )
+            except Exception as exc:
+                self._record_error(
+                    "onebot.image.materialization_failed",
+                    {
+                        "exception_type": type(exc).__name__,
+                        "exception_message": str(exc),
+                        "message_id": payload.get("message_id"),
+                        "segment_index": index,
+                    },
+                )
+                payload = self._with_media_preprocess_notice(
+                    payload,
+                    code="image_materialization_failed",
+                    message=_QQ_IMAGE_MATERIALIZATION_FAILED,
+                )
+        return {**payload, "message": rewritten}
+
+    async def _materialize_onebot_image(
+        self,
+        websocket: Any,
+        data: dict[str, Any],
+        *,
+        allowed_roots: list[str],
+        maximum_bytes: int,
+    ) -> dict[str, Any]:
+        file_token = str(data.get("file_id") or data.get("file") or "")
+        first_error: Exception | None = None
+        image_data: Any = None
+        try:
+            result = await self._request_onebot_action(
+                websocket,
+                {
+                    "action": "get_image",
+                    "params": {"file": str(data.get("file") or file_token)},
+                },
+            )
+            image_data = result.get("data")
+        except Exception as exc:
+            first_error = exc
+
+        try:
+            rewritten = self._image_data_from_action_result(
+                data,
+                image_data,
+                allowed_roots=allowed_roots,
+                maximum_bytes=maximum_bytes,
+                allow_local=bool(allowed_roots),
+            )
+        except Exception as exc:
+            first_error = first_error or exc
+            rewritten = None
+        if rewritten is not None:
+            return rewritten
+
+        file_error: Exception | None = None
+        try:
+            result = await self._request_onebot_action(
+                websocket,
+                {
+                    "action": "get_file",
+                    "params": {"file_id": file_token},
+                },
+            )
+            rewritten = self._image_data_from_action_result(
+                data,
+                result.get("data"),
+                allowed_roots=allowed_roots,
+                maximum_bytes=maximum_bytes,
+                allow_local=bool(allowed_roots),
+            )
+            if rewritten is not None:
+                return rewritten
+        except Exception as exc:
+            file_error = exc
+
+        if file_error is not None:
+            raise file_error
+        if first_error is not None:
+            raise first_error
+        raise ValueError("NapCat image export did not provide usable content")
+
+    def _image_data_from_action_result(
+        self,
+        original: dict[str, Any],
+        result_data: Any,
+        *,
+        allowed_roots: list[str],
+        maximum_bytes: int,
+        allow_local: bool,
+    ) -> dict[str, Any] | None:
+        if isinstance(result_data, dict):
+            url_value = result_data.get("url")
+            file_value = result_data.get("file")
+            for candidate in (url_value, file_value):
+                if self._is_http_url(candidate):
+                    return {**original, "url": str(candidate).strip()}
+            encoded = result_data.get("base64")
+            if isinstance(encoded, str) and encoded.strip():
+                content = self._decode_bounded_base64(encoded, maximum_bytes)
+                target, mime_type, size = self._write_validated_image(
+                    content,
+                    maximum_bytes,
+                )
+                return self._materialized_image_data(
+                    original,
+                    result_data,
+                    target,
+                    mime_type,
+                    size,
+                )
+            if allow_local and isinstance(file_value, str) and file_value.strip():
+                target, mime_type, size = self._copy_validated_image(
+                    file_value,
+                    allowed_roots,
+                    maximum_bytes,
+                )
+                return self._materialized_image_data(
+                    original,
+                    result_data,
+                    target,
+                    mime_type,
+                    size,
+                )
+            return None
+        if self._is_http_url(result_data):
+            return {**original, "url": str(result_data).strip()}
+        if allow_local and isinstance(result_data, str) and result_data.strip():
+            target, mime_type, size = self._copy_validated_image(
+                result_data,
+                allowed_roots,
+                maximum_bytes,
+            )
+            return self._materialized_image_data(
+                original,
+                {},
+                target,
+                mime_type,
+                size,
+            )
+        return None
+
+    @staticmethod
+    def _materialized_image_data(
+        original: dict[str, Any],
+        result_data: dict[str, Any],
+        target: Path,
+        mime_type: str,
+        size: int,
+    ) -> dict[str, Any]:
+        return {
+            **original,
+            "url": str(target),
+            "file_name": str(
+                original.get("file_name")
+                or result_data.get("file_name")
+                or target.name
+            ),
+            "mime_type": mime_type,
+            "size_bytes": size,
+            "beichen_materialized": True,
+        }
+
+    @staticmethod
+    def _decode_bounded_base64(value: str, maximum_bytes: int, *, allow_empty: bool = False) -> bytes:
+        encoded = value.strip()
+        if encoded.startswith("base64://"):
+            encoded = encoded[len("base64://") :]
+        elif encoded.startswith("data:"):
+            marker = ";base64,"
+            if marker not in encoded:
+                raise ValueError("NapCat image data URL is not base64")
+            encoded = encoded.partition(marker)[2]
+        maximum_encoded = ((maximum_bytes + 2) // 3) * 4
+        if (not encoded and not allow_empty) or len(encoded) > maximum_encoded:
+            raise ValueError("NapCat image base64 size is invalid")
+        try:
+            content = base64.b64decode(encoded, validate=True)
+        except (ValueError, base64.binascii.Error) as exc:
+            raise ValueError("NapCat image base64 is invalid") from exc
+        if (not content and not allow_empty) or len(content) > maximum_bytes:
+            raise ValueError("NapCat image export size is invalid")
+        return content
+
+    @staticmethod
+    def _is_http_url(value: Any) -> bool:
+        if not isinstance(value, str) or not value.strip():
+            return False
+        try:
+            parsed = urlparse(value.strip())
+            return parsed.scheme.lower() in {"http", "https"} and bool(parsed.hostname)
+        except ValueError:
+            return False
+
+    def _copy_validated_image(
+        self,
+        value: str,
+        allowed_roots: list[str],
+        maximum_bytes: int,
+    ) -> tuple[Path, str, int]:
+        if self._artifact_dir is None:
+            raise ValueError("OneBot image artifact directory is unavailable")
+        source = Path(value).resolve(strict=True)
+        roots = [Path(item).resolve(strict=True) for item in allowed_roots]
+        if not roots or any(not root.is_dir() for root in roots):
+            raise ValueError("NapCat image roots must be existing directories")
+        if not source.is_file() or not any(root in source.parents for root in roots):
+            raise ValueError("NapCat image export is outside allowed roots")
+        if maximum_bytes <= 0:
+            raise ValueError("NapCat image size limit is invalid")
+        with source.open("rb") as image_file:
+            content = image_file.read(maximum_bytes + 1)
+        return self._write_validated_image(content, maximum_bytes)
+
+    def _write_validated_image(
+        self,
+        content: bytes,
+        maximum_bytes: int,
+    ) -> tuple[Path, str, int]:
+        if not content or len(content) > maximum_bytes:
+            raise ValueError("NapCat image export size is invalid")
+        mime_type, suffix = self._sniff_image_type(content[:16])
+
+        if self._artifact_dir is None:
+            raise ValueError("OneBot image artifact directory is unavailable")
+        artifact_root = self._artifact_dir.resolve(strict=True)
+        if not artifact_root.is_dir():
+            raise ValueError("OneBot image artifact directory is invalid")
+        target = artifact_root / f"napcat-image-{uuid4().hex}{suffix}"
+        with target.open("xb") as target_file:
+            target_file.write(content)
+        return target.resolve(strict=True), mime_type, len(content)
+
+    @staticmethod
+    def _sniff_image_type(prefix: bytes) -> tuple[str, str]:
+        signatures = (
+            (prefix.startswith(b"\x89PNG\r\n\x1a\n"), "image/png", ".png"),
+            (prefix.startswith(b"\xff\xd8\xff"), "image/jpeg", ".jpg"),
+            (prefix.startswith(b"BM"), "image/bmp", ".bmp"),
+            (
+                prefix.startswith((b"II*\x00", b"MM\x00*")),
+                "image/tiff",
+                ".tiff",
+            ),
+            (
+                prefix.startswith((b"GIF87a", b"GIF89a")),
+                "image/gif",
+                ".gif",
+            ),
+            (
+                prefix.startswith(b"RIFF") and prefix[8:12] == b"WEBP",
+                "image/webp",
+                ".webp",
+            ),
+        )
+        for matched, mime_type, suffix in signatures:
+            if matched:
+                return mime_type, suffix
+        raise ValueError("NapCat image export has an unsupported signature")
+
+    async def _with_speech_transcript(
+        self,
+        websocket: Any,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        settings = self._settings_store.load()
+        speech = settings.speech
+        message = payload.get("message")
+        if not isinstance(message, list):
+            return payload
+        if not any(
+            isinstance(segment, dict) and segment.get("type") == "record"
+            for segment in message
+        ):
+            return payload
+        if not speech.stt_enabled:
+            return self._with_media_preprocess_notice(
+                {
+                    **payload,
+                    "message": [
+                        segment
+                        for segment in message
+                        if not (
+                            isinstance(segment, dict)
+                            and segment.get("type") == "record"
+                        )
+                    ],
+                },
+                code="speech_stt_disabled",
+                message=_QQ_SPEECH_STT_DISABLED,
+            )
+        if self._transcribe_audio is None:
+            return self._with_media_preprocess_notice(
+                {
+                    **payload,
+                    "message": [
+                        segment
+                        for segment in message
+                        if not (
+                            isinstance(segment, dict)
+                            and segment.get("type") == "record"
+                        )
+                    ],
+                },
+                code="speech_stt_unavailable",
+                message=_QQ_SPEECH_STT_UNAVAILABLE,
+            )
+        rewritten: list[Any] = []
+        transcript_available = False
+        transcription_failed = False
+        for segment in message:
+            if not isinstance(segment, dict) or segment.get("type") != "record":
+                rewritten.append(segment)
+                continue
+            raw_data = segment.get("data")
+            data = raw_data if isinstance(raw_data, dict) else {}
+            try:
+                result = await self._request_onebot_action(
+                    websocket,
+                    {
+                        "action": "get_record",
+                        "params": {
+                            "file": str(data.get("file") or ""),
+                            "out_format": "wav",
+                        },
+                    },
+                )
+                result_data = result.get("data")
+                local_path, remove_after_transcription = (
+                    self._record_path_from_action_result(
+                        result_data,
+                        speech.record_allowed_roots,
+                    )
+                )
+                try:
+                    transcript = await self._stt_call.call_async(
+                        self._transcribe_audio,
+                        str(local_path),
+                        None,
+                        None,
+                        timeout=self._speech_timeout_seconds,
+                    )
+                finally:
+                    if remove_after_transcription:
+                        local_path.unlink(missing_ok=True)
+                if not isinstance(transcript, str):
+                    raise TypeError("OneBot speech transcript must be text")
+                if transcript.strip():
+                    rewritten.append(
+                        {
+                            "type": "text",
+                            "data": {"text": transcript.strip()},
+                        }
+                    )
+                    transcript_available = True
+                else:
+                    transcription_failed = True
+                    self._record_error(
+                        "onebot.speech.transcription_failed",
+                        {
+                            "exception_type": "EmptyTranscript",
+                            "message_id": payload.get("message_id"),
+                        },
+                    )
+            except Exception as exc:
+                transcription_failed = True
+                self._record_error(
+                    "onebot.speech.transcription_failed",
+                    {
+                        "exception_type": type(exc).__name__,
+                        "message_id": payload.get("message_id"),
+                    },
+                )
+        result = {
+            **payload,
+            "message": rewritten,
+        }
+        if transcription_failed:
+            result = self._with_media_preprocess_notice(
+                result,
+                code="speech_transcription_failed",
+                message=_QQ_SPEECH_TRANSCRIPTION_FAILED,
+            )
+        if transcript_available:
+            result["_beichen_input_modality"] = "voice"
+        return result
+
+    def _record_path_from_action_result(
+        self,
+        result_data: Any,
+        allowed_roots: list[str],
+    ) -> tuple[Path, bool]:
+        if isinstance(result_data, dict):
+            encoded = result_data.get("base64")
+            if isinstance(encoded, str) and encoded.strip():
+                content = self._decode_bounded_base64(
+                    encoded,
+                    _MAX_SPEECH_WAV_BYTES,
+                )
+                return (
+                    self._write_validated_wav(
+                        content,
+                        _MAX_SPEECH_WAV_BYTES,
+                        prefix="napcat-record",
+                    ),
+                    True,
+                )
+            record_path = result_data.get("file")
+        else:
+            record_path = result_data
+        return (
+            self._validated_record_path(
+                str(record_path or ""),
+                allowed_roots,
+            ),
+            False,
+        )
+
+    def _speech_output_inline_maximum_bytes(self) -> int:
+        return min(_MAX_SPEECH_WAV_BYTES, self._artifact_max_inline_bytes)
+
+    def _write_validated_wav(
+        self,
+        content: bytes,
+        maximum_bytes: int,
+        *,
+        prefix: str,
+    ) -> Path:
+        if len(content) < 44 or len(content) > maximum_bytes:
+            raise ValueError("NapCat record export size is invalid")
+        if content[:4] != b"RIFF" or content[8:12] != b"WAVE":
+            raise ValueError("NapCat record export is not PCM WAV")
+        if self._artifact_dir is None:
+            raise ValueError("OneBot speech artifact directory is unavailable")
+        artifact_root = self._artifact_dir.resolve(strict=True)
+        if not artifact_root.is_dir():
+            raise ValueError("OneBot speech artifact directory is invalid")
+        target = artifact_root / f"{prefix}-{uuid4().hex}.wav"
+        with target.open("xb") as target_file:
+            target_file.write(content)
+        return target.resolve(strict=True)
+
+    @staticmethod
+    def _validated_record_path(value: str, allowed_roots: list[str]) -> Path:
+        path = Path(value)
+        if path.suffix.lower() != ".wav":
+            raise ValueError("NapCat record export must be a WAV file")
+        resolved = path.resolve(strict=True)
+        roots = [Path(item).resolve(strict=True) for item in allowed_roots]
+        if not roots or any(not root.is_dir() for root in roots):
+            raise ValueError("NapCat record roots must be existing directories")
+        if not resolved.is_file() or not any(
+            root in resolved.parents for root in roots
+        ):
+            raise ValueError("NapCat record export is outside allowed roots")
+        size = resolved.stat().st_size
+        if size < 44 or size > _MAX_SPEECH_WAV_BYTES:
+            raise ValueError("NapCat record export size is invalid")
+        with resolved.open("rb") as source:
+            header = source.read(12)
+        if header[:4] != b"RIFF" or header[8:12] != b"WAVE":
+            raise ValueError("NapCat record export is not PCM WAV")
+        return resolved
+
+    async def _request_onebot_action(
+        self,
+        websocket: Any,
+        payload: dict[str, Any],
+        *,
+        timeout_seconds: float | None = None,
+        echo_prefix: str = "beichen:speech",
+    ) -> dict[str, Any]:
+        if timeout_seconds is not None and timeout_seconds <= 0:
+            raise ValueError("OneBot action timeout must be positive")
+        echo = f"{echo_prefix}:{uuid4().hex}"
+        assert self._loop is not None
+        future: asyncio.Future[dict[str, Any]] = self._loop.create_future()
+        self._pending_echo[echo] = future
+        message = {**payload, "echo": echo}
+        try:
+            await websocket.send(json.dumps(message, ensure_ascii=False))
+            result = await asyncio.wait_for(
+                future,
+                timeout=(
+                    self._action_timeout_seconds
+                    if timeout_seconds is None
+                    else timeout_seconds
+                ),
+            )
+            action_name = str(payload.get("action") or "")
+            if not self._onebot_action_succeeded(result, action=action_name):
+                raise RuntimeError(
+                    self._onebot_error_code(result, action=action_name)
+                )
+            return result
+        finally:
+            self._pending_echo.pop(echo, None)
+
+    async def _interaction_response_event(
+        self,
+        websocket: Any,
+        inbound: InboundEvent,
+    ) -> InboundEvent | None:
+        pending = self._next_valid_interaction(inbound)
+        if pending is None:
+            return inbound
+        if not isinstance(inbound.payload, MessagePayload):
+            return inbound
+        kind = InteractionKind(pending["kind"])
+        decision: InteractionDecision | None = None
+        content = list(inbound.payload.content)
+        if kind == InteractionKind.CONFIRMATION:
+            decision = self._confirmation_decision(content)
+            if decision is None:
+                await self._send_confirmation_clarification(websocket, inbound)
+                return inbound.model_copy(
+                    update={
+                        "direct_user_interaction": True,
+                        "execution": None,
+                        "reply_target": None,
+                    }
+                )
+            content = []
+        payload = InteractionResponsePayload(
+            run_id=pending["run_id"],
+            interaction_id=pending["interaction_id"],
+            interaction_kind=kind,
+            content=content,
+            decision=decision,
+        )
+        event_payload = inbound.model_dump(mode="python")
+        event_payload.update(
+            {
+                "event_type": EventType.INTERACTION_RESPONSE,
+                "direct_user_interaction": True,
+                "execution": None,
+                "payload": payload,
+                "deduplication_key": (
+                    f"{inbound.deduplication_key}:interaction:"
+                    f"{pending['interaction_id']}"
+                ),
+            }
+        )
+        return InboundEvent.model_validate(event_payload)
+
+    def _next_valid_interaction(
+        self,
+        inbound: InboundEvent,
+    ) -> dict[str, str] | None:
+        queue = self._pending_interactions.get(inbound.session.session_id)
+        get_run = self._get_run
+        if not queue or get_run is None:
+            return None
+        while queue:
+            pending = queue[0]
+            if pending["actor_id"] != inbound.actor.external_id:
+                return None
+            try:
+                state = get_run(pending["run_id"])
+            except Exception:
+                queue.pop(0)
+                continue
+            interaction = state.pending_interaction
+            expected_status = {
+                "input": HubRunStatus.WAITING_FOR_INPUT,
+                "confirmation": HubRunStatus.WAITING_FOR_CONFIRMATION,
+            }[pending["kind"]]
+            if (
+                state.status != expected_status
+                or interaction is None
+                or str(interaction.interaction_id) != pending["interaction_id"]
+            ):
+                queue.pop(0)
+                continue
+            if interaction.expires_at is not None and interaction.expires_at <= utc_now():
+                queue.pop(0)
+                continue
+            return pending
+        self._pending_interactions.pop(inbound.session.session_id, None)
+        return None
+
+    @staticmethod
+    def _confirmation_decision(content: list[Any]) -> InteractionDecision | None:
+        text = " ".join(
+            str(part.text)
+            for part in content
+            if getattr(part, "kind", None) == "text" and getattr(part, "text", None)
+        )
+        normalized = "".join(text.lower().strip().split()).strip("。.!！?？,，")
+        if normalized in {
+            "确认",
+            "同意",
+            "接受",
+            "是",
+            "好",
+            "好的",
+            "继续",
+            "执行",
+            "yes",
+            "y",
+        }:
+            return InteractionDecision.ACCEPTED
+        if normalized in {"拒绝", "否", "不同意", "no", "n"}:
+            return InteractionDecision.REJECTED
+        if normalized in {"取消", "算了", "停止", "cancel"}:
+            return InteractionDecision.CANCELLED
+        return None
+
+    async def _send_confirmation_clarification(
+        self,
+        websocket: Any,
+        inbound: InboundEvent,
+    ) -> None:
+        target = inbound.reply_target.address if inbound.reply_target is not None else {}
+        if inbound.session.scope.value == "group" and target.get("group_id"):
+            action = "send_group_msg"
+            params = {"group_id": int(target["group_id"])}
+        elif target.get("user_id"):
+            action = "send_private_msg"
+            params = {"user_id": int(target["user_id"])}
+        else:
+            return
+        params["message"] = [
+            {
+                "type": "text",
+                "data": {"text": "请明确回复“确认”或“取消”。"},
+            }
+        ]
+        await self._request_onebot_action(
+            websocket,
+            {"action": action, "params": params},
+        )
+
+    def _remember_delivered_interaction(self, delivery: ResponseDelivery) -> None:
+        response = delivery.response
+        if response.kind.value in {"final", "error"}:
+            for session_id, queue in tuple(self._pending_interactions.items()):
+                retained = [item for item in queue if item["run_id"] != response.run_id]
+                if retained:
+                    self._pending_interactions[session_id] = retained
+                else:
+                    self._pending_interactions.pop(session_id, None)
+            return
+        if response.kind.value != "interaction":
+            return
+        address = response.reply_target.address
+        if address.get("group_id") is not None:
+            session_id = f"qq:group:{address['group_id']}"
+        elif address.get("user_id") is not None:
+            session_id = f"qq:private:{address['user_id']}"
+        else:
+            return
+        actor_id = str(address.get("actor_id") or "")
+        if not actor_id:
+            return
+        queue = self._pending_interactions.setdefault(session_id, [])
+        for item in response.items:
+            kind = getattr(item, "kind", None)
+            if kind not in {"input_request", "confirmation_request"}:
+                continue
+            pending = {
+                "run_id": str(response.run_id),
+                "interaction_id": str(item.interaction_id),
+                "kind": "input" if kind == "input_request" else "confirmation",
+                "actor_id": actor_id,
+            }
+            if pending not in queue:
+                queue.append(pending)
+
+    def _restore_delivered_interactions(self) -> None:
+        """Rebuild resumable QQ interactions from the run store and outbox."""
+
+        list_waiting = self._list_waiting_runs
+        inspect_run_responses = self._inspect_run_responses
+        if list_waiting is None or inspect_run_responses is None:
+            return
+        self._pending_interactions.clear()
+        try:
+            records = list_waiting()
+        except Exception as exc:
+            self._record_event(
+                {
+                    "event": "onebot.interaction_restore_failed",
+                    "component": self.component_name,
+                    "stage": "list_waiting",
+                    "exception_type": type(exc).__name__,
+                }
+            )
+            return
+
+        restored = 0
+        for record in records:
+            pending = record.state.pending_interaction
+            root_event = record.root_event
+            reply_target = root_event.reply_target
+            if (
+                pending is None
+                or reply_target is None
+                or reply_target.adapter != NAPCAT_CONNECTOR_ID
+                or reply_target.instance_id != self._connector.runtime_instance_id
+                or (
+                    pending.expires_at is not None
+                    and pending.expires_at <= utc_now()
+                )
+            ):
+                continue
+            expected_status = {
+                InteractionKind.INPUT: HubRunStatus.WAITING_FOR_INPUT,
+                InteractionKind.CONFIRMATION: HubRunStatus.WAITING_FOR_CONFIRMATION,
+            }[pending.kind]
+            if record.state.status != expected_status:
+                continue
+            session_id = root_event.session.session_id
+            actor_id = root_event.actor.external_id
+            try:
+                deliveries = inspect_run_responses(str(record.state.run_id))
+            except Exception as exc:
+                self._record_event(
+                    {
+                        "event": "onebot.interaction_restore_failed",
+                        "component": self.component_name,
+                        "stage": "inspect_run_responses",
+                        "run_id": str(record.state.run_id),
+                        "exception_type": type(exc).__name__,
+                    }
+                )
+                continue
+            delivered = False
+            for delivery in deliveries:
+                status = getattr(delivery.status, "value", delivery.status)
+                response = delivery.response
+                if (
+                    status != ResponseDeliveryStatus.DELIVERED.value
+                    or response is None
+                    or response.kind.value != "interaction"
+                    or response.reply_target != reply_target
+                ):
+                    continue
+                for item in response.items:
+                    item_kind = getattr(item, "kind", None)
+                    expected_item_kind = (
+                        "input_request"
+                        if pending.kind == InteractionKind.INPUT
+                        else "confirmation_request"
+                    )
+                    if (
+                        item_kind == expected_item_kind
+                        and str(item.interaction_id) == str(pending.interaction_id)
+                    ):
+                        delivered = True
+                        break
+                if delivered:
+                    break
+            if not delivered:
+                continue
+            queue = self._pending_interactions.setdefault(session_id, [])
+            restored_item = {
+                "run_id": str(record.state.run_id),
+                "interaction_id": str(pending.interaction_id),
+                "kind": pending.kind.value,
+                "actor_id": actor_id,
+            }
+            if restored_item not in queue:
+                queue.append(restored_item)
+                restored += 1
+        if restored:
+            self._record_event(
+                {
+                    "event": "onebot.interaction_restored",
+                    "component": self.component_name,
+                    "count": restored,
+                }
+            )
+
+    def _forget_submitted_interaction(self, inbound: InboundEvent) -> None:
+        payload = inbound.payload
+        if not isinstance(payload, InteractionResponsePayload):
+            return
+        queue = self._pending_interactions.get(inbound.session.session_id)
+        if not queue:
+            return
+        retained = [
+            item
+            for item in queue
+            if not (
+                item["run_id"] == payload.run_id
+                and item["interaction_id"] == payload.interaction_id
+            )
+        ]
+        if retained:
+            self._pending_interactions[inbound.session.session_id] = retained
+        else:
+            self._pending_interactions.pop(inbound.session.session_id, None)
+
+    async def _send_pending_loop(self, websocket: Any) -> None:
+        active: set[asyncio.Task[None]] = set()
+        try:
+            while True:
+                for task in tuple(active):
+                    if task.done():
+                        active.remove(task)
+                        task.result()
+                # Claim only work that has a worker now. The outbox enforces
+                # path order; independent paths can send while TTS is waiting.
+                while len(active) < 4:
+                    deliveries = self._claim_responses(
+                        adapter=NAPCAT_CONNECTOR_ID,
+                        instance_id=self._connector.runtime_instance_id,
+                        consumer_id=self._consumer_id,
+                        limit=1,
+                        lease_seconds=self._lease_seconds,
+                    )
+                    if not deliveries:
+                        break
+                    active.add(asyncio.create_task(
+                        self._deliver_response(websocket, deliveries[0]),
+                    ))
+                if self._claim_outbound is not None and len(active) < 4:
+                    outbound = self._claim_outbound(
+                        connector_id=NAPCAT_CONNECTOR_ID,
+                        connector_instance=self._connector.runtime_instance_id,
+                        consumer_id=self._consumer_id,
+                        limit=1,
+                        lease_seconds=self._lease_seconds,
+                    )
+                    for intent in outbound:
+                        active.add(asyncio.create_task(
+                            self._deliver_outbound_intent(websocket, intent),
+                        ))
+                await asyncio.sleep(self._poll_interval_seconds)
+        finally:
+            for task in active:
+                task.cancel()
+            await asyncio.gather(*active, return_exceptions=True)
+
+    async def _deliver_outbound_intent(self, websocket: Any, intent: Any) -> None:
+        from ..contracts import (
+            MemoryPolicy,
+            OutboundIntentStatus,
+            OutboundSegmentReceipt,
+            OutboundSegmentStatus,
+            OutputType,
+            PayloadPart,
+            StandardOutputAction,
+            StandardTarget,
+            StandardTargetKind,
+        )
+
+        if (
+            self._settle_outbound is None
+            or self._fail_outbound_before_send is None
+            or self._begin_outbound is None
+        ):
+            return
+        target = dict(intent.physical_target)
+        target_kind = (
+            StandardTargetKind.GROUP_SESSION
+            if target.get("scope") == "group"
+            else StandardTargetKind.DIRECT_SESSION
+        )
+        try:
+            action = StandardOutputAction(
+                case_id=f"run_{intent.intent_id.removeprefix('out_')}",
+                connector_id=intent.connector_id,
+                target=StandardTarget(
+                    kind=target_kind,
+                    target_id=str(target.get("group_id") or target.get("user_id")),
+                    address=target,
+                ),
+                output_type=OutputType.SEND_MESSAGE,
+                payload_parts=[
+                    PayloadPart(part_type=PayloadPartType.TEXT, content=intent.text)
+                ],
+                memory_policy=MemoryPolicy.AUDIT_ONLY,
+                metadata={"outbound_intent_id": intent.intent_id},
+            )
+            payloads = list(self._connector.onebot_actions_from_output(action))
+        except Exception as exc:
+            error_code = f"onebot_prepare_{type(exc).__name__}"
+            self._fail_outbound_before_send(
+                intent.intent_id,
+                consumer_id=self._consumer_id,
+                lease_id=intent.lease_id,
+                error_code=error_code,
+                segments=(
+                    OutboundSegmentReceipt(
+                        ordinal=0,
+                        status=OutboundSegmentStatus.FAILED,
+                        crossed_send_boundary=False,
+                        error_code=error_code,
+                    ),
+                ),
+            )
+            return
+        if not payloads:
+            error_code = "onebot_empty_actions"
+            self._fail_outbound_before_send(
+                intent.intent_id,
+                consumer_id=self._consumer_id,
+                lease_id=intent.lease_id,
+                error_code=error_code,
+                segments=(
+                    OutboundSegmentReceipt(
+                        ordinal=0,
+                        status=OutboundSegmentStatus.FAILED,
+                        crossed_send_boundary=False,
+                        error_code=error_code,
+                    ),
+                ),
+            )
+            return
+
+        sending = self._begin_outbound(
+            intent.intent_id,
+            consumer_id=self._consumer_id,
+            lease_id=intent.lease_id,
+        )
+        if getattr(sending, "status", None) != OutboundIntentStatus.SENDING:
+            return
+        receipts: list[OutboundSegmentReceipt] = []
+        terminal_status = OutboundIntentStatus.ACKED
+        terminal_error: str | None = None
+        try:
+            for index, payload in enumerate(payloads):
+                echo = f"beichen:outbound:{intent.intent_id}:{uuid4().hex}"
+                payload["echo"] = echo
+                assert self._loop is not None
+                future: asyncio.Future[dict[str, Any]] = self._loop.create_future()
+                self._pending_echo[echo] = future
+                try:
+                    # Once the transport call starts, failure cannot prove that no
+                    # bytes reached OneBot. Keep the terminal result conservative.
+                    await websocket.send(json.dumps(payload, ensure_ascii=False))
+                    result = await asyncio.wait_for(
+                        future,
+                        timeout=self._action_timeout_seconds,
+                    )
+                finally:
+                    self._pending_echo.pop(echo, None)
+                action_name = str(payload.get("action") or "")
+                if not self._onebot_action_succeeded(result, action=action_name):
+                    terminal_error = self._onebot_error_code(
+                        result,
+                        action=action_name,
+                    )
+                    receipts.append(
+                        OutboundSegmentReceipt(
+                            ordinal=index,
+                            status=OutboundSegmentStatus.FAILED,
+                            crossed_send_boundary=True,
+                            error_code=terminal_error,
+                        )
+                    )
+                    terminal_status = (
+                        OutboundIntentStatus.PUBLICATION_UNCERTAIN
+                        if any(
+                            item.status == OutboundSegmentStatus.ACKED
+                            for item in receipts
+                        )
+                        else OutboundIntentStatus.FAILED
+                    )
+                    break
+                receipt_id = str(result.get("data", {}).get("message_id"))
+                receipts.append(
+                    OutboundSegmentReceipt(
+                        ordinal=index,
+                        status=OutboundSegmentStatus.ACKED,
+                        crossed_send_boundary=True,
+                        platform_receipt_id=receipt_id,
+                    )
+                )
+        except asyncio.TimeoutError:
+            terminal_error = "onebot_publication_uncertain_timeout"
+            terminal_status = OutboundIntentStatus.PUBLICATION_UNCERTAIN
+            receipts.append(
+                OutboundSegmentReceipt(
+                    ordinal=len(receipts),
+                    status=OutboundSegmentStatus.PUBLICATION_UNCERTAIN,
+                    crossed_send_boundary=True,
+                    error_code=terminal_error,
+                )
+            )
+        except Exception as exc:
+            terminal_error = f"onebot_send_{type(exc).__name__}"
+            terminal_status = OutboundIntentStatus.PUBLICATION_UNCERTAIN
+            receipts.append(
+                OutboundSegmentReceipt(
+                    ordinal=len(receipts),
+                    status=OutboundSegmentStatus.PUBLICATION_UNCERTAIN,
+                    crossed_send_boundary=True,
+                    error_code=terminal_error,
+                )
+            )
+        self._settle_outbound(
+            intent.intent_id,
+            status=terminal_status,
+            error_code=terminal_error,
+            partial_delivery=any(
+                item.status == OutboundSegmentStatus.ACKED for item in receipts
+            ),
+            segments=tuple(receipts),
+        )
+
+    async def _deliver_response(
+        self,
+        websocket: Any,
+        delivery: ResponseDelivery,
+    ) -> None:
+        publication_started = False
+        delivery_settled = False
+        try:
+            if self._response_cancelled(delivery):
+                self._mark_delivery_failed(delivery, retryable=False, error_code="response_cancelled")
+                return
+            action = self._connector.bridge.response_to_output_action(delivery.response)
+            if (
+                str(delivery.response.kind) in {"progress", "final"}
+                and delivery.response.metadata.get("automatic_speech_disabled") is not True
+                and (self._automatic_speech_enabled is None
+                     or self._automatic_speech_enabled(delivery.response))
+            ):
+                action = await self._with_speech_output(
+                    action,
+                    delivery.response.response_id,
+                    delivery=delivery,
+                )
+            results: list[dict[str, Any]] = []
+            payloads = self._connector.onebot_actions_from_output(action)
+            self._inline_speech_output_payloads(
+                payloads,
+                delivery.response.response_id,
+            )
+            send_deadline = time.monotonic() + self._delivery_send_budget
+            for index, payload in enumerate(payloads):
+                if self._response_cancelled(delivery):
+                    if publication_started:
+                        self._mark_delivery_publication_uncertain(
+                            delivery, error_code="onebot_cancelled_after_partial_publication",
+                        )
+                    else:
+                        self._mark_delivery_failed(
+                            delivery, retryable=False, error_code="response_cancelled",
+                        )
+                    self._cleanup_speech_output(delivery.response.response_id)
+                    return
+                echo = f"beichen:{delivery.response.response_id}:{uuid4().hex}"
+                payload["echo"] = echo
+                self._record_event(
+                    {
+                        "event": "onebot.response.sending",
+                        "component": self.component_name,
+                        "response_id": delivery.response.response_id,
+                        "run_id": delivery.response.run_id,
+                        "onebot_action": self._redacted_inline_audio_for_trace(
+                            payload
+                        ),
+                        "standard_output_action": self._redacted_inline_audio_for_trace(
+                            action.model_dump(mode="json")
+                        ),
+                    }
+                )
+                assert self._loop is not None
+                future: asyncio.Future[dict[str, Any]] = self._loop.create_future()
+                self._pending_echo[echo] = future
+                try:
+                    if not publication_started:
+                        self._mark_delivery_publication_started(delivery)
+                        publication_started = True
+                    remaining = send_deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise asyncio.TimeoutError
+                    await asyncio.wait_for(
+                        websocket.send(json.dumps(payload, ensure_ascii=False)),
+                        timeout=remaining,
+                    )
+                    result = await asyncio.wait_for(
+                        future,
+                        timeout=min(self._action_timeout_seconds, max(0, send_deadline - time.monotonic())),
+                    )
+                finally:
+                    self._pending_echo.pop(echo, None)
+                action_name = str(payload.get("action") or "")
+                if not self._onebot_action_succeeded(result, action=action_name):
+                    error_code = self._onebot_error_code(
+                        result,
+                        action=action_name,
+                    )
+                    try:
+                        if results:
+                            # Earlier physical actions have receipts, so retrying
+                            # the whole HubResponse could duplicate user-visible
+                            # text. Preserve the existing publication checkpoint
+                            # semantics instead of treating it as unsent.
+                            self._mark_delivery_publication_uncertain(
+                                delivery,
+                                error_code=error_code,
+                            )
+                            self._record_error(
+                                "onebot.response.publication_uncertain",
+                                {
+                                    "reason": "partial_action_rejected",
+                                    "response_id": delivery.response.response_id,
+                                    "run_id": delivery.response.run_id,
+                                    "onebot_action": action_name,
+                                },
+                            )
+                        else:
+                            self._mark_delivery_failed(
+                                delivery,
+                                retryable=False,
+                                error_code=error_code,
+                            )
+                        delivery_settled = True
+                    finally:
+                        self._cleanup_speech_output(delivery.response.response_id)
+                    return
+                results.append(result)
+                delay = self._connector.segment_delay_seconds(index + 1)
+                if delay > 0 and index + 1 < len(payloads):
+                    await asyncio.wait_for(
+                        asyncio.sleep(delay),
+                        timeout=max(0, send_deadline - time.monotonic()),
+                    )
+            ack_arguments = {
+                "consumer_id": self._consumer_id,
+                "lease_id": delivery.lease_id,
+            }
+            output_modality = self._speech_output_modality(action)
+            if output_modality is not None:
+                ack_arguments["output_modality"] = output_modality
+            self._ack_response(
+                delivery.response.response_id,
+                **ack_arguments,
+            )
+            delivery_settled = True
+            speech_error = self._speech_output_errors.get(delivery.response.response_id)
+            if speech_error is not None and results and self._speech_failure_feedback is not None:
+                self._speech_failure_feedback(delivery.response, speech_error)
+            self._remember_delivered_interaction(delivery)
+            self._cleanup_speech_output(delivery.response.response_id)
+            with self._lock:
+                self._delivered_responses += 1
+                self._last_delivery_at = time.time()
+            self._record_event(
+                {
+                    "event": "onebot.response.delivered",
+                    "component": self.component_name,
+                    "response_id": delivery.response.response_id,
+                    "run_id": delivery.response.run_id,
+                    "onebot_data": [item.get("data") for item in results],
+                }
+            )
+            return
+        except asyncio.CancelledError:
+            self._cleanup_speech_output(delivery.response.response_id)
+            raise
+        except asyncio.TimeoutError:
+            try:
+                if publication_started:
+                    self._mark_delivery_publication_uncertain(
+                        delivery,
+                        error_code="onebot_publication_uncertain_timeout",
+                    )
+                    self._record_error(
+                        "onebot.response.publication_uncertain",
+                        {
+                            "reason": "action_response_timeout",
+                            "response_id": delivery.response.response_id,
+                            "run_id": delivery.response.run_id,
+                        },
+                    )
+                else:
+                    self._mark_delivery_failed(
+                        delivery,
+                        retryable=True,
+                        error_code="onebot_prepare_timeout",
+                        retry_delay_seconds=1.0,
+                    )
+            finally:
+                self._cleanup_speech_output(delivery.response.response_id)
+        except Exception as exc:
+            error_code = f"onebot_send_{type(exc).__name__}"
+            if delivery_settled:
+                self._cleanup_speech_output(delivery.response.response_id)
+                self._record_error(
+                    "onebot.response.post_terminal_followup_failed",
+                    {
+                        "exception_type": type(exc).__name__,
+                        "exception_message": str(exc),
+                        "response_id": delivery.response.response_id,
+                        "run_id": delivery.response.run_id,
+                    },
+                )
+                return
+            if publication_started:
+                self._mark_delivery_publication_uncertain(
+                    delivery,
+                    error_code=error_code,
+                )
+                self._record_error(
+                    "onebot.response.publication_uncertain",
+                    {
+                        "reason": "transport_exception",
+                        "exception_type": type(exc).__name__,
+                        "exception_message": str(exc),
+                        "response_id": delivery.response.response_id,
+                        "run_id": delivery.response.run_id,
+                    },
+                )
+                self._cleanup_speech_output(delivery.response.response_id)
+                return
+            self._mark_delivery_failed(
+                delivery,
+                retryable=True,
+                error_code=error_code,
+                retry_delay_seconds=1.0,
+            )
+            self._record_error(
+                "onebot.response.send_failed",
+                {
+                    "exception_type": type(exc).__name__,
+                    "exception_message": str(exc),
+                    "response_id": delivery.response.response_id,
+                },
+            )
+
+    def _response_cancelled(self, delivery: ResponseDelivery) -> bool:
+        if self._is_response_cancelled is not None:
+            return self._is_response_cancelled(delivery.response)
+        if self._get_run is None:
+            return False
+        state = self._get_run(delivery.response.run_id)
+        return state is not None and state.status == HubRunStatus.CANCELLED
+
+    async def _with_speech_output(
+        self, action: Any, response_id: str, *, delivery: ResponseDelivery | None = None,
+    ) -> Any:
+        from ..contracts import AttachmentLocator, AttachmentReference
+
+        settings = self._settings_store.load()
+        speech = settings.speech
+        if any(part.part_type in {PayloadPartType.VOICE, PayloadPartType.AUDIO}
+               for part in action.payload_parts):
+            return action
+        text = "\n".join(
+            part.content or ""
+            for part in action.payload_parts
+            if part.part_type == PayloadPartType.TEXT
+        ).strip()
+        if not text:
+            return action
+        prepared = delivery.prepared_delivery if delivery is not None else None
+        if prepared is None and (not speech.tts_enabled or self._synthesize_text is None):
+            return action
+
+        def save(preparation: dict[str, Any]) -> None:
+            if delivery is not None and self._save_response_preparation is not None:
+                self._save_response_preparation(
+                    response_id, consumer_id=self._consumer_id,
+                    lease_id=delivery.lease_id, prepared_delivery=preparation,
+                )
+
+        if prepared is not None and prepared.get("speech_error"):
+            self._speech_output_errors[response_id] = str(prepared["speech_error"])
+            return action
+        local = self._speech_output_paths.get(response_id)
+        if prepared is not None:
+            attachments = prepared.get("attachments") or []
+            if not attachments:
+                return action
+            attachment = AttachmentReference.model_validate(attachments[0])
+            local = Path(next(locator.value for locator in attachment.locators
+                              if str(locator.kind) == "local_path")).resolve(strict=True)
+            self._speech_output_paths[response_id] = local
+        elif local is None or not local.is_file():
+            try:
+                path = await self._tts_call.call_async(
+                    self._synthesize_text,
+                    text,
+                    None,
+                    None,
+                    None,
+                    speech.tts_audio_format,
+                    timeout=self._speech_timeout_seconds,
+                )
+                local = Path(path).resolve(strict=True)
+            except Exception as exc:
+                error_code = getattr(exc, "code", None) or "speech.inference_failed"
+                error = f"{error_code}: {exc}"[:256]
+                save({"attachments": [], "speech_error": error})
+                self._speech_output_errors[response_id] = error
+                self._record_error(
+                    "onebot.speech.synthesis_failed",
+                    {"exception_type": type(exc).__name__},
+                )
+                return action
+            self._speech_output_paths[response_id] = local
+        if prepared is None:
+            attachment = AttachmentReference(
+                media_type="audio", filename=local.name, mime_type="audio/wav",
+                size_bytes=local.stat().st_size,
+                locators=[AttachmentLocator(kind="local_path", value=str(local))],
+            )
+            save({"attachments": [attachment.model_dump(mode="json")],
+                  "speech_error": None, "tts_dual_output": speech.tts_dual_output})
+        self._speech_output_inline_values[response_id] = self._inline_audio_value_for_onebot(local)
+        voice = PayloadPart(
+            part_type=PayloadPartType.VOICE,
+            asset_ref=AssetRef(
+                asset_id=f"tts-{response_id}", media_type="audio", uri=str(local),
+                mime_type="audio/wav", filename=local.name,
+                size_bytes=local.stat().st_size, temporary=True,
+            ),
+            # Generated speech is a separate physical message in dual mode.
+            metadata={"beichen_generated_tts": True},
+        )
+        dual_output = (prepared or {}).get("tts_dual_output", speech.tts_dual_output)
+        original = (list(action.payload_parts) if dual_output else [
+            part for part in action.payload_parts if part.part_type != PayloadPartType.TEXT
+        ])
+        return action.model_copy(update={"payload_parts": [*original, voice]})
+
+    def _inline_audio_value_for_onebot(self, local: Path) -> str:
+        maximum_bytes = self._speech_output_inline_maximum_bytes()
+        if not local.is_file():
+            raise ValueError("OneBot speech output artifact is unavailable")
+        if local.stat().st_size > maximum_bytes:
+            raise ValueError("OneBot speech output exceeds inline size limit")
+        with local.open("rb") as source:
+            content = source.read(maximum_bytes + 1)
+        if not content or len(content) > maximum_bytes:
+            raise ValueError("OneBot speech output size is invalid")
+        return "base64://" + base64.b64encode(content).decode("ascii")
+
+    def _inline_speech_output_payloads(
+        self,
+        payloads: list[dict[str, Any]],
+        response_id: str,
+    ) -> None:
+        inline_value = self._speech_output_inline_values.get(response_id)
+        local = self._speech_output_paths.get(response_id)
+        if inline_value is None or local is None:
+            return
+        local_value = str(local)
+        for payload in payloads:
+            params = payload.get("params")
+            if not isinstance(params, dict):
+                continue
+            message = params.get("message")
+            if not isinstance(message, list):
+                continue
+            for segment in message:
+                if not isinstance(segment, dict) or segment.get("type") != "record":
+                    continue
+                data = segment.get("data")
+                if isinstance(data, dict) and str(data.get("file") or "") == local_value:
+                    data["file"] = inline_value
+
+    @classmethod
+    def _redacted_inline_audio_for_trace(cls, value: Any) -> Any:
+        if isinstance(value, dict):
+            return {
+                key: cls._redacted_inline_audio_for_trace(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [cls._redacted_inline_audio_for_trace(item) for item in value]
+        if isinstance(value, str) and value.startswith("base64://"):
+            return f"base64://<redacted:{len(value) - len('base64://')} chars>"
+        if (
+            isinstance(value, str)
+            and value.startswith("data:")
+            and ";base64," in value
+        ):
+            return f"data:<base64 redacted:{len(value)} chars>"
+        return value
+
+    @staticmethod
+    def _speech_output_modality(action: Any) -> OutputDeliveryModality | None:
+        kinds = {part.part_type for part in action.payload_parts}
+        if PayloadPartType.VOICE not in kinds:
+            return None
+        if PayloadPartType.TEXT in kinds:
+            return OutputDeliveryModality.TEXT_AND_VOICE
+        return OutputDeliveryModality.VOICE
+
+    def _cleanup_speech_output(self, response_id: str) -> None:
+        self._speech_output_inline_values.pop(response_id, None)
+        self._speech_output_errors.pop(response_id, None)
+        path = self._speech_output_paths.pop(response_id, None)
+        if path is not None and self._save_response_preparation is None:
+            path.unlink(missing_ok=True)
+
+    def _cleanup_all_speech_outputs(self) -> None:
+        paths = tuple(self._speech_output_paths.values())
+        self._speech_output_paths.clear()
+        self._speech_output_inline_values.clear()
+        self._speech_output_errors.clear()
+        if self._save_response_preparation is None:
+            for path in paths:
+                path.unlink(missing_ok=True)
+
+    def _mark_delivery_failed(
+        self,
+        delivery: ResponseDelivery,
+        *,
+        retryable: bool,
+        error_code: str,
+        retry_delay_seconds: float = 0,
+    ) -> None:
+        with self._lock:
+            self._failed_deliveries += 1
+        self._nack_response(
+            delivery.response.response_id,
+            consumer_id=self._consumer_id,
+            lease_id=delivery.lease_id,
+            retryable=retryable,
+            error_code=error_code,
+            retry_delay_seconds=retry_delay_seconds,
+        )
+
+    def _mark_delivery_publication_started(
+        self,
+        delivery: ResponseDelivery,
+    ) -> None:
+        if self._mark_response_publication_started is None:
+            raise RuntimeError("response_publication_checkpoint_unavailable")
+        self._mark_response_publication_started(
+            delivery.response.response_id,
+            consumer_id=self._consumer_id,
+            lease_id=delivery.lease_id,
+        )
+
+    def _mark_delivery_publication_uncertain(
+        self,
+        delivery: ResponseDelivery,
+        *,
+        error_code: str,
+    ) -> None:
+        if self._mark_response_publication_uncertain is None:
+            raise RuntimeError("response_publication_checkpoint_unavailable")
+        with self._lock:
+            self._failed_deliveries += 1
+        self._mark_response_publication_uncertain(
+            delivery.response.response_id,
+            consumer_id=self._consumer_id,
+            lease_id=delivery.lease_id,
+            error_code=error_code,
+        )
+
+    def _fail_pending_echoes(self, reason: str) -> None:
+        for echo, future in list(self._pending_echo.items()):
+            if not future.done():
+                future.set_exception(RuntimeError(reason))
+            self._pending_echo.pop(echo, None)
+
+    def _stable_event_id(self, payload: dict[str, Any]) -> str:
+        identity_keys = (
+            "post_type",
+            "message_type",
+            "message_id",
+            "event_id",
+            "time",
+            "self_id",
+            "user_id",
+            "group_id",
+            "request_type",
+            "notice_type",
+            "sub_type",
+        )
+        identity = {
+            key: payload[key]
+            for key in identity_keys
+            if payload.get(key) is not None
+        }
+        if payload.get("message_id") is None and payload.get("event_id") is None:
+            identity["raw_payload_sha256"] = self._json_sha256(payload)
+        return "onebot:" + self._json_sha256(
+            {
+                "connector_id": self._connector.connector_id,
+                "connector_instance_id": self._connector.runtime_instance_id,
+                "protocol_identity": identity,
+            }
+        )
+
+    def _config_revision(self) -> str:
+        settings = self._settings_store.load()
+        if hasattr(settings, "model_dump"):
+            payload = settings.model_dump(mode="json")
+        else:
+            payload = vars(settings)
+        return self._json_sha256(payload)
+
+    @staticmethod
+    def _json_sha256(payload: Any) -> str:
+        serialized = json.dumps(
+            payload,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+            default=str,
+        )
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+    def _authorized(self, websocket: Any, path: str) -> bool:
+        token = self._settings_store.load().reverse_websocket.token
+        if not token:
+            return True
+        parsed = urlparse(path)
+        query_values = parse_qs(parsed.query).get("access_token") or []
+        query_token = query_values[0] if query_values else None
+        if query_token == token:
+            return True
+        headers = getattr(websocket, "request_headers", None)
+        request = getattr(websocket, "request", None)
+        if headers is None and request is not None:
+            headers = getattr(request, "headers", None)
+        authorization = headers.get("Authorization") if headers else None
+        return authorization == f"Bearer {token}"
+
+    @staticmethod
+    def _connection_path(websocket: Any, path: str | None) -> str:
+        if path is not None:
+            return path
+        request = getattr(websocket, "request", None)
+        if request is not None and getattr(request, "path", None) is not None:
+            return str(request.path)
+        return str(getattr(websocket, "path", ""))
+
+    @classmethod
+    def _onebot_action_succeeded(
+        cls,
+        payload: dict[str, Any],
+        *,
+        action: str = "",
+    ) -> bool:
+        status_present = payload.get("status") is not None
+        status_ok = status_present and str(payload.get("status")).lower() == "ok"
+        retcode_present = payload.get("retcode") is not None
+        retcode = payload.get("retcode")
+        retcode_ok = (
+            retcode_present
+            and not isinstance(retcode, bool)
+            and retcode == 0
+        )
+        if (status_present and not status_ok) or (retcode_present and not retcode_ok):
+            return False
+        if action in {"send_private_msg", "send_group_msg"}:
+            return status_ok and retcode_ok and cls._valid_message_id(payload)
+        return status_ok or retcode_ok
+
+    @classmethod
+    def _onebot_error_code(
+        cls,
+        payload: dict[str, Any],
+        *,
+        action: str = "",
+    ) -> str:
+        retcode = payload.get("retcode")
+        status = payload.get("status")
+        wording = payload.get("wording")
+        status_ok = status is not None and str(status).lower() == "ok"
+        retcode_ok = (
+            retcode is not None
+            and not isinstance(retcode, bool)
+            and retcode == 0
+        )
+        if retcode is not None and not retcode_ok:
+            return f"onebot_retcode_{retcode}"
+        if status is not None and not status_ok:
+            return f"onebot_status_{status}"
+        if action in {"send_private_msg", "send_group_msg"}:
+            if status is None:
+                return "onebot_status_missing"
+            if retcode is None:
+                return "onebot_retcode_missing"
+            if not cls._valid_message_id(payload):
+                return "onebot_message_id_missing"
+        if wording:
+            return str(wording)
+        return "onebot_action_failed"
+
+    @staticmethod
+    def _valid_message_id(payload: dict[str, Any]) -> bool:
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return False
+        message_id = data.get("message_id")
+        if isinstance(message_id, bool) or message_id is None:
+            return False
+        if isinstance(message_id, int):
+            return message_id != 0
+        return isinstance(message_id, str) and bool(message_id.strip())
+
+    def _record_event(self, payload: dict[str, Any]) -> None:
+        if self._recorder is None:
+            return
+        try:
+            self._recorder.record_process_event(payload)
+        except Exception:
+            return
+
+    def _record_error(self, name: str, payload: dict[str, Any]) -> None:
+        if self._recorder is None:
+            return
+        try:
+            self._recorder.record_error(
+                name=name,
+                source_component=self.component_name,
+                payload=payload,
+            )
+        except Exception:
+            return

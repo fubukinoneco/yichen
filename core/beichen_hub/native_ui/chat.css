@@ -1,0 +1,35 @@
+.chatSurface {
+  display: grid;
+  grid-template-rows: auto minmax(260px, 1fr) auto;
+  gap: 14px;
+  min-height: 560px;
+}
+.chatComposer {
+  display: grid;
+  gap: 8px;
+}
+.chatActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.chatActions button {
+  margin: 0;
+}
+.chatRouteGrid {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(220px, 1fr);
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line-soft);
+  background: var(--toolbar);
+}
+.chatRouteGrid label {
+  margin: 0 0 5px;
+}
+.chatSurface .messages {
+  border: 1px solid var(--line-soft);
+  background: #f3f6f7;
+  padding: 12px;
+}

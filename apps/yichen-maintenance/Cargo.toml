@@ -1,0 +1,32 @@
+[package]
+name = "yichen-maintenance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "yichen-updater"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.10.9"
+semver = "=1.0.28"
+reqwest = { version = "=0.12.24", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+minisign-verify = "=0.3.0"
+yichen-identity = { path = "../../crates/yichen-identity" }
+yichen-platform-credentials = { path = "../../crates/yichen-platform-credentials" }
+zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2"] }
+# zip's deflate reader uses the already locked Rust backend, not a system zlib DLL.
+flate2 = { version = "=1.1.9", default-features = false, features = ["rust_backend"] }
+tar = { version = "=0.4.46", default-features = false }
+yichen-webview-native = { path = "../../crates/yichen-webview-native" }
+yichen-sqlite-native = { path = "../../crates/yichen-sqlite-native" }
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "=0.1.11"
+yichen-file-native = { path = "../../crates/yichen-file-native" }
+
+[lints]
+workspace = true

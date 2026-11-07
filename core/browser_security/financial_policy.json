@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "deny_unclassified_nonlocal_ip": true,
+  "blocked_domain_suffixes": [
+    "alipay.com",
+    "mch.weixin.qq.com",
+    "pay.weixin.qq.com",
+    "wechatpay.cn",
+    "tp-pay.snssdk.com"
+  ],
+  "blocked_host_labels": ["pay", "payment", "payments", "cashier", "wallet", "bank", "banking", "finance", "financial", "investment", "investments", "securities", "insurance", "loan", "loans"],
+  "blocked_route_segments": [
+    "pay", "payment", "payments", "cashier", "checkout", "wallet", "bank", "banking",
+    "finance", "financial", "recharge", "withdraw", "withdrawal", "remittance",
+    "loan", "loans", "investment", "investments", "insurance", "securities",
+    "payout", "topup", "creditcard",
+    "\u652f\u4ed8", "\u6536\u94f6\u53f0", "\u94b1\u5305", "\u91d1\u878d", "\u5145\u503c", "\u63d0\u73b0"
+  ],
+  "route_query_keys": ["route", "page", "screen", "view"],
+  "route_file_extensions": ["html", "htm", "jsp", "aspx", "php", "json"],
+  "sources": [
+    "https://open.alipay.com/",
+    "https://github.com/wechatpay-apiv3/wechatpay-java/blob/main/README.md",
+    "https://github.com/wechatpay-apiv3/wechatpay-skills/blob/main/wechatpay-payment-integration/SKILL.md",
+    "https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/douyin_mall/thirdparty_sdk_qt.html?hide_nav_bar=1"
+  ]
+}

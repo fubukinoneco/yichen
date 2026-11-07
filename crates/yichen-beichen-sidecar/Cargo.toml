@@ -1,0 +1,13 @@
+[package]
+name = "yichen-beichen-sidecar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json = "1"
+yichen-managed-sidecar = { path = "../yichen-managed-sidecar" }
+yichen-runtime = { path = "../yichen-runtime" }
+
+[lints]
+workspace = true

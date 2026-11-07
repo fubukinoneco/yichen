@@ -1,0 +1,437 @@
+{
+  "schema_id": "yichen.llm_workbench.tool_package.v1",
+  "schema_version": 1,
+  "package_id": "resource_index.stage1",
+  "package_version": 5,
+  "package_digest": "a5abc394dbcd04fb5b6cc324e8be7661f812f4b953a7a2b5e56ff1434a6945b0",
+  "owner_module": "resource_index",
+  "tools": [
+    {
+      "name": "resource_stage1_read_directory",
+      "version": "2.0",
+      "description": "读取指定相对目录的一层内容。超过 5 个条目时只显示前 3 个和后 2 个，并返回完整后缀统计。",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "relative_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "相对资源包根目录的路径；根目录填写 .，其余使用 / 分隔。"
+          }
+        },
+        "required": [
+          "relative_path"
+        ],
+        "additionalProperties": false
+      },
+      "handler_ref": "resource.stage1.read_directory",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": [
+        "resource_classification"
+      ],
+      "exposure_scope": "resource.stage1.boundary",
+      "exposure_planning_hint": "【第一阶段资源结构】从根目录 . 开始，优先完整判断当前一层：直接是最小资源项的路径记入 selected_paths；仍需进入判断的目录再读取。普通读取在条目超过 5 个时显示前 3 后 2 和全目录后缀统计；只有省略会影响判断时才使用固定 30 条分页的完整读取。全部检查完成后仅调用一次 complete_structure(selected_paths)。selected_paths 至少 1 项，使用 / 分隔的相对路径；选择文件夹后不能再选择其内部路径，选择内部路径后不能再选择其父文件夹。",
+      "activation_instruction": null
+    },
+    {
+      "name": "resource_stage1_read_directory_full_page",
+      "version": "2.0",
+      "description": "强制读取指定相对目录的完整条目页。每页固定 30 个条目，page 从 1 开始。",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "relative_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "相对资源包根目录的路径；根目录填写 .，其余使用 / 分隔。"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8739,
+            "description": "从 1 开始的页码；每页固定返回 30 个条目。"
+          }
+        },
+        "required": [
+          "relative_path",
+          "page"
+        ],
+        "additionalProperties": false
+      },
+      "handler_ref": "resource.stage1.read_directory_full_page",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 64,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": [
+        "resource_classification"
+      ],
+      "exposure_scope": "resource.stage1.boundary",
+      "exposure_planning_hint": "【第一阶段资源结构】从根目录 . 开始，优先完整判断当前一层：直接是最小资源项的路径记入 selected_paths；仍需进入判断的目录再读取。普通读取在条目超过 5 个时显示前 3 后 2 和全目录后缀统计；只有省略会影响判断时才使用固定 30 条分页的完整读取。全部检查完成后仅调用一次 complete_structure(selected_paths)。selected_paths 至少 1 项，使用 / 分隔的相对路径；选择文件夹后不能再选择其内部路径，选择内部路径后不能再选择其父文件夹。",
+      "activation_instruction": null
+    },
+    {
+      "name": "resource_stage1_complete_structure",
+      "version": "2.0",
+      "description": "提交已完成判断的资源项相对路径。宿主检查非空和父子互斥，并在内部完成结构写入；模型不接触版本、节点引用或完成态。",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "selected_paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "minItems": 1,
+            "maxItems": 4095,
+            "uniqueItems": true,
+            "description": "资源项相对路径；父目录与其子路径不可同时出现。"
+          }
+        },
+        "required": [
+          "selected_paths"
+        ],
+        "additionalProperties": false
+      },
+      "handler_ref": "resource.stage1.complete_structure",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 4,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": [
+        "resource_classification"
+      ],
+      "exposure_scope": "resource.stage1.boundary",
+      "exposure_planning_hint": "【第一阶段资源结构】从根目录 . 开始，优先完整判断当前一层：直接是最小资源项的路径记入 selected_paths；仍需进入判断的目录再读取。普通读取在条目超过 5 个时显示前 3 后 2 和全目录后缀统计；只有省略会影响判断时才使用固定 30 条分页的完整读取。全部检查完成后仅调用一次 complete_structure(selected_paths)。selected_paths 至少 1 项，使用 / 分隔的相对路径；选择文件夹后不能再选择其内部路径，选择内部路径后不能再选择其父文件夹。",
+      "activation_instruction": null,
+      "completes_run_on_success": true
+    },
+    {
+      "name": "resource_stage1_submit_fact_row",
+      "version": "2.0",
+      "description": "一次写入当前资源项的全部统一基本事实和最终分类。缺失值和缺失来源统一使用唯一哨兵“暂无”；宿主负责转换哨兵、身份、版本、完成状态与持久化顺序。",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "cells": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "field_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256,
+                  "pattern": "^[a-z][a-z0-9_.-]*$"
+                },
+                "value": {
+                  "description": "当前字段的业务值。dirty=2（暂无）时固定写字符串“暂无”；dirty=3 没有候选时也写“暂无”，有候选时按动态字段合同写候选值；dirty=0 写确定值。不要写 JSON null、字符串“null”、空字符串或空数组。"
+                },
+                "dirty": {
+                  "type": "integer",
+                  "description": "字段判定：0=确定，2=暂无，3=不确定。dirty=2 时 value 固定为字符串“暂无”。",
+                  "enum": [
+                    0,
+                    2,
+                    3
+                  ]
+                },
+                "source": {
+                  "description": "直接证据写 URL 或非空 URL 数组；没有合法来源时固定写字符串“暂无”；只用模型知识时写 LLM 且 dirty=3。不要写 JSON null、字符串“null”、空字符串或空数组。",
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "const": "暂无"
+                    },
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2048,
+                      "pattern": "^(LLM|https?://[^\\u0000\\s]+)$"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 2048,
+                        "pattern": "^(LLM|https?://[^\\u0000\\s]+)$"
+                      },
+                      "minItems": 1,
+                      "maxItems": 16,
+                      "uniqueItems": true
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "field_id",
+                "value",
+                "dirty",
+                "source"
+              ],
+              "additionalProperties": false,
+              "allOf": [
+                {
+                  "if": {
+                    "properties": {
+                      "dirty": {
+                        "const": 0
+                      }
+                    },
+                    "required": [
+                      "dirty"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "value": {
+                        "not": {
+                          "enum": [
+                            null,
+                            "暂无",
+                            "null",
+                            "",
+                            []
+                          ]
+                        }
+                      },
+                      "source": {
+                        "oneOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2048,
+                            "pattern": "^https?://[^\\u0000\\s]+$"
+                          },
+                          {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048,
+                              "pattern": "^https?://[^\\u0000\\s]+$"
+                            },
+                            "minItems": 1,
+                            "maxItems": 16,
+                            "uniqueItems": true
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "dirty": {
+                        "const": 2
+                      }
+                    },
+                    "required": [
+                      "dirty"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "value": {
+                        "type": "string",
+                        "const": "暂无"
+                      },
+                      "source": {
+                        "oneOf": [
+                          {
+                            "type": "string",
+                            "const": "暂无"
+                          },
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2048,
+                            "pattern": "^https?://[^\\u0000\\s]+$"
+                          },
+                          {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048,
+                              "pattern": "^https?://[^\\u0000\\s]+$"
+                            },
+                            "minItems": 1,
+                            "maxItems": 16,
+                            "uniqueItems": true
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "if": {
+                    "properties": {
+                      "dirty": {
+                        "const": 3
+                      }
+                    },
+                    "required": [
+                      "dirty"
+                    ]
+                  },
+                  "then": {
+                    "properties": {
+                      "value": {
+                        "not": {
+                          "enum": [
+                            null,
+                            "null",
+                            "",
+                            []
+                          ]
+                        }
+                      },
+                      "source": {
+                        "oneOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2048,
+                            "pattern": "^(LLM|https?://[^\\u0000\\s]+)$"
+                          },
+                          {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2048,
+                              "pattern": "^(LLM|https?://[^\\u0000\\s]+)$"
+                            },
+                            "minItems": 1,
+                            "maxItems": 16,
+                            "uniqueItems": true
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            },
+            "minItems": 1,
+            "maxItems": 256
+          },
+          "classification": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[a-z][a-z0-9_.-]*$"
+              },
+              "dirty": {
+                "type": "integer",
+                "enum": [
+                  0,
+                  3
+                ]
+              },
+              "source": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "pattern": "^(LLM|https?://[^\\u0000\\s]+)$"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2048,
+                      "pattern": "^(LLM|https?://[^\\u0000\\s]+)$"
+                    },
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "uniqueItems": true
+                  }
+                ]
+              }
+            },
+            "required": [
+              "value",
+              "dirty",
+              "source"
+            ],
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "dirty": {
+                      "const": 0
+                    }
+                  },
+                  "required": [
+                    "dirty"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "source": {
+                      "oneOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2048,
+                          "pattern": "^https?://[^\\u0000\\s]+$"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 2048,
+                            "pattern": "^https?://[^\\u0000\\s]+$"
+                          },
+                          "minItems": 1,
+                          "maxItems": 16,
+                          "uniqueItems": true
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "cells",
+          "classification"
+        ],
+        "additionalProperties": false
+      },
+      "handler_ref": "resource.stage1.submit_fact_row",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 8,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": [
+        "resource_classification"
+      ],
+      "exposure_scope": "resource.stage1.research",
+      "exposure_planning_hint": "【第一阶段事实表】完成全部字段后，一次调用 resource_stage1_submit_fact_row 提交完整 cells 与 classification。缺失值和缺失来源都固定写“暂无”；不确定且没有候选时 value 也写“暂无”。拒绝时仅修正所报错误格并重发完整行；工具成功即完成。",
+      "activation_instruction": "暂无示例：{\"value\":\"暂无\",\"dirty\":2,\"source\":\"暂无\"}。有直接证据时把 source 替换为 URL。不要写 JSON null、字符串\"null\"、空字符串或空数组。",
+      "completes_run_on_success": true
+    }
+  ]
+}

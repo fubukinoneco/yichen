@@ -1,0 +1,29 @@
+{
+  "manifest_version": 1,
+  "module_id": "system.multimedia",
+  "aliases": [],
+  "window_kinds": [],
+  "display_name": "多媒体",
+  "lifecycle": {
+    "execution_owner": "module",
+    "close_behavior": "module_controlled",
+    "inactive_desktop_behavior": "module_controlled",
+    "minimized_behavior": "continue"
+  },
+  "fixed_window": {
+    "renderer_id": "multimedia",
+    "title": "多媒体",
+    "min_width": 360,
+    "min_height": 160,
+    "instance_projection": {
+      "binding_kinds": ["session"],
+      "styles": [
+        { "id": "page", "label": "整页", "min_width": 640, "min_height": 420 },
+        { "id": "compact", "label": "小窗", "min_width": 360, "min_height": 340 },
+        { "id": "audio", "label": "音频", "min_width": 360, "min_height": 160 },
+        { "id": "study", "label": "学习", "min_width": 640, "min_height": 360 }
+      ],
+      "full_page": true
+    }
+  }
+}

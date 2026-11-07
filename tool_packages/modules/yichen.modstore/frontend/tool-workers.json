@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "module_id": "yichen.modstore",
+  "modules": [
+    {
+      "module_ref": "yichen.modstore.review_inputs",
+      "entry": "frontend/review-input-worker.ts",
+      "exports": [
+        {
+          "package_id": "yichen.modstore.review",
+          "package_version": 1,
+          "handler_ref": "modstore.review.describe",
+          "host_operation": "llm.workbench.tool_packages.call",
+          "export_name": "describeReviewSubject"
+        },
+        {
+          "package_id": "yichen.modstore.review",
+          "package_version": 1,
+          "handler_ref": "modstore.review.list_members",
+          "host_operation": "llm.workbench.tool_packages.call",
+          "export_name": "listReviewMembers"
+        },
+        {
+          "package_id": "yichen.modstore.review",
+          "package_version": 1,
+          "handler_ref": "modstore.review.read_member",
+          "host_operation": "llm.workbench.tool_packages.call",
+          "export_name": "readReviewMemberPage"
+        },
+        {
+          "package_id": "yichen.modstore.review",
+          "package_version": 1,
+          "handler_ref": "modstore.review.read_handbook",
+          "host_operation": "llm.workbench.tool_packages.call",
+          "export_name": "readReviewHandbookPage"
+        }
+      ]
+    }
+  ]
+}

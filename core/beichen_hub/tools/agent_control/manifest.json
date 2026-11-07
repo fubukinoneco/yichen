@@ -1,0 +1,443 @@
+{
+  "schema_version": 1,
+  "package_id": "yichen.agent_control",
+  "version": "0.20.0",
+  "display_name": "易辰原生控制接口",
+  "summary": "对易辰框架的原生控制接口（非必要情况下不直接使用）。先查询工具包清单，再按需调用具体脚本工具。",
+  "manual_ref": "manual.agent_control",
+  "provider_module": "module.agent_control",
+  "scripts": [
+    {
+      "name": "network-timing-capture",
+      "script": "bridge_client.py",
+      "description": "显式捕获当前身份和工作区下一次网络设置更新的有界阶段耗时，不执行网络变更，忙碌时不覆盖。",
+      "arguments": []
+    },
+    {
+      "name": "network-timing",
+      "script": "bridge_client.py",
+      "description": "按精确 command_id 读取已捕获网络设置阶段、耗时与安全码，不返回端口、地址、身份或规则，读取不启动采集。",
+      "arguments": ["command_id"]
+    },
+    {
+      "name": "status",
+      "script": "bridge_client.py",
+      "description": "读取桌面应用运行状态与受支持的安全投影。",
+      "arguments": []
+    },
+    {
+      "name": "diagnostics",
+      "script": "bridge_client.py",
+      "description": "按上限、游标和过滤条件读取诊断日志。",
+      "arguments": ["limit", "cursor", "code", "severity"]
+    },
+    {
+      "name": "component-instances",
+      "script": "bridge_client.py",
+      "description": "读取当前身份和工作区的组件生命周期、状态投影可用性与脱敏命令队列计数。",
+      "arguments": ["instance_id"]
+    },
+    {
+      "name": "tasks",
+      "script": "bridge_client.py",
+      "description": "分页列出当前身份的 V2 工作台任务脱敏摘要。",
+      "arguments": ["limit", "cursor"]
+    },
+    {
+      "name": "task",
+      "script": "bridge_client.py",
+      "description": "按 execution_ref 读取当前身份的 V2 工作台任务及交付脱敏状态。",
+      "arguments": ["execution_ref"]
+    },
+    {
+      "name": "workbench-task-cancel",
+      "script": "bridge_client.py",
+      "description": "按 execution_ref 和有界理由，通过当前桌面认证身份的标准 Control 端口请求取消 V2 工作台任务。",
+      "arguments": ["execution_ref", "reason"]
+    },
+    {
+      "name": "beichen-workbench-delivery",
+      "script": "bridge_client.py",
+      "description": "按 execution_ref 读取当前身份的北辰工作台交付闭环安全诊断。",
+      "arguments": ["execution_ref"]
+    },
+    {
+      "name": "workbench-thread-release",
+      "script": "bridge_client.py",
+      "description": "按 execution_ref 对当前身份和工作区做一次实时只读线程回收状态查询；不触发维护、释放或重试。",
+      "arguments": ["execution_ref"]
+    },
+    {
+      "name": "personal-link-diagnostics",
+      "script": "bridge_client.py",
+      "description": "按精确link_id或已知peer工作区引用只读当前身份的接入阶段和本地同人映射；不返回邀请或身份原文。",
+      "arguments": ["link_ref"]
+    },
+    {
+      "name": "cognition-chain-capture",
+      "script": "bridge_client.py",
+      "description": "显式开启当前身份一条计划请求的有界取证，可选conversation、formal_commit或recovery_cache；不执行请求或恢复。",
+      "arguments": ["request_id", "capture_target"]
+    },
+    {
+      "name": "cognition-chain",
+      "script": "bridge_client.py",
+      "description": "按request_id和capture_target只读显式捕获的会话、正式提交或恢复元数据，不启动捕获、不读取正文。",
+      "arguments": ["request_id", "capture_target"]
+    },
+    {
+      "name": "cognition-diagnostics",
+      "script": "bridge_client.py",
+      "description": "只读当前身份和工作区已绑定的认知运行健康与恢复暂存计数；不启动或恢复运行，不返回认知正文。",
+      "arguments": []
+    },
+    {
+      "name": "capability-registry-diagnostics",
+      "script": "bridge_client.py",
+      "description": "读取当前身份和工作区在真实工具网关中的可见目录 generation、hash 与有界计数；不返回权限上下文、工具定义或提示词。",
+      "arguments": []
+    },
+    {
+      "name": "beichen-conversation-diagnostics",
+      "script": "bridge_client.py",
+      "description": "按 request_id 和流程读取当前身份与工作区的 v2 北辰 Run 诊断，含工具失败和浏览器租约类型、同引用与清理状态，不返回租约值或正文。",
+      "arguments": ["request_id", "flow"]
+    },
+    {
+      "name": "beichen-conversation-trace",
+      "script": "bridge_client.py",
+      "description": "Read original same-owner trace metadata by tools/model/prompts category with bounded signed continuation; no private payloads or inferred semantic progress.",
+      "arguments": ["request_id", "flow", "category", "cursor"]
+    },
+    {
+      "name": "workbench-diagnostics",
+      "script": "bridge_client.py",
+      "description": "读取脱敏后的工作台进程健康、退出原因与错误分类。",
+      "arguments": []
+    },
+    {
+      "name": "workbench-process-capture",
+      "script": "bridge_client.py",
+      "description": "只读测试窗口的独立进程阶段与有界失败历史；不等待工作台业务锁，不读取任务、正文或原始 stderr。",
+      "arguments": []
+    },
+    {
+      "name": "workbench-timing-capture",
+      "script": "bridge_client.py",
+      "description": "仅在测试前显式开启有界内存时序捕获；可绑定当前身份的 execution_ref，否则捕获下一任务。timing最多30分钟，栈采样最多15分钟，忙碌时不覆盖。",
+      "arguments": ["window_ms", "profile_mode", "execution_ref"]
+    },
+    {
+      "name": "workbench-timing",
+      "script": "bridge_client.py",
+      "description": "按 execution_ref 只读该测试任务的安全阶段耗时和计数，不读取原始账本或模型内容。",
+      "arguments": ["execution_ref"]
+    },
+    {
+      "name": "workbench-request-failures",
+      "script": "bridge_client.py",
+      "description": "只读读取内存中最近最多 8 项、10 分钟 TTL 的工作台请求失败安全字段、类型与代码位置；不含 prompt、业务值或原始 trace，不触发采样。",
+      "arguments": ["limit"]
+    },
+    {
+      "name": "workbench-transcript-diagnostics",
+      "script": "bridge_client.py",
+      "description": "按 execution_ref 检查当前身份单条任务的历史可读性与安全失败位置；不返回对话文本、字段值或原始路径。",
+      "arguments": ["execution_ref"]
+    },
+    {
+      "name": "workbench-task-failures",
+      "script": "bridge_client.py",
+      "description": "按 execution_ref 只读当前身份单条任务的有界内存运行期异常诊断，不含输入、消息、原始路径或日志。",
+      "arguments": ["execution_ref"]
+    },
+    {
+      "name": "activity",
+      "script": "bridge_client.py",
+      "description": "读取资源索引批次活动与控制状态。",
+      "arguments": []
+    },
+    {
+      "name": "control",
+      "script": "bridge_client.py",
+      "description": "读取控制接口自述端点目录。",
+      "arguments": []
+    },
+    {
+      "name": "ready",
+      "script": "bridge_client.py",
+      "description": "读取目录作用域、方案修订、绑定修订与资源清单，用于构造索引请求。",
+      "arguments": []
+    },
+    {
+      "name": "resource-control-plane-detail",
+      "script": "bridge_client.py",
+      "description": "按 resource_id 读取当前身份的一项三阶段审核槽与任务详情。",
+      "arguments": ["resource_id"]
+    },
+    {
+      "name": "resource-control-plane-list",
+      "script": "bridge_client.py",
+      "description": "按三槽状态与任务条件读取当前身份的有界资源控制页。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "resource-control-plane-task-list",
+      "script": "bridge_client.py",
+      "description": "按阶段、状态和关注级别读取当前身份的有界三阶段任务页。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "file-import",
+      "script": "bridge_client.py",
+      "description": "将私有 agent-bridge 收件箱中的一个已围栏文本文件导入当前身份的正式资源目录。",
+      "arguments": ["inbox_file_name", "expected_size_bytes", "expected_sha256"]
+    },
+    {
+      "name": "review-list",
+      "script": "bridge_client.py",
+      "description": "读取当前身份的有界统一审核页。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "review-batch-plan",
+      "script": "bridge_client.py",
+      "description": "按查询摘要、动作和最多 64 个审核 ID 创建身份与时间均由桌面注入的批量领取/释放计划。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "review-batch-execute",
+      "script": "bridge_client.py",
+      "description": "仅凭服务器签发的计划摘要执行桥接进程内缓存的批量领取/释放计划。",
+      "arguments": ["plan_sha256"]
+    },
+    {
+      "name": "resource-mutation-plan",
+      "script": "bridge_client.py",
+      "description": "为当前身份的单资源 Split 或多资源 Merge 生成有界预览；资源身份、源围栏、绝对路径和时间均由桌面解析。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "resource-mutation-execute",
+      "script": "bridge_client.py",
+      "description": "仅凭桌面签发的计划摘要执行同一桌面缓存中的 Split 或 Merge 计划。",
+      "arguments": ["plan_sha256"]
+    },
+    {
+      "name": "review-detail",
+      "script": "bridge_client.py",
+      "description": "读取一项脱敏统一审核详情。",
+      "arguments": ["review_id"]
+    },
+    {
+      "name": "review-events",
+      "script": "bridge_client.py",
+      "description": "读取一项审核的有界脱敏事件页。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "review-claim",
+      "script": "bridge_client.py",
+      "description": "用修订 CAS 和有界租约领取审核项，身份和时间由桌面注入。",
+      "arguments": ["review_id", "expected_revision", "lease_duration_ms"]
+    },
+    {
+      "name": "review-release",
+      "script": "bridge_client.py",
+      "description": "用修订 CAS 释放审核项，身份和时间由桌面注入。",
+      "arguments": ["review_id", "expected_revision"]
+    },
+    {
+      "name": "review-draft-save",
+      "script": "bridge_client.py",
+      "description": "保存不超过 512 KiB 的结构化审核草稿。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "review-return",
+      "script": "bridge_client.py",
+      "description": "使用完整审核头修订围栏退回审核项。",
+      "arguments": ["review_id", "expected_revision", "expected_draft_revision", "expected_decision_revision", "expected_publication_revision", "reason_code", "note"]
+    },
+    {
+      "name": "review-reject",
+      "script": "bridge_client.py",
+      "description": "使用完整审核头修订围栏拒绝审核项。",
+      "arguments": ["review_id", "expected_revision", "expected_draft_revision", "expected_decision_revision", "expected_publication_revision", "reason_code", "note"]
+    },
+    {
+      "name": "review-publish",
+      "script": "bridge_client.py",
+      "description": "使用完整审核头修订围栏发布审核项。",
+      "arguments": ["review_id", "expected_revision", "expected_draft_revision", "expected_decision_revision", "expected_publication_revision"]
+    },
+    {
+      "name": "review-reconcile",
+      "script": "bridge_client.py",
+      "description": "使用完整审核头修订围栏调和发布中或完整性阻断审核项。",
+      "arguments": ["review_id", "expected_revision", "expected_draft_revision", "expected_decision_revision", "expected_publication_revision"]
+    },
+    {
+      "name": "review-quarantine",
+      "script": "bridge_client.py",
+      "description": "按异常行返回的来源、精确记录标签、修订和指纹显式隔离该行。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "stage1-review-load",
+      "script": "bridge_client.py",
+      "description": "读取当前身份的第一阶段正式待审核 schema、候选与草稿，可按队列、会话或目标筛选。",
+      "arguments": ["entry_id", "unit_id", "session_id", "target_id", "limit"]
+    },
+    {
+      "name": "stage1-review-save",
+      "script": "bridge_client.py",
+      "description": "提交完整第一阶段审核决定并复用现有 CAS 与正式发布机制。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "stage2-start",
+      "script": "bridge_client.py",
+      "description": "按权威资源清单提供的资源包修订号和可选资源项选择启动第二阶段索引。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "stage2-status",
+      "script": "bridge_client.py",
+      "description": "按数字 session_id 读取第二阶段会话与审核的脱敏状态。",
+      "arguments": ["session_id"]
+    },
+    {
+      "name": "stage2-cancel",
+      "script": "bridge_client.py",
+      "description": "按数字 session_id 请求取消第二阶段会话。",
+      "arguments": ["session_id"]
+    },
+    {
+      "name": "stage2-pause",
+      "script": "bridge_client.py",
+      "description": "按数字 session_id 与修订号暂停第二阶段会话。",
+      "arguments": ["session_id", "expected_revision"]
+    },
+    {
+      "name": "stage2-resume",
+      "script": "bridge_client.py",
+      "description": "按数字 session_id 与修订号恢复并继续第二阶段会话。",
+      "arguments": ["session_id", "expected_revision"]
+    },
+    {
+      "name": "stage2-retry",
+      "script": "bridge_client.py",
+      "description": "按数字 session_id、修订号与 node_id 重试确切失败节点。",
+      "arguments": ["session_id", "expected_revision", "node_id"]
+    },
+    {
+      "name": "stage3-settings",
+      "script": "bridge_client.py",
+      "description": "读取第三阶段解析器与知识管道选择目录。",
+      "arguments": []
+    },
+    {
+      "name": "stage3-targets",
+      "script": "bridge_client.py",
+      "description": "枚举目录包内可建立第三阶段测试知识库的已发布资源项，并返回逐项跳过原因。",
+      "arguments": ["entry_id"]
+    },
+    {
+      "name": "stage3-classifications",
+      "script": "bridge_client.py",
+      "description": "读取当前身份有效的第三阶段知识切片分类定义。",
+      "arguments": []
+    },
+    {
+      "name": "stage3-bindings",
+      "script": "bridge_client.py",
+      "description": "读取当前身份逐资源项的第三阶段切片分类绑定；owner 字段不会返回。",
+      "arguments": []
+    },
+    {
+      "name": "stage3-binding-set",
+      "script": "bridge_client.py",
+      "description": "为一个正式资源项设置或清除第三阶段切片分类；身份与时间由桌面注入。",
+      "arguments": ["entry_id", "item_id", "classification_id", "clear_classification"]
+    },
+    {
+      "name": "stage3-knowledge-start",
+      "script": "bridge_client.py",
+      "description": "启动现行正式第三阶段知识批次；使用通用 activity 与 cancel --batch-id 观测和取消。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "stage3-ocr-capabilities",
+      "script": "bridge_client.py",
+      "description": "读取第三阶段本地 OCR 能力的脱敏快照。",
+      "arguments": []
+    },
+    {
+      "name": "resource-use-status",
+      "script": "bridge_client.py",
+      "description": "按 use_id 读取当前身份和工作区的统一 Resource Use Coordinator 脱敏快照。",
+      "arguments": ["use_id"]
+    },
+    {
+      "name": "resource-use-prepare",
+      "script": "bridge_client.py",
+      "description": "通过统一 Resource Use Coordinator 准备资源使用操作，组件投影仍由 UI 完成。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "resource-use-commit",
+      "script": "bridge_client.py",
+      "description": "提交已准备的统一 Resource Use Coordinator 操作。",
+      "arguments": ["use_id"]
+    },
+    {
+      "name": "resource-use-cancel",
+      "script": "bridge_client.py",
+      "description": "取消指定的统一 Resource Use Coordinator 操作。",
+      "arguments": ["use_id"]
+    },
+    {
+      "name": "external-login-status",
+      "script": "bridge_client.py",
+      "description": "读取指定外部资源渠道的身份绑定脱敏登录状态。",
+      "arguments": ["module_id", "provider"]
+    },
+    {
+      "name": "external-login-start",
+      "script": "bridge_client.py",
+      "description": "启动指定外部资源渠道的二维码登录会话。",
+      "arguments": ["module_id", "provider"]
+    },
+    {
+      "name": "external-login-poll",
+      "script": "bridge_client.py",
+      "description": "轮询指定的身份绑定二维码登录会话。",
+      "arguments": ["module_id", "provider", "login_session_id"]
+    },
+    {
+      "name": "external-login-cancel",
+      "script": "bridge_client.py",
+      "description": "取消指定的身份绑定二维码登录会话。",
+      "arguments": ["module_id", "provider", "login_session_id"]
+    },
+    {
+      "name": "start",
+      "script": "bridge_client.py",
+      "description": "向资源管理器提交一次索引请求。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "force",
+      "script": "bridge_client.py",
+      "description": "对选中的资源包/资源项强制重新索引。",
+      "arguments": ["request_json"]
+    },
+    {
+      "name": "cancel",
+      "script": "bridge_client.py",
+      "description": "取消指定批次的资源索引任务。",
+      "arguments": ["batch_id"]
+    }
+  ]
+}

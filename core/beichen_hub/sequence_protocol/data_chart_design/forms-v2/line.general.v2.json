@@ -1,0 +1,17 @@
+{
+  "id": "line.general.v2",
+  "name": "折线图",
+  "notationScope": "统计图指南而非形式规范；当前分支单序列直线连接、缺失断线、保守零基线。",
+  "semanticFields": {
+    "measurement": "X的连续/顺序依据、采样间隔、Y的单位与统计口径？",
+    "encoding": "缺失和连线含义？若需阶梯/预测区间/非零基线，当前分支不支持，不偷偷替代。"
+  },
+  "dataContract": [
+    "source,unit,xLabel,yLabel,xType:temporal|quantitative|ordinal",
+    "values:[{x,y}]；y有限数或null；日期严格递增；时间戳含时区，日期按UTC；不得把漏掉的预期日期直接删除"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://service-manual.ons.gov.uk/data-visualisation/chart-types/line-chart"
+  ]
+}

@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "python_owners": {
+    "core.llm_core": {
+      "allowed_core_dependencies": []
+    },
+    "core.automation": {
+      "allowed_core_dependencies": [
+        "core.llm_core"
+      ]
+    },
+    "core.beichen_hub": {
+      "allowed_core_dependencies": [
+        "core.llm_core",
+        "core.shared"
+      ]
+    },
+    "core.yichen_llm_workbench": {
+      "allowed_core_dependencies": ["core.shared"]
+    },
+    "core.shared": {
+      "allowed_core_dependencies": []
+    }
+  },
+  "forbidden_imports_by_owner": {
+    "core.llm_core": [
+      "asyncpg",
+      "psycopg",
+      "psycopg2"
+    ],
+    "core.beichen_hub": [
+      "asyncpg",
+      "psycopg",
+      "psycopg2"
+    ]
+  },
+  "dynamic_import_allowlist": {
+    "core/beichen_hub/sequence_protocol/script_manifest.py": [
+      "importlib.import_module"
+    ],
+    "core/beichen_hub/tools/resource_stage3_ocr_worker.py": [
+      "importlib.import_module"
+    ],
+    "core/beichen_hub/sequence_protocol/managed_script_worker.py": [
+      "importlib.import_module",
+      "exec"
+    ],
+    "core/beichen_hub/sequence_protocol/managed_mcp_server_worker.py": [
+      "importlib.import_module"
+    ],
+    "core/beichen_hub/sovits_importer_worker.py": [
+      "importlib.util.module_from_spec",
+      "importlib.util.spec_from_file_location",
+      "spec.loader.exec_module"
+    ],
+    "core/llm_core/local_deploy/sovits_worker.py": [
+      "importlib.util.module_from_spec",
+      "importlib.util.spec_from_file_location",
+      "spec.loader.exec_module",
+      "exec"
+    ],
+    "core/llm_core/remote_call/registry.py": [
+      "importlib.import_module"
+    ],
+    "core/yichen_llm_workbench/ocr_worker.py": [
+      "importlib.import_module"
+    ]
+  },
+  "cross_owner_import_allowlist": [
+    {
+      "file": "core/beichen_hub/application.py",
+      "module": "core.automation"
+    },
+    {
+      "file": "core/beichen_hub/application.py",
+      "module": "core.automation.free_plan_script_port"
+    },
+    {
+      "file": "core/beichen_hub/scheduling/capability_script_runner.py",
+      "module": "core.automation.free_plan_script_port"
+    },
+    {
+      "file": "core/beichen_hub/scheduling/scheduler.py",
+      "module": "core.automation.free_plan_script_port"
+    }
+  ],
+  "private_import_allowlist": [
+    {
+      "file": "core/beichen_hub/sequence_protocol/managed_mcp_transport.py",
+      "module": "mcp.client.stdio",
+      "name": "_create_platform_compatible_process"
+    },
+    {
+      "file": "core/beichen_hub/sequence_protocol/managed_mcp_transport.py",
+      "module": "mcp.client.stdio",
+      "name": "_stop_server_process"
+    },
+    {
+      "file": "core/beichen_hub/sequence_protocol/browser_automation/browser_click.py",
+      "module": "core.beichen_hub.sequence_protocol.browser_automation.shared",
+      "name": "_page_instances"
+    },
+    {
+      "file": "core/beichen_hub/sequence_protocol/browser_automation/browser_get_html.py",
+      "module": "core.beichen_hub.sequence_protocol.browser_automation.shared",
+      "name": "_page_instances"
+    },
+    {
+      "file": "core/beichen_hub/sequence_protocol/browser_automation/browser_input.py",
+      "module": "core.beichen_hub.sequence_protocol.browser_automation.shared",
+      "name": "_page_instances"
+    }
+  ],
+  "native_frontend_application_attributes": {
+    "file": "core/beichen_hub/native_frontend.py",
+    "allowed": [
+      "agent_runner",
+      "runtime_evidence",
+      "automation_payload",
+      "available_model_routes",
+      "capability_registry",
+      "delete_llm_channel",
+      "disable_schedule",
+      "delete_schedule",
+      "framework_channel",
+      "health",
+      "hub_settings",
+      "llm_channel_management_payload",
+      "llm_core_runtime",
+      "llm_gateway",
+      "meme_library",
+      "napcat_connector",
+      "napcat_settings",
+      "native_connector",
+      "onebot_server",
+      "persona_store",
+      "personality_model",
+      "project_root",
+      "module01_runtime_settings",
+      "update_module01_runtime_policy",
+      "capability_executor",
+      "response_delivery",
+      "run_automation_task_once",
+      "runtime",
+      "runtime_state",
+      "save_llm_channel",
+      "search_channels",
+      "sequence_interfaces",
+      "sequence_packages",
+      "sequence_protocols",
+      "sequence_runtime",
+      "sovits_importer",
+      "sovits_paths",
+      "speech",
+      "update_automation_task",
+      "xingshi_debug_sync_state",
+      "xingshi_design_workspace",
+      "xingshi_graph"
+    ]
+  }
+}

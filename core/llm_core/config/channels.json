@@ -1,0 +1,372 @@
+{
+  "schema_version": "1.0",
+  "channels": [
+    {
+      "channel_id": "local_stt",
+      "provider_id": "local",
+      "adapter": "local_placeholder",
+      "channel_role": "stt",
+      "enabled": false,
+      "base_url": "",
+      "auth_kind": "none",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [
+        {
+          "model_id": "sensevoice_zh_int8",
+          "provider_model": "SenseVoiceSmall-int8-2024-07-17",
+          "operations": [
+            "speech_to_text"
+          ],
+          "capabilities": [
+            "offline",
+            "zh-CN",
+            "audio_input"
+          ],
+          "default_parameters": {}
+        }
+      ],
+      "options": {
+        "num_threads": 1,
+        "idle_unload_seconds": 300
+      }
+    },
+    {
+      "channel_id": "local_tts",
+      "provider_id": "local",
+      "adapter": "local_placeholder",
+      "channel_role": "tts",
+      "enabled": false,
+      "base_url": "",
+      "auth_kind": "none",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [
+        {
+          "model_id": "vits_aishell3_zh_int8",
+          "provider_model": "vits-icefall-zh-aishell3-int8",
+          "operations": [
+            "text_to_speech"
+          ],
+          "capabilities": [
+            "offline",
+            "zh-CN",
+            "audio_output"
+          ],
+          "default_parameters": {
+            "voice": "speaker-66"
+          }
+        }
+      ],
+      "options": {
+        "num_threads": 1,
+        "idle_unload_seconds": 300
+      }
+    },
+    {
+      "channel_id": "gpt_sovits_minimal",
+      "provider_id": "gpt_sovits_minimal",
+      "adapter": "gpt_sovits_minimal",
+      "channel_role": "tts",
+      "enabled": false,
+      "base_url": "",
+      "auth_kind": "none",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [
+        {
+          "model_id": "gpt_sovits_minimal_v2proplus",
+          "provider_model": "GPT-SoVITS Minimal Native Inference",
+          "operations": [
+            "text_to_speech"
+          ],
+          "capabilities": [
+            "offline",
+            "zh-CN",
+            "audio_output"
+          ],
+          "default_parameters": {}
+        }
+      ],
+      "options": {
+        "mode": "cpu_fp32",
+        "speed": 1.0,
+        "temperature": 1.0,
+        "top_k": 5,
+        "top_p": 1.0,
+        "pause_length": 0.3,
+        "text_language": "zh",
+        "num_threads": 4,
+        "idle_unload_seconds": 300,
+        "voice": "official-base",
+        "references": {}
+      }
+    },
+    {
+      "channel_id": "ollama",
+      "provider_id": "ollama",
+      "adapter": "ollama",
+      "channel_role": "chat",
+      "enabled": false,
+      "base_url": "http://localhost:11434/api",
+      "auth_kind": "none",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "native"
+      }
+    },
+    {
+      "channel_id": "openai",
+      "provider_id": "openai",
+      "adapter": "openai",
+      "channel_role": "chat",
+      "enabled": false,
+      "base_url": "https://api.openai.com/v1",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "responses"
+      }
+    },
+    {
+      "channel_id": "deepseek",
+      "provider_id": "deepseek",
+      "adapter": "deepseek",
+      "channel_role": "chat",
+      "enabled": false,
+      "base_url": "https://api.deepseek.com",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [
+        {
+          "model_id": "deepseek_flash",
+          "provider_model": "deepseek-v4-flash",
+          "operations": [
+            "chat"
+          ],
+          "capabilities": [
+            "tool_calling",
+            "streaming"
+          ],
+          "default_parameters": {
+            "thinking": {
+              "type": "disabled"
+            }
+          }
+        }
+      ],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "qwen",
+      "provider_id": "qwen",
+      "adapter": "qwen",
+      "channel_role": "chat",
+      "enabled": false,
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "region": "cn-beijing",
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "glm",
+      "provider_id": "glm",
+      "adapter": "glm",
+      "channel_role": "chat",
+      "enabled": false,
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "volcengine",
+      "provider_id": "volcengine",
+      "adapter": "volcengine",
+      "channel_role": "chat",
+      "enabled": false,
+      "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "volcengine_vision",
+      "provider_id": "volcengine",
+      "adapter": "volcengine",
+      "channel_role": "vision",
+      "enabled": false,
+      "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "volcengine_tts",
+      "provider_id": "volcengine",
+      "adapter": "volcengine",
+      "channel_role": "tts",
+      "enabled": false,
+      "base_url": "wss://openspeech.bytedance.com/api/v3/plan/tts/bidirection",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "resource_id": "seed-tts-2.0",
+        "tts_format": "pcm",
+        "tts_sample_rate": 24000
+      }
+    },
+    {
+      "channel_id": "volcengine_stt",
+      "provider_id": "volcengine",
+      "adapter": "volcengine",
+      "channel_role": "stt",
+      "enabled": false,
+      "base_url": "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "stt_resource_id": "volc.seedasr.sauc.duration"
+      }
+    },
+    {
+      "channel_id": "volcengine_embedding",
+      "provider_id": "volcengine",
+      "adapter": "volcengine",
+      "channel_role": "embedding",
+      "enabled": false,
+      "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "qwen_tts",
+      "provider_id": "qwen",
+      "adapter": "qwen",
+      "channel_role": "tts",
+      "enabled": false,
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "region": "cn-beijing",
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "qwen_stt",
+      "provider_id": "qwen",
+      "adapter": "qwen",
+      "channel_role": "stt",
+      "enabled": false,
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "region": "cn-beijing",
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "qwen_embedding",
+      "provider_id": "qwen",
+      "adapter": "qwen",
+      "channel_role": "embedding",
+      "enabled": false,
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "region": "cn-beijing",
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "glm_embedding",
+      "provider_id": "glm",
+      "adapter": "glm",
+      "channel_role": "embedding",
+      "enabled": false,
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "glm_rerank",
+      "provider_id": "glm",
+      "adapter": "glm",
+      "channel_role": "rerank",
+      "enabled": false,
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    }
+  ]
+}

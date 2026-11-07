@@ -1,0 +1,37 @@
+{
+  "channel_id": "volcengine_new",
+  "provider_id": "volcengine",
+  "adapter": "volcengine",
+  "enabled": false,
+  "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+  "auth_kind": "bearer",
+  "api_key": "",
+  "max_concurrent": 1,
+  "headers": {},
+  "models": [],
+  "options": {
+    "api_variant": "openai_chat_completions"
+  },
+  "supported_roles": [
+    "chat",
+    "vision",
+    "tts",
+    "stt",
+    "embedding"
+  ],
+  "role_defaults": {
+    "chat": {},
+    "vision": {},
+    "tts": {
+      "base_url": "wss://openspeech.bytedance.com/api/v3/plan/tts/bidirection",
+      "resource_id": "seed-tts-2.0",
+      "tts_format": "pcm",
+      "tts_sample_rate": 24000
+    },
+    "stt": {
+      "base_url": "wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async",
+      "stt_resource_id": "volc.seedasr.sauc.duration"
+    },
+    "embedding": {}
+  }
+}

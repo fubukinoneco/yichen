@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "../src/env.d.ts",
+    "./auth-view.test.ts",
+    "./app-state.test.ts",
+    "./standard-task-panel.test.tsx",
+    "./system-job-status-view.test.tsx"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "manifest_version": 1,
+  "module_id": "server.conversation",
+  "aliases": [
+    "server.beichen_chat",
+    "system.ai_floating",
+    "system.ai-conversation"
+  ],
+  "window_kinds": ["ai_conversation"],
+  "display_name": "\u5bf9\u8bdd",
+  "lifecycle": {
+    "execution_owner": "application",
+    "close_behavior": "continue",
+    "inactive_desktop_behavior": "continue",
+    "minimized_behavior": "continue"
+  }
+}

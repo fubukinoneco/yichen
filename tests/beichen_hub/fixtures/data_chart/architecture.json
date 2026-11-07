@@ -1,0 +1,136 @@
+{
+  "id": "architecture",
+  "type": "architecture",
+  "branch": "architecture.general.v2",
+  "title": "学校借阅系统由谁负责什么",
+  "note_id": "note-architecture",
+  "note_version": 2,
+  "audience": "中学生课堂",
+  "question": "借书请求如何由不同组件协作处理？",
+  "prototype": "学生向借阅服务提出请求。借阅服务向身份服务校验身份，读取和更新借阅数据库，并把归还提醒交给通知服务。图展示责任和依赖，不规定所有调用的时序，也不表示这些步骤一定成功。",
+  "purpose": "区分使用者、业务服务、存储与外部依赖",
+  "object": "学校借阅系统",
+  "angle": "组件职责与依赖",
+  "source": "教学编写或模拟；非实测与史料",
+  "limits": "教学设计，非真实学校部署；不是时序图或故障恢复设计。",
+  "data": {
+    "schema_version": 1,
+    "diagram_type": "architecture",
+    "meta": {
+      "title": "学校借阅系统由谁负责什么",
+      "locale": "zh-CN",
+      "quality_profile": "showcase",
+      "legend": {
+        "mode": "hidden"
+      }
+    },
+    "components": [
+      {
+        "id": "student",
+        "label": "学生终端",
+        "pos": [
+          40,
+          180
+        ],
+        "type": "frontend",
+        "icon": "none",
+        "size": [
+          150,
+          70
+        ],
+        "sublabel": "发起借还请求"
+      },
+      {
+        "id": "lending",
+        "label": "借阅服务",
+        "pos": [
+          300,
+          180
+        ],
+        "type": "backend",
+        "icon": "none",
+        "size": [
+          150,
+          70
+        ],
+        "sublabel": "处理借还规则"
+      },
+      {
+        "id": "records",
+        "label": "借阅数据库",
+        "pos": [
+          560,
+          180
+        ],
+        "type": "database",
+        "icon": "none",
+        "size": [
+          150,
+          70
+        ],
+        "sublabel": "保存借阅记录"
+      },
+      {
+        "id": "identity",
+        "label": "身份服务",
+        "pos": [
+          300,
+          40
+        ],
+        "type": "security",
+        "icon": "none",
+        "size": [
+          150,
+          70
+        ],
+        "sublabel": "校验身份"
+      },
+      {
+        "id": "notice",
+        "label": "通知服务",
+        "pos": [
+          300,
+          320
+        ],
+        "type": "external",
+        "icon": "none",
+        "size": [
+          150,
+          70
+        ],
+        "sublabel": "发送归还提醒"
+      }
+    ],
+    "connections": [
+      {
+        "id": "link-0",
+        "from": "student",
+        "to": "lending",
+        "label": "借还请求"
+      },
+      {
+        "id": "link-1",
+        "from": "lending",
+        "to": "records",
+        "label": "读写记录"
+      },
+      {
+        "id": "link-2",
+        "from": "lending",
+        "to": "identity",
+        "label": "校验身份"
+      },
+      {
+        "id": "link-3",
+        "from": "lending",
+        "to": "notice",
+        "label": "归还提醒"
+      }
+    ],
+    "cards": []
+  },
+  "semantics": {
+    "scope": "学校借阅系统的组件级教学设计，边界内借阅服务及数据库，边界外使用者、身份与通知服务。",
+    "relations": "箭头是请求或数据依赖，不是时间顺序；不把理由伪装成计算机组件。"
+  }
+}

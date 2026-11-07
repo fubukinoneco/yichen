@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-file-discard-unused-choices"
+description = "Enables the client_file_discard_unused_choices command without any pre-configured scope."
+commands.allow = ["client_file_discard_unused_choices"]
+
+[[permission]]
+identifier = "deny-client-file-discard-unused-choices"
+description = "Denies the client_file_discard_unused_choices command without any pre-configured scope."
+commands.deny = ["client_file_discard_unused_choices"]

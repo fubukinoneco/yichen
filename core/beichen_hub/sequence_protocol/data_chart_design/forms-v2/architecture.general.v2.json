@@ -1,0 +1,17 @@
+{
+  "id": "architecture.general.v2",
+  "name": "架构图",
+  "notationScope": "架构视图；参考C4原则，不宣称完整C4符合性。",
+  "semanticFields": {
+    "scope": "哪个系统、内外边界和抽象层级？",
+    "relations": "各组件职责是什么，箭头具体表示哪类依赖或协作？"
+  },
+  "dataContract": [
+    "components:[{id,label,type,row?,col?}]，type可选frontend/backend/database/external/security",
+    "connections:[{from,to,label}]；boundaries?:[{kind,label,wraps:[id]}]；未给坐标采用固定网格"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://c4model.com/diagrams/notation"
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "id": "sequence.general.v2",
+  "name": "时序图",
+  "notationScope": "简化消息时序；不支持完整UML组合片段与并发语义。",
+  "semanticFields": {
+    "scenario": "生命线是谁、场景前提、设计还是实录？",
+    "messages": "消息的发送接收、已知先后、回复含义；是否省略并发或条件？"
+  },
+  "dataContract": [
+    "participants:[{id,label,type}]，type可选external/frontend/backend",
+    "messages:[{from,to,label,variant?}]按顺序填写；y由工具补；variant=default/return只是线型，不能单凭虚线声称UML操作回复"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://www.omg.org/spec/UML/2.5.1/",
+    "https://www.omg.org/spec/UML/20161101/UML.xmi"
+  ]
+}

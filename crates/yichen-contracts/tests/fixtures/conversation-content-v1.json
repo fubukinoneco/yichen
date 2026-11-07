@@ -1,0 +1,16 @@
+{
+  "description": "Canonical sorted compact UTF-8 JSON; Unicode is not ASCII-escaped; arrays retain their order.",
+  "content": {
+    "version": 1,
+    "parts": [
+      {"kind":"text","part_id":"text-before","text":"完成了。\n"},
+      {"kind":"attachment","part_id":"image-middle","attachment":{
+        "media_ref":{"version":1,"media_id":"0123456789abcdef0123456789abcdef","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","byte_length":1234,"mime_type":"image/webp","width":128,"height":96,"animated":true},
+        "display_name":"开心.webp",
+        "metadata":{"meme":{"id":"m_001","category":"开心","tags":["赞同","温和"],"variant":"small"}}
+      }},
+      {"kind":"text","part_id":"text-after","text":"继续下一步🙂"}
+    ]
+  },
+  "content_sha256": "5cbb53c3dc7b23e94241b4465c97a2949e5ff017f1aa1c4750b4d8339eaa685e"
+}

@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "platform": "windows-x86_64",
+  "distribution_mode": "bundled_preview",
+  "required_version": "157.0.4341.24",
+  "channel": "beta",
+  "acceptance": "internal_testing",
+  "fixed_distribution_status": "edge_beta_private_bundle_not_fixed_runtime_cab"
+}

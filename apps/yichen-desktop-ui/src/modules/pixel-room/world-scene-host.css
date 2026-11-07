@@ -1,0 +1,38 @@
+.pixel-room-scene { position: relative; height: 100%; font: 13px/1.5 system-ui, sans-serif; min-height: 320px; min-width: 0; display: flex; flex-direction: column; overflow: hidden; color: #243836; background: #eff2ef; letter-spacing: 0; }
+.pixel-room-scene *, .pixel-room-scene *::before, .pixel-room-scene *::after { box-sizing: border-box; }
+.pixel-room-scene .world-empty { flex: 1; min-height: 240px; display: flex; align-items: center; justify-content: center; gap: 10px; }
+.pixel-room-scene .world-sprite { display: block; width: 100%; height: 100%; background-repeat: no-repeat; image-rendering: pixelated; }
+.pixel-room-scene .world-toolbar { min-height: 42px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; flex-shrink: 0; background: #f8faf9; border-bottom: 1px solid #d6dfdb; }
+.pixel-room-scene .world-toolbar select { max-width: 180px; background: transparent; border: 0; color: inherit; font: inherit; font-weight: 600; }
+.pixel-room-scene button { cursor: pointer; }
+.pixel-room-scene button:disabled { cursor: default; opacity: .5; }
+.pixel-room-scene .world-toolbar button, .pixel-room-scene .room-notice button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; background: transparent; color: inherit; }
+.pixel-room-scene .room-spacer { flex: 1; }
+.pixel-room-scene .room-mode { font-size: 11px; color: #58746b; }
+.pixel-room-scene .room-layout { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 330px; overflow: hidden; }
+.pixel-room-scene .room-scene-host { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
+.pixel-room-scene .room-sidebar { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid #ccd9d2; background: #f8faf9; overflow: auto; }
+.pixel-room-scene .room-sidebar > nav { display: flex; position: sticky; top: 0; z-index: 2; min-height: 42px; background: #f8faf9; border-bottom: 1px solid #d6dfdb; }
+.pixel-room-scene .room-sidebar > nav button { display: flex; gap: 6px; align-items: center; justify-content: center; flex: 1; border: 0; background: transparent; color: #50665d; padding: 10px; }
+.pixel-room-scene .room-sidebar > nav button[aria-pressed="true"] { color: #205e54; box-shadow: inset 0 -2px #3e8e7c; background: #e7f0eb; }
+.pixel-room-scene .room-conversation { position: relative; flex: 1; min-height: 280px; overflow: hidden; display: flex; flex-direction: column; }
+.pixel-room-scene .room-conversation > * { min-width: 0; min-height: 0; flex: 1; }
+.pixel-room-scene .room-action-menu { position: absolute; right: 16px; bottom: 16px; z-index: 15; width: 210px; max-height: 70%; overflow: auto; background: #fff; box-shadow: 0 3px 16px #183a372b; border: 1px solid #c8d8d0; border-radius: 6px; padding: 10px; }
+.pixel-room-scene .room-action-menu header, .pixel-room-scene .room-content-dialog header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.pixel-room-scene .room-action-menu button { display: flex; align-items: center; gap: 8px; background: transparent; color: inherit; border: 0; padding: 8px; text-align: left; }
+.pixel-room-scene .room-action-menu > button { width: 100%; }
+.pixel-room-scene .room-action-menu > button:hover { background: #eef5f0; }
+.pixel-room-scene .room-notice { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; font-size: 12px; background: #fff3da; color: #654b28; flex-shrink: 0; overflow-wrap: anywhere; }
+.pixel-room-scene .room-preset-button { margin: 10px; border: 1px solid #cedbd5; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px; background: #fff; color: #405d51; border-radius: 4px; }
+.pixel-room-scene .room-dialog-shade { position: absolute; inset: 0; z-index: 50; display: grid; place-items: center; background: #16251b66; }
+.pixel-room-scene .room-content-dialog { width: 70%; height: 70%; min-width: min(360px, 96%); display: flex; flex-direction: column; background: #fff; border: 1px solid #bccdc3; border-radius: 6px; padding: 16px; overflow: auto; }
+.pixel-room-scene .room-content-dialog header button { border: 0; background: none; color: inherit; }
+.pixel-room-scene .room-content-current { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-bottom: 1px solid #dce5df; overflow-wrap: anywhere; }
+.pixel-room-scene .room-content-current > .world-sprite { max-width: 100%; height: 180px; }
+.pixel-room-scene .room-content-list { flex: 1; min-height: 70px; overflow: auto; }
+.pixel-room-scene .room-content-list > div { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid #e6ebe8; }
+.pixel-room-scene .room-content-list button { border: 0; background: none; color: inherit; text-align: left; }
+.pixel-room-scene .room-content-list button:first-child { flex: 1; overflow-wrap: anywhere; }
+.pixel-room-scene .room-content-composer { display: flex; gap: 6px; padding-top: 10px; }
+.pixel-room-scene .room-content-composer input { min-width: 0; flex: 1; }
+@media (max-width: 620px) { .pixel-room-scene .room-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 1fr) minmax(140px, 55%); } .pixel-room-scene .room-sidebar { border-left: 0; border-top: 1px solid #ccd9d2; } }

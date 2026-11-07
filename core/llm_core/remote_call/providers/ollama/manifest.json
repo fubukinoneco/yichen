@@ -1,0 +1,6 @@
+{
+  "provider_id": "ollama",
+  "name": "Ollama",
+  "module": "core.llm_core.remote_call.providers.ollama.adapter",
+  "class": "OllamaAdapter"
+}

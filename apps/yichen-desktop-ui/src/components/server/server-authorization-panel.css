@@ -1,0 +1,335 @@
+.server-authorization-panel {
+  min-width: 0;
+  color: var(--color-text, #252a32);
+}
+.server-authorization-panel button,
+.server-authorization-panel input,
+.server-authorization-panel select {
+  font: inherit;
+}
+.server-authorization-panel button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 9px;
+  border: 1px solid var(--color-border, #ccd2d7);
+  border-radius: 4px;
+  color: inherit;
+  background: var(--color-surface, #fff);
+  cursor: pointer;
+}
+.server-authorization-panel button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.server-authorization-panel input:not([type="checkbox"]),
+.server-authorization-panel select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  border: 1px solid var(--color-border, #ccd2d7);
+  border-radius: 3px;
+  background: var(--color-surface, #fff);
+  color: inherit;
+  padding: 4px 7px;
+}
+.server-authorization-panel input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  accent-color: var(--color-accent, #168b78);
+}
+.authorization-toolbar,
+.authorization-state,
+.authorization-editor > header,
+.authorization-file-rules > header,
+.authorization-devices > header,
+.authorization-preview > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.authorization-toolbar h2,
+.authorization-editor h3,
+.authorization-preview h3,
+.authorization-migration h3,
+.authorization-file-rules h4,
+.authorization-devices h4 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 15px;
+  line-height: 1.4;
+  margin: 0;
+}
+.authorization-state {
+  margin: 12px 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-border, #d6dce0);
+  font-size: 12px;
+  color: var(--color-muted, #64707c);
+  flex-wrap: wrap;
+}
+.authorization-feedback,
+.authorization-pending,
+.authorization-comparison {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin: 9px 0;
+  background: var(--color-panel, #f1f5f4);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.authorization-feedback[data-kind="conflict"],
+.authorization-feedback[data-kind="effect_uncertain"] {
+  border-left: 3px solid #c49425;
+}
+.authorization-feedback[data-kind="denied"] {
+  border-left: 3px solid #b54658;
+}
+.authorization-tabs {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0;
+}
+.authorization-tabs button[aria-pressed="true"],
+.authorization-directory button[aria-pressed="true"] {
+  background: var(--color-accent-soft, #e4f2ee);
+  border-color: var(--color-accent, #168b78);
+}
+.authorization-workspace {
+  display: grid;
+  grid-template-columns: minmax(170px, 28%) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+.authorization-directory {
+  border-right: 1px solid var(--color-border, #d6dce0);
+  padding-right: 14px;
+  min-width: 0;
+}
+.authorization-create,
+.authorization-rename {
+  display: flex;
+  gap: 6px;
+  align-items: end;
+  margin-bottom: 10px;
+}
+.authorization-rename label {
+  flex: 1;
+}
+.authorization-rename label > span {
+  display: block;
+  margin: 6px 0 3px;
+  font-size: 12px;
+}
+.authorization-directory .authorization-directory-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: start;
+  text-align: left;
+  width: 100%;
+  margin-bottom: 6px;
+  overflow-wrap: anywhere;
+}
+.authorization-directory small,
+.authorization-devices small {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--color-muted, #64707c);
+  margin-top: 3px;
+}
+.authorization-member-row {
+  padding: 9px 0;
+  border-bottom: 1px solid var(--color-border, #d6dce0);
+}
+.authorization-member-row > button {
+  width: 100%;
+  display: block;
+  text-align: left;
+}
+.authorization-member-row > label {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  margin-top: 6px;
+}
+.authorization-editor {
+  min-width: 0;
+}
+.authorization-editor > header {
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.authorization-editor > header > span {
+  font-size: 12px;
+  color: var(--color-muted, #64707c);
+}
+.authorization-permissions {
+  border: 0;
+  padding: 0;
+  margin: 12px 0;
+  display: grid;
+  gap: 9px;
+}
+.authorization-permissions legend {
+  padding: 0;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.authorization-permissions label {
+  display: flex;
+  align-items: start;
+  gap: 7px;
+  font-size: 13px;
+  min-width: 0;
+}
+.authorization-permissions label span {
+  overflow-wrap: anywhere;
+}
+.authorization-permissions small {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--color-muted, #64707c);
+}
+.authorization-fixed {
+  display: grid;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--color-muted, #64707c);
+  padding: 8px 0;
+  border-top: 1px solid var(--color-border, #d6dce0);
+}
+.authorization-file-rules {
+  margin-top: 14px;
+}
+.authorization-file-rules fieldset {
+  margin: 10px 0;
+  border: 1px solid var(--color-border, #d6dce0);
+  padding: 8px;
+  min-width: 0;
+}
+.authorization-file-rules legend {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.authorization-file-rules fieldset > label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.authorization-file-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px 12px;
+  margin: 10px 0;
+}
+.authorization-file-actions label {
+  display: grid;
+  grid-template-columns: minmax(70px, 1fr) minmax(65px, 1fr);
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.authorization-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  border-top: 1px solid var(--color-border, #d6dce0);
+  padding-top: 12px;
+  margin-top: 14px;
+}
+.authorization-devices {
+  border-top: 1px solid var(--color-border, #d6dce0);
+  padding-top: 12px;
+  margin-top: 16px;
+}
+.authorization-devices > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+}
+.authorization-preview,
+.authorization-migration {
+  border-top: 1px solid var(--color-border, #d6dce0);
+  margin-top: 20px;
+  padding: 15px 0;
+  font-size: 12px;
+}
+.authorization-preview > div {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--color-border, #d6dce0);
+}
+.authorization-preview > label,
+.authorization-migration > label {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  margin: 10px 0;
+}
+.authorization-migration > label > span {
+  width: 140px;
+  flex: 0 0 140px;
+  overflow-wrap: anywhere;
+}
+.authorization-migration > label > select {
+  max-width: 250px;
+}
+.authorization-difference {
+  display: grid;
+  gap: 3px;
+  margin: 7px 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.authorization-unavailable,
+.authorization-empty {
+  color: var(--color-muted, #64707c);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.workspace-detail-pane .authorization-workspace {
+  grid-template-columns: minmax(0, 1fr);
+}
+.workspace-detail-pane .authorization-directory {
+  border-right: 0;
+  border-bottom: 1px solid var(--color-border, #d6dce0);
+  padding: 0 0 12px;
+}
+.workspace-authorization-settings {
+  margin-top: 12px;
+}
+.workspace-authorization-settings > .server-authorization-panel {
+  margin-top: 12px;
+}
+@media (max-width: 700px) {
+  .authorization-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .authorization-directory {
+    border-right: 0;
+    border-bottom: 1px solid var(--color-border, #d6dce0);
+    padding: 0 0 12px;
+  }
+  .authorization-file-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .authorization-migration > label > span {
+    width: 90px;
+    flex-basis: 90px;
+  }
+}

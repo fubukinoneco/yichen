@@ -1,0 +1,107 @@
+{
+  "id": "class",
+  "type": "class",
+  "branch": "class.general.v2",
+  "title": "抽象图形类与两个具体子类",
+  "note_id": "note-class",
+  "note_version": 2,
+  "audience": "中学生信息技术拓展课",
+  "question": "不同图形为什么能用同一个面积操作？",
+  "prototype": "编程课约定 Shape 是抽象基类，提供 area 操作。Rectangle 保存宽和高，面积是二者相乘；Circle 保存半径，面积是圆周率乘半径平方。调用者可以使用共同的面积操作，但每个具体类采用不同实现；尺寸应为正数，长度单位必须一致。",
+  "purpose": "看清共同操作如何由不同类型实现",
+  "object": "Shape、Rectangle、Circle软件类型",
+  "angle": "抽象基类与成员及继承契约",
+  "source": "教学编写或模拟；非实测与史料",
+  "limits": "图是软件类型设计，不是几何学的完整分类；箭头表示继承而非计算顺序。",
+  "data": {
+    "schema_version": 1,
+    "diagram_type": "class",
+    "meta": {
+      "title": "抽象图形类与两个具体子类",
+      "locale": "zh-CN",
+      "quality_profile": "showcase"
+    },
+    "layout": {
+      "mode": "grid",
+      "gapX": 100,
+      "gapY": 100,
+      "typeW": 230
+    },
+    "types": [
+      {
+        "id": "shape",
+        "label": "Shape",
+        "kind": "abstract",
+        "row": 0,
+        "col": 0.5,
+        "attributes": [],
+        "methods": [
+          {
+            "name": "area",
+            "returns": "number"
+          }
+        ]
+      },
+      {
+        "id": "rectangle",
+        "label": "Rectangle",
+        "kind": "class",
+        "row": 1,
+        "col": 0,
+        "attributes": [
+          {
+            "name": "width",
+            "type": "number"
+          },
+          {
+            "name": "height",
+            "type": "number"
+          }
+        ],
+        "methods": [
+          {
+            "name": "area",
+            "returns": "number"
+          }
+        ]
+      },
+      {
+        "id": "circle",
+        "label": "Circle",
+        "kind": "class",
+        "row": 1,
+        "col": 1,
+        "attributes": [
+          {
+            "name": "radius",
+            "type": "number"
+          }
+        ],
+        "methods": [
+          {
+            "name": "area",
+            "returns": "number"
+          }
+        ]
+      }
+    ],
+    "relationships": [
+      {
+        "id": "rectangle-shape",
+        "from": "rectangle",
+        "to": "shape",
+        "kind": "inheritance"
+      },
+      {
+        "id": "circle-shape",
+        "from": "circle",
+        "to": "shape",
+        "kind": "inheritance"
+      }
+    ]
+  },
+  "semantics": {
+    "level": "软件类型模型；Shape是抽象类，两个具体子类实现面积操作。",
+    "relations": "继承表示is-a；不把泛化箭头当接口实现或计算顺序。"
+  }
+}

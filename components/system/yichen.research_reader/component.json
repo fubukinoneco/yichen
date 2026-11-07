@@ -1,0 +1,279 @@
+{
+  "manifest_version": 2,
+  "component_id": "yichen.research_reader",
+  "component_version": "0.1.2",
+  "display_name": "研读剧场",
+  "summary": "有证据的阅读包、分支阅读、课件与原文研读，本机保存阅读进度，支持随读问答。",
+  "icon_ref": "icon.book_open",
+  "provider_id": "provider.yichen",
+  "trust_level": "system",
+  "task_types": [
+    {
+      "type_id": "yichen.research_reader.research",
+      "type_version": 1,
+      "owner_adapter": "workbench.component.v2",
+      "display_name": "研读任务",
+      "actions": [
+        "cancel"
+      ]
+    }
+  ],
+  "content": {
+    "manual_ref": "manual.component.yichen_research_reader",
+    "style_scope": ".research-reader-component",
+    "render_targets": [
+      {
+        "render_target_id": "renderer.yichen_research_reader_main",
+        "kind": "host_builtin",
+        "renderer_id": "renderer.yichen_research_reader_main"
+      }
+    ],
+    "surfaces": [
+      {
+        "surface_id": "yichen.research_reader.surface.main",
+        "host_kinds": [
+          "full_page",
+          "window"
+        ],
+        "render_target_id": "renderer.yichen_research_reader_main",
+        "tool_feature_slices": [
+          "file_picker.files",
+          "file_picker.prepare_asset_reference",
+          "file_picker.read_bytes",
+          "file_picker.release",
+          "file_picker.save_destination",
+          "file_picker.save_resource_data",
+          "llm.task.cancel",
+          "llm.task.get",
+          "llm.task.list",
+          "llm.task.submit",
+          "llm.task.terminal_report.ack",
+          "llm.task.terminal_report.pull",
+          "reader.lifecycle",
+          "reader.open",
+          "reader.render",
+          "text.document",
+          "text.document.deck",
+          "text.document.exchange",
+          "text.media.image",
+          "user_data.atomic_replace",
+          "user_data.delete",
+          "user_data.list",
+          "user_data.read"
+        ],
+        "visible_fields": [
+          "research_reader.mode",
+          "research_reader.page",
+          "research_reader.progress_percent",
+          "research_reader.synthetic",
+          "research_reader.title"
+        ],
+        "submit_commands": [],
+        "activity_projection": [
+          "active_surface",
+          "committed_title",
+          "draft_presence",
+          "instance",
+          "page_mode",
+          "workspace"
+        ]
+      }
+    ],
+    "tool_requirements": [
+      {
+        "package_id": "yichen.text_editor",
+        "version_requirement": "^0.3.0",
+        "requirement": "required",
+        "feature_slices": [
+          "text.document",
+          "text.document.deck",
+          "text.document.exchange",
+          "text.media.image"
+        ]
+      },
+      {
+        "package_id": "yichen.component_user_data",
+        "version_requirement": "^0.1.0",
+        "requirement": "required",
+        "feature_slices": [
+          "user_data.atomic_replace",
+          "user_data.delete",
+          "user_data.list",
+          "user_data.read"
+        ]
+      },
+      {
+        "package_id": "yichen.document_reader",
+        "version_requirement": "^0.1",
+        "requirement": "required",
+        "feature_slices": [
+          "reader.lifecycle",
+          "reader.open",
+          "reader.render"
+        ]
+      },
+      {
+        "package_id": "yichen.system_file_picker",
+        "version_requirement": "^0.3",
+        "requirement": "required",
+        "feature_slices": [
+          "file_picker.files",
+          "file_picker.prepare_asset_reference",
+          "file_picker.read_bytes",
+          "file_picker.release",
+          "file_picker.save_destination",
+          "file_picker.save_resource_data"
+        ]
+      },
+      {
+        "package_id": "yichen.workbench",
+        "version_requirement": "^0.2.0",
+        "requirement": "required",
+        "feature_slices": [
+          "llm.task.cancel",
+          "llm.task.get",
+          "llm.task.list",
+          "llm.task.submit",
+          "llm.task.terminal_report.ack",
+          "llm.task.terminal_report.pull"
+        ]
+      }
+    ],
+    "backend_capability_requirements": [],
+    "content_tools": [],
+    "document_formats": {
+      "canonical_format": "application/vnd.yichen.reading-session+json;version=1",
+      "import": [
+        {
+          "format_id": "application/json",
+          "extensions": [
+            "json"
+          ],
+          "fidelity": "best_effort",
+          "degradation": "仅接收通过 reading-package-v1 校验的阅读包或 reading-session-v1 存档，最大 8 MiB；不导入脚本、远程图片或任意网页。"
+        }
+      ],
+      "export": [
+        {
+          "format_id": "application/json",
+          "extensions": [
+            "json"
+          ],
+          "fidelity": "lossless",
+          "degradation": "导出本地阅读包、进度和设置，不包含外部素材字节；不是 PowerPoint 文件。"
+        }
+      ]
+    }
+  },
+  "instance_rules": {
+    "scope": "person",
+    "cardinality": {
+      "kind": "limited",
+      "max_instances": 8
+    },
+    "service_mode": "local_only",
+    "temporary_identity_allowed": false,
+    "instance_persistence": "metadata",
+    "content_persistence": "business_store",
+    "unsaved_close_policy": "business_owned",
+    "background_policy": "suspend_when_unprojected",
+    "status_summary": {
+      "schema_version": 1,
+      "schema_ref": "schemas/instance-status.schema.json",
+      "max_bytes": 4096,
+      "update_debounce_ms": 300,
+      "fields": [
+        "active_surface_id",
+        "dirty",
+        "mode",
+        "page",
+        "progress_percent",
+        "synthetic",
+        "title"
+      ]
+    },
+    "resource_budget": {
+      "initialization": "lazy",
+      "max_background_tasks": 0,
+      "media_policy": "not_applicable"
+    }
+  },
+  "viewport_styles": {
+    "default_style_id": "yichen.research_reader.style.reading",
+    "surface_defaults": [
+      {
+        "surface_id": "yichen.research_reader.surface.main",
+        "host_kind": "window",
+        "style_profile_id": "yichen.research_reader.style.reading"
+      },
+      {
+        "surface_id": "yichen.research_reader.surface.main",
+        "host_kind": "full_page",
+        "style_profile_id": "yichen.research_reader.style.study"
+      }
+    ],
+    "profiles": [
+      {
+        "style_profile_id": "yichen.research_reader.style.reading",
+        "display_name": "沉浸阅读",
+        "purpose": "保留章节导航、分支阅读和课件切换的可调整窗口。",
+        "target_surface_id": "yichen.research_reader.surface.main",
+        "host_kinds": [
+          "window"
+        ],
+        "information_fields": [
+          "research_reader.mode",
+          "research_reader.page",
+          "research_reader.progress_percent",
+          "research_reader.synthetic",
+          "research_reader.title"
+        ],
+        "geometry": {
+          "min_width": 720,
+          "min_height": 480,
+          "default_width": 1120,
+          "default_height": 760,
+          "max_width": null,
+          "max_height": null,
+          "resizable": true
+        },
+        "information_density": "comfortable",
+        "background_policy": "none",
+        "effect_ids": [
+          "effect.press_feedback"
+        ]
+      },
+      {
+        "style_profile_id": "yichen.research_reader.style.study",
+        "display_name": "完整研读",
+        "purpose": "由宿主完整子页面承载全部八个研读视图。",
+        "target_surface_id": "yichen.research_reader.surface.main",
+        "host_kinds": [
+          "full_page",
+          "window"
+        ],
+        "information_fields": [
+          "research_reader.mode",
+          "research_reader.page",
+          "research_reader.progress_percent",
+          "research_reader.synthetic",
+          "research_reader.title"
+        ],
+        "geometry": {
+          "min_width": 720,
+          "min_height": 480,
+          "default_width": 1280,
+          "default_height": 800,
+          "max_width": null,
+          "max_height": null,
+          "resizable": true
+        },
+        "information_density": "full",
+        "background_policy": "none",
+        "effect_ids": [
+          "effect.press_feedback"
+        ]
+      }
+    ]
+  }
+}

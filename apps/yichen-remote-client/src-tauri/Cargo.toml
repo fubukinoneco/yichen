@@ -1,0 +1,55 @@
+[package]
+name = "yichen-remote-client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[features]
+default = ["shell"]
+shell = ["dep:tauri", "dep:tauri-plugin-dialog", "dep:wry", "dep:yichen-component-realm"]
+custom-protocol = ["shell", "tauri/custom-protocol"]
+owned-consumer-fixture = []
+
+[build-dependencies]
+tauri-build = { version = "=2.6.3", features = [] }
+
+[dependencies]
+base64ct = { version = "=1.8.3", features = ["alloc"] }
+jsonschema = { version = "=0.46.6", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tauri = { version = "=2.11.3", features = [], optional = true }
+tauri-plugin-dialog = { version = "=2.7.1", optional = true }
+yichen-contracts = { path = "../../../crates/yichen-contracts" }
+yichen-files = { path = "../../../crates/yichen-files" }
+yichen-identity = { path = "../../../crates/yichen-identity" }
+yichen-interconnect = { path = "../../../crates/yichen-interconnect" }
+yichen-platform-credentials = { path = "../../../crates/yichen-platform-credentials" }
+yichen-standard-tools = { path = "../../../crates/yichen-standard-tools" }
+yichen-transfer = { path = "../../../crates/yichen-transfer", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+wry = { version = "=0.55.1", default-features = false, features = ["protocol", "os-webview"], optional = true }
+tokio = { version = "=1.52.3", features = ["rt", "net", "time"] }
+yichen-component-realm = { path = "../../../crates/yichen-component-realm", optional = true }
+yichen-file-native = { path = "../../../crates/yichen-file-native" }
+yichen-file-worker = { path = "../../../crates/yichen-file-worker" }
+yichen-webview-native = { path = "../../../crates/yichen-webview-native" }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rustix = { version = "=1.1.4", features = ["fs", "process"] }
+tokio = { version = "=1.52.3", features = ["rt", "net", "time"] }
+yichen-file-native = { path = "../../../crates/yichen-file-native" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wry = { version = "=0.55.1", default-features = false, features = ["protocol", "os-webview"], optional = true }
+
+[[bin]]
+name = "yichen-remote-client"
+path = "src/main.rs"
+required-features = ["shell"]
+
+[lints]
+workspace = true

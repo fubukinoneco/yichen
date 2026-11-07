@@ -1,0 +1,668 @@
+/* Settings content only. Navigation and identity boundaries belong to the shell. */
+body.v3-shell .v3PageContent {
+  --settings-field-height: 40px;
+  color: var(--ink);
+  line-height: 1.55;
+}
+body.v3-shell .v3PageContent :where(.pageShell, .hubSettingsForm, .module01RuntimeForm) {
+  gap: 0;
+  max-width: 1160px;
+  margin: 0 auto;
+}
+body.v3-shell .v3PageContent :where(.pageIntro, .settingsPageHeader) {
+  min-width: 0;
+  padding: 0 0 20px;
+  margin: 0 0 6px;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+}
+body.v3-shell .v3PageContent :where(.pageIntro, .settingsPageHeader) h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+body.v3-shell .v3PageContent :where(.surface, .configSection, .settingsFormGroup) {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+body.v3-shell .v3PageContent :where(.sectionHeader, .settingsFormGroup > header) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-width: 0;
+  padding: 20px 0 14px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+}
+body.v3-shell .v3PageContent :where(h2, h3, h4, p, label, strong, summary) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  letter-spacing: 0;
+}
+body.v3-shell .v3PageContent :where(.sectionHeader, .settingsFormGroup > header) :where(h2, h3) {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+  font-weight: 650;
+}
+body.v3-shell .v3PageContent :where(.sectionBody, .configSectionBody) {
+  padding: 0 0 24px;
+  min-width: 0;
+}
+body.v3-shell .v3PageContent .settingsFormGroup {
+  padding: 0 0 24px;
+}
+body.v3-shell .v3PageContent :where(.fieldGrid, .settingsFieldGrid, .v3ModelHomeGrid) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 24px;
+}
+body.v3-shell .v3PageContent :where(.field, .settingsField) {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 7px;
+  margin: 0;
+  font-size: 13px;
+}
+body.v3-shell .v3PageContent :where(.field, .settingsField) > span {
+  font-weight: 600;
+}
+body.v3-shell .v3PageContent :where(input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
+  border-radius: 5px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+body.v3-shell .v3PageContent :where(input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select) {
+  min-height: var(--settings-field-height);
+}
+body.v3-shell .v3PageContent input[type="file"] {
+  width: 100%;
+  overflow: hidden;
+  padding: 7px;
+  font-size: 13px;
+}
+body.v3-shell .v3PageContent input[type="file"]::file-selector-button {
+  min-height: 28px;
+  margin: 0 10px 0 0;
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--ink);
+  background: var(--control);
+  font: inherit;
+}
+body.v3-shell .v3PageContent textarea {
+  min-height: 100px;
+  resize: vertical;
+}
+body.v3-shell .v3PageContent :where(input, select, textarea)[readonly] {
+  color: var(--muted);
+  background: #f6f7f8;
+}
+body.v3-shell .v3PageContent :where(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+body.v3-shell .v3PageContent :where(button, .filePick) {
+  max-width: 100%;
+  min-height: 36px;
+  border-radius: 5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.5;
+}
+body.v3-shell .v3PageContent :where(.iconButton, .testModelConnection, #sovitsRefresh, #sovitsPrepareRefresh) {
+  display: inline-grid;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  place-items: center;
+  padding: 0;
+}
+body.v3-shell .v3PageContent :where(.formActions, .dialogActions, .toolbar) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+body.v3-shell .v3PageContent :where(.formActions, .dialogActions) .status {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+body.v3-shell .v3PageContent :where(.status, .message) {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  color: var(--muted);
+  background: transparent;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+body.v3-shell .v3PageContent :where(.status, .message):empty {
+  display: none;
+}
+body.v3-shell .v3PageContent :where(.status.bad, .status.error, .message.error) {
+  padding: 10px 12px;
+  border-left: 3px solid var(--danger);
+  color: #a6282e;
+  background: #fff3f2;
+}
+body.v3-shell .v3PageContent :where(.status.good, .status.success, .message.success) {
+  color: #216642;
+}
+body.v3-shell .v3PageContent .statusPill {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  border-radius: 4px;
+  font-size: 12px;
+}
+body.v3-shell .v3PageContent :where(.summaryGrid, .v3DefinitionGrid) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 0;
+  background: transparent;
+}
+body.v3-shell .v3PageContent .summaryItem {
+  min-width: 0;
+  padding: 12px 16px 12px 0;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+}
+body.v3-shell .v3PageContent .summaryItem strong {
+  font-size: 14px;
+  font-weight: 550;
+}
+body.v3-shell .v3PageContent .masterDetail {
+  grid-template-columns: minmax(180px, 224px) minmax(0, 1fr);
+  gap: 24px;
+  border: 0;
+  background: transparent;
+}
+body.v3-shell .v3PageContent .masterPane {
+  min-width: 0;
+  padding: 0 16px 0 0;
+  border: 0;
+  border-right: 1px solid var(--line-soft);
+  background: transparent;
+}
+body.v3-shell .v3PageContent .masterList {
+  padding: 0;
+}
+body.v3-shell .v3PageContent .selectChannel {
+  display: block;
+  width: 100%;
+  margin: 0 0 4px;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--ink);
+  background: transparent;
+  text-align: left;
+}
+body.v3-shell .v3PageContent .selectChannel.selected {
+  border-color: #b8d5d1;
+  background: #edf6f4;
+  color: #1c625d;
+}
+body.v3-shell .v3PageContent .selectChannel span {
+  display: block;
+  margin-top: 5px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+body.v3-shell .v3PageContent .detailPane {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+body.v3-shell .v3PageContent .detailPane .sectionHeader:first-child {
+  padding-top: 0;
+}
+body.v3-shell .v3PageContent :where(.managedEditor, .modelRow, .modelRowHeader, .modelRowBody) {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+body.v3-shell .v3PageContent .modelRow {
+  padding: 18px 0;
+  border-top: 1px solid var(--line-soft);
+}
+body.v3-shell .v3PageContent .modelRowHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 12px;
+}
+body.v3-shell .v3PageContent .modelRowHeader > strong {
+  flex: 1 1 auto;
+  font-size: 13px;
+}
+body.v3-shell .v3PageContent .modelRowBody .fieldGrid {
+  gap: 14px 20px;
+}
+body.v3-shell .v3PageContent .modelConnectionTest {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+body.v3-shell .v3PageContent .modelConnectionTestState {
+  max-width: 270px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+body.v3-shell .v3PageContent :where(.advancedFields, .importDiagnostics) {
+  min-width: 0;
+  margin: 0;
+  padding: 16px 0;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: transparent;
+}
+body.v3-shell .v3PageContent :where(.advancedFields, .importDiagnostics) > summary {
+  padding: 0;
+  color: var(--ink-strong);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+body.v3-shell .v3PageContent :where(.advancedFields, .importDiagnostics)[open] > summary {
+  margin-bottom: 18px;
+}
+body.v3-shell .v3PageContent .advancedFields .advancedFields {
+  padding-top: 18px;
+  border-top: 0;
+}
+body.v3-shell .v3PageContent .sovitsReadiness {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 22px;
+}
+body.v3-shell .v3PageContent .sovitsReadiness > div {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 4px 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line-soft);
+  font-size: 13px;
+}
+body.v3-shell .v3PageContent .sovitsReadiness > div > span {
+  color: var(--muted);
+}
+body.v3-shell .v3PageContent #sovitsWeightsState {
+  grid-column: 2;
+  font-size: 12px;
+}
+body.v3-shell .v3PageContent .sovitsImportSection > .status {
+  margin: 12px 0;
+}
+body.v3-shell .v3PageContent .importDiagnostics {
+  padding: 12px 0;
+  border: 0;
+}
+body.v3-shell .v3PageContent .importDiagnostics pre {
+  padding: 12px;
+  border-radius: 4px;
+  background: #f5f6f7;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 12px;
+}
+body.v3-shell .v3PageContent .settingsSaveBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 0;
+  padding: 16px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: #fff;
+  box-shadow: none;
+}
+body.v3-shell .v3PageContent :where(.toggleGrid, .settingsToggleGrid) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 24px;
+}
+body.v3-shell .v3PageContent .toggleOption {
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+}
+body.v3-shell .v3PageContent .tableScroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+body.v3-shell .v3PageContent .tableScroll :where(th, td) {
+  min-width: 0;
+  padding: 11px 12px;
+  border-color: var(--line-soft);
+  font-size: 13px;
+}
+body.v3-shell .v3PageContent :where(.emptyState, .v3ReadonlyBlock) {
+  min-width: 0;
+  margin: 0;
+  padding: 20px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  border-radius: 0;
+  background: transparent;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+body.v3-shell .v3PageContent .hubIdentityCard {
+  padding-top: 24px;
+  gap: 24px;
+}
+body.v3-shell .v3PageContent .hubIdentityAvatar {
+  width: 72px;
+  height: 72px;
+  border-radius: 6px;
+}
+body.v3-shell .v3PageContent .hubIdentityAvatarPlaceholder {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: #f1f4f4;
+  font-size: 24px;
+}
+body.v3-shell .v3PageContent [hidden] {
+  display: none !important;
+}
+body.v3-shell .v3PageContent .workModeTable {
+  margin-top: 18px;
+}
+body.v3-shell .v3PageContent .workModeRow {
+  gap: 12px;
+  padding: 14px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line-soft);
+  background: transparent;
+}
+body.v3-shell .v3PageContent .settingsLargeText {
+  min-height: 180px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+@media (max-width: 1100px) {
+  body.v3-shell .v3PageContent .masterDetail {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+  body.v3-shell .v3PageContent .masterPane {
+    padding: 0 0 18px;
+    border: 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  body.v3-shell .v3PageContent .masterList {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+}
+@media (max-width: 700px) {
+  body.v3-shell .v3PageContent :where(.fieldGrid, .fieldGrid.three, .settingsFieldGrid, .v3ModelHomeGrid, .summaryGrid, .v3DefinitionGrid, .toggleGrid, .settingsToggleGrid, .masterList) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  body.v3-shell .v3PageContent :where(.pageIntro, .settingsPageHeader) {
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+  body.v3-shell .v3PageContent :where(.pageIntro, .settingsPageHeader) h2 {
+    font-size: 22px;
+  }
+  body.v3-shell .v3PageContent .settingsSaveBar {
+    position: static;
+  }
+  body.v3-shell .v3PageContent .sovitsReadiness > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  body.v3-shell .v3PageContent #sovitsWeightsState {
+    grid-column: auto;
+  }
+  body.v3-shell .v3PageContent .workModeRow {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+  body.v3-shell .v3PageContent .workModeRow textarea {
+    grid-column: 1 / -1;
+  }
+  body.v3-shell .v3PageContent .hubIdentityCard {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+body.v3-shell .v3PageContent .openaiReasoningToggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  min-width: 0;
+}
+body.v3-shell .v3PageContent .openaiReasoningToggle > input {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 3px 0 0;
+}
+body.v3-shell .v3PageContent .openaiReasoningToggle > span {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+body.v3-shell .v3PageContent .openaiReasoningToggle small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* These settings dialogs are mounted outside the page content by their owners. */
+body.v3-shell :is(.xModal, .memeDialog) {
+  --settings-field-height: 40px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--raised);
+  font-size: 14px;
+  line-height: 1.55;
+  letter-spacing: 0;
+  overscroll-behavior: contain;
+}
+body.v3-shell .xModal.small {
+  width: min(520px, calc(100vw - 24px));
+  padding: 20px;
+}
+body.v3-shell :is(.xModal, .memeDialog)::backdrop {
+  background: rgb(17 27 32 / 55%);
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(h2, h3, h4, p, label, strong, small, output, summary) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  letter-spacing: 0;
+}
+body.v3-shell :is(.xModal.small, .memeDialog) h3,
+body.v3-shell .xModal.small > h2 {
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+body.v3-shell .xModal.small > :is(h2, h3) {
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(label, .field) {
+  min-width: 0;
+  font-size: 13px;
+}
+body.v3-shell .xModal :where(.xStructuredEditor, .xStructuredSection, .xStructuredCurrent, .xStructuredField, .xStructuredReadonlyList, .xStructuredReadonlyList > li, .fieldGrid, .tableScroll) {
+  min-width: 0;
+  max-width: 100%;
+}
+body.v3-shell .xModal .tableScroll {
+  overflow-x: auto;
+}
+body.v3-shell .xModal.small > label {
+  display: grid;
+  gap: 7px;
+  margin: 16px 0 7px;
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 5px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select) {
+  min-height: var(--settings-field-height);
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(textarea) {
+  min-height: 100px;
+  resize: vertical;
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(input, select, textarea)[readonly] {
+  color: var(--muted);
+  background: #f6f7f8;
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(button) {
+  min-height: 36px;
+  max-width: 100%;
+  margin: 0;
+  border-radius: 5px;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(button, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+body.v3-shell :is(.xModal, .memeDialog) .dialogActions {
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+body.v3-shell .xModal.small .dialogActions {
+  position: sticky;
+  bottom: -20px;
+  margin-top: 20px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line-soft);
+  background: var(--raised);
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(.status, .dangerText) {
+  min-width: 0;
+  max-width: 100%;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(.status, .dangerText):empty {
+  display: none;
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(.dangerText, .status.bad, .status.error, .status[role="alert"]) {
+  padding: 10px 12px;
+  border-left: 3px solid var(--danger);
+  color: var(--danger);
+  background: #fff3f2;
+}
+body.v3-shell :is(.xingshiRecordDialogHeader, .formalMemoryDialogHeader) {
+  align-items: flex-start;
+  gap: 14px;
+  padding: 16px 20px;
+}
+body.v3-shell :is(.xingshiRecordDialogHeader, .formalMemoryDialogHeader) > div {
+  min-width: 0;
+}
+body.v3-shell :is(.xingshiRecordDialogHeader, .formalMemoryDialogHeader) h3 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.5;
+}
+body.v3-shell :is(.xingshiRecordDialogBody, .formalMemoryDialogBody) {
+  padding: 16px 20px;
+}
+body.v3-shell :is(.xingshiRecordDialogFooter, .formalMemoryDialogFooter) {
+  min-width: 0;
+  padding: 16px 20px;
+  background: var(--raised);
+}
+body.v3-shell :is(.xingshiRecordDialogFooter, .formalMemoryDialogFooter) > .status {
+  margin: 10px 0 0;
+  padding: 0;
+}
+body.v3-shell :is(.xModal, .memeDialog) :where(pre) {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+body.v3-shell :is(.xModal, .memeDialog) [hidden] {
+  display: none !important;
+}
+@media (max-width: 620px) {
+  body.v3-shell :is(.xModal, .memeDialog) {
+    max-width: calc(100vw - 20px);
+    max-height: calc(100dvh - 20px);
+  }
+  body.v3-shell .xModal.small {
+    padding: 16px;
+  }
+  body.v3-shell .xModal.small .dialogActions {
+    bottom: -16px;
+  }
+  body.v3-shell .xModal :where(.fieldGrid, .fieldGrid.three) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  body.v3-shell :is(.xingshiRecordDialogHeader, .formalMemoryDialogHeader, .xingshiRecordDialogBody, .formalMemoryDialogBody, .xingshiRecordDialogFooter, .formalMemoryDialogFooter) {
+    padding: 14px;
+  }
+  body.v3-shell .memeDialog > :where(header, footer),
+  body.v3-shell .memeDialog > form > :where(header, footer) {
+    flex-wrap: wrap;
+  }
+}

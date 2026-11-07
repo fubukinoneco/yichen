@@ -1,0 +1,481 @@
+.notebook-view .office-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100dvh;
+}
+.notebook-view .app-navigation {
+  grid-row: 1;
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+  min-height: 44px;
+  padding: 0 18px;
+  background: #fff;
+  border-bottom: 1px solid var(--line);
+  min-width: 0;
+}
+.notebook-view .app-navigation > button {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  padding: 0 17px;
+  border-bottom: 2px solid transparent;
+  color: #5e6c63;
+  font-size: 13px;
+  white-space: nowrap;
+  min-height: 44px;
+}
+.notebook-view .app-navigation > button:hover {
+  background: #f2f5f1;
+}
+.notebook-view .app-navigation > button.active {
+  border-bottom-color: var(--green);
+  color: var(--green);
+  font-weight: 600;
+}
+.notebook-view .workspace-view {
+  margin-left: auto;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+.notebook-view .workspace-mode {
+  color: #65735f;
+  font-size: 11px;
+}
+.notebook-view .office-workspace > .workspace {
+  grid-column: 1;
+  grid-row: 2;
+}
+.notebook-view .office-workspace .editor-workspace {
+  min-width: 0;
+}
+.notebook-view .document-body {
+  --navigation-width: 214px;
+  --notes-width: 300px;
+  display: grid;
+  grid-template-columns: var(--navigation-width) minmax(0, 1fr) var(--notes-width);
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+}
+.notebook-view .document-body.navigation-hidden {
+  --navigation-width: 0px;
+}
+.notebook-view .document-body.notes-hidden {
+  --notes-width: 0px;
+}
+.notebook-view .document-body > .document-navigation {
+  grid-column: 1;
+  grid-row: 1;
+}
+.notebook-view .document-canvas-area {
+  grid-column: 2;
+  grid-row: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.notebook-view .notes-pane {
+  grid-column: 3;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+.notebook-view .notes-pane[hidden],
+.notebook-view .ribbon-tabpanel[hidden] {
+  display: none;
+}
+.notebook-view .document-properties {
+  min-height: 260px;
+}
+.notebook-view .document-properties .inspector-tabs {
+  position: static;
+}
+.notebook-view .document-properties .inspector-section {
+  padding: 22px 28px;
+}
+.notebook-view .document-properties .property-list {
+  grid-template-columns: 100px minmax(0, 1fr);
+  font-size: 13px;
+  gap: 12px;
+}
+.notebook-view .document-properties .object-preview {
+  max-width: 450px;
+}
+.notebook-view .document-properties .text-action,
+.notebook-view .document-properties .object-actions button {
+  font-size: 13px;
+}
+.notebook-view .inspector-content {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.notebook-view .inspector-content:disabled button,
+.notebook-view .inspector-content:disabled input {
+  opacity: .42;
+}
+.notebook-view .inspector-content:disabled button {
+  cursor: not-allowed;
+}
+.notebook-view .inspector-section .text-action {
+  display: flex;
+}
+.notebook-view .table-commands {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.notebook-view .office-workspace .flow-bar {
+  min-height: 36px;
+  padding: 3px 16px;
+}
+.notebook-view .flow-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.notebook-view .flow-document-title {
+  min-width: 0;
+  max-width: 260px;
+  color: #354c43;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.notebook-view .flow-breadcrumb > .icon-button {
+  flex: none;
+  padding: 0;
+}
+.notebook-view .office-workspace .document-stage {
+  padding: 20px 24px;
+}
+.notebook-view .office-workspace .document-footer {
+  height: 34px;
+}
+.notebook-view .office-workspace .document-footer .save-indicator {
+  display: inline-flex;
+  gap: 6px;
+}
+.notebook-view .library-current-document {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 18px;
+}
+.notebook-view .library-current-document > div:first-child {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.notebook-view .library-current-document > div:first-child > svg {
+  color: #347b7e;
+  flex: none;
+}
+.notebook-view .library-current-document strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.notebook-view .library-current-document small {
+  display: block;
+  color: #6e7a71;
+  font-size: 12px;
+  margin-top: 3px;
+}
+.notebook-view .reading-document .annotation-location {
+  background: #fff0ac;
+  box-shadow: 0 2px #b39730;
+}
+.notebook-view .review-workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.notebook-view .notebook-review-current {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.notebook-view .notebook-historical-review {
+  overflow: auto;
+  min-height: 0;
+  min-width: 0;
+}
+.notebook-view .notebook-historical-review .review-surface {
+  overflow: visible;
+}
+.notebook-view .notebook-review-status {
+  flex: none;
+  margin: 0;
+  padding: 12px 30px;
+  overflow-wrap: anywhere;
+}
+.notebook-view .notebook-review-status svg {
+  flex: none;
+}
+.notebook-view .notebook-history-extra > summary {
+  cursor: pointer;
+  padding: 18px 30px;
+  color: #35543c;
+  border-top: 1px solid var(--line);
+}
+.notebook-view .review-workspace :is(
+  .review-heading p, .review-meta, .review-section > p, .correction-list p,
+  .model-branches small, .model-root span, .model-bottom, .req-id,
+  .req-title small, .req-body dt, .architecture-list p, .questions-list p,
+  .sources-section ul, .sources-section p, .review-end
+) {
+  color: #5e6c63;
+}
+.notebook-view .review-navigation {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 0 30px;
+  flex: none;
+  border-bottom: 1px solid var(--line);
+  background: #f7f9f5;
+}
+.notebook-view .review-navigation button {
+  font-size: 12px;
+  padding: 12px 15px;
+  border-bottom: 2px solid transparent;
+  color: #65735f;
+  white-space: nowrap;
+}
+.notebook-view .review-navigation button.active {
+  border-bottom-color: var(--teal);
+  color: #256a6e;
+  font-weight: 600;
+}
+.notebook-view .reading-document mark {
+  background: #f3e8ad;
+  color: #293c2d;
+  padding: 0;
+}
+.notebook-view .reading-document mark.current-match {
+  background: #e5c967;
+  outline: 1px solid #a08327;
+}
+.notebook-view .reading-document :is(h1, h2, h3, h4, h5, h6) {
+  scroll-margin-top: 22px;
+}
+.notebook-view .office-workspace :is(input, textarea) {
+  caret-color: #276b55;
+}
+.notebook-view .office-workspace ::selection {
+  background: #cde2d5;
+  color: #15392b;
+}
+.notebook-view .office-workspace .field-label,
+.notebook-view .office-workspace .dialog-note {
+  color: #596e53;
+}
+.notebook-view .office-workspace .review-heading p {
+  max-width: 72ch;
+}
+.notebook-view .audit-table {
+  overflow: auto;
+}
+.notebook-view .audit-table table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 720px;
+  text-align: left;
+}
+.notebook-view .audit-table th {
+  background: #f1f5ef;
+  font-size: 12px;
+  padding: 12px;
+  color: #4e6551;
+}
+.notebook-view .audit-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 15px 12px;
+  vertical-align: top;
+  font-size: 12px;
+  line-height: 1.9;
+  color: #4f6053;
+}
+.notebook-view .audit-table td:first-child {
+  width: 140px;
+  font-weight: 600;
+  color: #2d5c44;
+}
+.notebook-view .audit-table td small {
+  display: block;
+  margin-top: 6px;
+  color: #6c765f;
+}
+.notebook-view .audit-note {
+  padding: 15px 0;
+  display: flex;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: #4f6253;
+  line-height: 1.9;
+}
+.notebook-view .audit-note svg {
+  margin-top: 4px;
+  color: #9a7042;
+}
+.notebook-view .audit-sources {
+  padding-left: 20px;
+  font-size: 12px;
+  line-height: 2;
+  color: #52624e;
+}
+.notebook-view .audit-sources li {
+  margin-bottom: 9px;
+  overflow-wrap: anywhere;
+}
+.notebook-view .audit-stage {
+  margin-top: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.notebook-view .audit-stage h3 {
+  font-size: 14px;
+  margin-bottom: 8px;
+}
+.notebook-view .audit-stage p {
+  font-size: 13px;
+  line-height: 1.9;
+  color: #536450;
+}
+.notebook-view .is-transitioning .app-navigation {
+  pointer-events: none;
+}
+@media (min-width: 1700px) {
+  .notebook-view .document-body {
+    --navigation-width: 230px;
+    --notes-width: 320px;
+  }
+}
+@media (max-width: 1180px) {
+  .notebook-view .document-body {
+    --navigation-width: 192px;
+    --notes-width: 282px;
+  }
+  .notebook-view .workspace-mode {
+    display: none;
+  }
+}
+@media (max-width: 900px) {
+  .notebook-view .office-workspace .document-body {
+    grid-template-columns: 0 minmax(0, 1fr) 0;
+  }
+  .notebook-view .document-body > .document-navigation {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 230px;
+    z-index: 6;
+    box-shadow: 8px 8px 24px #20382a20;
+  }
+  .notebook-view .notes-pane {
+    position: absolute;
+    grid-column: auto;
+    grid-row: auto;
+    inset: 0 0 0 auto;
+    width: min(320px, calc(100% - 42px));
+    z-index: 6;
+    box-shadow: -8px 8px 24px #20382a20;
+  }
+  .notebook-view .flow-document-title {
+    max-width: 200px;
+  }
+}
+@media (max-width: 650px) {
+  .notebook-view .office-workspace {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .notebook-view .app-navigation {
+    padding: 0 6px;
+    gap: 0;
+    flex-wrap: wrap;
+  }
+  .notebook-view .app-navigation > button {
+    padding: 0 9px;
+    font-size: 12px;
+    gap: 5px;
+    min-height: 42px;
+  }
+  .notebook-view .app-navigation > button svg {
+    width: 14px;
+  }
+  .notebook-view .workspace-view {
+    gap: 0;
+  }
+  .notebook-view .workspace-view .segmented button {
+    padding: 2px 6px;
+  }
+  .notebook-view .workspace-view .segmented button svg {
+    display: none;
+  }
+  .notebook-view .office-workspace .document-stage {
+    padding: 14px 12px;
+  }
+  .notebook-view .office-workspace .flow-bar {
+    padding: 3px 9px;
+  }
+  .notebook-view .flow-actions {
+    gap: 3px;
+  }
+  .notebook-view .flow-document-title {
+    max-width: 100px;
+  }
+  .notebook-view .flow-breadcrumb .quiet-tag {
+    display: none;
+  }
+  .notebook-view .flow-breadcrumb .leaf-label {
+    max-width: 90px;
+  }
+  .notebook-view .office-workspace .document-footer .save-indicator {
+    display: none;
+  }
+  .notebook-view .ribbon-tabs-actions .ribbon-command-text span {
+    display: none;
+  }
+  .notebook-view .library-current-document {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .notebook-view .document-properties .inspector-section {
+    padding: 18px;
+  }
+  .notebook-view .review-navigation {
+    padding: 0 9px;
+    gap: 0;
+  }
+  .notebook-view .review-navigation button {
+    padding: 10px;
+    font-size: 11px;
+  }
+  .notebook-view .office-workspace .review-surface {
+    padding: 26px 18px;
+  }
+}

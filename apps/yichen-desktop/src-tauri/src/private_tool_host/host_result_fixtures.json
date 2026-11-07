@@ -1,0 +1,432 @@
+{
+  "business_known_measurement_pending": {
+    "attempt_ref": "attempt-1",
+    "completed_at_unix_ms": 100,
+    "cumulative_usage": {
+      "active_time_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "artifact_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "child_lease_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "database_write_bytes": {
+        "state": "unknown",
+        "value": null
+      },
+      "main_lease_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "model_projection_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "model_retries": {
+        "state": "known",
+        "value": 0
+      },
+      "page_reads": {
+        "state": "known",
+        "value": 0
+      },
+      "protocol_corrections": {
+        "state": "known",
+        "value": 0
+      },
+      "search_queries": {
+        "state": "known",
+        "value": 0
+      },
+      "site_rate_units": {
+        "state": "known",
+        "value": 0
+      },
+      "step_working_set_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "tool_cost_units": {
+        "state": "known",
+        "value": 1
+      },
+      "tool_retries": {
+        "state": "known",
+        "value": 0
+      },
+      "ui_projection_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "wall_time_ms": {
+        "state": "known",
+        "value": 5
+      }
+    },
+    "disposition": "applied",
+    "effect": true,
+    "effect_ref": "effect-1",
+    "error": null,
+    "executed": true,
+    "measurement_provenance": [
+      {
+        "attempt_ref": "attempt-1",
+        "authority_ref": "host:caller-tools",
+        "cumulative": true,
+        "generation": 7,
+        "measured_at_unix_ms": 100,
+        "method_ref": "caller-host-result-v1",
+        "provenance_sha256": "08896b79e07aaf32bfbd8f985aeba07f5d41a172fee419b3fe58176482624833",
+        "schema_version": "1.0",
+        "source_kind": "package_host_receipt",
+        "source_receipt_ref": "receipt-1",
+        "source_receipt_sha256": "bd1c0f0305190771ef49962147be8d1046e395809f40bda53b1357458c7920b5"
+      }
+    ],
+    "measurement_responsibility_receipt_ref": "responsibility-1",
+    "outcome_known": true,
+    "receipt_ref": "receipt-1",
+    "responsibility_receipt_ref": null,
+    "result": {
+      "accepted": true,
+      "disposition": "applied",
+      "target": "caller-owned"
+    },
+    "result_ref": "result-1",
+    "retry_after_unix_ms": null,
+    "retryable": false,
+    "status": "succeeded"
+  },
+  "provider_unknown_only": {
+    "attempt_ref": "attempt-1",
+    "completed_at_unix_ms": 100,
+    "cumulative_usage": {
+      "active_time_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "artifact_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "child_lease_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "context_resident_tokens": {
+        "state": "unknown",
+        "value": null
+      },
+      "database_write_bytes": {
+        "state": "known",
+        "value": 4
+      },
+      "input_tokens": {
+        "state": "unknown",
+        "value": null
+      },
+      "main_lease_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "model_cost_microunits": {
+        "state": "unknown",
+        "value": null
+      },
+      "model_projection_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "model_retries": {
+        "state": "known",
+        "value": 0
+      },
+      "output_tokens": {
+        "state": "unknown",
+        "value": null
+      },
+      "page_reads": {
+        "state": "known",
+        "value": 0
+      },
+      "protocol_corrections": {
+        "state": "known",
+        "value": 0
+      },
+      "search_queries": {
+        "state": "known",
+        "value": 0
+      },
+      "site_rate_units": {
+        "state": "known",
+        "value": 0
+      },
+      "step_working_set_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "tool_cost_units": {
+        "state": "known",
+        "value": 1
+      },
+      "tool_retries": {
+        "state": "known",
+        "value": 0
+      },
+      "total_tokens": {
+        "state": "unknown",
+        "value": null
+      },
+      "ui_projection_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "wall_time_ms": {
+        "state": "known",
+        "value": 5
+      }
+    },
+    "disposition": "applied",
+    "effect": true,
+    "effect_ref": "effect-1",
+    "error": null,
+    "executed": true,
+    "measurement_provenance": [
+      {
+        "attempt_ref": "attempt-1",
+        "authority_ref": "host:caller-tools",
+        "cumulative": true,
+        "generation": 7,
+        "measured_at_unix_ms": 100,
+        "method_ref": "caller-host-result-v1",
+        "provenance_sha256": "d85adbc7aa9642269e998b163f51a4992c1b464e017fbf1e03b0a7caeff8fff0",
+        "schema_version": "1.0",
+        "source_kind": "package_host_receipt",
+        "source_receipt_ref": "receipt-1",
+        "source_receipt_sha256": "35ea4cff98d4aa6a0cfa9682092793f8e3f99ca48e8b1d58a8979c30fed177e5"
+      }
+    ],
+    "measurement_responsibility_receipt_ref": null,
+    "outcome_known": true,
+    "receipt_ref": "receipt-1",
+    "responsibility_receipt_ref": null,
+    "result": {
+      "accepted": true,
+      "disposition": "applied",
+      "target": "caller-owned"
+    },
+    "result_ref": "result-1",
+    "retry_after_unix_ms": null,
+    "retryable": false,
+    "status": "succeeded"
+  },
+  "resolved": {
+    "attempt_ref": "attempt-1",
+    "completed_at_unix_ms": 100,
+    "cumulative_usage": {
+      "active_time_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "artifact_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "child_lease_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "database_write_bytes": {
+        "state": "known",
+        "value": 4
+      },
+      "main_lease_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "model_projection_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "model_retries": {
+        "state": "known",
+        "value": 0
+      },
+      "page_reads": {
+        "state": "known",
+        "value": 0
+      },
+      "protocol_corrections": {
+        "state": "known",
+        "value": 0
+      },
+      "search_queries": {
+        "state": "known",
+        "value": 0
+      },
+      "site_rate_units": {
+        "state": "known",
+        "value": 0
+      },
+      "step_working_set_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "tool_cost_units": {
+        "state": "known",
+        "value": 1
+      },
+      "tool_retries": {
+        "state": "known",
+        "value": 0
+      },
+      "ui_projection_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "wall_time_ms": {
+        "state": "known",
+        "value": 5
+      }
+    },
+    "disposition": "applied",
+    "effect": true,
+    "effect_ref": "effect-1",
+    "error": null,
+    "executed": true,
+    "measurement_provenance": [
+      {
+        "attempt_ref": "attempt-1",
+        "authority_ref": "host:caller-tools",
+        "cumulative": true,
+        "generation": 7,
+        "measured_at_unix_ms": 100,
+        "method_ref": "caller-host-result-v1",
+        "provenance_sha256": "7993fab325baf9f4458b97e1fc9c1a97255c4973a36fcdb8c16485ff429cefe8",
+        "schema_version": "1.0",
+        "source_kind": "package_host_receipt",
+        "source_receipt_ref": "receipt-1",
+        "source_receipt_sha256": "04560d83ca706669c4513ee57ec58000680e695f2ae90308670d98d5c25aa681"
+      }
+    ],
+    "measurement_responsibility_receipt_ref": null,
+    "outcome_known": true,
+    "receipt_ref": "receipt-1",
+    "responsibility_receipt_ref": null,
+    "result": {
+      "accepted": true,
+      "disposition": "applied",
+      "target": "caller-owned"
+    },
+    "result_ref": "result-1",
+    "retry_after_unix_ms": null,
+    "retryable": false,
+    "status": "succeeded"
+  },
+  "unknown": {
+    "attempt_ref": "attempt-1",
+    "completed_at_unix_ms": 100,
+    "cumulative_usage": {
+      "active_time_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "artifact_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "child_lease_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "database_write_bytes": {
+        "state": "unknown",
+        "value": null
+      },
+      "main_lease_ms": {
+        "state": "known",
+        "value": 0
+      },
+      "model_projection_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "model_retries": {
+        "state": "known",
+        "value": 0
+      },
+      "page_reads": {
+        "state": "known",
+        "value": 0
+      },
+      "protocol_corrections": {
+        "state": "known",
+        "value": 0
+      },
+      "search_queries": {
+        "state": "known",
+        "value": 0
+      },
+      "site_rate_units": {
+        "state": "known",
+        "value": 0
+      },
+      "step_working_set_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "tool_cost_units": {
+        "state": "known",
+        "value": 1
+      },
+      "tool_retries": {
+        "state": "known",
+        "value": 0
+      },
+      "ui_projection_bytes": {
+        "state": "known",
+        "value": 0
+      },
+      "wall_time_ms": {
+        "state": "unknown",
+        "value": null
+      }
+    },
+    "disposition": "outcome_unknown",
+    "effect": null,
+    "effect_ref": null,
+    "error": null,
+    "executed": null,
+    "measurement_provenance": [
+      {
+        "attempt_ref": "attempt-1",
+        "authority_ref": "host:caller-tools",
+        "cumulative": true,
+        "generation": 7,
+        "measured_at_unix_ms": 100,
+        "method_ref": "caller-host-result-v1",
+        "provenance_sha256": "ba50c051a90c0ddb0d82bbfe87e0fbd3e78ebd2202a4330b4439cc45a16ab549",
+        "schema_version": "1.0",
+        "source_kind": "package_host_receipt",
+        "source_receipt_ref": "responsibility-1",
+        "source_receipt_sha256": "eaad9024070dfe8f2e05ee205ea89cb758faa29bb76aca654ccb852c2b837096"
+      }
+    ],
+    "measurement_responsibility_receipt_ref": "responsibility-1",
+    "outcome_known": false,
+    "receipt_ref": "responsibility-1",
+    "responsibility_receipt_ref": "responsibility-1",
+    "result": {
+      "pending": true
+    },
+    "result_ref": "result-1",
+    "retry_after_unix_ms": null,
+    "retryable": false,
+    "status": "outcome_unknown"
+  }
+}

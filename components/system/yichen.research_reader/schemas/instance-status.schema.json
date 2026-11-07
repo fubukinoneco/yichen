@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "yichen://schemas/component/yichen.research_reader/instance-status.v1",
+  "$comment": "Safe projection only; no source excerpts, questions, file handles, paths, draft payloads or private task state.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["active_surface_id", "dirty", "mode", "page", "progress_percent", "synthetic", "title"],
+  "properties": {
+    "active_surface_id": {"const": "yichen.research_reader.surface.main"},
+    "dirty": {"type": "boolean"},
+    "mode": {"type": "string", "enum": ["academic", "textbook", "novel"]},
+    "page": {"type": "string", "enum": ["overview", "visual_novel", "courseware", "source", "research", "references", "questions", "settings"]},
+    "progress_percent": {"type": "integer", "minimum": 0, "maximum": 100},
+    "synthetic": {"type": "boolean"},
+    "title": {"type": "string", "maxLength": 256}
+  }
+}

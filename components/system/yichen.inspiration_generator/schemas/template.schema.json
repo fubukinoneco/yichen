@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "yichen://schemas/component/yichen.inspiration_generator/template.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "template_id", "template_revision", "name", "task_instruction", "row_axis", "fields", "combination_pattern"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1" },
+    "template_id": { "$ref": "#/$defs/identifier" },
+    "template_revision": { "type": "integer", "minimum": 1 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "task_instruction": { "type": "string", "minLength": 1, "maxLength": 12000 },
+    "built_in": { "type": "boolean" },
+    "row_axis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["axis_id", "label", "entries"],
+      "properties": {
+        "axis_id": { "$ref": "#/$defs/identifier" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["row_entry_id", "label", "description", "order"],
+            "properties": {
+              "row_entry_id": { "$ref": "#/$defs/identifier" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 160 },
+              "description": { "type": "string", "maxLength": 2000 },
+              "order": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "fields": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["field_id", "label", "explanation", "required", "max_length", "order"],
+        "properties": {
+          "field_id": { "$ref": "#/$defs/identifier" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 160 },
+          "explanation": { "$ref": "#/$defs/rich_document" },
+          "required": { "type": "boolean" },
+          "max_length": { "type": "integer", "minimum": 1, "maximum": 8000 },
+          "order": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "combination_pattern": { "type": "string", "minLength": 1, "maxLength": 32000 }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "rich_document": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["parts"],
+      "properties": {
+        "parts": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "text"],
+                "properties": {
+                  "kind": { "const": "text" },
+                  "text": { "type": "string", "maxLength": 12000 }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "asset_ref", "binding", "alt"],
+                "properties": {
+                  "kind": { "const": "image" },
+                  "asset_ref": { "$ref": "#/$defs/identifier" },
+                  "binding": { "$ref": "#/$defs/asset_binding" },
+                  "alt": { "type": "string", "maxLength": 200 }
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "dataUrl", "alt"],
+                "properties": {
+                  "kind": { "const": "image" },
+                  "dataUrl": {
+                    "type": "string",
+                    "maxLength": 220000,
+                    "pattern": "^data:image/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$"
+                  },
+                  "alt": { "type": "string", "maxLength": 200 },
+                  "legacy_inline": { "const": true }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "asset_binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["asset_id", "handle"],
+      "properties": {
+        "asset_id": { "$ref": "#/$defs/identifier" },
+        "handle": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["handle_id", "kind", "mime_type", "display_name", "size_bytes", "sha256", "expires_at_unix_ms"],
+          "properties": {
+            "handle_id": { "$ref": "#/$defs/identifier" },
+            "kind": { "const": "image" },
+            "mime_type": { "type": "string", "pattern": "^image/[A-Za-z0-9.+-]+$", "maxLength": 128 },
+            "display_name": { "type": "string", "minLength": 1, "maxLength": 255 },
+            "size_bytes": { "type": "integer", "minimum": 1 },
+            "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+            "expires_at_unix_ms": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    }
+  }
+}

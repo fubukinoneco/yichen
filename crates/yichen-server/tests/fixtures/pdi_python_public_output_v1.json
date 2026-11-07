@@ -1,0 +1,65 @@
+{
+  "conversation_kind": "direct",
+  "event_account": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "expected_text": "Synthetic AI response",
+  "generator": "generate_pdi_python_public_output.py: original FrameworkConnector/HubResponse/publication_for/StandardOutputAction.model_dump",
+  "host": {
+    "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "publication": {
+    "conversation_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "event_id": "dddddddddddddddddddddddddddddddd",
+    "output": {
+      "action_id": "sout_842b6e9304eeff889ee96c47ad59b9c7",
+      "case_id": "run_7f09a527e4bf68f35d64dd314a736ac5",
+      "connector_id": "yichen.framework.main",
+      "memory_policy": "write",
+      "metadata": {
+        "response_kind": "final",
+        "sequence": 1
+      },
+      "output_type": "send_message",
+      "payload_parts": [
+        {
+          "alt_text": null,
+          "asset_ref": null,
+          "attachment": null,
+          "content": "Synthetic AI response",
+          "duration_seconds": null,
+          "metadata": {},
+          "mime_type": null,
+          "part_id": "part_4f0ca255e213fbbd7044760c920efb57",
+          "part_type": "text",
+          "schema_version": "1.0",
+          "size_bytes": null,
+          "transcript": null
+        }
+      ],
+      "payload_refs": [],
+      "schema_version": "1.0",
+      "send_policy": {},
+      "tags": [],
+      "target": {
+        "address": {
+          "account_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "actor_display_name": "Synthetic Human",
+          "actor_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "conversation_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "scope": "direct",
+          "session_id": "framework:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:direct:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "transport": "personal",
+          "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "kind": "direct_session",
+        "metadata": {},
+        "schema_version": "1.0",
+        "target_id": "framework:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:direct:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "thread_id": null
+      }
+    },
+    "output_sha256": "b1d1b54f6ae160f27f4794b484a39287811ca1f478b4d207640b16ffd310ba61",
+    "publication_id": "pdi-desktop-b3d8a0093935089e881423284deb650e68fe8a484de11fdc5bf3b5c408cb2295"
+  }
+}

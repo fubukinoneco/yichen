@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "source_roots": [
+    "00_project_guidance",
+    "apps",
+    "architecture",
+    "core",
+    "crates",
+    "third_party",
+    "tests",
+    "tools"
+  ],
+  "generated_roots": [
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".tmp",
+    "artifacts",
+    "build",
+    "data",
+    "dist",
+    "logs",
+    "node_modules",
+    "runtime_state",
+    "runtime_traces",
+    "target",
+    "var"
+  ],
+  "source_local_generated_roots": [
+    "apps/yichen-desktop/src-tauri/gen",
+    "crates/yichen-contracts/bindings"
+  ],
+  "required_gitignore_entries": [
+    ".mypy_cache/",
+    ".pytest_cache/",
+    ".ruff_cache/",
+    ".tmp/",
+    "*.egg-info/",
+    "__pycache__/",
+    "artifacts/",
+    "apps/yichen-desktop/src-tauri/gen/",
+    "build/",
+    "data/",
+    "dist/",
+    "logs/",
+    "node_modules/",
+    "runtime_state/",
+    "runtime_traces/",
+    "target/",
+    "crates/*/bindings/",
+    "var/"
+  ],
+  "legacy_runtime_roots": [
+    "artifacts",
+    "logs",
+    "runtime_state",
+    "runtime_traces"
+  ],
+  "new_runtime_root": "var",
+  "release_output_root": "dist",
+  "portable_data_directory": "data",
+  "new_source_roots_forbidden_literals": {
+    "apps": [
+      "runtime_state/",
+      "runtime_state\\"
+    ],
+    "crates": [
+      "runtime_state/",
+      "runtime_state\\"
+    ]
+  }
+}

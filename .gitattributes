@@ -1,0 +1,3 @@
+core/llm_core/local_deploy/models/** -text
+core/yichen_llm_workbench/local_deploy/models/** -text
+core/yichen_llm_workbench/local_deploy/runtime/** -text

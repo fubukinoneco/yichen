@@ -1,0 +1,36 @@
+.canvas-workspace{--line:var(--border-color,#dfe6df);display:flex;flex:1;min-width:0;min-height:0;flex-direction:column;background:var(--surface-secondary,#f2f5f5);color:var(--text-primary,#253b33)}
+.canvas-workspace button,.canvas-workspace input,.canvas-workspace textarea{font-family:inherit;letter-spacing:0;box-sizing:border-box}
+.canvas-workspace button{color:inherit;background:transparent;border:1px solid transparent;cursor:pointer}
+.canvas-workspace button:disabled{cursor:default;opacity:.5}
+.canvas-workspace :focus-visible{outline:2px solid var(--accent-color,#317f83);outline-offset:2px}
+.canvas-workspace ::selection{background:#b9ddd4;color:#173c31}
+.canvas-toolbar,.canvas-selection-tools{display:flex;align-items:center;gap:12px;padding:7px 12px;border-bottom:1px solid var(--line);background:var(--surface-primary,#fff);flex-wrap:wrap}
+.canvas-toolbar fieldset,.canvas-selection-tools fieldset{display:flex;gap:5px;align-items:center;border:0;margin:0;padding:0;min-width:0;flex-wrap:wrap}
+.canvas-toolbar button,.canvas-selection-tools button{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:5px 9px;border-radius:4px}
+.canvas-toolbar button:hover:not(:disabled),.canvas-selection-tools button:hover:not(:disabled){background:var(--surface-hover,#edf4f0)}
+.canvas-toolbar-end{display:flex;align-items:center;margin-left:auto;gap:4px}
+.canvas-toolbar output{min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
+.canvas-divider{height:25px;border-left:1px solid var(--line);margin:0 5px}
+/* Selection must not move the canvas between the two clicks of a double-click. */
+.canvas-selection-tools{font-size:12px;background:var(--surface-secondary,#f9fbf9);height:48px;min-height:48px;flex:0 0 48px;box-sizing:border-box;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden}
+.canvas-selection-tools>svg{flex-shrink:0}
+.canvas-selection-tools>span{flex:none;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.canvas-selection-tools fieldset{flex:none;flex-wrap:nowrap}
+.canvas-selection-tools label{display:flex;align-items:center;gap:4px}
+.canvas-selection-tools input{width:65px;min-height:27px;padding:3px}
+.canvas-scroll{flex:1;min-height:0;overflow:auto;position:relative;overscroll-behavior:contain}
+.canvas-scaled-area{position:relative}
+.infinite-plane{position:absolute;transform-origin:top left;background-color:var(--surface-secondary,#f8faf9);background-image:radial-gradient(#bdcbc6 1px,transparent 1px);background-size:24px 24px}
+.canvas-node{position:absolute;border:1px solid transparent;border-radius:4px}
+.canvas-node.selected{border-color:var(--accent-color,#317f83);box-shadow:0 2px 8px #24423a15}
+.canvas-node:focus-within{border-color:var(--accent-color,#317f83)}
+.canvas-node-handle{height:22px;width:100%;display:flex;justify-content:center;align-items:center;cursor:grab;touch-action:none;background:transparent}
+.canvas-node-handle span{width:28px;border-top:2px solid #829a91;opacity:.4}
+.canvas-node:hover .canvas-node-handle,.canvas-node.selected .canvas-node-handle{background:#e5efeb}
+.canvas-node textarea{display:block;width:100%;padding:8px 12px;resize:none;background:var(--surface-primary,#ffffffd9);color:inherit;border:0;border-radius:2px;font-size:16px;line-height:1.65;overflow:hidden;caret-color:var(--accent-color,#317f83)}
+.canvas-visual{display:block;padding:0;width:100%;text-align:left}
+.canvas-visual img{display:block;width:100%;object-fit:contain;object-position:top left;pointer-events:none}
+.canvas-opaque-text{padding:8px 12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.canvas-leaf-pin{display:flex;align-items:center;gap:8px;min-height:40px;padding:8px;max-width:100%;text-align:left;overflow-wrap:anywhere}
+.canvas-status{display:flex;gap:16px;min-height:33px;align-items:center;padding:5px 12px;border-top:1px solid var(--line);font-size:12px;background:var(--surface-primary,#fff);color:var(--text-secondary,#54655d)}
+@media(max-width:650px){.canvas-toolbar{padding:5px;gap:3px}.canvas-toolbar-end{margin-left:0}.canvas-status{gap:8px;flex-wrap:wrap}.canvas-selection-tools{gap:6px;padding:5px}.canvas-selection-tools input{width:56px}}

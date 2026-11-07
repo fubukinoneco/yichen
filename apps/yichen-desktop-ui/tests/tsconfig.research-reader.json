@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "noEmit": true },
+  "include": [
+    "../src/env.d.ts",
+    "../../../components/system/yichen.research_reader/frontend/**/*.ts",
+    "../../../components/system/yichen.research_reader/frontend/**/*.tsx",
+    "../src/tools/component-user-data/document-store.ts",
+    "../src/components/component-standard-tools/component-user-data.ts",
+    "research-reader/**/*.ts",
+    "research-reader/**/*.tsx"
+  ]
+}

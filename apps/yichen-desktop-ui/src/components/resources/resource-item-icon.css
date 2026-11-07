@@ -1,0 +1,43 @@
+.resource-item-icon {
+  display: inline-grid;
+  width: var(--resource-item-icon-size);
+  height: var(--resource-item-icon-size);
+  flex: 0 0 var(--resource-item-icon-size);
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 5px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: var(--color-text-secondary);
+  vertical-align: middle;
+}
+
+.resource-item-icon svg {
+  display: block;
+}
+
+.resource-item-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.resource-item-icon--music {
+  color: #b067a4;
+}
+
+.resource-item-icon--video {
+  color: #c47755;
+}
+
+.resource-item-icon--text {
+  color: #4e91b6;
+}
+
+.resource-item-icon--archive {
+  color: #b08a43;
+}
+
+.resource-item-icon--unknown {
+  color: var(--color-text-secondary);
+}

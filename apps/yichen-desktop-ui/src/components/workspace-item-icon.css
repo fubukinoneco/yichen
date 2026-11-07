@@ -1,0 +1,11 @@
+.workspace-item-symbol { display: block; flex: 0 0 auto; color: #62717d; fill: #f5f7f9; }
+.workspace-item-symbol--folder { color: #a97816; fill: #f5cc58; }
+.workspace-item-symbol--document { color: #356fc0; fill: #eef5ff; }
+.workspace-item-symbol--workbook { color: #248052; fill: #eaf6ee; }
+.workspace-item-symbol--presentation { color: #b85a36; fill: #fff1e9; }
+.workspace-item-symbol--canvas { color: #8861a9; fill: #f4eff9; }
+.workspace-item-symbol--image { color: #17879b; fill: #e9f6f8; }
+.workspace-item-symbol--audio { color: #a34c83; fill: #f9edf4; }
+.workspace-item-symbol--video { color: #8061ad; fill: #f2eef9; }
+.workspace-item-symbol--archive { color: #957229; fill: #fbf5e7; }
+.workspace-item-symbol--package { color: #4b7787; fill: #edf4f6; }

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "module_id": "system.planning",
+  "aliases": [],
+  "window_kinds": [],
+  "display_name": "计划",
+  "lifecycle": {
+    "execution_owner": "module",
+    "close_behavior": "module_controlled",
+    "inactive_desktop_behavior": "module_controlled",
+    "minimized_behavior": "continue"
+  }
+}

@@ -1,0 +1,188 @@
+.planning-sidebar .planning-sidebar-section {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+  padding: 14px 0;
+}
+.planning-sidebar-section-heading,
+.planning-sidebar-section-heading h3,
+.planning-sidebar-tile-heading,
+.planning-sidebar-money-row,
+.planning-sidebar-money-row > span,
+.planning-sidebar-day-link {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.planning-sidebar-section-heading,
+.planning-sidebar-tile-heading,
+.planning-sidebar-money-row,
+.planning-sidebar-day-link {
+  justify-content: space-between;
+}
+.planning-sidebar-section-heading h3 {
+  font-size: 13px;
+  margin: 0;
+}
+.planning-sidebar-section-heading > time,
+.planning-sidebar-tile-heading small,
+.planning-sidebar-note,
+.planning-sidebar-money-heading,
+.planning-sidebar-budget-period {
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.planning-sidebar-tiles {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.planning-sidebar .planning-sidebar-tile {
+  --planning-tile-color: var(--planning-event-color, #357a98);
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--color-border-subtle);
+  border-left: 3px solid var(--planning-tile-color);
+  border-radius: 6px;
+  padding: 9px 10px;
+  background: var(--color-surface-panel);
+  text-align: left;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+.planning-sidebar .planning-sidebar-tile.is-task {
+  --planning-tile-color: var(--planning-task-color, #5b8663);
+}
+.planning-sidebar .planning-sidebar-tile.is-finance,
+.planning-sidebar .planning-sidebar-budget,
+.planning-sidebar .planning-sidebar-money {
+  --planning-tile-color: var(--planning-finance-color, #aa7441);
+}
+.planning-sidebar .planning-sidebar-tile:hover {
+  border-color: var(--planning-tile-color);
+  background: color-mix(
+    in srgb,
+    var(--planning-tile-color) 5%,
+    var(--color-surface-panel)
+  );
+}
+.planning-sidebar-tile-heading {
+  width: 100%;
+  align-items: flex-start;
+}
+.planning-sidebar-tile-heading strong,
+.planning-sidebar-item-title {
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.planning-sidebar-tile-heading b {
+  flex: 0 0 auto;
+  color: var(--planning-tile-color);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.planning-sidebar-note {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.5;
+}
+.planning-sidebar-progress,
+.planning-sidebar-money-bar {
+  display: block;
+  width: 100%;
+  height: 5px;
+  flex: 0 0 5px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--color-border-subtle);
+}
+.planning-sidebar-progress > i,
+.planning-sidebar-money-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--planning-tile-color);
+}
+.planning-sidebar-money-row {
+  width: 100%;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.planning-sidebar-money-row b {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.planning-sidebar-money-row.is-income,
+.planning-sidebar-money-bar.is-income > i {
+  color: var(--planning-task-color, #5b8663);
+}
+.planning-sidebar-money-bar.is-income > i {
+  background: var(--planning-task-color, #5b8663);
+}
+.planning-sidebar-money-bar.is-expense > i {
+  background: var(--planning-finance-color, #aa7441);
+}
+.planning-sidebar .planning-sidebar-budget.is-exceeded {
+  --planning-tile-color: var(--color-text-danger, #b64b52);
+}
+.planning-sidebar .planning-sidebar-day-link {
+  width: 100%;
+  border: 0;
+  padding: 2px 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  text-align: left;
+  font-size: 11px;
+}
+.planning-sidebar-day-link svg {
+  flex: 0 0 auto;
+}
+.planning-sidebar-horizon {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+.planning-sidebar-horizon input {
+  width: 49px;
+  height: 27px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 4px;
+  padding: 2px 4px;
+  background: var(--color-surface-input);
+}
+.planning-sidebar-future-day {
+  display: grid;
+  gap: 6px;
+}
+.planning-sidebar .planning-sidebar-section .planning-muted {
+  margin: 2px 0;
+  font-size: 11px;
+}
+.planning-sidebar .planning-quick-capture {
+  margin: 3px 0 0;
+}
+.planning-sidebar .planning-sidebar-finance-capture form {
+  display: grid;
+  gap: 7px;
+  padding-top: 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .planning-sidebar .planning-sidebar-tile {
+    transition: none;
+  }
+}

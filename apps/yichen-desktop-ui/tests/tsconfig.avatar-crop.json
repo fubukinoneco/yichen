@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-avatar-crop-tests" },
+  "include": ["profile-module.test.tsx", "avatar-crop.test.ts", "../src/env.d.ts"]
+}

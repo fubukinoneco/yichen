@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-identity-import"
+description = "Enables the client_identity_import command without any pre-configured scope."
+commands.allow = ["client_identity_import"]
+
+[[permission]]
+identifier = "deny-client-identity-import"
+description = "Denies the client_identity_import command without any pre-configured scope."
+commands.deny = ["client_identity_import"]

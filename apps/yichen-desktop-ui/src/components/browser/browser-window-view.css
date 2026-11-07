@@ -1,0 +1,265 @@
+.browser-window-host.browser-window-view {
+  display: grid;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  grid-template-rows: 40px minmax(0, 1fr);
+  align-content: stretch;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--color-surface-content);
+  color: var(--color-text-primary);
+}
+
+.browser-window-toolbar {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 18px minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-toolbar);
+  color: var(--color-text-toolbar);
+}
+
+.browser-window-toolbar input {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  outline: none;
+  background: var(--color-surface-input);
+  color: var(--color-text-primary);
+  font: inherit;
+  letter-spacing: 0;
+}
+
+.browser-window-toolbar input:focus {
+  border-color: var(--color-accent-focus);
+}
+
+.browser-window-toolbar button {
+  display: inline-grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.browser-window-toolbar button:hover:not(:disabled) {
+  border-color: var(--color-border-default);
+  background: var(--color-surface-control-hover);
+  color: var(--color-text-strong);
+}
+
+.browser-window-toolbar button:disabled {
+  opacity: 0.46;
+}
+
+.browser-window-surface {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.desktop-window[data-locked="false"] .browser-window-surface,
+.window-layer[data-layout-mode="editing"] .browser-window-surface {
+  margin: 0 9px 9px;
+}
+
+.browser-window-placeholder {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 9px;
+  inset: 0;
+  padding: 18px;
+  background: color-mix(in srgb, var(--color-surface-content) 92%, transparent);
+  color: var(--color-text-muted);
+  text-align: center;
+}
+
+.browser-window-placeholder span {
+  max-width: 42ch;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+
+.browser-module-menu {
+  position: fixed;
+  z-index: 1200;
+  display: grid;
+  width: min(340px, calc(100vw - 16px));
+  max-height: min(520px, calc(100vh - 16px));
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--color-border-control);
+  border-radius: 4px;
+  background: var(--color-surface-panel);
+  box-shadow: var(--shadow-system-layer);
+}
+
+.browser-module-create,
+.browser-module-instance > button:first-of-type {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-start;
+}
+
+.browser-module-instances {
+  display: grid;
+  min-width: 0;
+  margin-top: 6px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.browser-module-instance {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) 32px 32px;
+  align-items: center;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.browser-module-instance > button,
+.browser-module-create,
+.browser-module-instance form button {
+  min-height: 32px;
+  padding: 6px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.browser-module-instance > button:hover,
+.browser-module-create:hover,
+.browser-module-instance form button:hover {
+  background: var(--color-surface-control-hover);
+  color: var(--color-text-strong);
+}
+
+.browser-module-instance > button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-module-instance form {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) 30px;
+}
+
+.browser-module-instance input {
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--color-accent-focus);
+  border-radius: 2px;
+  background: var(--color-surface-input);
+  color: var(--color-text-primary);
+}
+
+.browser-module-instances > p {
+  margin: 10px 6px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.browser-site-policy-editor {
+  width: min(460px, calc(100vw - 16px));
+  max-height: min(520px, calc(100vh - 16px));
+  padding: 8px;
+  overflow: auto;
+}
+
+.browser-site-policy-editor > header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 30px;
+  align-items: center;
+  min-height: 32px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.browser-site-policy-editor button {
+  display: inline-grid;
+  min-width: 30px;
+  min-height: 30px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.browser-site-policy-editor button:hover:not(:disabled) {
+  background: var(--color-surface-control-hover);
+  color: var(--color-text-strong);
+}
+
+.browser-site-policy-editor > form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 88px 30px;
+  gap: 6px;
+  padding: 8px 0;
+}
+
+.browser-site-policy-editor input,
+.browser-site-policy-editor select {
+  min-width: 0;
+  height: 30px;
+  padding: 0 7px;
+  border: 1px solid var(--color-border-control);
+  border-radius: 2px;
+  background: var(--color-surface-input);
+  color: var(--color-text-primary);
+}
+
+.browser-site-policy-list {
+  display: grid;
+  min-width: 0;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.browser-site-policy-list > div {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) 48px 30px;
+  gap: 6px;
+  align-items: center;
+  min-height: 34px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.browser-site-policy-list span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-site-policy-list small,
+.browser-site-policy-list > p,
+.browser-site-policy-editor > p {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.browser-site-policy-list > p,
+.browser-site-policy-editor > p {
+  margin: 8px 2px;
+}

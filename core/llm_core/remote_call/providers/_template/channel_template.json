@@ -1,0 +1,21 @@
+{
+  "channel_id": "new_provider_channel",
+  "provider_id": "new_provider",
+  "adapter": "new_provider",
+  "enabled": false,
+  "base_url": "https://api.example.com/v1",
+  "auth_kind": "bearer",
+  "api_key": "",
+  "max_concurrent": 1,
+  "headers": {},
+  "models": [
+    {
+      "model_id": "example_model",
+      "provider_model": "official-model-name",
+      "operations": ["chat"],
+      "capabilities": [],
+      "default_parameters": {}
+    }
+  ],
+  "options": {}
+}

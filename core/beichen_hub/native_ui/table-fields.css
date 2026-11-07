@@ -1,0 +1,178 @@
+.xStructuredEditor {
+  display: grid;
+  gap: 16px;
+}
+.xStructuredSection {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.xStructuredSection:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.xStructuredSection > h4,
+.xStructuredCurrent > h4 {
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: 14px;
+}
+.xStructuredField {
+  display: grid;
+  gap: 8px;
+  min-width: 260px;
+}
+.xStructuredListInput {
+  width: 100%;
+  min-height: 92px;
+  resize: vertical;
+}
+.xStructuredTableScroll {
+  border-radius: 4px;
+}
+.xStructuredTable {
+  min-width: 620px;
+  table-layout: auto;
+}
+.xStructuredTable th:last-child,
+.xStructuredTable td:last-child {
+  width: 42px;
+}
+.xStructuredTable textarea {
+  width: 100%;
+  min-width: 180px;
+  min-height: 68px;
+  resize: vertical;
+}
+.xStructuredTable input,
+.xStructuredTable select {
+  min-width: 140px;
+}
+.xStructuredTable.xStructuredReadonly {
+  min-width: 420px;
+}
+.xStructuredTable.xStructuredReadonly th:first-child {
+  width: 180px;
+}
+.xStructuredTable.xStructuredReadonly th:last-child,
+.xStructuredTable.xStructuredReadonly td:last-child {
+  width: auto;
+}
+.xStructuredAdd {
+  justify-self: start;
+}
+.xStructuredCurrent {
+  display: grid;
+  gap: 8px;
+}
+.xStructuredReadonlyList {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding-left: 20px;
+}
+.formalMemoryTabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+}
+.formalMemoryTabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  margin: 0;
+}
+.formalMemoryTabs [aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--ink-strong);
+}
+.formalMemoryTable {
+  min-width: 880px;
+}
+.formalMemoryTable td {
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.formalMemoryTable td:nth-child(3) {
+  min-width: 260px;
+  width: 46%;
+}
+.formalMemoryPreview {
+  white-space: pre-wrap;
+  line-height: 1.55;
+}
+.formalMemoryPreview[data-truncated="true"]::after {
+  content: "…";
+  color: var(--muted);
+}
+.formalMemoryDialog[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: 90vh;
+  max-height: 90dvh;
+  overflow: hidden;
+  padding: 0;
+}
+.formalMemoryDialog::backdrop {
+  background: rgb(8 10 12 / 58%);
+}
+.formalMemoryDialogHeader,
+.formalMemoryDialogFooter {
+  flex: 0 0 auto;
+  padding: 12px 18px;
+}
+.formalMemoryDialogHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.formalMemoryDialogHeader h3 {
+  margin: 0 0 6px;
+}
+.formalMemoryDialogHeader small,
+.formalMemoryDialog .status {
+  overflow-wrap: anywhere;
+}
+.formalMemoryDialogHeader button {
+  flex: 0 0 auto;
+  margin: 0;
+}
+.formalMemoryDialogBody {
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 18px;
+  overscroll-behavior: contain;
+}
+.formalMemoryDialogFooter {
+  border-top: 1px solid var(--line);
+}
+.formalMemoryDialogFooter .dialogActions {
+  flex-wrap: wrap;
+}
+.formalMemoryDialog pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.55;
+}
+.formalMemoryDialog .xStructuredReadonly span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.formalMemoryDialog [aria-invalid="true"] {
+  outline: 2px solid var(--danger, #b42318);
+}
+@media (max-width: 620px) {
+  .xStructuredField {
+    min-width: 0;
+  }
+  .xStructuredTable,
+  .xStructuredTable.xStructuredReadonly {
+    min-width: 560px;
+  }
+}

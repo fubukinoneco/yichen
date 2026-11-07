@@ -1,0 +1,20 @@
+{
+  "extends": "../tsconfig.test.json",
+  "include": [
+    "../src/env.d.ts",
+    "../src/app/use-app-controller.ts",
+    "../src/ui/authenticated-desktop.tsx",
+    "./planning-calendar-dates.test.ts",
+    "./planning-calendar-items.test.ts",
+    "./planning-draft.test.ts",
+    "./planning-errors.test.ts",
+    "./planning-runtime.test.ts",
+    "./planning-resources.test.ts",
+    "./planning-resources-views.test.tsx",
+    "./planning-scope-navigation.test.ts",
+    "./planning-sidebar-model.test.tsx",
+    "./planning-views.test.tsx",
+    "./planning-manual-review.test.tsx",
+    "./fixtures/planning-ui-browser.tsx"
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "package_id": "vision_control",
+  "version": "0.1.0",
+  "display_name": "视觉模块",
+  "summary": "Windows 真实显示器/应用窗口视觉感知、主动轮询发送与控制模式会话内的严格限域键鼠操作；截图缓存最多保留 10 张。",
+  "manual_ref": "manual.vision_control",
+  "provider_module": "module.vision_control",
+  "registration_requirement": "yichen_capability_registry",
+  "scripts": [
+    {
+      "name": "capture-selected-target",
+      "module": "vision_control.screen_capture",
+      "callable": "capture_target_png",
+      "description": "宿主内部截图实现；模型通过 yichen.vision_control.capture 按需重拍用户已选目标，不接受模型另选窗口或区域。"
+    },
+    {
+      "name": "render-passive-prompt",
+      "module": "vision_control.prompts",
+      "callable": "render_passive_prompt",
+      "description": "读取当前设置并生成对话被动提示词。"
+    },
+    {
+      "name": "render-active-prompt",
+      "module": "vision_control.prompts",
+      "callable": "render_active_prompt",
+      "description": "读取当前设置并生成主动轮询提示词。"
+    },
+    {
+      "name": "bounded-input-control",
+      "module": "vision_control.input_control",
+      "callable": "execute_input_control",
+      "description": "在桌面授权的控制模式会话内重新验证目标与前台状态，并执行截图相对坐标键鼠操作。"
+    }
+  ]
+}

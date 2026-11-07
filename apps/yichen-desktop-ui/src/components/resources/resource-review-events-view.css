@@ -1,0 +1,99 @@
+.resource-review-events {
+  border-top: 1px solid var(--ui-border-subtle, #d7dce2);
+  padding-top: 16px;
+}
+
+.resource-review-events > header,
+.resource-review-events > header > div,
+.resource-review-events > footer,
+.resource-review-events li > div {
+  display: flex;
+  align-items: center;
+}
+
+.resource-review-events > header,
+.resource-review-events > footer {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.resource-review-events > header > div {
+  gap: 7px;
+}
+
+.resource-review-events h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.resource-review-events > header > span,
+.resource-review-events > footer > span,
+.resource-review-events li span,
+.resource-review-events li p,
+.resource-review-events time {
+  color: var(--ui-text-muted, #69717d);
+  font-size: 12px;
+}
+
+.resource-review-events ol {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  border-top: 1px solid var(--ui-border-subtle, #d7dce2);
+}
+
+.resource-review-events li {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(150px, auto) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 42px;
+  border-bottom: 1px solid var(--ui-border-subtle, #d7dce2);
+}
+
+.resource-review-events li > div {
+  gap: 8px;
+  min-width: 0;
+}
+
+.resource-review-events li strong,
+.resource-review-events li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resource-review-events li p {
+  margin: 0;
+  font-family: var(--ui-font-mono, monospace);
+}
+
+.resource-review-events__empty {
+  grid-template-columns: 1fr;
+  padding: 12px 0;
+  color: var(--ui-text-muted, #69717d);
+}
+
+.resource-review-events__error {
+  margin: 10px 0 0;
+  color: var(--ui-danger, #a12828);
+  font-size: 13px;
+}
+
+.resource-review-events > footer button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+}
+
+@media (max-width: 760px) {
+  .resource-review-events li {
+    grid-template-columns: 1fr auto;
+  }
+
+  .resource-review-events li p {
+    grid-column: 1 / -1;
+    padding-bottom: 8px;
+  }
+}

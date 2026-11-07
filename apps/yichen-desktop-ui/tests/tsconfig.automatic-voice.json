@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-automatic-voice-tests" },
+  "include": [
+    "../src/env.d.ts",
+    "automatic-voice.test.ts",
+    "automatic-voice-view.test.tsx",
+    "speech-capture.test.ts",
+    "ai-attachment-preview.test.ts",
+    "ai-floating-view.test.tsx",
+    "desktop-shell-view.test.tsx",
+    "../../../.tmp/yichen-contracts/**/*.ts"
+  ]
+}

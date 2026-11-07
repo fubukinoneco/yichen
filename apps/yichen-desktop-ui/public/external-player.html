@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>外部资源播放器</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #12141a;
+        --panel: #1b1f28;
+        --line: #2c3340;
+        --text: #e6e9ef;
+        --muted: #8b93a3;
+        --accent: #4f8cff;
+        --danger: #ff6b6b;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+      }
+      body {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr) auto;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 8px 12px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
+      }
+      header h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      header .tag {
+        flex: none;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(79, 140, 255, 0.16);
+        color: var(--accent);
+        font-size: 11px;
+      }
+      main {
+        position: relative;
+        display: grid;
+        min-height: 0;
+        place-items: center;
+        overflow: hidden;
+      }
+      main.video-stage {
+        background: #000;
+      }
+      video,
+      audio {
+        width: 100%;
+        max-width: 100%;
+        max-height: 100%;
+      }
+      video {
+        height: 100%;
+        object-fit: contain;
+      }
+      audio {
+        width: min(640px, 92%);
+        margin: auto;
+      }
+      #danmaku-canvas {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      }
+      #lyrics {
+        align-self: stretch;
+        min-height: 0;
+        padding: 10px 12px;
+        overflow: auto;
+        background: var(--panel);
+        border-top: 1px solid var(--line);
+        white-space: pre-wrap;
+        font-size: 12px;
+        line-height: 1.7;
+        color: var(--muted);
+      }
+      footer {
+        padding: 8px 12px;
+        border-top: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 11px;
+      }
+      #error {
+        display: none;
+        margin: 12px;
+        padding: 10px 12px;
+        border: 1px solid rgba(255, 107, 107, 0.4);
+        border-radius: 6px;
+        background: rgba(255, 107, 107, 0.08);
+        color: var(--danger);
+        font-size: 13px;
+      }
+      body.has-error #error {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="tag" id="kind-label">外部资源</span>
+      <h1 id="title">加载中…</h1>
+    </header>
+    <main id="stage">
+      <div id="error"></div>
+      <canvas id="danmaku-canvas" width="960" height="540"></canvas>
+    </main>
+    <section id="lyrics" hidden></section>
+    <footer>实时播放 · 不做本地缓存 · 失效或权限不足时请返回资源管理器重试</footer>
+    <script>
+      (function () {
+        const params = new URLSearchParams(location.search);
+        const kind = params.get("kind") || "audio";
+        const src = params.get("src") || "";
+        const title = params.get("title") || "外部资源";
+        const lyricsLrc = params.get("lyrics_lrc") || "";
+        const lyricsTlrc = params.get("lyrics_tlrc") || "";
+        const danmakuCid = params.get("danmaku_cid") || "";
+        let danmaku = [];
+        try {
+          const raw = params.get("danmaku") || "[]";
+          danmaku = JSON.parse(raw);
+          if (!Array.isArray(danmaku)) danmaku = [];
+        } catch {
+          danmaku = [];
+        }
+
+        document.title = title;
+        document.getElementById("title").textContent = title;
+        document.getElementById("kind-label").textContent =
+          kind === "video" ? "视频" : kind === "web" ? "网页" : "音乐";
+
+        const stage = document.getElementById("stage");
+        const errorBox = document.getElementById("error");
+        const lyricsPane = document.getElementById("lyrics");
+
+        function showError(message) {
+          errorBox.textContent = message;
+          document.body.classList.add("has-error");
+        }
+
+        let media = null;
+        if (kind === "video") {
+          stage.classList.add("video-stage");
+          const canvas = document.getElementById("danmaku-canvas");
+          canvas.width = 960;
+          canvas.height = 540;
+          media = document.createElement("video");
+          media.controls = true;
+          media.autoplay = true;
+          media.src = src;
+          stage.prepend(media);
+          const fetchDanmaku = danmakuCid
+            ? Promise.resolve(
+                window.__TAURI_INTERNALS__ &&
+                  window.__TAURI_INTERNALS__.invoke
+                  ? window.__TAURI_INTERNALS__.invoke(
+                      "resource_manager_external_v2_danmaku_fetch",
+                      { cid: Number(danmakuCid) },
+                    )
+                  : Promise.resolve([]),
+              ).catch(function () {
+                return [];
+              })
+            : Promise.resolve(danmaku);
+          fetchDanmaku.then(function (comments) {
+            if (Array.isArray(comments)) danmaku = comments;
+            startDanmaku(canvas, danmaku, media);
+          });
+        } else if (kind === "audio") {
+          media = document.createElement("audio");
+          media.controls = true;
+          media.autoplay = true;
+          media.src = src;
+          stage.appendChild(media);
+          const combined = [lyricsLrc, lyricsTlrc]
+            .filter(Boolean)
+            .join("\n---\n");
+          if (combined) {
+            lyricsPane.hidden = false;
+            lyricsPane.textContent = combined;
+          }
+        } else if (src) {
+          window.location.replace(src);
+          return;
+        }
+
+        if (!src) {
+          showError("该资源没有可播放的实时地址");
+        } else if (media) {
+          media.addEventListener("error", function () {
+            showError(
+              "播放失败：该资源原址可能已失联，或当前账号权限不足",
+            );
+          });
+        }
+
+        function startDanmaku(canvas, comments, video) {
+          const ctx = canvas.getContext("2d");
+          const active = [];
+          let nextIndex = 0;
+          let lastSpawn = 0;
+
+          function resize() {
+            const rect = canvas.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              canvas.width = rect.width * window.devicePixelRatio;
+              canvas.height = rect.height * window.devicePixelRatio;
+            }
+          }
+          resize();
+          window.addEventListener("resize", resize);
+
+          const lanes = Array.from({ length: 10 }, () => 0);
+
+          function frame(now) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            const scaleX = canvas.width / 960;
+            const scaleY = canvas.height / 540;
+            if (now - lastSpawn > 160 && nextIndex < comments.length) {
+              const text = comments[nextIndex];
+              nextIndex += 1;
+              lastSpawn = now;
+              let lane = 0;
+              for (let i = 0; i < lanes.length; i += 1) {
+                if (lanes[i] <= now) {
+                  lane = i;
+                  break;
+                }
+              }
+              lanes[lane] = now + 6000;
+              const y = 30 + lane * 48;
+              active.push({
+                text,
+                x: 960,
+                y,
+                speed: 120 + Math.random() * 60,
+                lane,
+                born: now,
+              });
+            }
+            for (let i = active.length - 1; i >= 0; i -= 1) {
+              const item = active[i];
+              item.x -= item.speed * (16 / 1000);
+              if (item.x + item.text.length * 18 < -20 || now - item.born > 9000) {
+                active.splice(i, 1);
+                continue;
+              }
+              ctx.font = `${22 * scaleX}px "Microsoft YaHei", sans-serif`;
+              ctx.fillStyle = "rgba(255,255,255,0.92)";
+              ctx.shadowColor = "rgba(0,0,0,0.9)";
+              ctx.shadowBlur = 4;
+              ctx.fillText(item.text, item.x * scaleX, item.y * scaleY);
+              ctx.shadowBlur = 0;
+            }
+            if (video && !video.paused && !video.ended) {
+              requestAnimationFrame(frame);
+            }
+          }
+          if (video) {
+            video.addEventListener("play", () => requestAnimationFrame(frame));
+          }
+        }
+      })();
+    </script>
+  </body>
+</html>

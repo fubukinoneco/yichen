@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "platform": "windows-x86_64",
+  "families": [
+    {
+      "family": "cpu",
+      "admission": "blocked",
+      "blockers": ["legacy_cpu_family_not_a_separate_managed_install", "publisher_wheel_asset_binding_required", "distance_redistribution_review_required"],
+      "supported_program": ">=0.1.1, <0.2.0",
+      "python_abi": "cp310",
+      "python": null,
+      "wheels": [],
+      "installed_size_bytes": null,
+      "consumers": ["sovits"]
+    },
+    {
+      "family": "shared-gpu",
+      "admission": "blocked",
+      "blockers": ["publisher_wheel_asset_binding_required", "distance_redistribution_review_required", "cuda_runtime_redistribution_review_required", "managed_bat_install_and_activation_acceptance_required"],
+      "supported_program": ">=0.1.1, <0.2.0",
+      "python_abi": "cp310",
+      "python": null,
+      "wheels": [],
+      "installed_size_bytes": null,
+      "consumers": ["sovits"]
+    }
+  ]
+}

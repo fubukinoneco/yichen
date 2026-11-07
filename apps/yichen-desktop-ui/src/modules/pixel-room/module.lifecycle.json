@@ -1,0 +1,19 @@
+{
+  "manifest_version": 1,
+  "module_id": "system.pixel_room",
+  "aliases": ["server.pixel_room"],
+  "window_kinds": [],
+  "display_name": "\u50cf\u7d20\u684c\u9762",
+  "lifecycle": {
+    "execution_owner": "projection_leases",
+    "close_behavior": "freeze_reload_surface",
+    "inactive_desktop_behavior": "freeze_retain",
+    "minimized_behavior": "continue"
+  },
+  "fixed_window": {
+    "renderer_id": "pixel_room",
+    "title": "\u50cf\u7d20\u684c\u9762",
+    "min_width": 360,
+    "min_height": 260
+  }
+}

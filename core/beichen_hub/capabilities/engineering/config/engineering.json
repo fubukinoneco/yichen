@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0",
+  "workspace_directory": "runtime_state/beichen_hub/workspace",
+  "max_read_bytes": 262144,
+  "max_write_bytes": 524288,
+  "max_process_output_bytes": 524288,
+  "max_search_file_bytes": 2097152,
+  "max_directory_entries": 500,
+  "max_search_files": 5000,
+  "max_search_matches": 500,
+  "max_search_line_characters": 2000,
+  "max_search_output_bytes": 524288,
+  "process_poll_seconds": 0.05,
+  "command_timeout_seconds": 30.0,
+  "test_timeout_seconds": 180.0,
+  "full_test_timeout_seconds": 600.0,
+  "excluded_directory_names": [
+    ".git",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "__pycache__",
+    "artifacts",
+    "build",
+    "dist",
+    "logs",
+    "runtime_state",
+    "runtime_traces"
+  ],
+  "managed_state_directory": "runtime_state/beichen_hub",
+  "sensitive_write_globs": [
+    "core/llm_core/config/channels.json",
+    "**/.env",
+    "**/.env.*",
+    "**/channels.json",
+    "**/*api*config*",
+    "**/*api_key*",
+    "**/*apikey*",
+    "**/*credential*",
+    "**/*secret*",
+    "**/*token*"
+  ]
+}

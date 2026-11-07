@@ -1,0 +1,24 @@
+{
+  "schema_version": "1.0",
+  "worker_threads": 8,
+  "input_queue_size": 1000,
+  "output_queue_size": 0,
+  "coordinator_interval_seconds": 0.02,
+  "blocked_task_seconds": 120,
+  "recovery_snapshot_path": "./runtime_state/llm_recovery.json",
+  "retry": {
+    "timeout_seconds": 600,
+    "max_retries": 2,
+    "retry_interval_seconds": 2,
+    "max_reconnects": 1
+  },
+  "media": {
+    "allowed_local_roots": [
+      "./uploads",
+      "./artifacts"
+    ],
+    "max_inline_bytes": 5242880,
+    "artifact_dir": "./artifacts",
+    "download_timeout_seconds": 60
+  }
+}

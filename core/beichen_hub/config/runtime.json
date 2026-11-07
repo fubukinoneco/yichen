@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "worker_threads": 1,
+  "input_queue_size": 1000,
+  "output_queue_size": 0,
+  "coordinator_interval_seconds": 0.02,
+  "graceful_shutdown_timeout_seconds": 10.0,
+  "personality_switch_drain_timeout_seconds": 120.0,
+  "response_publish_timeout_seconds": 1.0,
+  "llm_event_poll_seconds": 0.05,
+  "llm_invocation_timeout_seconds": 305.0,
+  "llm_event_history_limit": 100,
+  "llm_orphan_history_limit": 100
+}

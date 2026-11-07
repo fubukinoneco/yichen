@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-source-forget"
+description = "Enables the client_source_forget command without any pre-configured scope."
+commands.allow = ["client_source_forget"]
+
+[[permission]]
+identifier = "deny-client-source-forget"
+description = "Denies the client_source_forget command without any pre-configured scope."
+commands.deny = ["client_source_forget"]

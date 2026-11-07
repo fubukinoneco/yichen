@@ -1,0 +1,8 @@
+{
+  "provider_id": "openai",
+  "name": "OpenAI",
+  "module": "core.llm_core.remote_call.providers.openai.adapter",
+  "class": "OpenAIAdapter",
+  "reserved_operations": ["video_generation"],
+  "notes": "The deprecated OpenAI Videos API is intentionally not enabled."
+}

@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "max_model_invocations": -1,
+  "max_tool_calls": -1,
+  "max_active_seconds": 86400.0,
+  "max_consecutive_failed_tool_batches": 3,
+  "max_transcript_bytes": 16777216,
+  "publish_progress_candidates": true,
+  "tool_progress_notice_threshold": 15,
+  "planning_prompt_remaining_invocations": 3
+}

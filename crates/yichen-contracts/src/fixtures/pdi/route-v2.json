@@ -1,0 +1,306 @@
+{
+  "fixture_version": 1,
+  "status": "proposed_contract_not_runtime_authority",
+  "message_required_keys": [
+    "route_version",
+    "workspace_id",
+    "host_source_ref",
+    "account_id",
+    "account_name",
+    "actor_kind",
+    "conversation_id",
+    "conversation_kind",
+    "event_id",
+    "text",
+    "timestamp_ms",
+    "origin",
+    "delivery"
+  ],
+  "route_required_keys": [
+    "route_version",
+    "workspace_id",
+    "host_source_ref",
+    "account_id",
+    "actor_kind",
+    "conversation_id",
+    "conversation_kind",
+    "event_id",
+    "origin",
+    "delivery",
+    "event_sha256"
+  ],
+  "additional_properties": false,
+  "canonical_algorithm": "existing_framework_pdi.canonical_bytes;sha256;utf8;sorted_keys;compact;unicode;finite",
+  "hash_domains": {
+    "delivery.event_sha256": "complete EventV3",
+    "delivery.origin_sha256": "complete origin",
+    "route.event_sha256": "complete FrameworkPdiMessageV2"
+  },
+  "cases": [
+    {
+      "name": "ordinary_server_member",
+      "event": {
+        "event_id": "66666666666666666666666666666666",
+        "actor": {
+          "kind": "user",
+          "account_id": "44444444444444444444444444444444",
+          "display_name": "Synthetic member"
+        },
+        "conversation": {
+          "id": "77777777777777777777777777777777",
+          "kind": "direct"
+        },
+        "text": "Synthetic Server input.",
+        "timestamp_ms": 1900000000000,
+        "origin": {
+          "version": 1,
+          "kind": "server",
+          "server_id": "33333333333333333333333333333333",
+          "workspace_id": "22222222222222222222222222222222",
+          "actor_ref": "44444444444444444444444444444444",
+          "verified_native_owner": null,
+          "source_ref": null
+        }
+      },
+      "message": {
+        "route_version": "pdi.desktop.v2",
+        "workspace_id": "22222222222222222222222222222222",
+        "host_source_ref": {
+          "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "source_workspace_id": "11111111111111111111111111111111"
+        },
+        "account_id": "44444444444444444444444444444444",
+        "account_name": "Synthetic member",
+        "actor_kind": "user",
+        "conversation_id": "77777777777777777777777777777777",
+        "conversation_kind": "direct",
+        "event_id": "66666666666666666666666666666666",
+        "text": "Synthetic Server input.",
+        "timestamp_ms": 1900000000000,
+        "origin": {
+          "version": 1,
+          "kind": "server",
+          "server_id": "33333333333333333333333333333333",
+          "workspace_id": "22222222222222222222222222222222",
+          "actor_ref": "44444444444444444444444444444444",
+          "verified_native_owner": null,
+          "source_ref": null
+        },
+        "delivery": {
+          "scope": {
+            "kind": "server",
+            "server_id": "33333333333333333333333333333333",
+            "workspace_id": "22222222222222222222222222222222"
+          },
+          "recipient_actor_ref": "55555555555555555555555555555555",
+          "target_source_ref": {
+            "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device_id": "cccccccccccccccccccccccccccccccc",
+            "source_workspace_id": "android-workspace.synthetic",
+            "software_id": "beichen"
+          },
+          "event_id": "66666666666666666666666666666666",
+          "event_sha256": "a85641e23d2de3f3c9b08d8ced6cfce0c5ce3f9a437898556c6cd1e77a6e6d83",
+          "origin_sha256": "0f63ef970b4d3b2081dcc684d6040bc28244dab7a397991adbba6412cb9f955a"
+        }
+      },
+      "route": {
+        "route_version": "pdi.desktop.v2",
+        "workspace_id": "22222222222222222222222222222222",
+        "host_source_ref": {
+          "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "source_workspace_id": "11111111111111111111111111111111"
+        },
+        "account_id": "44444444444444444444444444444444",
+        "actor_kind": "user",
+        "conversation_id": "77777777777777777777777777777777",
+        "conversation_kind": "direct",
+        "event_id": "66666666666666666666666666666666",
+        "origin": {
+          "version": 1,
+          "kind": "server",
+          "server_id": "33333333333333333333333333333333",
+          "workspace_id": "22222222222222222222222222222222",
+          "actor_ref": "44444444444444444444444444444444",
+          "verified_native_owner": null,
+          "source_ref": null
+        },
+        "delivery": {
+          "scope": {
+            "kind": "server",
+            "server_id": "33333333333333333333333333333333",
+            "workspace_id": "22222222222222222222222222222222"
+          },
+          "recipient_actor_ref": "55555555555555555555555555555555",
+          "target_source_ref": {
+            "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device_id": "cccccccccccccccccccccccccccccccc",
+            "source_workspace_id": "android-workspace.synthetic",
+            "software_id": "beichen"
+          },
+          "event_id": "66666666666666666666666666666666",
+          "event_sha256": "a85641e23d2de3f3c9b08d8ced6cfce0c5ce3f9a437898556c6cd1e77a6e6d83",
+          "origin_sha256": "0f63ef970b4d3b2081dcc684d6040bc28244dab7a397991adbba6412cb9f955a"
+        },
+        "event_sha256": "fd7265ae1c31be83bcf8dfad82169b06634275c2201f56df6fbb71601ec17ab7"
+      },
+      "event_canonical_utf8": "{\"actor\":{\"account_id\":\"44444444444444444444444444444444\",\"display_name\":\"Synthetic member\",\"kind\":\"user\"},\"conversation\":{\"id\":\"77777777777777777777777777777777\",\"kind\":\"direct\"},\"event_id\":\"66666666666666666666666666666666\",\"origin\":{\"actor_ref\":\"44444444444444444444444444444444\",\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"source_ref\":null,\"verified_native_owner\":null,\"version\":1,\"workspace_id\":\"22222222222222222222222222222222\"},\"text\":\"Synthetic Server input.\",\"timestamp_ms\":1900000000000}",
+      "origin_canonical_utf8": "{\"actor_ref\":\"44444444444444444444444444444444\",\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"source_ref\":null,\"verified_native_owner\":null,\"version\":1,\"workspace_id\":\"22222222222222222222222222222222\"}",
+      "message_canonical_utf8": "{\"account_id\":\"44444444444444444444444444444444\",\"account_name\":\"Synthetic member\",\"actor_kind\":\"user\",\"conversation_id\":\"77777777777777777777777777777777\",\"conversation_kind\":\"direct\",\"delivery\":{\"event_id\":\"66666666666666666666666666666666\",\"event_sha256\":\"a85641e23d2de3f3c9b08d8ced6cfce0c5ce3f9a437898556c6cd1e77a6e6d83\",\"origin_sha256\":\"0f63ef970b4d3b2081dcc684d6040bc28244dab7a397991adbba6412cb9f955a\",\"recipient_actor_ref\":\"55555555555555555555555555555555\",\"scope\":{\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"workspace_id\":\"22222222222222222222222222222222\"},\"target_source_ref\":{\"device_id\":\"cccccccccccccccccccccccccccccccc\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"software_id\":\"beichen\",\"source_workspace_id\":\"android-workspace.synthetic\"}},\"event_id\":\"66666666666666666666666666666666\",\"host_source_ref\":{\"device_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_workspace_id\":\"11111111111111111111111111111111\"},\"origin\":{\"actor_ref\":\"44444444444444444444444444444444\",\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"source_ref\":null,\"verified_native_owner\":null,\"version\":1,\"workspace_id\":\"22222222222222222222222222222222\"},\"route_version\":\"pdi.desktop.v2\",\"text\":\"Synthetic Server input.\",\"timestamp_ms\":1900000000000,\"workspace_id\":\"22222222222222222222222222222222\"}",
+      "route_canonical_utf8": "{\"account_id\":\"44444444444444444444444444444444\",\"actor_kind\":\"user\",\"conversation_id\":\"77777777777777777777777777777777\",\"conversation_kind\":\"direct\",\"delivery\":{\"event_id\":\"66666666666666666666666666666666\",\"event_sha256\":\"a85641e23d2de3f3c9b08d8ced6cfce0c5ce3f9a437898556c6cd1e77a6e6d83\",\"origin_sha256\":\"0f63ef970b4d3b2081dcc684d6040bc28244dab7a397991adbba6412cb9f955a\",\"recipient_actor_ref\":\"55555555555555555555555555555555\",\"scope\":{\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"workspace_id\":\"22222222222222222222222222222222\"},\"target_source_ref\":{\"device_id\":\"cccccccccccccccccccccccccccccccc\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"software_id\":\"beichen\",\"source_workspace_id\":\"android-workspace.synthetic\"}},\"event_id\":\"66666666666666666666666666666666\",\"event_sha256\":\"fd7265ae1c31be83bcf8dfad82169b06634275c2201f56df6fbb71601ec17ab7\",\"host_source_ref\":{\"device_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_workspace_id\":\"11111111111111111111111111111111\"},\"origin\":{\"actor_ref\":\"44444444444444444444444444444444\",\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"source_ref\":null,\"verified_native_owner\":null,\"version\":1,\"workspace_id\":\"22222222222222222222222222222222\"},\"route_version\":\"pdi.desktop.v2\",\"workspace_id\":\"22222222222222222222222222222222\"}"
+    },
+    {
+      "name": "native_creator",
+      "event": {
+        "event_id": "88888888888888888888888888888888",
+        "actor": {
+          "kind": "user",
+          "account_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "display_name": "Synthetic native creator"
+        },
+        "conversation": {
+          "id": "99999999999999999999999999999999",
+          "kind": "direct"
+        },
+        "text": "Synthetic creator input.",
+        "timestamp_ms": 1900000000001,
+        "origin": {
+          "version": 1,
+          "kind": "server",
+          "server_id": "33333333333333333333333333333333",
+          "workspace_id": "22222222222222222222222222222222",
+          "actor_ref": "22222222222222222222222222222222",
+          "verified_native_owner": {
+            "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "source_workspace_id": "11111111111111111111111111111111",
+            "native_principal_id": "b862d94847c8491f62be6efded31479101afafc2c9565c0fc3076b9e6dcebc02"
+          },
+          "source_ref": null
+        }
+      },
+      "message": {
+        "route_version": "pdi.desktop.v2",
+        "workspace_id": "22222222222222222222222222222222",
+        "host_source_ref": {
+          "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "source_workspace_id": "11111111111111111111111111111111"
+        },
+        "account_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "account_name": "Synthetic native creator",
+        "actor_kind": "user",
+        "conversation_id": "99999999999999999999999999999999",
+        "conversation_kind": "direct",
+        "event_id": "88888888888888888888888888888888",
+        "text": "Synthetic creator input.",
+        "timestamp_ms": 1900000000001,
+        "origin": {
+          "version": 1,
+          "kind": "server",
+          "server_id": "33333333333333333333333333333333",
+          "workspace_id": "22222222222222222222222222222222",
+          "actor_ref": "22222222222222222222222222222222",
+          "verified_native_owner": {
+            "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "source_workspace_id": "11111111111111111111111111111111",
+            "native_principal_id": "b862d94847c8491f62be6efded31479101afafc2c9565c0fc3076b9e6dcebc02"
+          },
+          "source_ref": null
+        },
+        "delivery": {
+          "scope": {
+            "kind": "server",
+            "server_id": "33333333333333333333333333333333",
+            "workspace_id": "22222222222222222222222222222222"
+          },
+          "recipient_actor_ref": "55555555555555555555555555555555",
+          "target_source_ref": {
+            "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device_id": "cccccccccccccccccccccccccccccccc",
+            "source_workspace_id": "android-workspace.synthetic",
+            "software_id": "beichen"
+          },
+          "event_id": "88888888888888888888888888888888",
+          "event_sha256": "6b2cc9e42e5a3f302563ba3f3af73a2a8a512d1c669e8d075291879013f658fc",
+          "origin_sha256": "85995f274f92cf64e91c92188fb778f985114d761cd8a06f3cec44631b0b2377"
+        }
+      },
+      "route": {
+        "route_version": "pdi.desktop.v2",
+        "workspace_id": "22222222222222222222222222222222",
+        "host_source_ref": {
+          "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "source_workspace_id": "11111111111111111111111111111111"
+        },
+        "account_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "actor_kind": "user",
+        "conversation_id": "99999999999999999999999999999999",
+        "conversation_kind": "direct",
+        "event_id": "88888888888888888888888888888888",
+        "origin": {
+          "version": 1,
+          "kind": "server",
+          "server_id": "33333333333333333333333333333333",
+          "workspace_id": "22222222222222222222222222222222",
+          "actor_ref": "22222222222222222222222222222222",
+          "verified_native_owner": {
+            "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "source_workspace_id": "11111111111111111111111111111111",
+            "native_principal_id": "b862d94847c8491f62be6efded31479101afafc2c9565c0fc3076b9e6dcebc02"
+          },
+          "source_ref": null
+        },
+        "delivery": {
+          "scope": {
+            "kind": "server",
+            "server_id": "33333333333333333333333333333333",
+            "workspace_id": "22222222222222222222222222222222"
+          },
+          "recipient_actor_ref": "55555555555555555555555555555555",
+          "target_source_ref": {
+            "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "device_id": "cccccccccccccccccccccccccccccccc",
+            "source_workspace_id": "android-workspace.synthetic",
+            "software_id": "beichen"
+          },
+          "event_id": "88888888888888888888888888888888",
+          "event_sha256": "6b2cc9e42e5a3f302563ba3f3af73a2a8a512d1c669e8d075291879013f658fc",
+          "origin_sha256": "85995f274f92cf64e91c92188fb778f985114d761cd8a06f3cec44631b0b2377"
+        },
+        "event_sha256": "ec7b569f2a254ebb507c7996d903b82d92c01aacc6c06bc9e86acbf9188e8c8b"
+      },
+      "event_canonical_utf8": "{\"actor\":{\"account_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"display_name\":\"Synthetic native creator\",\"kind\":\"user\"},\"conversation\":{\"id\":\"99999999999999999999999999999999\",\"kind\":\"direct\"},\"event_id\":\"88888888888888888888888888888888\",\"origin\":{\"actor_ref\":\"22222222222222222222222222222222\",\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"source_ref\":null,\"verified_native_owner\":{\"device_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"native_principal_id\":\"b862d94847c8491f62be6efded31479101afafc2c9565c0fc3076b9e6dcebc02\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_workspace_id\":\"11111111111111111111111111111111\"},\"version\":1,\"workspace_id\":\"22222222222222222222222222222222\"},\"text\":\"Synthetic creator input.\",\"timestamp_ms\":1900000000001}",
+      "origin_canonical_utf8": "{\"actor_ref\":\"22222222222222222222222222222222\",\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"source_ref\":null,\"verified_native_owner\":{\"device_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"native_principal_id\":\"b862d94847c8491f62be6efded31479101afafc2c9565c0fc3076b9e6dcebc02\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_workspace_id\":\"11111111111111111111111111111111\"},\"version\":1,\"workspace_id\":\"22222222222222222222222222222222\"}",
+      "message_canonical_utf8": "{\"account_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"account_name\":\"Synthetic native creator\",\"actor_kind\":\"user\",\"conversation_id\":\"99999999999999999999999999999999\",\"conversation_kind\":\"direct\",\"delivery\":{\"event_id\":\"88888888888888888888888888888888\",\"event_sha256\":\"6b2cc9e42e5a3f302563ba3f3af73a2a8a512d1c669e8d075291879013f658fc\",\"origin_sha256\":\"85995f274f92cf64e91c92188fb778f985114d761cd8a06f3cec44631b0b2377\",\"recipient_actor_ref\":\"55555555555555555555555555555555\",\"scope\":{\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"workspace_id\":\"22222222222222222222222222222222\"},\"target_source_ref\":{\"device_id\":\"cccccccccccccccccccccccccccccccc\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"software_id\":\"beichen\",\"source_workspace_id\":\"android-workspace.synthetic\"}},\"event_id\":\"88888888888888888888888888888888\",\"host_source_ref\":{\"device_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_workspace_id\":\"11111111111111111111111111111111\"},\"origin\":{\"actor_ref\":\"22222222222222222222222222222222\",\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"source_ref\":null,\"verified_native_owner\":{\"device_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"native_principal_id\":\"b862d94847c8491f62be6efded31479101afafc2c9565c0fc3076b9e6dcebc02\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_workspace_id\":\"11111111111111111111111111111111\"},\"version\":1,\"workspace_id\":\"22222222222222222222222222222222\"},\"route_version\":\"pdi.desktop.v2\",\"text\":\"Synthetic creator input.\",\"timestamp_ms\":1900000000001,\"workspace_id\":\"22222222222222222222222222222222\"}",
+      "route_canonical_utf8": "{\"account_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"actor_kind\":\"user\",\"conversation_id\":\"99999999999999999999999999999999\",\"conversation_kind\":\"direct\",\"delivery\":{\"event_id\":\"88888888888888888888888888888888\",\"event_sha256\":\"6b2cc9e42e5a3f302563ba3f3af73a2a8a512d1c669e8d075291879013f658fc\",\"origin_sha256\":\"85995f274f92cf64e91c92188fb778f985114d761cd8a06f3cec44631b0b2377\",\"recipient_actor_ref\":\"55555555555555555555555555555555\",\"scope\":{\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"workspace_id\":\"22222222222222222222222222222222\"},\"target_source_ref\":{\"device_id\":\"cccccccccccccccccccccccccccccccc\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"software_id\":\"beichen\",\"source_workspace_id\":\"android-workspace.synthetic\"}},\"event_id\":\"88888888888888888888888888888888\",\"event_sha256\":\"ec7b569f2a254ebb507c7996d903b82d92c01aacc6c06bc9e86acbf9188e8c8b\",\"host_source_ref\":{\"device_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_workspace_id\":\"11111111111111111111111111111111\"},\"origin\":{\"actor_ref\":\"22222222222222222222222222222222\",\"kind\":\"server\",\"server_id\":\"33333333333333333333333333333333\",\"source_ref\":null,\"verified_native_owner\":{\"device_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"native_principal_id\":\"b862d94847c8491f62be6efded31479101afafc2c9565c0fc3076b9e6dcebc02\",\"person_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source_workspace_id\":\"11111111111111111111111111111111\"},\"version\":1,\"workspace_id\":\"22222222222222222222222222222222\"},\"route_version\":\"pdi.desktop.v2\",\"workspace_id\":\"22222222222222222222222222222222\"}"
+    }
+  ],
+  "negative_vectors": [
+    {
+      "mutation": "route.host_device_id added",
+      "expected": "reject_unknown_field"
+    },
+    {
+      "mutation": "route.origin omitted",
+      "expected": "reject_missing_field"
+    },
+    {
+      "mutation": "route.event_sha256 = delivery.event_sha256",
+      "expected": "reject_framework_digest_mismatch"
+    },
+    {
+      "mutation": "origin.actor_ref differs from workspace_id with native canonical legacy evidence",
+      "expected": "not_rejected_by_dto_inequality"
+    },
+    {
+      "mutation": "wire Personal workspace replaced with internal DB scope",
+      "expected": "reject_frozen_native_scope_mapping"
+    }
+  ]
+}

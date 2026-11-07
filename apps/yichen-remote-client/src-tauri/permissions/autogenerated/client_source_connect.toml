@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-source-connect"
+description = "Enables the client_source_connect command without any pre-configured scope."
+commands.allow = ["client_source_connect"]
+
+[[permission]]
+identifier = "deny-client-source-connect"
+description = "Denies the client_source_connect command without any pre-configured scope."
+commands.deny = ["client_source_connect"]

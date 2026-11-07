@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "normalization_cases": {
+    "finite_float_inputs": ["1.0", "0.1", "1e+100"],
+    "nonfinite_float_inputs": ["NaN", "Infinity", "-Infinity"],
+    "integer_boundary_inputs": [
+      "18446744073709551615",
+      "18446744073709551616",
+      "-9223372036854775808",
+      "-9223372036854775809"
+    ]
+  },
+  "canonical_json": "{\"finite\":[\"[finite float:1]\",\"[finite float:0.10000000000000001]\",\"[finite float:1e+100]\"],\"integers\":[18446744073709551615,\"[integer:18446744073709551616]\",-9223372036854775808,\"[integer:-9223372036854775809]\"],\"label\":\"xingshi-canonical-v1\",\"nonfinite\":[\"[non-finite number omitted]\",\"[non-finite number omitted]\",\"[non-finite number omitted]\"]}",
+  "sha256": "4ad9f17a35bba306bbe4f337f56ce486afd0dcd0791725b61d39880e23fd5ec4"
+}

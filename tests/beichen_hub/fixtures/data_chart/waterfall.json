@@ -1,0 +1,103 @@
+{
+  "id": "waterfall",
+  "type": "waterfall",
+  "branch": "waterfall.general.v2",
+  "title": "把十二分钟留给思考",
+  "note_id": "note-waterfall",
+  "note_version": 2,
+  "audience": "中学生课堂",
+  "question": "十二分钟里，谁在什么时候思考？",
+  "prototype": "十二分钟讨论中，先用一分钟读情境，再各自写两分钟理由。甲乙组同时花三分钟寻找支持与反例，之后用四分钟交流，最后两分钟修正。两个小组三分钟并行，不能当成六分钟串行相加；这只是备课计划。",
+  "purpose": "看清两组三分钟同时发生，不能相加成六分钟",
+  "object": "十二分钟课堂活动及甲乙小组",
+  "angle": "持续时间、包含与并行关系",
+  "source": "教学编写或模拟；非实测与史料",
+  "limits": "课堂预设安排，非实测；它解释教学组织，不解释哲学学说。",
+  "data": {
+    "schema_version": 1,
+    "diagram_type": "waterfall",
+    "meta": {
+      "title": "把十二分钟留给思考",
+      "locale": "zh-CN",
+      "quality_profile": "showcase",
+      "evidence": "illustrative",
+      "unit": "s"
+    },
+    "layout": {
+      "width": 1000
+    },
+    "spans": [
+      {
+        "id": "lesson",
+        "name": "十二分钟讨论",
+        "service": "全班",
+        "start": 0,
+        "duration": 720,
+        "detail": "总时长720秒；子活动不能再与总时长相加。"
+      },
+      {
+        "id": "read",
+        "name": "读情境",
+        "service": "全班",
+        "start": 0,
+        "duration": 60,
+        "parent": "lesson"
+      },
+      {
+        "id": "think",
+        "name": "独立写理由",
+        "service": "每位同学",
+        "start": 60,
+        "duration": 120,
+        "parent": "lesson"
+      },
+      {
+        "id": "a",
+        "name": "甲组寻找支持",
+        "service": "甲组",
+        "start": 180,
+        "duration": 180,
+        "parent": "lesson"
+      },
+      {
+        "id": "b",
+        "name": "乙组寻找反例",
+        "service": "乙组",
+        "start": 180,
+        "duration": 180,
+        "parent": "lesson"
+      },
+      {
+        "id": "exchange",
+        "name": "交换与追问",
+        "service": "全班",
+        "start": 360,
+        "duration": 240,
+        "parent": "lesson"
+      },
+      {
+        "id": "revise",
+        "name": "写下修正",
+        "service": "每位同学",
+        "start": 600,
+        "duration": 120,
+        "parent": "lesson"
+      }
+    ],
+    "cards": [
+      {
+        "dot": "emerald",
+        "title": "时间设计，不是课堂实测",
+        "items": [
+          "时间单位为秒：60秒等于1分钟，720秒等于12分钟。",
+          "甲乙两组同时工作180秒，不是先后占用360秒。",
+          "这是讨论活动的预设时间，不是量化谁思考得更快。"
+        ]
+      }
+    ]
+  },
+  "semantics": {
+    "time": "共同起点的模拟耗时记录，单位毫秒，跨度表示起止时间。",
+    "totals": "并行区间不能相加当总耗时；父子包含是本工具约束，不是全部异步系统的普遍规律。"
+  }
+}

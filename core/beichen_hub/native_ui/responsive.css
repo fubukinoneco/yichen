@@ -1,0 +1,177 @@
+@media (max-width: 1100px) {
+  .xToolbar {
+    right: 322px;
+  }
+  .xRightChat,
+  .seqMdPanel {
+    width: 294px;
+  }
+}
+@media (max-width: 900px) {
+  .masterDetail,
+  .configLayout,
+  .hubSettingsShell,
+  .xingshiDataLayout {
+    grid-template-columns: 1fr;
+  }
+  .masterPane,
+  .hubSettingsNav {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .masterList {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .configNav {
+    position: static;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .configNav header {
+    grid-column: 1 / -1;
+  }
+  .configBody {
+    padding: 14px 0 0;
+  }
+  .summaryGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .summaryItem:nth-child(2) {
+    border-right: 0;
+  }
+  .summaryItem:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--line);
+  }
+  .fieldGrid.three,
+  .outboundTargetRow {
+    grid-template-columns: repeat(2, minmax(180px, 1fr));
+  }
+  .outboundTargetRow button {
+    justify-self: start;
+  }
+  .chatRouteGrid {
+    grid-template-columns: 1fr;
+  }
+  .activityStageGrid {
+    grid-template-columns: repeat(2, minmax(150px, 1fr));
+  }
+  .runtimeMetricGrid {
+    grid-template-columns: 1fr;
+  }
+  .xingshiDataNav {
+    position: static;
+  }
+  .xingshiDataNavGroup {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .xingshiDataNavGroup h3 {
+    grid-column: 1 / -1;
+  }
+  .xingshiNotebookGrid {
+    grid-template-columns: 1fr;
+  }
+  .xingshiNotebookSection {
+    border-right: 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .xingshiNotebookSection:last-child {
+    border-bottom: 0;
+  }
+  .permissionGrid,
+  .governanceCredentialForm,
+  .governanceInstanceGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .governanceProposalSummary {
+    grid-template-columns: 1fr 1fr;
+  }
+  .governanceProposalSummary button {
+    justify-self: start;
+  }
+}
+@media (max-width: 620px) {
+  .appHeaderInner,
+  main {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .pageIntro,
+  .sectionHeader,
+  .settingsPageHeader,
+  .activitySection > header,
+  .xingshiDataIntro,
+  .xingshiDataHeader,
+  .governanceIntro {
+    display: grid;
+  }
+  .fieldGrid,
+  .fieldGrid.three,
+  .settingsFieldGrid,
+  .toggleGrid,
+  .automationEditorGrid,
+  .outboundTargetRow,
+  .activityStageGrid,
+  .permissionGrid,
+  .governanceCredentialForm,
+  .governanceInstanceGrid,
+  .governanceFacts,
+  .governanceProposalSummary {
+    grid-template-columns: 1fr;
+  }
+  .summaryGrid {
+    grid-template-columns: 1fr;
+  }
+  .summaryItem {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .summaryItem:last-child {
+    border-bottom: 0;
+  }
+  .masterList {
+    grid-template-columns: 1fr;
+  }
+  .configNav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .workModeHeader {
+    display: none;
+  }
+  .workModeRow {
+    grid-template-columns: 72px minmax(0, 1fr);
+  }
+  .workModeRow textarea {
+    grid-column: 1 / -1;
+  }
+  .stickyActions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+  .stickyActions .status {
+    width: 100%;
+    min-width: 0;
+  }
+  .xingshiDataNavGroup {
+    grid-template-columns: 1fr;
+  }
+  .xingshiDataHeader button {
+    width: 100%;
+  }
+  .xingshiSocialTabs {
+    display: flex;
+  }
+  .xingshiSocialTabs button {
+    min-width: 0;
+    flex: 1;
+  }
+  .xingshiPersonFields,
+  .xingshiOrganizationMember {
+    grid-template-columns: 1fr;
+  }
+  .xingshiPersonField.wide {
+    grid-column: auto;
+  }
+}
+.hidden {
+  display: none !important;
+}

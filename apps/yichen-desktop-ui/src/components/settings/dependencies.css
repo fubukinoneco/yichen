@@ -1,0 +1,22 @@
+.dependencies-settings { display: grid; min-width: 0; gap: 20px; }
+.dependencies-settings .framework-settings-page-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.dependencies-settings p { margin: 6px 0; color: var(--color-text-muted); font-size: 13px; line-height: 1.6; }
+.dependencies-settings button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 8px 12px; border: 1px solid var(--color-border-control); border-radius: 4px; background: var(--color-surface-control); color: var(--color-text-primary); cursor: pointer; }
+.dependencies-settings button:disabled { opacity: .58; cursor: default; }
+.deps-progress { display: flex; align-items: center; gap: 8px; }
+.deps-warning, .deps-notice { padding: 10px 12px; border-left: 3px solid var(--color-border-control); background: var(--color-surface-control); overflow-wrap: anywhere; }
+.deps-warning { border-color: var(--color-danger-text); }
+.deps-list { min-width: 0; border-top: 1px solid var(--color-border-control); }
+.deps-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--color-border-control); align-items: start; font-size: 13px; }
+.deps-row > * { min-width: 0; overflow-wrap: anywhere; }
+.deps-row strong, .deps-row small { display: block; }
+.deps-row small { margin-top: 4px; color: var(--color-text-muted); line-height: 1.5; }
+.deps-heading { color: var(--color-text-muted); }
+.deps-ready { color: var(--color-text-primary); }
+.deps-status { font-weight: 600; }
+.deps-install { border-top: 1px solid var(--color-border-control); padding-top: 18px; }
+.deps-install h3 { margin: 0 0 12px; font-size: 15px; }
+.deps-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; }
+.deps-actions label { display: grid; gap: 6px; font-size: 13px; }
+.deps-actions select { min-height: 36px; max-width: 100%; padding: 6px 10px; border: 1px solid var(--color-border-control); border-radius: 4px; background: var(--color-surface-control); color: var(--color-text-primary); }
+@media (max-width: 560px) { .deps-row { gap: 8px; grid-template-columns: minmax(0, 1.2fr) minmax(0, .85fr) minmax(0, 1fr); } }

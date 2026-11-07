@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": { "types": ["node"], "noEmit": true },
+  "include": [
+    "../../src/tools/office/writeback/**/*.ts",
+    "browser-harness.ts",
+    "fixtures.ts",
+    "profile.test.ts"
+  ]
+}

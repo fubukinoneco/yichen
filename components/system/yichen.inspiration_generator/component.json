@@ -1,0 +1,232 @@
+{
+  "manifest_version": 2,
+  "component_id": "yichen.inspiration_generator",
+  "component_version": "0.1.2",
+  "display_name": "灵感生成组件",
+  "summary": "按模板批量生成结构化创意，校验后组合并保存为文本或表格。",
+  "icon_ref": "icon.sparkles",
+  "provider_id": "provider.yichen",
+  "trust_level": "system",
+  "task_types": [
+    {
+      "type_id": "yichen.inspiration_generator.generate",
+      "type_version": 1,
+      "owner_adapter": "workbench.component.v2",
+      "display_name": "灵感生成",
+      "actions": [
+        "cancel"
+      ]
+    }
+  ],
+  "content": {
+    "manual_ref": "manual.component.yichen_inspiration_generator",
+    "style_scope": ".ig-shell",
+    "render_targets": [
+      {
+        "render_target_id": "renderer.yichen_inspiration_generator_main",
+        "kind": "host_builtin",
+        "renderer_id": "renderer.yichen_inspiration_generator_main"
+      }
+    ],
+    "surfaces": [
+      {
+        "surface_id": "yichen.inspiration_generator.surface.main",
+        "host_kinds": [
+          "window"
+        ],
+        "render_target_id": "renderer.yichen_inspiration_generator_main",
+        "tool_feature_slices": [
+          "file_picker.files",
+          "file_picker.multiple",
+          "file_picker.prepare_asset_reference",
+          "file_picker.read_bytes",
+          "file_picker.release",
+          "file_picker.save_destination",
+          "file_picker.save_resource_data",
+          "llm.task.cancel",
+          "llm.task.get",
+          "llm.task.list",
+          "llm.task.submit",
+          "llm.task.terminal_report.ack",
+          "llm.task.terminal_report.pull",
+          "spreadsheet.export.xlsx"
+        ],
+        "visible_fields": [
+          "inspiration.accepted_rounds",
+          "inspiration.active_round_id",
+          "inspiration.has_unsaved_changes",
+          "inspiration.phase",
+          "inspiration.rejected_rows",
+          "inspiration.stop_requested",
+          "inspiration.target_rounds",
+          "inspiration.valid_rows"
+        ],
+        "submit_commands": [],
+        "activity_projection": [
+          "active_surface",
+          "committed_title",
+          "draft_presence",
+          "instance",
+          "workspace"
+        ]
+      }
+    ],
+    "tool_requirements": [
+      {
+        "package_id": "yichen.system_file_picker",
+        "version_requirement": "^0.3",
+        "requirement": "required",
+        "feature_slices": [
+          "file_picker.files",
+          "file_picker.multiple",
+          "file_picker.prepare_asset_reference",
+          "file_picker.read_bytes",
+          "file_picker.release",
+          "file_picker.save_destination",
+          "file_picker.save_resource_data"
+        ]
+      },
+      {
+        "package_id": "yichen.workbench",
+        "version_requirement": "^0.2.0",
+        "requirement": "required",
+        "feature_slices": [
+          "llm.task.cancel",
+          "llm.task.get",
+          "llm.task.list",
+          "llm.task.submit",
+          "llm.task.terminal_report.ack",
+          "llm.task.terminal_report.pull"
+        ]
+      },
+      {
+        "package_id": "yichen.spreadsheet_io",
+        "version_requirement": "^0.1.0",
+        "requirement": "required",
+        "feature_slices": [
+          "spreadsheet.export.xlsx"
+        ]
+      }
+    ],
+    "backend_capability_requirements": [],
+    "content_tools": [],
+    "document_formats": {
+      "canonical_format": "application/vnd.yichen.inspiration-session+json;version=1",
+      "import": [],
+      "export": [
+        {
+          "format_id": "text/plain",
+          "extensions": [
+            "txt"
+          ],
+          "fidelity": "lossy",
+          "degradation": "仅导出按组合规则生成的有效文本，不包含被否决候选和尝试审计。"
+        },
+        {
+          "format_id": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "extensions": [
+            "xlsx"
+          ],
+          "fidelity": "lossy",
+          "degradation": "按冻结字段顺序导出有效表格行，不包含被否决候选和尝试审计。"
+        }
+      ]
+    }
+  },
+  "instance_rules": {
+    "scope": "person",
+    "cardinality": {
+      "kind": "limited",
+      "max_instances": 8
+    },
+    "service_mode": "local_only",
+    "temporary_identity_allowed": false,
+    "instance_persistence": "metadata",
+    "content_persistence": "none",
+    "unsaved_close_policy": "confirm",
+    "background_policy": "suspend_when_unprojected",
+    "status_summary": {
+      "schema_version": 1,
+      "schema_ref": "schemas/instance-status.schema.json",
+      "max_bytes": 4096,
+      "update_debounce_ms": 300,
+      "fields": [
+        "accepted_rounds",
+        "active_round_id",
+        "active_surface_id",
+        "delivery_ack_committed",
+        "delivery_ack_completed_at",
+        "delivery_ack_retry_count",
+        "delivery_ack_started_at",
+        "delivery_execution_ref",
+        "delivery_poll_count",
+        "delivery_pull_completed_at",
+        "delivery_pull_retry_count",
+        "delivery_pull_started_at",
+        "delivery_result_state_committed",
+        "delivery_result_state_committed_at",
+        "delivery_result_state_emitted",
+        "delivery_result_state_emitted_at",
+        "delivery_terminal_first_observed_at",
+        "delivery_validation_outcome",
+        "draft_presence",
+        "has_unsaved_changes",
+        "phase",
+        "rejected_rows",
+        "stop_requested",
+        "target_rounds",
+        "title",
+        "valid_rows"
+      ]
+    },
+    "resource_budget": {
+      "initialization": "lazy",
+      "max_background_tasks": 1,
+      "media_policy": "not_applicable"
+    }
+  },
+  "viewport_styles": {
+    "default_style_id": "yichen.inspiration_generator.style.workspace",
+    "surface_defaults": [
+      {
+        "surface_id": "yichen.inspiration_generator.surface.main",
+        "host_kind": "window",
+        "style_profile_id": "yichen.inspiration_generator.style.workspace"
+      }
+    ],
+    "profiles": [
+      {
+        "style_profile_id": "yichen.inspiration_generator.style.workspace",
+        "display_name": "创意工作台",
+        "purpose": "在单一窗口中完成模板设置、中间结果审阅、组合与导出。",
+        "target_surface_id": "yichen.inspiration_generator.surface.main",
+        "host_kinds": [
+          "window"
+        ],
+        "information_fields": [
+          "inspiration.accepted_rounds",
+          "inspiration.active_round_id",
+          "inspiration.phase",
+          "inspiration.rejected_rows",
+          "inspiration.target_rounds",
+          "inspiration.valid_rows"
+        ],
+        "geometry": {
+          "min_width": 760,
+          "min_height": 560,
+          "default_width": 1180,
+          "default_height": 780,
+          "max_width": null,
+          "max_height": null,
+          "resizable": true
+        },
+        "information_density": "full",
+        "background_policy": "none",
+        "effect_ids": [
+          "effect.fade_in",
+          "effect.press_feedback"
+        ]
+      }
+    ]
+  }
+}

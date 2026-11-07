@@ -1,0 +1,698 @@
+.live2d-bubble-window {
+  position: fixed;
+  inset: 0;
+  padding: 8px;
+  overflow: hidden;
+  background: transparent;
+  color: #253444;
+  font-family: var(--live2d-bubble-font-family);
+  font-size: var(--live2d-bubble-font-size);
+}
+
+.live2d-detached-bubble {
+  box-sizing: border-box;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 13px 15px;
+  overflow: auto;
+  border: 1px solid var(--live2d-bubble-border);
+  border-radius: 8px;
+  background: var(--live2d-bubble-background);
+  box-shadow: 0 8px 26px rgb(12 31 48 / 22%);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  user-select: text;
+  white-space: pre-wrap;
+}
+
+.live2d-detached-bubble.is-editing {
+  border-style: dashed;
+  cursor: move;
+  user-select: none;
+}
+
+.live2d-bubble-window--status {
+  font-size: min(var(--live2d-bubble-font-size), 16px);
+}
+
+.live2d-bubble-window--status .live2d-detached-bubble {
+  align-items: center;
+  padding: 10px 13px;
+  overflow: hidden;
+}
+
+.live2d-detached-bubble__spinner {
+  width: 1em;
+  height: 1em;
+  flex: 0 0 auto;
+  border: 2px solid rgb(37 52 68 / 25%);
+  border-top-color: #2588b8;
+  border-radius: 50%;
+  animation: live2d-status-spin 900ms linear infinite;
+}
+
+html[data-yichen-surface="live2d-bubble"],
+html[data-yichen-surface="live2d-bubble"] body,
+html[data-yichen-surface="live2d-bubble"] #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.live2d-window {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+
+html[data-yichen-surface="live2d"],
+html[data-yichen-surface="live2d"] body,
+html[data-yichen-surface="live2d"] #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.live2d-canvas,
+.live2d-canvas canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.live2d-canvas canvas {
+  cursor: default;
+}
+
+.live2d-canvas[data-model-hit="true"] canvas {
+  cursor: grab;
+}
+
+.live2d-canvas[data-model-hit="true"] canvas:active {
+  cursor: grabbing;
+}
+
+.live2d-context-menu {
+  position: fixed;
+  z-index: 8;
+  display: grid;
+  min-width: 140px;
+  padding: 5px;
+  border: 1px solid var(--overlay-live2d-toolbar-border);
+  border-radius: 6px;
+  background: var(--overlay-live2d-dark);
+  box-shadow: 0 8px 24px var(--overlay-live2d-shadow);
+}
+
+.live2d-context-menu button {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-on-accent);
+  text-align: left;
+}
+
+.live2d-context-menu button:hover,
+.live2d-context-menu button:focus-visible {
+  background: rgb(255 255 255 / 12%);
+}
+
+.live2d-bubble-context-menu {
+  z-index: 30;
+}
+
+.live2d-bubble-confirm {
+  position: fixed;
+  z-index: 20;
+  right: 14px;
+  bottom: 14px;
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid #70bde1;
+  background: #e9f7ff;
+  color: #173a4c;
+}
+
+.live2d-bubble-resize {
+  position: fixed;
+  z-index: 18;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.live2d-bubble-resize--north,
+.live2d-bubble-resize--south {
+  right: 12px;
+  left: 12px;
+  height: 12px;
+  cursor: ns-resize;
+}
+
+.live2d-bubble-resize--north {
+  top: 0;
+}
+
+.live2d-bubble-resize--south {
+  bottom: 0;
+}
+
+.live2d-bubble-resize--east,
+.live2d-bubble-resize--west {
+  top: 12px;
+  bottom: 12px;
+  width: 12px;
+  cursor: ew-resize;
+}
+
+.live2d-bubble-resize--east {
+  right: 0;
+}
+
+.live2d-bubble-resize--west {
+  left: 0;
+}
+
+.live2d-bubble-resize--northEast,
+.live2d-bubble-resize--southEast,
+.live2d-bubble-resize--southWest,
+.live2d-bubble-resize--northWest {
+  width: 16px;
+  height: 16px;
+}
+
+.live2d-bubble-resize--northEast,
+.live2d-bubble-resize--southWest {
+  cursor: nesw-resize;
+}
+
+.live2d-bubble-resize--southEast,
+.live2d-bubble-resize--northWest {
+  cursor: nwse-resize;
+}
+
+.live2d-bubble-resize--northEast,
+.live2d-bubble-resize--northWest {
+  top: 0;
+}
+
+.live2d-bubble-resize--southEast,
+.live2d-bubble-resize--southWest {
+  bottom: 0;
+}
+
+.live2d-bubble-resize--northEast,
+.live2d-bubble-resize--southEast {
+  right: 0;
+}
+
+.live2d-bubble-resize--northWest,
+.live2d-bubble-resize--southWest {
+  left: 0;
+}
+
+.live2d-quick-settings {
+  position: fixed;
+  z-index: 40;
+  top: 8px;
+  right: 8px;
+  left: 8px;
+  display: grid;
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 6px;
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-system-layer);
+  color: var(--color-text-primary);
+  font-family: "Microsoft YaHei UI", system-ui, sans-serif;
+  font-size: 13px;
+}
+
+.live2d-quick-settings header,
+.live2d-quick-settings footer,
+.live2d-quick-settings__body label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.live2d-quick-settings header {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.live2d-quick-settings header button {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+}
+
+.live2d-quick-settings__body {
+  display: grid;
+  padding: 4px 10px;
+}
+
+.live2d-quick-settings__body label {
+  min-height: 38px;
+}
+
+.live2d-quick-settings__body input[type="number"],
+.live2d-quick-settings__body select {
+  width: min(170px, 56%);
+}
+
+.live2d-quick-settings footer {
+  justify-content: flex-end;
+  padding: 8px 10px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.live2d-quick-settings footer button {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 5px;
+}
+
+.live2d-load-state {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  bottom: 32px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--overlay-live2d-dark);
+  color: var(--color-text-on-accent);
+  transform: translateX(-50%);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.live2d-load-state--error {
+  display: grid;
+  min-width: 190px;
+  grid-template-columns: 1fr auto;
+  gap: 3px 8px;
+  align-items: center;
+}
+
+.live2d-load-state--error small {
+  grid-column: 1;
+  max-width: 230px;
+  overflow: hidden;
+  color: var(--color-live2d-error);
+  text-overflow: ellipsis;
+}
+
+.live2d-load-state--error button {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  padding: 0;
+}
+
+.live2d-settings {
+  padding: 16px;
+  color: var(--color-text-primary);
+}
+
+.live2d-settings header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 18px;
+}
+
+.live2d-settings h2,
+.live2d-settings p {
+  margin: 0;
+}
+
+.live2d-settings header p {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.live2d-setting-row {
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.live2d-setting-row input[type="range"] {
+  width: 120px;
+}
+
+.live2d-setting-row input[type="number"] {
+  width: 92px;
+}
+
+.live2d-model-compatibility {
+  margin: 8px 0 12px;
+  padding: 8px 10px;
+  border-left: 3px solid var(--color-warning-border);
+  background: var(--color-surface-control);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.live2d-model-compatibility strong {
+  color: var(--color-text-primary);
+}
+
+.live2d-settings-full {
+  max-width: 760px;
+  min-width: 0;
+  margin: 0;
+  padding: 20px 0;
+}
+
+.live2d-settings-full h2 { font-size: 18px; }
+.live2d-settings-full .live2d-setting-row { min-height: 52px; padding-block: 10px; }
+.live2d-settings-full :is(.live2d-bubble-settings, .live2d-activity-bindings) {
+  min-width: 0;
+  padding: 16px 0;
+  border: 0;
+  border-top: 1px solid var(--color-border-subtle);
+}
+.live2d-settings-full .live2d-settings-savebar { flex-wrap: wrap; }
+.live2d-settings-full .live2d-settings-savebar > div { flex-wrap: wrap; }
+.live2d-settings-full :is(input, select, textarea) { max-width: 100%; min-width: 0; }
+.live2d-settings-full :is(p, span, legend) { overflow-wrap: anywhere; }
+@media (max-width: 620px) {
+  .live2d-settings-full .live2d-setting-row { flex-wrap: wrap; gap: 8px; }
+  .live2d-settings-full header { flex-wrap: wrap; gap: 10px; }
+  .live2d-settings-full .live2d-setting-row > span:first-child { flex: 1 1 160px; }
+}
+
+.live2d-settings-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin: 14px 0 10px;
+  padding: 4px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 6px;
+  background: var(--color-surface-control);
+}
+
+.live2d-settings-tabs button {
+  min-height: 34px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+}
+
+.live2d-settings-tabs button[aria-selected="true"] {
+  background: var(--color-surface-selected);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 16%);
+  color: var(--color-text-strong);
+}
+
+.live2d-bubble-settings {
+  margin: 18px 0;
+  padding: 0 12px 12px;
+  border: 1px solid var(--color-border-subtle);
+}
+
+.live2d-bubble-settings legend {
+  padding: 0 6px;
+  color: var(--color-text-strong);
+  font-weight: 600;
+}
+
+.live2d-bubble-position-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.live2d-bubble-position-actions button {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 6px;
+}
+
+.live2d-settings .live2d-note {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 18px;
+  color: var(--color-text-muted);
+}
+
+.live2d-setting-error {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--color-danger);
+  color: var(--color-text-primary);
+  font-size: 12px;
+}
+
+.live2d-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 0;
+  border: 0;
+}
+
+.live2d-preview-actions button {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 6px;
+}
+
+.live2d-activity-bindings {
+  margin: 18px 0 8px;
+  padding: 12px;
+  border: 1px solid var(--color-border-subtle);
+}
+
+.live2d-activity-bindings > legend {
+  padding: 0 6px;
+  color: var(--color-text-strong);
+  font-weight: 600;
+}
+
+.live2d-activity-bindings > p {
+  margin: 0 0 10px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.live2d-activity-binding-grid {
+  display: grid;
+  grid-template-columns: minmax(72px, 0.7fr) minmax(128px, 1fr) 36px;
+  gap: 7px 10px;
+  align-items: center;
+}
+
+.live2d-activity-binding-grid > span {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.live2d-activity-binding-row {
+  display: contents;
+}
+
+.live2d-activity-binding-row strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.live2d-activity-binding-row select {
+  width: 100%;
+  min-width: 0;
+}
+
+.live2d-activity-binding-row button {
+  display: grid;
+  width: 32px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+}
+
+.live2d-bindings-reset {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.live2d-model-library {
+  margin-top: 12px;
+}
+
+.live2d-model-library-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.live2d-model-library-actions .live2d-bindings-reset {
+  margin-top: 0;
+}
+
+.live2d-icon-button {
+  display: inline-grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  place-items: center;
+  padding: 0;
+}
+
+.live2d-model-library .live2d-note,
+.live2d-model-library .live2d-model-compatibility,
+.live2d-model-library .live2d-setting-error {
+  margin-top: 8px;
+}
+
+.live2d-scale-control {
+  display: grid;
+  width: min(176px, 55%);
+  min-width: 0;
+  grid-template-columns: minmax(72px, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+}
+
+.live2d-setting-row .live2d-scale-control input[type="range"] {
+  width: 100%;
+  min-width: 0;
+}
+
+.live2d-scale-control output {
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.live2d-settings-savebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.live2d-settings-savebar > span {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.live2d-settings-savebar > div {
+  display: flex;
+  gap: 8px;
+}
+
+@keyframes live2d-status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live2d-detached-bubble__spinner {
+    animation: none;
+  }
+}
+.pixel-ai-avatar-settings {
+  border: 0;
+  border-top: 1px solid var(--color-border, #cbd5d6);
+  margin: 16px 0 0;
+  padding: 12px 0 0;
+  min-width: 0;
+}
+
+.pixel-ai-avatar-settings legend {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 0 8px 0 0;
+}
+
+.pixel-ai-avatar-selection {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding-top: 8px;
+}
+
+.pixel-ai-avatar-preview {
+  width: 104px;
+  height: 112px;
+  flex: 0 0 104px;
+  display: grid;
+  place-items: center;
+  background: var(--color-surface-muted, #edf2f3);
+  border-radius: 4px;
+}
+
+.pixel-ai-avatar-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.pixel-ai-avatar-preview span {
+  font-size: 12px;
+  text-align: center;
+}
+
+.pixel-ai-avatar-description {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.pixel-ai-avatar-description button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
