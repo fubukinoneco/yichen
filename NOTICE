@@ -1,0 +1,42 @@
+YiChen / 易辰: third-party notices for the source tree
+
+YiChen's own source code and documentation made available in this source
+distribution are licensed under the Apache License, Version 2.0 (LICENSE).
+Third-party material remains subject to its respective licenses. This
+index does not replace any original copyright, attribution, source offer
+or license text, grant trademark rights, or approve a binary or model
+for distribution.
+
+Original notices and component records in the development tree:
+
+  Windows command runtime (Codex App Server, MXC and native libraries):
+    third_party/windows-command-sandbox/notices/
+    tools/windows-command-sandbox/codex-mxc/RELEASE_AUDIT.md
+  Local model runtime and Qwen model:
+    core/yichen_llm_workbench/local_deploy/THIRD_PARTY_NOTICES.md
+    core/yichen_llm_workbench/local_deploy/licenses/
+    third_party/furnace-reviewer/notices/
+  Microsoft WebView2 Fixed Version runtime (Windows):
+    third_party/webview2/notices/
+  Speech runtimes and models:
+    core/llm_core/local_deploy/models/THIRD_PARTY_NOTICES.md
+  Media executables:
+    runtime/media/notices/
+  Maintenance signature verification:
+    assets/maintenance/LICENSE-minisign-verify.txt
+  Chart software, fonts and icons:
+    core/beichen_hub/data_chart_toolkit/assets/vendor/
+  Avatar renderer and Mochi2D browser runtime:
+    apps/yichen-desktop-ui/public/ai-avatar/VRM_RENDERER_THIRD_PARTY_LICENSES.txt
+    apps/yichen-desktop-ui/public/live2d/THIRD_PARTY_NOTICES.md
+  Optional Live2D Hiyori sample (not included):
+    https://www.live2d.com/en/learn/sample/momose-hiyori/
+    https://www.live2d.com/eula/live2d-free-material-license-agreement_en.html
+    https://www.live2d.com/learn/sample/model-terms/
+  Other project artwork, models and bundled material:
+    assets/SOURCES.md
+
+The development tree, a reviewed source export and a Windows download
+have different contents. A distribution must preserve the applicable
+original notices and, where required, provide the corresponding source
+for the exact components it contains.

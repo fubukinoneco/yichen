@@ -1,0 +1,1121 @@
+/* Desktop shell */
+.ui-next {
+  --next-surface: #fff;
+  --next-subtle: #f1f4f2;
+  --next-chrome: #f2f5f3;
+  --next-text: #000;
+  --next-muted: #3b4540;
+  --next-line: #c8d1cb;
+  --next-control-line: #9daaa2;
+  --next-accent: #286d68;
+  --next-selected: #d8ece8;
+  --next-canvas: #dce5df;
+  --next-rail: 52px;
+  --next-sidebar: 230px;
+  --next-top: 40px;
+  --next-rail-surface: #252c29;
+  --next-desktop-default-image: none;
+  --next-desktop-default-opacity: 0;
+
+  --color-text-primary: var(--next-text);
+  --color-text-strong: var(--next-text);
+  --color-text-secondary: var(--next-muted);
+  --color-text-muted: var(--next-muted);
+  --color-text-faint: var(--next-muted);
+  --color-surface-content: var(--next-surface);
+  --color-surface-panel: var(--next-subtle);
+  --color-surface-toolbar: #e8ede9;
+  --color-surface-control: var(--next-surface);
+  --color-surface-control-hover: #e8ede9;
+  --color-surface-selected: var(--next-selected);
+  --color-surface-title: var(--next-chrome);
+  --color-surface-title-active: #e1ece6;
+  --color-border-subtle: var(--next-line);
+  --color-border-default: #b8c4bc;
+  --color-border-strong: var(--next-control-line);
+  --color-border-control: var(--next-control-line);
+  --color-accent-focus: #247c74;
+  --color-accent-fill: var(--next-accent);
+  --color-accent-strong: #155a55;
+  --color-accent-border: #3c817a;
+  --color-accent-surface: var(--next-selected);
+  --color-accent-text: #155a55;
+  --color-visual-text-default: var(--next-text);
+  --color-visual-system-default: var(--next-surface);
+  --color-visual-instance-default: var(--next-surface);
+  --color-shell-base: var(--next-canvas);
+
+  --window-frame-radius: 7px;
+  --window-frame-surface: var(--next-surface);
+  --window-frame-border: var(--next-control-line);
+  --window-frame-border-active: #609086;
+  --window-frame-title-surface: var(--color-surface-title);
+  --window-frame-title-active-surface: var(--color-surface-title-active);
+  --window-frame-title-divider: var(--next-line);
+  --window-frame-content-surface: var(--next-surface);
+  --window-frame-conversation-surface: var(--next-surface);
+  --window-frame-shadow: 0 2px 8px #17251c14;
+  --window-frame-shadow-active: 0 3px 11px #17251c24;
+  --window-frame-conversation-shadow: var(--window-frame-shadow-active);
+  --window-frame-backdrop-filter: none;
+  --system-page-surface: var(--next-surface);
+  --system-layer-radius: 7px;
+  --system-layer-surface: var(--next-surface);
+  --system-layer-title-surface: var(--next-chrome);
+  --system-layer-shadow: 0 8px 24px #17251c33;
+  --system-layer-backdrop-filter: none;
+  --shell-chrome-backdrop-filter: none;
+
+  --visual-desktop-color: var(--next-desktop-color, var(--next-canvas));
+  --visual-desktop-text: var(--next-desktop-text, var(--next-text));
+  --visual-identity-color: var(--next-identity-color, var(--next-subtle));
+  --visual-identity-text: var(--next-identity-text, var(--next-text));
+  --visual-workspace-color: var(--next-workspace-color, var(--next-subtle));
+  --visual-workspace-text: var(--next-workspace-text, var(--next-text));
+  --visual-taskbar-color: var(--next-taskbar-color, var(--next-chrome));
+  --visual-taskbar-text: var(--next-taskbar-text, var(--next-text));
+  --visual-systemSubpage-color: var(--next-system-subpage-color, var(--next-surface));
+  --visual-systemSubpage-text: var(--next-system-subpage-text, var(--next-text));
+
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 480px;
+  min-width: 640px;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: var(--next-canvas);
+  color: var(--next-text);
+  font: 14px/1.5 "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  letter-spacing: 0;
+}
+
+.ui-next[data-theme="liuli"] {
+  --next-chrome: #e9f1ed;
+  --next-subtle: #eef4f0;
+  --next-canvas: #d3e4db;
+  --next-rail-surface: #233833;
+  --next-line: #bfcfc7;
+  --next-desktop-default-image: url('/brand/celestial-shell-background.png');
+  --next-desktop-default-opacity: .18;
+  --window-frame-border: #a0b9af;
+  --window-frame-border-active: #548b7f;
+  --window-frame-title-surface: linear-gradient(105deg, #f7faf8, #e7f0ec 70%, #f1eaf0);
+  --window-frame-title-active-surface: linear-gradient(105deg, #f6faf7, #dbeee6 70%, #efe8ef);
+  --window-frame-backdrop-filter: none;
+  --window-frame-content-surface: var(--next-surface);
+  --window-frame-conversation-surface: var(--next-surface);
+  --system-page-surface: var(--next-surface);
+  --system-layer-backdrop-filter: none;
+  --shell-chrome-backdrop-filter: none;
+}
+
+/* Keep glass on the static frame; do not composite a mask over moving content. */
+.ui-next[data-theme="liuli"] :is(.desktop-window, .conversation-floating-panel, .full-page-layer, .notification-toast)::after {
+  display: none;
+}
+
+.ui-next svg { flex-shrink: 0; }
+.ui-next button { letter-spacing: 0; }
+.ui-next button svg { width: 16px; height: 16px; stroke-width: 1.8; }
+.ui-next button:disabled { opacity: .72; }
+.ui-next :is(h1, h2, h3, p) { letter-spacing: 0; }
+.ui-next :is(input, textarea, select) { color: inherit; border-radius: 5px; }
+.ui-next :is(h1, h2, h3) { color: inherit; }
+.ui-next .desktop-system { height: 100%; width: 100%; min-width: 0; min-height: 0; display: block; position: relative; overflow: hidden; background: transparent; }
+.ui-next .desktop-underlay { height: 100%; display: grid; grid-template-columns: var(--next-rail) var(--next-sidebar) minmax(0, 1fr); grid-template-rows: var(--next-top) minmax(0, 1fr); gap: 0; background: transparent; }
+.ui-next .desktop-underlay::before { display: none; }
+.ui-next .identity-workspace-rail { display: contents; }
+.ui-next .desktop-work-area { grid-column: 3; grid-row: 2; display: flex; flex-direction: column; padding: 0; min-width: 0; min-height: 0; background: transparent; }
+.ui-next .desktop-stage { position: relative; flex: 1; width: 100%; height: 100%; overflow: hidden; min-height: 0; background: var(--visual-desktop-color); }
+.ui-next .desktop-canvas { position: absolute; inset: 0; background-color: transparent; }
+.ui-next .desktop-canvas::before,
+.ui-next[data-theme="liuli"] .desktop-canvas::before {
+  display: block;
+  background-image: var(--next-desktop-image, var(--visual-desktop-image, var(--next-desktop-default-image)));
+  opacity: var(--next-desktop-image-opacity, var(--visual-desktop-image-opacity, var(--next-desktop-default-opacity)));
+}
+
+.ui-next .next-rail { grid-area: 1/1/3/2; background: var(--next-rail-surface); color: #eef3ef; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 4px 0 11px; z-index: 31; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+.next-rail button { border: 0; flex-shrink: 0; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-radius: 6px; background: transparent; color: inherit; }
+.next-rail button:hover { background: #404b44; color: #fff; }
+.next-rail button[aria-current="page"] { background: var(--next-selected); color: #103f3a; }
+.next-rail .next-avatar { width: 32px; height: 32px; border-radius: 50%; overflow: hidden; margin-bottom: 6px; border: 2px solid #e6ece8; }
+.next-avatar img { width: 180px; max-width: none; transform: translate(-21px, -36px); }
+.next-primary-tools, .next-bottom-tools { display: flex; flex-direction: column; align-items: center; gap: 7px; }
+.next-primary-tools button:nth-child(4), .next-primary-tools button:nth-child(8) { margin-top: 9px; }
+.next-bottom-tools { margin-top: auto; padding-top: 12px; }
+.ui-next .next-rail button svg { width: 18px; height: 18px; }
+
+.ui-next .next-topbar {
+  --next-topbar-block: 32px;
+  --next-topbar-control: color-mix(in srgb, var(--visual-taskbar-color), var(--visual-taskbar-text) 3%);
+  position: absolute;
+  inset: 0 0 auto var(--next-rail);
+  height: var(--next-top);
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--next-line);
+  background: var(--visual-taskbar-color);
+  color: var(--visual-taskbar-text);
+  font-size: 13px;
+}
+
+.ui-next[data-theme="liuli"] .next-topbar { box-shadow: inset 0 1px #fff; }
+.next-topbar button { border: 0; border-radius: 4px; background: transparent; display: inline-flex; align-items: center; justify-content: center; gap: 5px; color: inherit; min-height: 26px; padding: 2px 7px; font-size: 13px; }
+.next-topbar button:hover:not(:disabled) { background: var(--next-selected); color: var(--next-text); }
+.next-topbar :is(.next-identity, .next-workspace, .next-workbench-tab, .desktop-tabs, .desktop-hidden-window-area, .next-task-pager, .next-global-actions) {
+  height: var(--next-topbar-block);
+  border: 1px solid var(--next-line);
+  border-radius: 5px;
+  background: var(--next-topbar-control);
+}
+
+.next-topbar .next-identity {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(360px, 37%);
+  padding: 0 7px;
+  overflow: hidden;
+  color: var(--visual-identity-text);
+  background: var(--visual-identity-color);
+  font-size: 12px;
+}
+.next-identity > strong { flex: 0 1 auto; min-width: 0; max-width: 90px; font-weight: 600; }
+.next-identity > time { flex: none; font-variant-numeric: tabular-nums; }
+.next-identity :is(strong, small, .next-identity-date, .next-identity-weather > span) { overflow: hidden; text-overflow: ellipsis; }
+.next-identity-weather,
+.next-topbar .next-identity .identity-glance,
+.next-topbar .next-identity .identity-glance > span { display: flex; min-width: 0; align-items: center; gap: 5px; }
+.next-topbar .next-identity .identity-glance { flex: 0 1 auto; margin: 0; padding: 0; border: 0; }
+.next-topbar .next-identity .identity-glance > span { flex: 0 1 auto; min-height: 0; color: inherit; }
+.next-topbar .next-identity .identity-glance :is(strong, small) { margin: 0; color: inherit; font-size: 12px; }
+.next-topbar .next-identity .identity-glance > span:first-child > strong { flex: none; font-variant-numeric: tabular-nums; }
+
+.next-workspace { flex: 0 0 156px; min-width: 0; display: flex; align-items: center; gap: 4px; padding: 0 3px 0 6px; }
+.next-workspace select { flex: 1 1 auto; min-width: 0; width: 0; border: 0; background: transparent; padding: 0; text-overflow: ellipsis; }
+.next-workspace button { flex: none; width: 26px; padding: 0; }
+.next-topbar .next-workbench-tab { flex: none; padding: 0 8px; }
+.next-topbar .next-workbench-tab[aria-pressed="true"] { background: var(--next-selected); border-color: var(--color-accent-border); color: var(--next-text); }
+
+.ui-next .next-topbar .desktop-status-primary { display: block; flex: 0 1 auto; min-width: 56px; max-width: 220px; }
+.ui-next .next-topbar .desktop-layout-actions { display: flex; flex: 1 1 0; min-width: min-content; align-items: center; justify-content: flex-end; gap: 6px; }
+.ui-next .next-topbar :is(.desktop-workspace-name, .desktop-layout-actions > span) { display: none; }
+.ui-next .next-topbar :is(.desktop-tabs, .desktop-hidden-window-area) { display: flex; align-items: center; gap: 2px; padding: 1px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: var(--next-control-line) transparent; }
+.ui-next .next-topbar .desktop-tabs button { display: block; height: 26px; min-width: 0; max-width: none; flex: 0 0 calc(4em + 6px); padding: 0 3px; }
+.ui-next .next-topbar .desktop-tabs button[role="tab"] > span { display: block; inline-size: 4em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ui-next .next-topbar .desktop-tabs button[aria-selected="true"] { background: var(--next-selected); color: var(--next-text); font-weight: 600; box-shadow: inset 0 -2px var(--next-accent); }
+.ui-next .next-topbar .desktop-tabs .desktop-add-button { display: grid; place-items: center; flex-basis: 26px; padding: 0; border: 1px dashed var(--next-control-line); }
+.ui-next .next-topbar .desktop-hidden-window-area { flex: 1 1 0; width: 0; min-width: 34px; max-width: none; }
+.ui-next .next-topbar .desktop-hidden-window-button { height: 26px; min-height: 26px; width: 28px; flex: 0 0 28px; padding: 0; color: inherit; }
+
+.next-topbar .next-task-pager { display: flex; align-items: center; gap: 2px; padding: 1px; }
+.next-topbar > .next-desktop-pager,
+.ui-next .next-topbar .desktop-status-primary:has(.next-desktop-pager) { flex: 0 2 220px; min-width: 108px; max-width: 220px; }
+.next-topbar .next-hidden-pager { flex: 1 1 0; width: 0; min-width: 82px; }
+.next-topbar .next-task-pager .next-page-arrow { flex: 0 0 22px; width: 22px; height: 26px; padding: 0; }
+.next-topbar .next-page-arrow:disabled { opacity: .5; }
+.ui-next .next-topbar .next-task-pager :is(.desktop-tabs, .desktop-hidden-window-area) {
+  flex: 1 1 0;
+  width: 0;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: hidden;
+  scroll-behavior: auto;
+}
+.ui-next .next-topbar .next-task-pager .desktop-tabs { overflow-x: auto; scrollbar-width: none; touch-action: pan-x; user-select: none; }
+
+.ui-next .next-topbar .desktop-layout-actions > button { height: var(--next-topbar-block); border: 1px solid var(--next-line); border-radius: 5px; background: var(--next-topbar-control); color: inherit; flex: none; }
+.ui-next .next-topbar .desktop-layout-actions > button:hover:not(:disabled) { background: var(--next-selected); color: var(--next-text); }
+.next-global-actions { flex: none; display: flex; align-items: center; gap: 2px; padding: 1px; }
+.next-global-actions button { width: 28px; padding: 0; }
+.next-global-actions button[aria-label="关闭易辰"]:hover:not(:disabled) { background: var(--color-surface-danger); color: var(--color-danger-text); }
+.next-topbar:is([data-content-page="true"], [data-workbench="true"]):not([data-editing="true"]) .desktop-layout-actions > button { display: none; }
+.ui-next .next-topbar[data-editing="true"] .desktop-status-primary { display: none; }
+.next-edit-label { display: flex; flex: none; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.ui-next .layout-strategy-segments { display: flex; flex: none; padding: 1px; margin: 0; border: 1px solid var(--next-line); border-radius: 5px; gap: 0; }
+.ui-next .desktop-ui-scale { display: flex; flex: none; align-items: center; gap: 6px; color: inherit; font-size: 13px; }
+.ui-next .desktop-ui-scale input { width: 105px; accent-color: var(--next-accent); }
+.ui-next .desktop-ui-scale output { min-width: 4ch; color: inherit; text-align: right; }
+.ui-next .system-sidebar{grid-area:2/2/3/3;position:relative;width:auto;max-width:none;min-height:0;border:0;border-right:1px solid var(--next-line);padding:0;display:flex;flex-direction:column;background:var(--visual-workspace-color);color:var(--visual-workspace-text);overflow:auto;scrollbar-width:thin}.ui-next .sidebar-surface{padding:18px 14px;display:flex;flex-direction:column;gap:12px;background:transparent;border:0;box-shadow:none;flex:none;min-height:0}.ui-next .sidebar-heading{padding:0 0 13px;gap:8px;border-bottom:1px solid var(--next-line)}.ui-next .sidebar-heading>svg{width:17px;height:17px}.ui-next .sidebar-heading h1{font-size:15px;line-height:1.6;margin:0}.ui-next .sidebar-heading p{font-size:12px;margin:2px 0 0;color:var(--next-muted)}.ui-next .sidebar-list{gap:4px}.ui-next .sidebar-list>button,.ui-next .sidebar-primary-command{border:0;background:transparent;border-radius:5px;font-size:13px;padding:9px 7px}.ui-next .sidebar-list>button:hover{background:var(--next-selected)}.ui-next .sidebar-list>button svg{width:18px;height:18px}.ui-next .sidebar-list button strong{font-size:13px;font-weight:600}.ui-next .sidebar-list button small{font-size:12px;color:var(--next-muted)}.ui-next .sidebar-facts{font-size:12px;gap:8px}.ui-next .sidebar-empty,.ui-next .sidebar-empty-copy{font-size:12px;line-height:1.8;color:var(--next-muted)}.ui-next .sidebar-surface :is(input,select){max-width:100%;min-width:0}.next-sidebar-footer{display:flex;flex-direction:column;gap:5px;padding:12px 14px;border-top:1px solid var(--next-line);margin-top:auto}.next-sidebar-footer button{display:flex;align-items:center;gap:7px;border:0;border-radius:5px;background:transparent;text-align:left;padding:8px 6px;font-size:12px}.next-sidebar-footer button:hover{background:var(--next-selected)}.next-sidebar-footer small{font-size:12px;color:var(--next-muted)}.next-settings-sidebar{padding:20px 13px;display:flex;flex-direction:column;gap:5px}.next-settings-sidebar h2{font-size:16px;margin:0 7px 17px}.next-settings-sidebar>button{border:0;background:none;display:flex;align-items:center;gap:10px;padding:10px 9px;text-align:left;border-radius:5px;font-size:13px;min-height:37px}.next-settings-sidebar>button:hover,.next-settings-sidebar>button[aria-current=page]{background:var(--next-selected)}.next-settings-sidebar>button:last-child{margin-top:18px;border-top:1px solid var(--next-line)}.next-section-label{padding:9px 8px;font-size:12px;color:var(--next-muted)}
+.ui-next .full-page-backdrop{position:absolute;inset:var(--next-top) 0 0 calc(var(--next-rail) + var(--next-sidebar));display:block;padding:0;background:none;z-index:20}.ui-next .full-page-layer{position:relative;width:100%;height:100%;min-width:0;max-width:none;max-height:none;border:0;border-radius:0;box-shadow:none;display:flex;flex-direction:column;overflow:hidden}.ui-next .full-page-layer[data-visual-scope=system]{background:var(--visual-systemSubpage-color)}.ui-next .full-page-header{height:30px;min-height:30px;padding:0 17px;border-bottom:1px solid var(--next-line);background:transparent}.ui-next .full-page-header h1{font-size:14px;font-weight:600;margin:0}.ui-next .full-page-header button{height:24px;width:25px;border:0;background:transparent;padding:3px}.ui-next .full-page-content{flex:1;min-height:0;overflow:auto;padding:0}.ui-next .full-page-terminal-trigger{font-size:12px;min-height:26px;padding:4px 12px}.ui-next .system-surface{padding:22px 26px;background:transparent;border:0;box-shadow:none;border-radius:0}.ui-next .system-surface h1{font-size:20px}.ui-next .system-surface h2{font-size:15px}
+.ui-next .desktop-window{overflow:hidden}.ui-next .window-titlebar{height:34px;min-height:34px;padding:0 8px 0 12px;gap:8px}.ui-next .window-titlebar strong{font-size:13px;font-weight:500}.ui-next .window-titlebar button{width:24px;height:25px;min-height:0;padding:3px;border:0;border-radius:4px;background:transparent}.ui-next .window-titlebar svg{width:14px;height:14px}.ui-next .window-content{font-size:14px}.ui-next .conversation-module{font-size:14px;background:transparent}.ui-next .conversation-module__contacts{min-width:145px;max-width:220px;background:var(--next-subtle);border-right:1px solid var(--next-line)}.ui-next .conversation-module__heading{padding:12px;gap:8px}.ui-next .conversation-module__heading h1{font-size:15px}.ui-next .conversation-module__heading p{font-size:12px}.ui-next .conversation-module__toolbar button{height:28px;min-width:28px;border:1px solid var(--next-line);border-radius:4px}.ui-next .conversation-module__contact{padding:10px;min-height:48px}.ui-next .conversation-module__contact strong{font-size:13px}.ui-next .conversation-module__contact small{font-size:12px}.ui-next .conversation-module__search{padding:8px}.ui-next .conversation-module__search input{height:30px;font-size:12px}.ui-next .ai-message{font-size:14px;line-height:1.85;margin:12px 0}.ui-next .ai-conversation{padding:18px 22px}.ui-next .ai-conversation-surface-panel{background:transparent}.ui-next .conversation-module__composer{border-top:1px solid var(--next-line);padding:13px;margin:0;background:var(--next-surface);font-size:13px}.ui-next .conversation-module__composer-button{width:29px;height:29px;min-height:0;border:0;background:var(--next-subtle);border-radius:5px}.ui-next .conversation-module__composer-input textarea{font-size:14px;line-height:1.7;min-height:70px;border:1px solid var(--next-line);border-radius:6px;padding:11px}.ui-next .conversation-module__composer-footer{font-size:12px;margin-top:8px}.ui-next .ai-conversation-empty{font-size:13px;color:var(--next-muted)}
+.ui-next .next-workbench {
+  position: absolute;
+  inset: var(--next-top) 0 0 calc(var(--next-rail) + var(--next-sidebar));
+  z-index: 20;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--visual-systemSubpage-color);
+  color: var(--visual-systemSubpage-text);
+}
+
+.next-page-header {
+  display: flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 7px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--next-line);
+  font-size: 12px;
+}
+
+.next-page-header strong {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.next-workbench-body {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px max(24px, calc((100% - 830px) / 2));
+  overflow: auto;
+}
+
+.next-workbench-empty {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  align-content: center;
+  justify-items: center;
+  gap: 10px;
+}
+
+.next-workbench-empty > svg {
+  color: var(--next-accent);
+}
+
+.next-workbench-empty h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.next-workbench-sidebar {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  padding: 15px 13px;
+  overflow: auto;
+}
+
+.next-new-conversation {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.next-new-conversation button,
+.next-plugin {
+  display: flex;
+  min-height: 33px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 8px;
+  border: 1px solid var(--next-line);
+  border-radius: 5px;
+  background: var(--next-surface);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+
+.next-new-conversation button:first-child {
+  min-width: 0;
+  flex: 1;
+  justify-content: flex-start;
+  text-align: start;
+}
+
+.next-workbench-sidebar :is(.next-new-conversation button, .next-plugin):disabled {
+  color: var(--next-muted);
+  cursor: not-allowed;
+}
+
+.next-workbench-sidebar__state {
+  flex: 1;
+  margin: 12px 0;
+  color: var(--next-muted);
+  font-size: 12px;
+}
+
+.next-workbench-sidebar footer {
+  padding-top: 10px;
+  border-top: 1px solid var(--next-line);
+}
+.next-modal-backdrop{position:fixed;inset:0;z-index:100;display:grid;place-items:center;background:#15211a4d;padding:30px}.next-modal{background:var(--next-surface);border:1px solid var(--next-line);border-radius:8px;width:min(850px,100%);max-height:90vh;overflow:auto;box-shadow:0 15px 70px #17251c30}.next-modal>header{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;border-bottom:1px solid var(--next-line)}.next-modal>header h2{font-size:15px;margin:0}.next-modal>header button{border:0;background:transparent;padding:4px;display:grid;place-items:center}.next-modal>div{padding:20px}.next-exit-options{display:flex;justify-content:flex-end;gap:12px}.next-exit-options button{padding:8px 12px;border:1px solid var(--next-line);border-radius:5px;background:var(--next-subtle);font-size:13px}.ui-next .component-instance-dialog{border-radius:8px;border:1px solid var(--next-line);background:var(--next-surface);box-shadow:0 15px 70px #17251c30}.ui-next .component-instance-dialog h2{font-size:18px}.ui-next .component-instance-dialog button{font-size:13px}.next-boundary-note{position:fixed;right:7px;bottom:2px;z-index:95;display:flex;align-items:center;gap:4px;font-size:12px;color:var(--next-muted);pointer-events:none;background:var(--next-surface);border-radius:3px;padding:1px 4px}.next-runtime-error{padding:45px;font-size:13px}.next-runtime-error h2{font-size:21px}.next-runtime-error button{padding:9px 13px;border:1px solid var(--next-control-line);border-radius:5px;background:#fff}
+@media (max-width: 1280px) {
+  .ui-next { --next-sidebar: 210px; }
+  .ui-next .next-workbench-body { padding-inline: 30px; }
+  .ui-next .system-surface { padding: 20px; }
+  .ui-next .sidebar-surface { padding: 16px 12px; }
+}
+@media (max-width: 1000px) {
+  .ui-next { --next-sidebar: 195px; }
+  .next-topbar .next-identity { max-width: min(325px, 34%); }
+  .next-workspace { flex-basis: 132px; }
+  .ui-next .next-workbench-body { padding: 20px; }
+  .ui-next .conversation-module__contacts { max-width: 160px; }
+  .next-modal-backdrop { padding: 18px; }
+}
+@media (max-width: 760px) {
+  .ui-next { --next-sidebar: 185px; }
+  .ui-next .next-topbar { padding-inline: 5px; gap: 4px; }
+  .ui-next .next-topbar .desktop-layout-actions { gap: 4px; }
+  .next-topbar .next-identity { max-width: min(235px, 30%); padding-inline: 4px; gap: 4px; }
+  .next-topbar .next-identity svg { display: none; }
+  .next-workspace { flex-basis: 104px; }
+  .next-workspace > svg { display: none; }
+  .next-topbar .next-workbench-tab { padding-inline: 5px; }
+  .ui-next .desktop-ui-scale input { width: 72px; }
+  .ui-next .next-workbench-body { padding: 15px; }
+  .ui-next .conversation-module__contacts { min-width: 110px; max-width: 120px; }
+  .ui-next .conversation-module__heading p { display: none; }
+  .next-settings-sidebar { padding: 18px 8px; }
+  .ui-next .system-surface { padding: 16px; }
+  .ui-next .settings-framework-section { padding: 18px; }
+  .next-modal > div { padding: 12px; }
+}
+@media (max-width: 720px) {
+  .ui-next .next-topbar .desktop-layout-actions > button[aria-label="编辑桌面布局"] {
+    width: 30px;
+    padding: 0;
+    gap: 0;
+    font-size: 0;
+  }
+}
+.ui-next .desktop-system[data-subpage-open=true] .desktop-underlay{filter:none;pointer-events:auto}
+.ui-next .desktop-system[data-next-content-page=true] .desktop-stage{visibility:hidden}
+.ui-next .full-page-layer{padding-bottom:39px}
+.ui-next .conversation-floating-restore{bottom:8px;right:16px;width:30px;height:30px;border-radius:5px;box-shadow:none;background:var(--next-subtle);border:1px solid var(--next-line)}
+.ui-next .conversation-floating-restore svg{width:16px;height:16px}
+.ui-next .full-page-terminal-trigger{bottom:6px}
+.ui-next .window-titlebar .window-title-drag-area{flex:1;width:auto;min-width:0;justify-content:flex-start;text-align:left;padding:0 3px;background:transparent}
+.ui-next .window-title-drag-area span{font-size:13px;font-weight:500}
+.ui-next .next-rail .next-avatar{background:var(--next-subtle) url('/assets/avatar.png') no-repeat;background-size:205px auto;background-position:14% 28%}
+.ui-next .next-avatar img{visibility:hidden}
+.ui-next :is(.next-appearance,.next-instance) .visual-mode-segments>button[aria-pressed=true]{color:#000;background:var(--next-selected)}
+.ui-next .conversation-module__composer-button{flex-basis:29px}
+@container (min-width: 621px) {
+  .ui-next .conversation-module[data-presentation="split"] > .conversation-module__contacts { min-width: 0; max-width: none; }
+}
+@media(max-height:850px){.ui-next .next-appearance .nap-editor-layout{min-height:320px}}
+.ui-next .system-sidebar .next-extension .next-extension-tabs{padding:10px 6px 0;gap:2px}
+.ui-next .system-sidebar .next-extension-tabs button{font-size:12px;padding:5px 7px;gap:4px}
+.ui-next .system-sidebar .next-extension-tabs button svg{width:14px;height:14px}
+.ui-next .system-sidebar .next-extension .next-extension-content{padding:0 12px}
+.ui-next .system-sidebar .next-extension-grid{grid-template-columns:minmax(0,1fr);gap:12px}
+.ui-next .system-sidebar .next-extension-grid>section+section{padding:12px 0 0;border-left:0;border-top:1px solid var(--next-line)}
+.ui-next .system-sidebar .next-extension-summary{grid-template-columns:minmax(0,1fr);font-size:12px}
+.ui-next .system-sidebar .next-extension-row{font-size:12px;gap:6px}
+.ui-next .system-sidebar .next-extension h2{font-size:13px}
+.ui-next .system-sidebar .next-extension .next-extension-savebar{flex-wrap:wrap;font-size:12px}
+.ui-next .system-sidebar .next-extension .next-extension-actions button{font-size:12px;padding:5px 7px}
+@media(prefers-reduced-motion:reduce){.ui-next *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+/* overrides.css */
+/* Real host preferences remain authoritative; no preview-only preference store. */
+/* Structural outlines share one thin stroke; content and focus colors stay independent. */
+.ui-next.desktop-ui-v2,.auth-ui-v2{
+  --next-line:#000;
+  --next-control-line:#000;
+  --color-border-subtle:#000;
+  --color-border-default:#000;
+  --color-border-strong:#000;
+  --color-border-control:#000;
+  --window-frame-border:#000;
+  --window-frame-border-active:#000;
+  --window-frame-title-divider:#000;
+  --system-layer-border:#000;
+  --system-layer-border-control:#000;
+  --system-layer-title-divider:#000;
+}
+.ui-next.desktop-ui-v2 :is(.desktop-window,.full-page-layer,.component-instance-dialog){border:1px solid #000}
+.ui-next.desktop-ui-v2 :is(.window-titlebar,.full-page-header){border-bottom:1px solid #000}
+.ui-next.desktop-ui-v2 .next-topbar :is(.next-identity,.next-workspace,.next-workbench-tab,.next-task-pager,.desktop-layout-actions>button){border:1px solid #000}
+/* Only the workbench is embedded. Other full pages retain the original modal shell. */
+.ui-next.desktop-ui-v2 .full-page-backdrop{position:absolute;inset:0;z-index:100;display:block;padding:var(--full-page-inset-block) var(--full-page-inset-inline);background:var(--overlay-subpage)}
+.ui-next.desktop-ui-v2 .full-page-layer{position:relative;isolation:isolate;display:grid;width:100%;height:100%;min-width:0;min-height:0;max-width:none;max-height:none;grid-template-rows:var(--full-page-title-height) minmax(0,1fr);padding:0;overflow:hidden;border:1px solid var(--system-layer-border-control);border-radius:var(--system-layer-radius);box-shadow:var(--system-layer-shadow)}
+.ui-next.desktop-ui-v2 .full-page-layer[data-headerless=true]{grid-template-rows:minmax(0,1fr)}
+.ui-next.desktop-ui-v2 .full-page-header{height:auto;min-height:0;padding:0;background:var(--system-layer-title-surface);border-bottom:1px solid var(--system-layer-title-divider)}
+.ui-next.desktop-ui-v2 .full-page-header h1{margin:0;padding:0 16px;font-size:15px}
+.ui-next.desktop-ui-v2 .full-page-header button{display:grid;width:48px;height:45px;min-height:0;padding:0;border:0;border-left:1px solid var(--color-border-default);border-radius:0}
+.ui-next.desktop-ui-v2 .full-page-content{display:grid;flex:initial;min-width:0;min-height:0;overflow:auto;padding:28px 32px}
+.ui-next.desktop-ui-v2 .full-page-layer[data-headerless=true] .full-page-content{overflow:hidden;padding:0}
+.ui-next.desktop-ui-v2 .full-page-terminal-trigger{bottom:14px;left:14px;width:36px;height:36px;padding:0}
+.ui-next.desktop-ui-v2 .desktop-system[data-subpage-open=true] .desktop-underlay{filter:none;transition:none;pointer-events:none}
+.ui-next.desktop-ui-v2 .next-rail{background:var(--visual-taskbar-color);color:var(--visual-taskbar-text);border-right:1px solid var(--next-line)}
+.ui-next.desktop-ui-v2 .next-workspace{background:var(--visual-workspace-color);color:var(--visual-workspace-text)}
+.ui-next.desktop-ui-v2 .next-workspace select{color:inherit}
+.ui-next.desktop-ui-v2 .system-sidebar{--color-text-primary:var(--visual-workspace-text);--color-text-strong:var(--visual-workspace-text);--next-muted:color-mix(in srgb,var(--visual-workspace-text) 80%,var(--visual-workspace-color));color:var(--visual-workspace-text)}
+.ui-next.desktop-ui-v2 .system-sidebar .sidebar-surface{color:inherit}
+.ui-next.desktop-ui-v2 .native-avatar{background:transparent;border:0}
+.ui-next.desktop-ui-v2 .native-avatar .profile-avatar{width:32px;height:32px;min-width:32px;border-radius:50%;overflow:hidden;font-size:14px}
+.ui-next.desktop-ui-v2 .native-avatar img{visibility:visible;width:100%;height:100%;max-width:100%;object-fit:cover;transform:none}
+.ui-next.desktop-ui-v2 .next-rail button[aria-pressed=true]{background:var(--next-selected);color:var(--visual-taskbar-text)}
+.ui-next.desktop-ui-v2 .next-rail button[data-tooltip]:hover::after{position:fixed;left:48px;z-index:80;white-space:nowrap}
+.ui-next.desktop-ui-v2 .next-topbar[data-editing=true] .next-hidden-pager{display:none}
+.ui-next.desktop-ui-v2 .next-topbar .next-global-actions{margin-left:0}
+.auth-ui-v2{color:#000;background:#e5eae7;background-image:none;font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif}
+.auth-ui-v2 .bootstrap-header{height:44px;border-bottom:1px solid #c7d1cd;background:#f8faf9;color:#000}
+.auth-ui-v2 .identity-panel{background:#fff;border:1px solid #bdc9c3;border-radius:7px;box-shadow:0 6px 20px #253b3212;color:#000;backdrop-filter:none}
+.auth-ui-v2 :is(button,input,select){font-size:14px;color:#000;border-radius:4px}
+.auth-ui-v2 input,.auth-ui-v2 select{background:#fff;border-color:#b6c3bc}
+.auth-ui-v2 .auth-tabs button[aria-pressed=true],.auth-ui-v2 .registration-tabs button[aria-pressed=true]{background:#dceae3;color:#000;border-color:#8ca99a}
+.auth-ui-v2 .auth-runtime-status{background:#f8faf9;color:#000;border-top:1px solid #c7d1cd}
+.auth-ui-v2 .identity-panel{border:1px solid #000}
+.auth-ui-v2 :is(.bootstrap-header,.auth-runtime-status){border-color:#000}
+
+/* Derive secondary chrome from the saved palette, never from a second preference store. */
+.ui-next.desktop-ui-v2{
+  --visual-taskbar-color:var(--next-taskbar-color,#f3f4f6);
+  --visual-workspace-color:var(--next-workspace-color,#f8f9fa);
+  --visual-systemSubpage-color:var(--next-system-subpage-color,#fff);
+  --visual-identity-color:var(--next-identity-color,#f3f4f5);
+  --visual-desktop-color:var(--next-desktop-color,#f0f2f4);
+  --next-surface:var(--visual-systemSubpage-color);
+  --next-canvas:var(--visual-desktop-color);
+  --next-chrome:color-mix(in srgb,var(--visual-taskbar-color) 97%,#000);
+  --next-subtle:color-mix(in srgb,var(--visual-taskbar-color) 60%,var(--visual-systemSubpage-color));
+  --next-selected:color-mix(in srgb,var(--visual-taskbar-color) 80%,var(--visual-taskbar-text));
+  --next-accent:color-mix(in srgb,var(--visual-taskbar-color) 35%,var(--visual-taskbar-text));
+  --next-muted:color-mix(in srgb,var(--visual-systemSubpage-text) 72%,var(--visual-systemSubpage-color));
+  --color-surface-toolbar:var(--next-subtle);
+  --color-surface-control-hover:color-mix(in srgb,var(--visual-taskbar-color) 94%,var(--visual-taskbar-text));
+  --color-surface-title-active:color-mix(in srgb,var(--visual-taskbar-color) 94%,var(--visual-taskbar-text));
+  --color-accent-focus:var(--next-accent);
+  --color-accent-strong:color-mix(in srgb,var(--next-accent) 80%,var(--visual-taskbar-text));
+  --color-accent-border:var(--next-accent);
+  --color-accent-text:var(--visual-taskbar-text);
+  --window-frame-title-surface:var(--next-chrome);
+  --window-frame-title-active-surface:var(--color-surface-title-active);
+  --system-layer-title-surface:var(--color-surface-title-active);
+}
+.ui-next.desktop-ui-v2[data-theme=liuli]{
+  --window-frame-title-surface:linear-gradient(105deg,var(--visual-systemSubpage-color),var(--next-chrome));
+  --window-frame-title-active-surface:linear-gradient(105deg,var(--visual-systemSubpage-color),var(--color-surface-title-active));
+  --system-layer-title-surface:var(--window-frame-title-active-surface);
+}
+.ui-next.desktop-ui-v2 .native-avatar .profile-avatar{background:var(--next-selected);color:var(--visual-taskbar-text);border:1px solid #000}
+.ui-next.desktop-ui-v2 :is(.next-topbar,.next-rail) button:active:not(:disabled){background:color-mix(in srgb,var(--visual-taskbar-color) 80%,var(--visual-taskbar-text));color:var(--visual-taskbar-text)}
+/* Bind the built-in media module's existing color tokens, without changing media state. */
+.ui-next.desktop-ui-v2 .mm-app{
+  --mm-bg:var(--next-subtle);
+  --mm-surface:var(--instance-visual-color,var(--next-surface));
+  --mm-rail:var(--next-subtle);
+  --mm-text:var(--instance-visual-text,var(--visual-systemSubpage-text));
+  --mm-muted:var(--next-muted);
+  --mm-accent:var(--next-accent);
+  --mm-accent-hover:var(--color-accent-strong);
+  --mm-accent-soft:var(--next-selected);
+  --mm-focus:var(--color-accent-focus);
+}
+.ui-next.desktop-ui-v2 .mm-app .mm-module-rail{background:var(--mm-rail)}
+.ui-next.desktop-ui-v2 .mm-app :is(.mm-icon-button,.mm-mode-controls>button,.mm-rail-link):hover{background:var(--color-surface-control-hover)}
+.auth-ui-v2 :is(.bootstrap-header,.auth-runtime-status){background:#f3f4f6}
+.auth-ui-v2 .auth-tabs button[aria-pressed=true],.auth-ui-v2 .registration-tabs button[aria-pressed=true]{background:#d5dadd;color:#000;border-color:#000}
+
+/* extensions.css */
+.native-extensions-sidebar > .sidebar-heading {
+  align-items: center;
+}
+
+.native-extensions-tabs {
+  display: grid;
+  flex: 0 0 auto;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--color-border-control);
+  border-radius: 6px;
+  background: var(--color-surface-panel);
+}
+
+.native-extensions-tabs > button {
+  display: flex;
+  min-width: 0;
+  min-height: 34px;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 4px 3px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.native-extensions-tabs > button:hover {
+  background: var(--color-surface-control-hover);
+}
+
+.native-extensions-tabs > button[aria-selected="true"] {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-surface);
+  color: var(--color-accent-text);
+  font-weight: 650;
+}
+
+.native-extensions-panel {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.ui-next .native-extensions-panel > .vision-control-sidebar {
+  height: auto;
+  padding: 0;
+  overflow: visible;
+}
+
+.native-extensions-panel > .vision-control-sidebar > .sidebar-heading {
+  display: none;
+}
+
+.native-extensions-panel .vision-control-summary {
+  margin-bottom: 0;
+  font-size: 12px;
+}
+
+.native-extensions-panel .vision-control-sidebar-actions,
+.native-extensions-panel .vision-control-sidebar-controls {
+  margin-bottom: 0;
+}
+
+.native-extensions-panel .vision-control-sidebar-controls label:not(.vision-control-sidebar-toggle) {
+  grid-template-columns: minmax(0, 1fr) minmax(64px, 82px);
+}
+
+.ui-next .native-extensions-panel .vision-control-sidebar-actions > .sidebar-primary-command {
+  border: 1px solid var(--color-accent-border);
+  background: var(--color-accent-surface);
+  color: var(--color-accent-text);
+}
+
+.ui-next .native-extensions-panel .sidebar-primary-command:hover:not(:disabled) {
+  background: var(--color-surface-control-hover);
+}
+
+/* The existing viewport-level dialog must escape the translucent sidebar. */
+.ui-next .system-sidebar:has(.native-extensions-sidebar .vision-control-dialog-backdrop) {
+  z-index: 85;
+  backdrop-filter: none;
+}
+
+.native-extensions-avatar {
+  display: grid;
+  gap: 0;
+}
+
+.native-extensions-row {
+  display: grid;
+  min-height: 44px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-border-subtle);
+  font-size: 12px;
+}
+
+.native-extensions-row > select {
+  width: 82px;
+  min-height: 28px;
+  padding-inline: 4px;
+  border: 1px solid var(--color-border-control);
+  background: var(--color-surface-control);
+}
+
+.native-extensions-row > input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0 1px 0 0;
+  accent-color: var(--color-accent-fill);
+}
+
+.native-extensions-status,
+.native-extensions-avatar > .sidebar-error {
+  margin: 8px 0 0;
+  font-size: 12px;
+}
+
+.native-extensions-status {
+  color: var(--color-text-muted);
+}
+
+.native-extensions-save-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  padding-top: 12px;
+}
+
+.native-extensions-save-actions > button {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 7px;
+  border: 1px solid var(--color-border-control);
+  border-radius: 5px;
+  background: var(--color-surface-control);
+  color: inherit;
+  font-size: 12px;
+}
+
+.native-extensions-save-actions > button:hover {
+  background: var(--color-surface-control-hover);
+}
+
+.native-extensions-save-actions > .native-extensions-save {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-fill);
+  color: var(--color-text-on-accent);
+}
+
+.native-extensions-save-actions > .native-extensions-save:hover {
+  background: var(--color-accent-strong);
+}
+
+/* Let the standard subpage backdrop use the same shell containing block as its peers. */
+.ui-next.desktop-ui-v2 .settings-popup-region {
+  display: contents;
+}
+.ui-next.desktop-ui-v2 .settings-popup-region > .full-page-backdrop {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+}
+.ui-next.desktop-ui-v2 .settings-popup-region > .full-page-backdrop > .full-page-layer {
+  width: var(--settings-popup-width, 100%);
+  height: var(--settings-popup-height, 100%);
+  max-width: 100%;
+  max-height: 100%;
+  min-width: min(480px, 100%);
+  min-height: min(340px, 100%);
+  resize: both;
+}
+.ui-next .workbench-presentation { display: contents; }
+.ui-next.desktop-ui-v2 .full-page-content:has(> .settings-shell) { padding: 0; overflow: hidden; }
+.ui-next.desktop-ui-v2 .settings-shell {
+  --settings-surface: var(--visual-systemSubpage-color);
+  --settings-text: var(--visual-systemSubpage-text);
+  --settings-strong: var(--visual-systemSubpage-text);
+  --settings-muted: color-mix(in srgb, var(--settings-text) 76%, var(--settings-surface));
+  --settings-panel: var(--visual-taskbar-color);
+  --settings-bar-text: var(--visual-taskbar-text);
+  --settings-bar-muted: color-mix(in srgb, var(--visual-taskbar-text) 80%, var(--visual-taskbar-color));
+  --settings-bar-active: var(--color-accent-surface);
+  --settings-nav-surface: var(--visual-workspace-color);
+  --settings-nav-text: var(--visual-workspace-text);
+  --settings-nav-muted: color-mix(in srgb, var(--visual-workspace-text) 76%, var(--visual-workspace-color));
+  --settings-nav-active-text: var(--visual-workspace-text);
+  --settings-nav-active: color-mix(in srgb, var(--visual-workspace-color) 80%, var(--visual-workspace-text));
+}
+.ui-next.desktop-ui-v2 .settings-shell .settings-page {
+  --color-accent-surface: color-mix(in srgb, var(--visual-systemSubpage-color) 88%, var(--visual-systemSubpage-text));
+  --color-accent-text: var(--visual-systemSubpage-text);
+  --color-surface-control: color-mix(in srgb, var(--visual-systemSubpage-color) 94%, var(--visual-systemSubpage-text));
+  --color-surface-control-hover: var(--color-accent-surface);
+  --settings-panel: var(--color-surface-control);
+  --settings-accent-soft: var(--color-accent-surface);
+  --settings-accent-text: var(--visual-systemSubpage-text);
+}
+.ui-next.desktop-ui-v2 .beichen-settings-frame { display: block; background: var(--visual-systemSubpage-color, var(--color-surface-panel)); }
+
+
+/* theme-effects.css */
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] {
+  color-scheme: dark;
+  --next-text: var(--visual-systemSubpage-text);
+  --next-muted: color-mix(in srgb, var(--next-text) 76%, var(--next-surface));
+  --next-line: #60676d;
+  --next-control-line: #81888d;
+  --next-accent: color-mix(in srgb, var(--visual-taskbar-color) 26%, var(--next-text));
+  --next-selected: color-mix(in srgb, var(--visual-taskbar-color) 80%, var(--next-text));
+  --next-chrome: var(--visual-taskbar-color);
+  --next-subtle: color-mix(in srgb, var(--visual-taskbar-color) 55%, var(--next-surface));
+  --color-surface-title-active: color-mix(in srgb, var(--visual-taskbar-color) 94%, var(--next-text));
+  --color-surface-input: color-mix(in srgb, var(--next-surface) 90%, #000);
+  --color-surface-deep: var(--color-surface-input);
+  --color-surface-control: var(--next-chrome);
+  --color-surface-control-hover: color-mix(in srgb, var(--next-chrome) 88%, var(--next-text));
+  --color-surface-control-strong: var(--next-selected);
+  --color-surface-control-strong-hover: color-mix(in srgb, var(--next-selected) 86%, var(--next-text));
+  --color-surface-raised: color-mix(in srgb, var(--next-surface) 89%, var(--next-text));
+  --color-surface-light-float: var(--color-surface-raised);
+  --color-text-on-light: var(--next-text);
+  --color-text-toolbar: var(--visual-taskbar-text);
+  --color-border-subtle: #474e54;
+  --color-border-default: var(--next-line);
+  --color-border-strong: var(--next-control-line);
+  --color-border-control: var(--next-control-line);
+  --color-accent-fill: color-mix(in srgb, var(--visual-taskbar-color) 80%, var(--next-text));
+  --color-accent-strong: color-mix(in srgb, var(--visual-taskbar-color) 70%, var(--next-text));
+  --color-accent-text: var(--next-text);
+  --color-success-text: #bce7cf;
+  --color-warning-text: #f1d59f;
+  --color-warning-border: #b7955e;
+  --color-danger: #f7b5b2;
+  --color-danger-text: #ffc4c2;
+  --color-danger-fill: #873b40;
+  --color-danger-hover: #9a4d51;
+  --color-danger-border: #b47979;
+  --color-danger-toast-text: var(--color-danger-text);
+  --color-surface-danger: #4a3035;
+  --color-terminal-border: var(--next-line);
+  --color-terminal-divider: var(--color-border-subtle);
+  --color-terminal-bg: var(--next-surface);
+  --color-terminal-main-bg: var(--next-surface);
+  --color-terminal-sources-bg: var(--next-subtle);
+  --color-terminal-header-bg: var(--next-chrome);
+  --color-terminal-header-text: var(--next-text);
+  --color-terminal-text: var(--next-text);
+  --color-terminal-brand-text: var(--next-muted);
+  --color-terminal-muted-text: var(--next-muted);
+  --color-terminal-button-border: var(--next-line);
+  --color-terminal-button-text: var(--next-text);
+  --color-terminal-button-hover-bg: var(--color-surface-control-hover);
+  --color-terminal-button-hover-text: var(--next-text);
+  --color-terminal-button-selected-bg: var(--next-selected);
+  --color-terminal-button-selected-text: var(--next-text);
+  --color-terminal-error-bg: var(--color-surface-danger);
+  --color-terminal-error-text: var(--color-danger-text);
+  --color-terminal-open-bg: var(--next-selected);
+  --color-terminal-open-text: var(--next-text);
+  --window-frame-border: var(--next-line);
+  --window-frame-border-active: var(--next-control-line);
+  --window-frame-title-divider: var(--next-line);
+  --system-layer-border: var(--next-line);
+  --system-layer-border-control: var(--next-line);
+  --system-layer-title-divider: var(--next-line);
+  --overlay-subpage: rgb(10 11 13 / 56%);
+  --window-frame-shadow: 0 2px 10px rgb(0 0 0 / 26%);
+  --window-frame-shadow-active: 0 4px 16px rgb(0 0 0 / 34%);
+  --system-layer-shadow: 0 12px 32px rgb(0 0 0 / 38%);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] :is(.desktop-window, .full-page-layer, .component-instance-dialog) {
+  border-color: var(--next-line);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .desktop-window[data-active="true"] {
+  border-color: var(--window-frame-border-active);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] :is(.window-titlebar, .full-page-header) {
+  border-bottom-color: var(--next-line);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] :is(.next-identity, .next-workspace, .next-workbench-tab, .next-task-pager, .desktop-layout-actions > button, .native-avatar .profile-avatar) {
+  border-color: var(--next-line);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .next-rail button[aria-pressed="true"] {
+  box-shadow: inset 2px 0 var(--next-accent);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .window-controls button[aria-pressed="true"] {
+  color: var(--next-text);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] :is(.next-topbar, .next-rail) {
+  --next-text: var(--visual-taskbar-text);
+  --next-selected: color-mix(in srgb, var(--visual-taskbar-color) 83%, var(--visual-taskbar-text));
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .next-workbench-empty > svg {
+  color: var(--visual-systemSubpage-text);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] :is(.browser-window-surface, .next-runtime-error button) {
+  background: var(--color-surface-raised);
+}
+
+.ui-next.desktop-ui-v2 .visual-surface-preview > span {
+  background-color: inherit;
+}
+
+/* The media transport is app chrome; artwork, video and uploaded files retain their colors. */
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .mm-app {
+  color-scheme: dark;
+  --mm-line: var(--color-border-subtle);
+  --mm-line-soft: var(--color-border-subtle);
+  --mm-accent: var(--color-accent-fill);
+  --mm-accent-hover: var(--next-text);
+  --mm-green: var(--color-success-text);
+  --mm-blue: var(--next-accent);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .mm-app :is(.mm-icon-button, .mm-rail-link, .mm-current-cover, .mm-entry-cover, .mm-playlist-art, .mm-empty > svg, .mm-recent-row > svg) {
+  color: var(--mm-text);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .mm-app :is(.mm-current-cover, .mm-entry-cover, .mm-note-editor textarea, .mm-name-form > input, .mm-browser-search) {
+  background: var(--color-surface-control);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .mm-app :is(.mm-button, .mm-entry-row, .mm-instance-row, .mm-catalog-directory):hover:not(.is-primary) {
+  background: var(--color-surface-control-hover);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .mm-app .mm-instance-row.is-active {
+  background: var(--next-selected);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .mm-app :is(.mm-play-button, .mm-button.is-primary):hover {
+  background: var(--color-accent-strong);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .mm-app :is(.mm-mode-controls, .mm-tabs) > button {
+  color: var(--mm-text);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .mm-app :is(.mm-transport, .mm-inspector dl > div) {
+  border-color: var(--mm-line);
+}
+
+.ui-next.desktop-ui-v2[data-color-scheme="dark"] .mm-app :is(input, textarea)::placeholder {
+  color: var(--mm-muted);
+}
+
+/* A shared bitmap supplies visible depth; only the small active title uses blur. */
+.ui-next.desktop-ui-v2[data-theme="liuli"] {
+  --desktop-glass-rim: rgb(255 255 255 / 90%);
+  --desktop-glass-tint: rgb(135 175 214 / 23%);
+  --desktop-glass-warm: rgb(244 222 197 / 27%);
+  --desktop-glass-desktop: linear-gradient(117deg, rgb(217 238 255 / 78%), rgb(237 247 255 / 80%) 52%, rgb(198 225 248 / 68%));
+  --desktop-glass-header: linear-gradient(112deg, rgb(255 255 255 / 70%), rgb(163 215 255 / 24%) 26%, rgb(177 238 211 / 18%) 48%, rgb(255 237 167 / 19%) 70%, rgb(249 183 190 / 17%) 89%, rgb(206 233 255 / 25%));
+  --window-frame-surface: transparent;
+  --window-frame-title-surface: var(--desktop-glass-header), color-mix(in srgb, var(--next-chrome) 62%, transparent);
+  --window-frame-title-active-surface: var(--desktop-glass-header), color-mix(in srgb, var(--color-surface-title-active) 68%, transparent);
+  --system-layer-title-surface: var(--desktop-glass-header), color-mix(in srgb, var(--visual-taskbar-color) 66%, transparent);
+  --system-page-surface: color-mix(in srgb, var(--visual-systemSubpage-color) 82%, transparent);
+  --window-frame-shadow: 0 3px 12px rgb(32 48 65 / 18%), inset 0 1px var(--desktop-glass-rim);
+  --window-frame-shadow-active: 0 6px 20px rgb(32 48 65 / 25%), inset 0 1px var(--desktop-glass-rim);
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"][data-color-scheme="dark"] {
+  --desktop-glass-rim: rgb(215 250 239 / 13%);
+  --desktop-glass-tint: rgb(132 197 176 / 15%);
+  --desktop-glass-warm: rgb(220 164 139 / 10%);
+  --desktop-glass-desktop: linear-gradient(117deg, rgb(25 33 42 / 76%), rgb(32 35 40 / 80%));
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"] .desktop-system {
+  background: var(--desktop-glass-desktop), var(--visual-desktop-color);
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"][data-wallpaper="false"] .desktop-system {
+  background: var(--desktop-glass-desktop), url('/brand/celestial-shell-background.png') center / cover, var(--visual-desktop-color);
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"][data-wallpaper="false"] .desktop-canvas::before {
+  background-image: none;
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"] .desktop-stage {
+  background: transparent;
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"] .next-topbar {
+  --next-topbar-control: color-mix(in srgb, var(--visual-taskbar-color) 63%, transparent);
+  background: var(--desktop-glass-header), color-mix(in srgb, var(--visual-taskbar-color) 64%, transparent);
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"] .next-rail {
+  background: color-mix(in srgb, var(--visual-taskbar-color) 66%, transparent);
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"] :is(.system-sidebar, .next-workspace) {
+  background: color-mix(in srgb, var(--visual-workspace-color) 70%, transparent);
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"] .next-identity {
+  background: color-mix(in srgb, var(--visual-identity-color) 72%, transparent);
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"] :is(.full-page-layer[data-visual-scope="system"], .next-workbench) {
+  background: var(--system-page-surface);
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"] :is(.window-titlebar, .full-page-header) {
+  position: relative;
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"] :is(.next-topbar, .window-titlebar, .full-page-header) {
+  box-shadow: inset 0 1px var(--desktop-glass-rim), inset 0 -1px rgb(60 83 105 / 12%);
+  overflow: hidden;
+}
+.ui-next.desktop-ui-v2[data-theme="liuli"] :is(.next-topbar, .window-titlebar, .full-page-header) > * {
+  position: relative;
+  z-index: 2;
+}
+
+.ui-next.desktop-ui-v2[data-theme="liuli"] .settings-sidebar {
+  background: var(--desktop-glass-header), color-mix(in srgb, var(--visual-workspace-color) 28%, transparent);
+}
+.ui-next.desktop-ui-v2[data-theme="liuli"] .settings-domain-bar {
+  background: var(--desktop-glass-header), color-mix(in srgb, var(--visual-taskbar-color) 28%, transparent);
+}
+.ui-next.desktop-ui-v2[data-theme="liuli"] .settings-shell {
+  background: transparent;
+}
+
+
+/* Only bounded title highlights animate; no content blur or full-screen moving layer. */
+@media (prefers-reduced-motion: no-preference) {
+  html[data-glass-active] .ui-next.desktop-ui-v2[data-theme="liuli"][data-reduced-motion="false"]
+    .desktop-underlay:not([inert]) .window-layer[data-pointer-interaction="none"]
+    .desktop-window[data-active="true"][data-window-presentation="desktop"] > .window-titlebar {
+    backdrop-filter: blur(5px) saturate(1.15);
+  }
+
+  html[data-glass-active] .ui-next.desktop-ui-v2[data-theme="liuli"][data-reduced-motion="false"]
+    .desktop-system:not(:has(.window-layer:is([data-pointer-interaction="move"], [data-pointer-interaction="resize"])))
+    :is(.desktop-underlay:not([inert]) .next-topbar, .full-page-header, .desktop-underlay:not([inert]) .desktop-window[data-active="true"][data-window-presentation="desktop"] > .window-titlebar)::after {
+    position: absolute;
+    z-index: 1;
+    inset: 1px auto auto 0;
+    width: 62%;
+    height: calc(100% - 2px);
+    background: linear-gradient(110deg, transparent 1%, rgb(122 202 255 / 28%) 20%, rgb(158 236 202 / 30%) 37%, rgb(255 232 149 / 30%) 52%, rgb(248 164 180 / 27%) 67%, rgb(255 255 255 / 75%) 76%, rgb(179 223 255 / 24%) 85%, transparent 99%);
+    content: "";
+    pointer-events: none;
+    animation: glass-glint 12s steps(180, end) infinite;
+  }
+}
+
+@keyframes glass-glint {
+  0% { opacity: 0; transform: translateX(-100%); }
+  16%, 54% { opacity: .85; }
+  78%, 100% { opacity: 0; transform: translateX(165%); }
+}
+
+/* refinements.css */
+.ui-next.desktop-ui-v2,.auth-ui-v2{--desktop-stroke:.3px;--desktop-outline:rgb(0 0 0 / 40%)}
+.ui-next.desktop-ui-v2[data-color-scheme=dark]{--desktop-outline:rgb(213 219 223 / 40%)}
+.ui-next.desktop-ui-v2,.ui-next.desktop-ui-v2[data-color-scheme=dark],.auth-ui-v2{
+  --next-line:var(--desktop-outline);--next-control-line:var(--desktop-outline);
+  --color-border-subtle:var(--desktop-outline);--color-border-default:var(--desktop-outline);
+  --color-border-strong:var(--desktop-outline);--color-border-control:var(--desktop-outline);
+  --window-frame-border:var(--desktop-outline);--window-frame-border-active:var(--desktop-outline);
+  --window-frame-title-divider:var(--desktop-outline);--system-layer-border:var(--desktop-outline);
+  --system-layer-border-control:var(--desktop-outline);--system-layer-title-divider:var(--desktop-outline);
+}
+
+/* Structural outlines only. Selection marks and keyboard focus retain their weight. */
+.ui-next.desktop-ui-v2 :is(
+  .next-topbar,.next-rail,.system-sidebar,.next-identity,.next-workspace,
+  .next-workbench-tab,.next-task-pager,.desktop-layout-actions>button,
+  .desktop-window,.full-page-layer,.component-instance-dialog,.window-titlebar,
+  .full-page-header,.full-page-header button,.sidebar-heading,
+  .native-extensions-tabs,.native-extensions-row,.native-avatar .profile-avatar
+){border-width:var(--desktop-stroke)!important;border-color:var(--desktop-outline)!important}
+.auth-ui-v2 :is(.identity-panel,.bootstrap-header,.auth-runtime-status){border-width:var(--desktop-stroke);border-color:var(--desktop-outline)}
+
+/* Neutral surfaces and selection; product colors remain for focus and commands. */
+.ui-next.desktop-ui-v2[data-color-theme="qionghua-white"] {
+  color-scheme: light;
+  --next-text: var(--visual-systemSubpage-text);
+  --next-muted: #5e646c;
+  --next-chrome: var(--visual-taskbar-color);
+  --next-subtle: #f6f7f8;
+  --next-selected: #e9ebee;
+  --next-accent: #50565e;
+  /* The old opaque #dfe2e5 was roughly 13% ink on this content surface. */
+  --desktop-outline: color-mix(in srgb, var(--next-text) 23%, transparent);
+  --next-control-line: #8b9097;
+  --color-border-default: #d0d4d9;
+  --color-border-control: var(--next-control-line);
+  --color-border-strong: var(--next-control-line);
+  --color-surface-input: #ffffff;
+  --color-surface-control: var(--color-surface-input);
+  --color-surface-control-hover: #eef0f2;
+  --color-surface-control-strong: var(--next-selected);
+  --color-surface-control-strong-hover: #e0e3e6;
+  --color-surface-raised: var(--color-surface-input);
+  --color-surface-toolbar: var(--next-chrome);
+  --color-surface-title-active: color-mix(in srgb, var(--next-chrome) 97%, var(--next-text));
+  --color-accent-border: #cbd0d5;
+  --color-accent-focus: #286d68;
+  --color-accent-text: #3f4852;
+}
+.ui-next.desktop-ui-v2[data-color-theme="qionghua-white"] :is(.next-topbar,.next-rail) button:active:not(:disabled) {
+  background: var(--color-surface-control-strong-hover);
+}
+.ui-next.desktop-ui-v2[data-color-theme="qionghua-white"] :is(.next-page-header,.unified-conversation__bar) {
+  background: var(--color-surface-toolbar);
+}
+.ui-next.desktop-ui-v2[data-color-theme="qionghua-white"] .unified-conversation__inspector {
+  background: var(--color-surface-panel);
+}
+.ui-next.desktop-ui-v2[data-color-theme="qionghua-white"] .conversation-interactive-compose {
+  background: var(--color-surface-input);
+}
+.ui-next.desktop-ui-v2[data-color-theme="qionghua-white"] .settings-shell {
+  --settings-muted: var(--next-muted);
+  --settings-bar-muted: var(--next-muted);
+  --settings-nav-muted: var(--next-muted);
+  --settings-nav-active: var(--next-selected);
+  --settings-control-border: var(--color-border-control);
+}
+.ui-next.desktop-ui-v2[data-color-theme="qionghua-white"] .settings-shell .settings-page {
+  --color-accent-surface: var(--next-selected);
+  --color-accent-text: #3f4852;
+  --color-surface-control: var(--color-surface-input);
+  --settings-panel: var(--color-surface-panel);
+  --settings-accent-text: var(--color-accent-text);
+}
+.ui-next.desktop-ui-v2[data-color-theme="qionghua-white"] .settings-page :is(
+  .settings-field :is(input:not([type="checkbox"],[type="radio"],[type="range"],[type="color"]), select, textarea),
+  .color-theme-controls > select
+) { background: var(--color-surface-input); }
+.ui-next.desktop-ui-v2[data-color-theme="qionghua-white"] .settings-page .visual-mode-segments button[aria-pressed="true"] {
+  background: var(--color-surface-selected);
+  color: var(--color-text-primary);
+}
+
+/* Retain the original login and registration artwork; no review-only flat background. */
+.auth-shell.auth-ui-v2{
+  background-color:var(--color-auth-shell-base);
+  background-image:url("/brand/celestial-shell-background.png");
+  background-position:center;background-size:cover;background-repeat:no-repeat;
+}
+.ui-next.desktop-ui-v2,.auth-ui-v2{
+  font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",system-ui,sans-serif;
+  text-rendering:auto;
+}
+.ui-next.desktop-ui-v2 .full-page-layer:has(.settings-shell){animation:none}
+.ui-next .system-sidebar > .desktop-workspace-feedback{
+  flex:0 0 auto;min-height:0;padding:8px 12px;
+}

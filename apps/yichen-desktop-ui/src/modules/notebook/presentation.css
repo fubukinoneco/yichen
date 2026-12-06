@@ -1,0 +1,76 @@
+.notebook-view {
+  --line: #dce2e9;
+  --muted: #63717e;
+  --green: #2467aa;
+  --soft: #e6f0fc;
+  --teal: #2879c8;
+  --warm: #946323;
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  font-size: 14px;
+  color: #26303b;
+  background: #f5f6f8;
+}
+.notebook-view > .office-workspace { height: 100%; min-height: 0; }
+.notebook-view :is(button, input, select, textarea, a, summary):focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.notebook-view small { font-size: 12px; }
+.notebook-view .notebook-read,
+.notebook-view .notebook-quick { grid-template-rows: minmax(0, 1fr); }
+.notebook-view :is(.notebook-read, .notebook-quick) > .workspace { grid-row: 1; }
+.notebook-view :is(.notebook-read, .notebook-quick) .document-body { grid-template-columns: 0 minmax(0, 1fr) 0; }
+.notebook-view :is(.notebook-read, .notebook-quick) .document-stage { padding: 20px; }
+.notebook-view .notebook-save-controls { display: flex; align-items: center; gap: 10px; flex: none; }
+.notebook-view .notebook-save-controls .save-indicator { display: block; width: 128px; min-height: 22px; font-size: 12px; overflow-wrap: anywhere; }
+.notebook-view .notebook-save-controls .command-button { min-width: 82px; height: 34px; }
+.notebook-view .notebook-quick-save { display: flex; justify-content: flex-end; align-items: center; min-height: 62px; padding: 8px 16px; flex: none; background: var(--color-surface-raised, #fff); border-bottom: 1px solid var(--line); }
+.notebook-view .notebook-projection-tools { gap: 8px; }
+.notebook-view .notebook-read-tools { display: flex; align-items: center; justify-content: flex-end; gap: 8px; height: 38px; padding: 4px 12px; flex: none; background: var(--color-surface-raised, #fff); border-bottom: 1px solid var(--line); }
+.notebook-view .notebook-projection-zoom { display: flex; align-items: center; gap: 2px; flex: none; }
+.notebook-view .notebook-projection-tools .notebook-projection-zoom { margin-right: auto; }
+.notebook-view .notebook-projection-zoom .icon-button { width: 28px; height: 28px; color: var(--green); }
+.notebook-view .workspace-view > .save-indicator { display: inline-flex; font-size: 12px; min-width: 80px; justify-content: flex-end; }
+.notebook-view .original-source-editor { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.notebook-view .original-source-editor > :last-child { flex: 1; min-height: 0; }
+.notebook-view .notebook-source-properties { position: absolute; inset: 44px 0 0 auto; width: min(400px, 100%); overflow: auto; padding: 20px; background: var(--color-surface-raised, #fff); border-left: 1px solid var(--line); z-index: 8; }
+.notebook-view .notebook-source-properties > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+.notebook-view .notebook-source-properties h2 { font-size: 16px; }
+.notebook-view .notebook-source-properties .property-list { grid-template-columns: 76px minmax(0, 1fr); }
+.notebook-view .notebook-disabled-reason { font-size: 12px; color: var(--muted); line-height: 1.6; overflow-wrap: anywhere; }
+.notebook-view .notebook-library-section-title { font-size: 14px; font-weight: 600; padding: 20px 0 10px; }
+.notebook-view .notebook-native-documents { list-style: none; padding: 0; margin: 0; }
+.notebook-view .notebook-native-documents > li { border-bottom: 1px solid var(--line); }
+.notebook-view .notebook-native-documents button { width: 100%; display: flex; gap: 12px; text-align: left; align-items: center; padding: 14px 6px; }
+.notebook-view .notebook-native-documents button:hover { background: var(--soft); }
+.notebook-view .notebook-native-documents strong,
+.notebook-view .notebook-native-documents small { display: block; }
+.notebook-view .native-export-panel { display: grid; gap: 20px; }
+.notebook-view .native-export-panel .export-warnings { padding: 0; background: transparent; }
+.notebook-view .native-export-panel .export-warnings > header { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; color: var(--color-warning-text, #835d12); }
+.notebook-view .native-export-panel .export-warnings ul { max-height: 250px; overflow: auto; padding-left: 22px; }
+.notebook-view .native-export-panel .export-warnings li { padding: 8px 0; overflow-wrap: anywhere; }
+.notebook-view .native-export-panel .export-warnings li > :is(strong, code, span) { display: block; }
+.notebook-view .native-export-panel .export-warnings code { font-size: 12px; }
+.notebook-view .notebook-export-confirm { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; font-size: 13px; }
+.notebook-view .notebook-export-confirm input { margin-top: 3px; flex: none; }
+.notebook-view .notebook-export-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.notebook-view .notebook-export-message { color: var(--color-warning-text, #835d12); font-size: 13px; }
+.notebook-view .notebook-recovery { padding: 16px 20px; flex: none; max-height: 55%; overflow: auto; background: var(--color-surface-raised, #fff); border-bottom: 1px solid var(--color-warning-border, #b48732); }
+.notebook-view .notebook-recovery > header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; color: var(--color-warning-text, #835d12); }
+.notebook-view .notebook-conflict-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 24px; margin: 16px 0; }
+.notebook-view .notebook-conflict-columns h3 { font-size: 13px; margin-bottom: 8px; }
+.notebook-view .notebook-conflict-columns pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow: auto; font: inherit; }
+.notebook-view .notebook-conflict-columns p { overflow-wrap: anywhere; }
+.notebook-view .notebook-reading-return { margin-right: auto; background: var(--color-surface-raised, #fff); border: 1px solid var(--line); border-radius: 4px; height: 28px; padding: 3px 8px; display: flex; align-items: center; gap: 7px; flex: none; }
+@media (max-width: 650px) {
+  .notebook-view { font-size: 14px; }
+  .notebook-view .notebook-conflict-columns { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .notebook-view .notebook-quick-save { padding-inline: 10px; }
+  .notebook-view .notebook-save-controls .save-indicator { width: 112px; }
+  .notebook-view :is(.notebook-read, .notebook-quick) .document-stage { padding: 12px; }
+  .notebook-view .notebook-source-properties { inset-block-start: 42px; }
+}

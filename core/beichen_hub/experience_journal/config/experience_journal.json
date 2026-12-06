@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0",
+  "data_directory": "./runtime_state/beichen_hub",
+  "database": "experience_journal.sqlite3",
+  "busy_timeout_ms": 5000,
+  "compression_threshold_bytes": 4096,
+  "max_inline_payload_bytes": 1048576,
+  "max_batch_size": 64,
+  "default_page_size": 100,
+  "max_page_size": 500,
+  "wal_autocheckpoint_pages": 1000,
+  "graceful_stop_timeout_seconds": 15.0,
+  "full_integrity_interval_seconds": 604800,
+  "max_diagnostic_pages": 100
+}

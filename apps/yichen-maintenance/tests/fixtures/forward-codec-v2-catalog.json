@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "product": "yichen",
+  "coverage_profile": "persistent-owners-20261026",
+  "roots": [
+    {"root_id": "DATA", "backup_scope": "whole_data", "path_template": "resolved-data-root", "construction_sources": ["s1"]}
+  ],
+  "source_bindings": [
+    {"source_id": "s1", "path": "core/fixture.py", "selector": "python:module", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    {"source_id": "s2", "path": "core/fixture_next.py", "selector": "python:module", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "value": null}
+  ],
+  "owners": [
+    {
+      "owner": "fixture.owner",
+      "leaves": [
+        {
+          "leaf_id": "first",
+          "parent": null,
+          "root_binding": {"root_id": "DATA", "paths": ["fixture/v1.json"], "construction_sources": ["s1"]},
+          "scope_binding": "data_root",
+          "writer_bindings": ["s1"],
+          "reader_bindings": ["s1"],
+          "format_descriptor": {"kind": "unversioned_codec"},
+          "codec_bindings": ["s1"],
+          "dependencies": [],
+          "preservation": "authoritative",
+          "admission_status": "same_contract_only",
+          "probe_binding": {"reader_bindings": ["s1"], "runtime_status": "not_runtime_verified", "gap": "Synthetic fixture only."}
+        },
+        {
+          "leaf_id": "next",
+          "parent": null,
+          "root_binding": {"root_id": "DATA", "paths": ["fixture/next.json"], "construction_sources": ["s2"]},
+          "scope_binding": "data_root",
+          "writer_bindings": ["s2"],
+          "reader_bindings": ["s2"],
+          "format_descriptor": {"kind": "unversioned_codec"},
+          "codec_bindings": ["s2"],
+          "dependencies": [],
+          "preservation": "authoritative",
+          "admission_status": "same_contract_only",
+          "probe_binding": {"reader_bindings": ["s2"], "runtime_status": "not_runtime_verified", "gap": "Synthetic fixture only: \u5408\u6210"}
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-interactive-codex-tests" },
+  "include": [
+    "../src/env.d.ts",
+    "interactive-conversation.test.ts",
+    "interactive-conversation-composer.test.tsx",
+    "interactive-transcript-presentation.test.tsx",
+    "interactive-items.test.ts",
+    "interactive-inspector.test.ts",
+    "interactive-plugins.test.tsx",
+    "interactive-plugin-page.test.tsx",
+    "interactive-project-plugins.test.tsx",
+    "project-plugin-archive.test.tsx",
+    "interactive-queue.test.ts",
+    "interactive-queue-view.test.tsx",
+    "interactive-usage.test.ts",
+    "interactive-voice.test.ts",
+    "interactive-voice-view.test.tsx",
+    "interactive-session-sidebar.test.tsx",
+    "interactive-workbench.test.tsx",
+    "interactive-first-message.test.tsx",
+    "workbench-permissions.test.tsx",
+    "fixtures/interactive-codex-browser.tsx"
+  ]
+}

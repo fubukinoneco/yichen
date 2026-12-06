@@ -1,0 +1,161 @@
+/* Embedded appearance changes presentation only; the sidecar owns its routes and forms. */
+:root {
+  --appearance-outline-width: 0.3px;
+  --appearance-outline-color: var(--line);
+}
+
+:root[data-yichen-settings-scheme-hint="dark"]:not([data-yichen-appearance-material]) {
+  color-scheme: dark;
+  --bg: #25282c;
+  --raised: #25282c;
+  --panel: #2c3034;
+  --toolbar: #33373c;
+  --header: #33373c;
+  --ink: #eeeeee;
+  --ink-strong: #eeeeee;
+  --muted: #cccccc;
+  --faint: #b3b6ba;
+  --line: #51555a;
+  --line-soft: #42464a;
+  --control: #363a3f;
+  --control-hover: #41454a;
+  --accent: #c4d5de;
+  --accent-strong: #e1eaf0;
+  --accent-soft: #404a51;
+  --success: #bce7cf;
+  --warning: #f1d59f;
+  --danger: #ffc4c2;
+}
+
+:root[data-yichen-appearance-material] {
+  color-scheme: light;
+  --bg: var(--appearance-content);
+  --raised: var(--appearance-content);
+  --panel: var(--appearance-sidebar);
+  --toolbar: var(--appearance-toolbar);
+  --header: var(--appearance-toolbar);
+  --ink: var(--appearance-content-text);
+  --ink-strong: var(--appearance-content-text);
+  --muted: color-mix(in srgb, var(--ink) 76%, var(--bg));
+  --faint: color-mix(in srgb, var(--ink) 66%, var(--bg));
+  --line: color-mix(in srgb, var(--bg) 77%, var(--ink));
+  --line-soft: color-mix(in srgb, var(--bg) 90%, var(--ink));
+  --control: color-mix(in srgb, var(--bg) 95%, var(--ink));
+  --control-hover: color-mix(in srgb, var(--bg) 89%, var(--ink));
+  --accent: color-mix(in srgb, var(--toolbar) 26%, var(--appearance-toolbar-text));
+  --accent-strong: var(--ink-strong);
+  --accent-soft: color-mix(in srgb, var(--toolbar) 84%, var(--appearance-toolbar-text));
+  --appearance-accent-hover: color-mix(in srgb, var(--accent) 80%, var(--appearance-toolbar-text));
+  --appearance-sidebar-active: color-mix(in srgb, var(--panel) 80%, var(--appearance-sidebar-text));
+  --appearance-toolbar-active: color-mix(in srgb, var(--toolbar) 80%, var(--appearance-toolbar-text));
+  --appearance-success-bg: color-mix(in srgb, var(--bg) 89%, var(--success));
+  --appearance-warning-bg: color-mix(in srgb, var(--bg) 89%, var(--warning));
+  --appearance-error-bg: color-mix(in srgb, var(--bg) 89%, var(--danger));
+  --appearance-outline-color: color-mix(in srgb, var(--ink) 40%, transparent);
+}
+
+:root[data-yichen-appearance-material][data-yichen-appearance-scheme="dark"] {
+  color-scheme: dark;
+  --accent: color-mix(in srgb, var(--toolbar) 66%, var(--appearance-toolbar-text));
+  --appearance-accent-hover: color-mix(in srgb, var(--accent) 82%, var(--toolbar));
+  --success: #bce7cf;
+  --warning: #f1d59f;
+  --danger: #ffc4c2;
+  --shadow: 0 10px 30px rgb(0 0 0 / 24%);
+  --shadow-raised: 0 16px 42px rgb(0 0 0 / 36%);
+}
+
+:root[data-yichen-appearance-material] body > header {
+  color: var(--appearance-toolbar-text);
+  border-bottom: var(--appearance-outline-width) solid var(--appearance-outline-color);
+  box-shadow: none;
+}
+
+:root[data-yichen-appearance-material] body > header nav a {
+  color: color-mix(in srgb, var(--appearance-toolbar-text) 80%, var(--toolbar));
+}
+
+:root[data-yichen-appearance-material] body > header nav a:is(:hover, :focus-visible, .active, [aria-current="page"]) {
+  background: var(--appearance-toolbar-active);
+  color: var(--appearance-toolbar-text);
+}
+
+/* Keep specialized button states more specific than the shell's primary defaults. */
+:where(:root[data-yichen-appearance-material]) button:hover {
+  background: var(--appearance-accent-hover);
+  border-color: var(--appearance-accent-hover);
+}
+
+:where(:root[data-yichen-appearance-material]) button.secondary:hover {
+  border-color: var(--line);
+}
+
+:where(:root[data-yichen-appearance-material]) :is(input, select, textarea, button) {
+  accent-color: var(--accent);
+}
+
+:where(:root[data-yichen-appearance-material]) tbody tr:hover {
+  background: var(--control-hover);
+}
+
+:root[data-yichen-appearance-material] :is(
+  .masterList button.selected, .configNav button.active, .hubSettingsNav button[aria-current="page"],
+  .xingshiDataNav button[aria-current="page"], .xingshiSocialTabs button[aria-selected="true"],
+  body.v3-shell .v3PageContent .selectChannel.selected
+) {
+  background: var(--accent-soft);
+  color: var(--ink-strong);
+  border-color: transparent;
+}
+
+:root[data-yichen-appearance-material] :is(
+  .hubSettingsBody, button.danger,
+  .workModeRow :is(input:not([readonly]), textarea:not([readonly]))
+) {
+  background: var(--raised);
+}
+
+:root[data-yichen-appearance-material] :is(
+  body.v3-shell .v3PageContent :is(.importDiagnostics pre, .hubIdentityAvatarPlaceholder),
+  .emptyPanel, .xingshiDataMeta, .xingshiDataDetail,
+  body.v3-shell :is(.v3PageContent, .xModal, .memeDialog) :is(input, select, textarea)[readonly]
+) {
+  background: var(--control);
+  color: var(--muted);
+}
+
+:root[data-yichen-appearance-material] :is(
+  .error, .statusPill.bad, button.danger:hover,
+  body.v3-shell :is(.v3PageContent, .xModal, .memeDialog) :is(.status.bad, .status.error, .message.error)
+) {
+  background: var(--appearance-error-bg);
+  color: var(--danger);
+}
+
+:root[data-yichen-appearance-material] :is(.statusPill.good, .statusPill.warn, .statusPill.bad) {
+  border-color: var(--line-soft);
+}
+
+:root[data-yichen-appearance-material] :is(
+  .statusPill.good, body.v3-shell .v3PageContent :is(.status.good, .status.success, .message.success)
+) {
+  color: var(--success);
+}
+
+:root[data-yichen-appearance-material] .statusPill.good {
+  background: var(--appearance-success-bg);
+}
+
+:root[data-yichen-appearance-material] :is(.statusPill.warn, .governanceWarning, .readonlyNotice, .xingshiDataUnavailable) {
+  background: var(--appearance-warning-bg);
+  color: var(--warning);
+}
+
+/* Iframes cannot sample the parent backdrop. Give their chrome a matching static sheen. */
+:root[data-yichen-appearance-material="liuli"] body > header {
+  background: linear-gradient(110deg, color-mix(in srgb, var(--header) 66%, var(--bg)), var(--header) 50%, color-mix(in srgb, var(--header) 87%, #80b8e4) 82%, color-mix(in srgb, var(--header) 86%, #efe1dc));
+}
+
+:root[data-yichen-appearance-material="liuli"] .v3Directory {
+  background: linear-gradient(159deg, color-mix(in srgb, var(--panel) 55%, var(--bg)), var(--panel) 58%, color-mix(in srgb, var(--panel) 88%, #a3cced));
+}

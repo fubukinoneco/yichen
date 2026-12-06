@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{TITLE}}</title>
+<script data-settings-first-paint>
+(() => {
+  if ("{{EMBEDDED}}" !== "true" || window.parent === window) return;
+  let scheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  // A same-grant document transition may carry a display hint, never a theme authority.
+  const fragment = new URLSearchParams(location.hash.slice(1));
+  const token = fragment.get("access_token"), hint = fragment.get("settings_scheme");
+  try {
+    if (/^[a-f0-9]{64}$/i.test(token || "") && fragment.getAll("access_token").length === 1
+        && fragment.getAll("settings_scheme").length === 1 && (hint === "dark" || hint === "light")
+        && sessionStorage.getItem("yichen_access_token") === token) scheme = hint;
+  } catch (_) { /* Use the browser scheme when storage is unavailable. */ }
+  document.documentElement.dataset.yichenSettingsSchemeHint = scheme;
+})();
+</script>
+<style>
+{{NATIVE_UI_STYLES}}
+</style>
+</head>
+<body data-embedded="{{EMBEDDED}}" data-native-path="{{PATH}}">
+<header data-native-chrome><div class="appHeaderInner"><div class="brandLine">{{ASSISTANT_AVATAR_TAG}}<strong>{{BRAND}}</strong><span>{{SURFACE_LABEL}}</span></div>
+<nav aria-label="{{NAV_LABEL}}">{{NAVIGATION}}</nav></div></header>
+<main aria-label="{{TITLE}}"><div id="app"></div></main>
+{{FLOATING_CHAT}}
+
+<script>
+{{NATIVE_UI_SCRIPTS}}
+</script>
+
+</body></html>

@@ -1,0 +1,17 @@
+{
+  "id": "erd.general.v2",
+  "name": "实体关系图",
+  "notationScope": "原生基数端点图；需声明端点读法，不声称覆盖Chen全部记法。",
+  "semanticFields": {
+    "level": "概念/逻辑/物理哪个层级，采用什么表示法？",
+    "cardinality": "两端各允许最少和最多多少，实体实例与记录标识如何区分？"
+  },
+  "dataContract": [
+    "entities:[{id,label,row?,col?,attributes?:[{name,type?,key?,references?}]}]；概念级可省属性，PK/FK非所有层级必需",
+    "relationships:[{from,to,label?,fromCardinality,toCardinality,fromOptional?,toOptional?}]；Cardinality=one/many；Optional=true代表该端允许0"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://www.ibm.com/think/topics/entity-relationship-diagram"
+  ]
+}

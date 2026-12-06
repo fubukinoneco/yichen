@@ -1,0 +1,33 @@
+.component-activation-settings {
+  min-width: 0;
+  margin-block-start: 20px;
+}
+
+.component-activation-settings h2 {
+  font-size: 1rem;
+  margin: 0 0 8px;
+}
+
+.component-activation-settings ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.component-activation-settings li {
+  align-items: center;
+  border-block-start: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) minmax(3.5em, auto) 1.25rem;
+  padding: 8px 0;
+}
+
+.component-activation-settings li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.component-activation-settings small {
+  display: block;
+}

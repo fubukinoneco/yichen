@@ -1,0 +1,184 @@
+.server-network {
+  display: flex;
+  width: min(760px, 100%);
+  min-width: 0;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.interconnect-port-settings {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 12px;
+}
+
+.interconnect-port-settings > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.interconnect-port-settings h2,
+.interconnect-port-settings p {
+  margin: 0;
+}
+
+.interconnect-port-settings h2 {
+  color: var(--color-text-primary);
+  font-size: 14px;
+}
+
+.interconnect-port-settings > header p {
+  margin-top: 4px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.interconnect-port-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.interconnect-port-field {
+  display: grid;
+  min-width: 0;
+  min-height: 66px;
+  grid-template-columns: minmax(0, 1fr) 112px;
+  align-items: center;
+  gap: 12px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.interconnect-port-field > span {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.interconnect-port-field strong {
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+
+.interconnect-port-field small {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.interconnect-port-field input {
+  width: 112px;
+  height: 32px;
+  box-sizing: border-box;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-control);
+  color: var(--color-text-primary);
+  text-align: right;
+}
+
+.interconnect-port-state {
+  display: flex;
+  min-height: 96px;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.interconnect-port-state button {
+  height: 30px;
+  padding: 0 10px;
+}
+
+.interconnect-port-savebar {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.interconnect-port-savebar > span {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.interconnect-port-savebar > span[role="alert"],
+.interconnect-port-error {
+  color: var(--color-danger-text);
+}
+
+.interconnect-port-savebar > button {
+  display: inline-flex;
+  min-width: 112px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 12px;
+}
+
+.interconnect-port-error {
+  font-size: 12px;
+}
+
+.server-listener-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+}
+
+.server-listener-metrics > div {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.server-listener-metrics dt {
+  color: var(--color-text-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.server-listener-metrics dd {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 680px) {
+  .interconnect-port-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 460px) {
+  .interconnect-port-field {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 10px 0;
+  }
+
+  .interconnect-port-field input {
+    width: 100%;
+    text-align: left;
+  }
+
+  .interconnect-port-savebar {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .server-listener-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "kind": "yichen_builtin_model_sources",
+  "sources": {
+    "fasttext-lid176": {
+      "kind": "direct", "family": "official", "revision": "lid.176.bin",
+      "url": "https://dl.fbaipublicfiles.com/fasttext/supervised-models/lid.176.bin",
+      "upstream": "https://fasttext.cc/docs/en/language-identification.html"
+    },
+    "g2pw-gpt-sovits": {
+      "kind": "zip", "family": "conversion", "revision": "0c47645e02a7bc3688d7b263b0042c81e3cd82cd",
+      "url": "https://huggingface.co/XXXXRT/GPT-SoVITS-Pretrained/resolve/0c47645e02a7bc3688d7b263b0042c81e3cd82cd/G2PWModel.zip",
+      "size_bytes": 588856634, "sha256": "46292be0374a49308069233cd5c147ae4c41806558e4781a2467a31a4d8099da",
+      "upstream": "https://huggingface.co/YC-Chen/g2pW/tree/fb4784f7dce8466a53dd4f3552f5a4c5b657b90c"
+    },
+    "gpt-sovits": {
+      "kind": "file_repo", "family": "official", "revision": "8f8857563c040d542de108a2c18b0425abd6c9c5",
+      "base_url": "https://huggingface.co/lj1995/GPT-SoVITS/resolve/8f8857563c040d542de108a2c18b0425abd6c9c5/",
+      "upstream": "https://github.com/RVC-Boss/GPT-SoVITS#pretrained-models"
+    },
+    "pp-ocrv5-mobile-det": {
+      "kind": "file_repo", "family": "official", "revision": "0d63e78e2b680928f6b1747d76a08db6e645efb7",
+      "base_url": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det/resolve/0d63e78e2b680928f6b1747d76a08db6e645efb7/",
+      "upstream": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det"
+    },
+    "pp-ocrv5-mobile-rec": {
+      "kind": "file_repo", "family": "official", "revision": "682f20538d8c086cb2128e5cfac775e6c4904e85",
+      "base_url": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec/resolve/682f20538d8c086cb2128e5cfac775e6c4904e85/",
+      "upstream": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec"
+    },
+    "qwen3.5-0.8b-q8_0": {
+      "kind": "file_repo", "family": "conversion", "revision": "26bab2c9369648924251c0ebb3dae012f5147707",
+      "base_url": "https://huggingface.co/lmstudio-community/Qwen3.5-0.8B-GGUF/resolve/26bab2c9369648924251c0ebb3dae012f5147707/",
+      "upstream": "https://huggingface.co/Qwen/Qwen3.5-0.8B"
+    },
+    "sensevoice-small-int8": {
+      "kind": "file_repo", "family": "conversion", "revision": "2365baeacb507f821a0c8120fcee3d484dba7a07",
+      "base_url": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/",
+      "upstream": "https://huggingface.co/FunAudioLLM/SenseVoiceSmall"
+    },
+    "vits-aishell3-int8": {
+      "kind": "file_repo", "family": "conversion", "revision": "e3e808eaab2385b812286c6707323362251bba65",
+      "base_url": "https://huggingface.co/csukuangfj/vits-zh-aishell3/resolve/e3e808eaab2385b812286c6707323362251bba65/",
+      "upstream": "https://www.openslr.org/93/"
+    }
+  },
+  "files": [
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sensevoice-zh-int8/model.int8.onnx", "size_bytes": 239233841, "sha256": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51", "source_id": "sensevoice-small-int8", "source_member": "model.int8.onnx"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sensevoice-zh-int8/tokens.txt", "size_bytes": 315894, "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc", "source_id": "sensevoice-small-int8", "source_member": "tokens.txt"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/bert/config.json", "size_bytes": 963, "sha256": "3d57de2fd7e80d0e5c8ff194f0bbb6baa10df7e43fc262a0cc71298a78b0a3e5", "source_id": "gpt-sovits", "source_member": "chinese-roberta-wwm-ext-large/config.json"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/bert/pytorch_model.bin", "size_bytes": 651225145, "sha256": "e53a693acc59ace251d143d068096ae0d7b79e4b1b503fa84c9dcf576448c1d8", "source_id": "gpt-sovits", "source_member": "chinese-roberta-wwm-ext-large/pytorch_model.bin"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/bert/tokenizer.json", "size_bytes": 268962, "sha256": "173796956820ea27bd14f76bf28162607ff4254807e2948253eb5b46f5bb643b", "source_id": "gpt-sovits", "source_member": "chinese-roberta-wwm-ext-large/tokenizer.json"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/g2pw/MONOPHONIC_CHARS.txt", "size_bytes": 120744, "sha256": "fe7ed53098648441a94f414ed5fd3395789d1dceb98dc1e584489c2d43036b69", "source_id": "g2pw-gpt-sovits", "source_member": "G2PWModel/MONOPHONIC_CHARS.txt"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/g2pw/POLYPHONIC_CHARS.txt", "size_bytes": 102444, "sha256": "cc7e5a3eb377e3289af5e3a6be7505ac11a0d21422f80cfbf161059798f8671b", "source_id": "g2pw-gpt-sovits", "source_member": "G2PWModel/POLYPHONIC_CHARS.txt"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/g2pw/bopomofo_to_pinyin_wo_tune_dict.json", "size_bytes": 7739, "sha256": "0fe90e26be7653023772b3ad2d08952961bbf295fb39ba685c7172d3d9769f52", "source_id": "g2pw-gpt-sovits", "source_member": "G2PWModel/bopomofo_to_pinyin_wo_tune_dict.json"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/g2pw/char_bopomofo_dict.json", "size_bytes": 1851143, "sha256": "4832fb6a553a9c5ee0c18b5cb698ce0acc312f324ee77ee61c340266d228184d", "source_id": "g2pw-gpt-sovits", "source_member": "G2PWModel/char_bopomofo_dict.json"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/g2pw/g2pW.onnx", "size_bytes": 635212732, "sha256": "2eb3c71fd95117b2e1abef8d2d0cd78aae894bbe7f0fac105ddc9c32ce63cbd0", "source_id": "g2pw-gpt-sovits", "source_member": "G2PWModel/g2pW.onnx"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/hubert/config.json", "size_bytes": 1449, "sha256": "c3e5060a1277e0f078cc6be9da4528a605dba6ece93018981fe2c820e5c7b103", "source_id": "gpt-sovits", "source_member": "chinese-hubert-base/config.json"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/hubert/preprocessor_config.json", "size_bytes": 212, "sha256": "dcd684124d06722947939d41ea6ae58dbf10968c60a11a29f23ddc602c64a29b", "source_id": "gpt-sovits", "source_member": "chinese-hubert-base/preprocessor_config.json"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/hubert/pytorch_model.bin", "size_bytes": 188811417, "sha256": "24164f129c66499d1346e2aa55f183250c223161ec2770c0da3d3b08cf432d3c", "source_id": "gpt-sovits", "source_member": "chinese-hubert-base/pytorch_model.bin"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/language/lid.176.bin", "size_bytes": 131266198, "sha256": "7e69ec5451bc261cc7844e49e4792a85d7f09c06789ec800fc4a44aec362764e", "source_id": "fasttext-lid176", "source_member": null},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/common/sv/pretrained_eres2netv2w24s4ep4.ckpt", "size_bytes": 107528697, "sha256": "4f5a0bf73c61eb41b174e1bb54e7ee3c83233892be8e0af1f187024e8e581a35", "source_id": "gpt-sovits", "source_member": "sv/pretrained_eres2netv2w24s4ep4.ckpt"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/official-base/GPT.ckpt", "size_bytes": 155315150, "sha256": "732f94e63b148066e24c7f9d2637f3374083e637635f07fbdb695dee20ddbe1f", "source_id": "gpt-sovits", "source_member": "gsv-v2final-pretrained/s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/sovits-native/official-base/SoVITS.pth", "size_bytes": 200125741, "sha256": "d42a22bbbf65fb2bbdd45ad6a66841156977db45c7aabe0a6992ff378d9c7d3b", "source_id": "gpt-sovits", "source_member": "v2Pro/s2Gv2ProPlus.pth"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/vits-aishell3-zh-int8/date.fst", "size_bytes": 59154, "sha256": "eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718", "source_id": "vits-aishell3-int8", "source_member": "date.fst"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/vits-aishell3-zh-int8/lexicon.txt", "size_bytes": 2042943, "sha256": "ab2e61d357551e7b24ddd965d924aca784c20165ff58c150794e539c6b5e9e35", "source_id": "vits-aishell3-int8", "source_member": "lexicon.txt"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/vits-aishell3-zh-int8/model.int8.onnx", "size_bytes": 39870124, "sha256": "5ef667dbbe0795688da93d779828cf38e6ad8ef8e82aa7dc5804873a50556057", "source_id": "vits-aishell3-int8", "source_member": "vits-aishell3.int8.onnx"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/vits-aishell3-zh-int8/number.fst", "size_bytes": 64482, "sha256": "743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd", "source_id": "vits-aishell3-int8", "source_member": "number.fst"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/vits-aishell3-zh-int8/phone.fst", "size_bytes": 88630, "sha256": "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7", "source_id": "vits-aishell3-int8", "source_member": "phone.fst"},
+    {"path": "runtime/beichen-sidecar/_internal/core/llm_core/local_deploy/models/vits-aishell3-zh-int8/tokens.txt", "size_bytes": 1671, "sha256": "50b45a7b7de1752fd3c7b4755661c285f1547f59186eca2281089a81307ad953", "source_id": "vits-aishell3-int8", "source_member": "tokens.txt"},
+    {"path": "runtime/model-assets/models/ocr/pp-ocrv5/det/config.json", "size_bytes": 2871, "sha256": "7ac1c33f377ba58561f4b89d3180b6add2b7c5c60a4edac90fa4e0ceccdc6665", "source_id": "pp-ocrv5-mobile-det", "source_member": "config.json"},
+    {"path": "runtime/model-assets/models/ocr/pp-ocrv5/det/inference.json", "size_bytes": 229777, "sha256": "05feef1acb00aa4cd7362b15f7f501fc4f99d7b1fa73c1c871e0c7b1504b0f5c", "source_id": "pp-ocrv5-mobile-det", "source_member": "inference.json"},
+    {"path": "runtime/model-assets/models/ocr/pp-ocrv5/det/inference.pdiparams", "size_bytes": 4692937, "sha256": "afa1820cb16c1fd0dad589d0f8b389139061c1ef6d68019685fd07be997dda5b", "source_id": "pp-ocrv5-mobile-det", "source_member": "inference.pdiparams"},
+    {"path": "runtime/model-assets/models/ocr/pp-ocrv5/det/inference.yml", "size_bytes": 903, "sha256": "98069072e1b6b37d727fd9d9f11725faa46d6ea0de012f2ed26caea011c37699", "source_id": "pp-ocrv5-mobile-det", "source_member": "inference.yml"},
+    {"path": "runtime/model-assets/models/ocr/pp-ocrv5/rec/config.json", "size_bytes": 352253, "sha256": "6df1587ae056f0b987125fc894b17f62ae3a12644fa2488d108f19377da9c1a8", "source_id": "pp-ocrv5-mobile-rec", "source_member": "config.json"},
+    {"path": "runtime/model-assets/models/ocr/pp-ocrv5/rec/inference.json", "size_bytes": 217724, "sha256": "24587345250c7332d0fc6f9a44e794d078cdaeb64c302fef906f325619de2569", "source_id": "pp-ocrv5-mobile-rec", "source_member": "inference.json"},
+    {"path": "runtime/model-assets/models/ocr/pp-ocrv5/rec/inference.pdiparams", "size_bytes": 16458665, "sha256": "2460da90875937c94db97eba74ae3d9e5d4c4c57c42f1f41531c09a26bcc771a", "source_id": "pp-ocrv5-mobile-rec", "source_member": "inference.pdiparams"},
+    {"path": "runtime/model-assets/models/ocr/pp-ocrv5/rec/inference.yml", "size_bytes": 148345, "sha256": "5dfeb2777f6d0db8177d8128a8acfcf6e6276dc4ac73ea3bf0dc06d6a5e85d8e", "source_id": "pp-ocrv5-mobile-rec", "source_member": "inference.yml"},
+    {"path": "runtime/model-assets/models/qwen3.5-0.8b-q8_0/Qwen3.5-0.8B-Q8_0.gguf", "size_bytes": 811843040, "sha256": "091d8deba394f428b67aa42c100ee145fcbecac5a79621935d3655016ca737e5", "source_id": "qwen3.5-0.8b-q8_0", "source_member": "Qwen3.5-0.8B-Q8_0.gguf"}
+  ]
+}

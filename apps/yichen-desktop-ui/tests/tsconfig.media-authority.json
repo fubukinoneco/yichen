@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "noEmit": true },
+  "include": [
+    "../src/env.d.ts",
+    "component-music-video-authority.test.ts",
+    "component-author-host-api.test.ts",
+    "component-local-file-media-source.test.ts",
+    "component-media-source-provider.test.ts",
+    "music-video-domain-tools.test.ts"
+  ]
+}

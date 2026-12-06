@@ -1,0 +1,18 @@
+{
+  "id": "mindmap.general.v2",
+  "name": "思维导图",
+  "notationScope": "采用有依据的分解模板；basis与MECE是所选方法约束，非全部思维导图标准。",
+  "semanticFields": {
+    "scope": "中心问题、范围与停止展开的条件？",
+    "basis_test": "每层依据如何经重叠/遗漏反例检验？",
+    "mode": "采用本能力一次提交全树的适配模式；不是原技能逐层询问确认。"
+  },
+  "dataContract": [
+    "data直接是{id,label,intro,basis,children:[递归节点]}",
+    "每个非叶basis:{type,logic,why}；叶basis=null；全图ID唯一；同次分解同依据；跨分支事实可重叠但须解释"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://github.com/Trouvaille-xx/mece-decompose-skill/blob/main/SKILL.md"
+  ]
+}

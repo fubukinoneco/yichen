@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "yichen://schemas/component/yichen.journal/document-patch.output.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "instance_id", "expected_revision", "patch_id"],
+  "properties": {
+    "status": { "const": "queued" },
+    "instance_id": { "type": "string" },
+    "expected_revision": { "type": "integer", "minimum": 1 },
+    "patch_id": { "type": "string" }
+  }
+}

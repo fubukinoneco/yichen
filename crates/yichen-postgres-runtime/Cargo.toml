@@ -1,0 +1,22 @@
+[package]
+name = "yichen-postgres-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+tcp-table-diagnostics = ["yichen-postgres-win-spawn/tcp-table-diagnostics"]
+
+[dependencies]
+getrandom = "=0.4.3"
+postgres = "=0.19.14"
+sha2 = "=0.10.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = { version = "=0.36.1", default-features = false, features = ["system"] }
+yichen-contracts = { path = "../yichen-contracts" }
+yichen-runtime = { path = "../yichen-runtime" }
+yichen-postgres-win-spawn = { path = "../yichen-postgres-win-spawn" }
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+{
+  "schema_version": "1.0",
+  "poll_seconds": 0.2,
+  "due_batch_size": 100
+}

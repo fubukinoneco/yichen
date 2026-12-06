@@ -1,0 +1,29 @@
+.interactive-message__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin-block-start: 4px;
+}
+.interactive-message[data-self="true"] .interactive-message__actions { justify-content: flex-end; }
+.interactive-message__actions > button {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 28px;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--next-muted);
+  cursor: pointer;
+}
+.interactive-message__actions > button:not(:disabled, [aria-disabled="true"]):is(:hover, :focus-visible, [data-active="true"]) {
+  background: var(--next-selected);
+  color: inherit;
+}
+.interactive-message__actions > button:is(:disabled, [aria-disabled="true"]) { opacity: 0.6; cursor: default; }
+.interactive-message__action-error { flex-basis: 100%; min-inline-size: 0; font-size: 12px; overflow-wrap: anywhere; }
+.interactive-branch-notice { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: 4px; font-size: 12px; }
+.interactive-branch-notice p { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }

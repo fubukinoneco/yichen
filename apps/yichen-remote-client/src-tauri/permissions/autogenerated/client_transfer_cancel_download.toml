@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-transfer-cancel-download"
+description = "Enables the client_transfer_cancel_download command without any pre-configured scope."
+commands.allow = ["client_transfer_cancel_download"]
+
+[[permission]]
+identifier = "deny-client-transfer-cancel-download"
+description = "Denies the client_transfer_cancel_download command without any pre-configured scope."
+commands.deny = ["client_transfer_cancel_download"]

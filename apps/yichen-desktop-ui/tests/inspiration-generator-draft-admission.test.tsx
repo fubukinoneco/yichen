@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import test, { type TestContext } from "node:test";
+import { act } from "react";
+import { InspirationGeneratorController } from "../../../components/system/yichen.inspiration_generator/frontend/controller.js";
+import { DurableInspirationSession } from "../../../components/system/yichen.inspiration_generator/frontend/durable-session.js";
+import type { ComponentHostPorts, WorkbenchTaskPort } from "../../../components/system/yichen.inspiration_generator/frontend/host-ports.js";
+import { InspirationGeneratorView } from "../../../components/system/yichen.inspiration_generator/frontend/inspiration-generator-view.js";
+import { InspirationInstanceStateStore } from "../../../components/system/yichen.inspiration_generator/frontend/instance-state-store.js";
+import { cloneTemplate, emptyRichDocument, type ComponentSnapshot, type SharedInspirationDraft } from "../../../components/system/yichen.inspiration_generator/frontend/model.js";
+import { DEFAULT_INSPIRATION_TEMPLATE } from "../../../components/system/yichen.inspiration_generator/frontend/template-model.js";
+import type { ComponentAuthorRuntimePort, InspirationDurableState, InspirationSessionPort } from "../src/components/component-authoring-api.js";
+
+function gate() {
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => { release = resolve; });
+  return { wait, release };
+}
+
+function ownerJson(value: SharedInspirationDraft): SharedInspirationDraft {
+  return JSON.parse(JSON.stringify(value, (_key, node: unknown) => {
+    if (node === null || typeof node !== "object" || Array.isArray(node)) return node;
+    const entries = Object.entries(node as Record<string, unknown>);
+    return Object.fromEntries(entries.reverse());
+  })) as SharedInspirationDraft;
+}
+
+async function fixture(t: TestContext, previousGeneration = false) {
+  const { JSDOM } = createRequire(import.meta.url)("jsdom");
+  const dom = new JSDOM("<!doctype html><main id='root'></main>");
+  const doc = dom.window.document as Document;
+  const globals = new Map<string, PropertyDescriptor | undefined>();
+  for (const [key, value] of Object.entries({ window: dom.window, document: doc, IS_REACT_ACT_ENVIRONMENT: true })) {
+    globals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  }
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(doc.getElementById("root")!);
+  const template = DEFAULT_INSPIRATION_TEMPLATE;
+  const previousResult: ComponentSnapshot | null = previousGeneration ? {
+    template: cloneTemplate(template), extra_prompt: emptyRichDocument(), rounds_input: 1,
+    active_execution_ref: null, delivery_timing: null, reattach_required_asset_ids: [],
+    session: {
+      schema_version: "1", generation_session_id: "previous-generation", template: cloneTemplate(template),
+      extra_prompt: emptyRichDocument(), target_rounds: 1, phase: "stopped", rounds: [],
+      stop_requested: true, cache_limit_reached: false, created_at: "2026-11-17T00:00:00Z", updated_at: "2026-11-17T00:00:00Z",
+    },
+  } : null;
+  let document: InspirationDurableState<SharedInspirationDraft, ComponentSnapshot> = {
+    revision: previousResult ? 2 : 1, draft_revision: 1, result_revision: previousResult ? 1 : 0,
+    draft: { draft: cloneTemplate(template), extra_prompt: emptyRichDocument(), rounds_input: 5,
+      template_library: [cloneTemplate(template)], selected_template_id: template.template_id },
+    result: previousResult, pending: null, last_ack: null, last_unconfirmed: null,
+  };
+  const begins: { expected: number; actual: number; proof?: string }[] = [];
+  const submits: Parameters<WorkbenchTaskPort["taskSubmit"]>[0][] = [];
+  const notices: string[] = [];
+  let nextDraftReply: ReturnType<typeof gate> | undefined;
+  let nextProjectionProof: ReturnType<typeof gate> | undefined;
+  let waitedForProof = false;
+  const unused = async (): Promise<never> => { throw new Error("unused fixture operation"); };
+  const port: InspirationSessionPort<SharedInspirationDraft, ComponentSnapshot> = {
+    claim: async () => ({ claim: "fixture-claim", document }), read: async () => document,
+    release: async () => null, recover: unused, admission: unused,
+    async mutate(claim, change, proof) {
+      assert.equal(claim, "fixture-claim");
+      if (change.kind === "save") {
+        assert.equal(change.expected_result_revision, document.result_revision);
+        document = { ...document, revision: document.revision + 1, result_revision: document.result_revision + 1, result: change.result };
+        return document;
+      }
+      if (change.kind !== "draft" && change.kind !== "begin") return unused();
+      if (change.kind === "begin") begins.push({ expected: change.expected_draft_revision,
+        actual: document.draft_revision, ...(proof === undefined ? {} : { proof }) });
+      if (change.expected_draft_revision !== document.draft_revision) throw new Error("inspiration.revision_conflict");
+      if (change.kind === "begin") {
+        assert.equal(proof, "fixture-projection");
+        assert.equal(change.expected_result_revision, document.result_revision);
+        document = { ...document, revision: document.revision + 1, result_revision: document.result_revision + 1, result: change.result };
+        return document;
+      }
+      document = { ...document, revision: document.revision + 1, draft_revision: document.draft_revision + 1, draft: ownerJson(change.draft) };
+      const receipt = document;
+      const pause = nextDraftReply;
+      nextDraftReply = undefined;
+      await pause?.wait;
+      return receipt;
+    },
+    async submit(_claim, request, proof) {
+      assert.equal(proof, "fixture-projection");
+      submits.push(request);
+      // Stop at the synthetic Task port; never call a provider.
+      throw new Error("fixture submission is not executed");
+    },
+  };
+  const workbench = { taskSubmit: unused, taskGet: unused, taskCancel: unused, terminalReportPull: unused, terminalReportAck: unused };
+  const host: ComponentHostPorts = {
+    workbench, ImagePreview: () => null, exporter: { createXlsx: unused, saveAs: unused },
+    createRequestId: () => "fixture-request", selectPromptImages: unused, wait: unused,
+    notify: (message) => { notices.push(message); },
+  };
+  const runtime = {
+    instanceId: "instance-fixture", registerProjectionHandoff: () => () => undefined,
+    getStatus: async () => ({ instance: { revision: 0 } }),
+    publishStatus: async (revision: number) => ({ instance: { revision: revision + 1 } }),
+  } as unknown as ComponentAuthorRuntimePort;
+  const durable = new DurableInspirationSession(workbench, port);
+  const store = new InspirationInstanceStateStore(runtime, host, template, durable, async (run, requireCurrent) => {
+    durable.setProjectionAdmission(requireCurrent);
+    try { await run(); } finally {
+      await durable.saveSettled(controller.getSnapshot());
+      durable.setProjectionAdmission(undefined);
+    }
+  });
+  const controller = new InspirationGeneratorController({ template, workbench: durable.workbench,
+    createRequestId: host.createRequestId, durable: { beforeSubmit: durable.prepare, beforeAck: durable.consume } });
+  store.attachController(controller);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    await store.dispose();
+    await durable.release();
+    dom.window.close();
+    for (const [key, descriptor] of globals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  await store.initialize();
+  const requireCurrent = async () => {
+    const pause = nextProjectionProof;
+    nextProjectionProof = undefined;
+    if (pause) { waitedForProof = true; await pause.wait; }
+    return "fixture-projection";
+  };
+  await act(async () => root.render(<InspirationGeneratorView host={host} controller={controller}
+    statePort={store} requireProjectionCurrent={requireCurrent} />));
+  return {
+    controller, store, begins, submits, notices,
+    owner: () => document,
+    holdDraftReply: () => (nextDraftReply = gate()),
+    holdProjectionProof: () => (nextProjectionProof = gate()),
+    waitedForProof: () => waitedForProof,
+    click: (text: string) => act(async () => {
+      const button = [...doc.querySelectorAll("button")].find((item) => item.textContent?.trim() === text);
+      assert.ok(button && !button.disabled, text);
+      button.click();
+    }),
+    changeTemplateName: (value: string) => act(async () => {
+      const input = [...doc.querySelectorAll("label")].find((item) => item.firstChild?.textContent?.trim() === "模板名称")?.querySelector("input");
+      assert.ok(input);
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set?.call(input, value);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    }),
+  };
+}
+
+test("one-round generation does not consume or overwrite the saved five-round preference", async (t) => {
+  const view = await fixture(t);
+  await view.click("生成 1 轮");
+  assert.equal(view.controller.getSnapshot().session?.target_rounds, 1);
+  assert.equal(view.submits.length, 1);
+  assert.equal(view.owner().draft?.rounds_input, 5);
+  assert.equal(view.owner().draft_revision, 1);
+  assert.deepEqual(view.notices, []);
+});
+
+test("batch generation waits for the edited draft and ignores native object key order", async (t) => {
+  const view = await fixture(t);
+  const reply = view.holdDraftReply();
+  await view.changeTemplateName("edited before generating");
+  assert.equal(view.owner().draft_revision, 2);
+  await view.click("生成 5 轮");
+  assert.equal(view.submits.length, 0);
+  await act(async () => reply.release());
+  assert.equal(view.submits.length, 1);
+  assert.equal(view.controller.getSnapshot().session?.target_rounds, 5);
+  assert.equal(view.controller.getSnapshot().session?.template.name, "edited before generating");
+  assert.equal(view.owner().draft_revision, 2, "the results tab does not write the draft again");
+  assert.deepEqual(view.notices, []);
+});
+
+test("a real revision change while projection admission awaits cannot start a stale Task", async (t) => {
+  const view = await fixture(t, true);
+  const proof = view.holdProjectionProof();
+  const previousResult = view.owner().result;
+  await view.click("生成 5 轮");
+  assert.equal(view.waitedForProof(), true);
+  const revised = view.store.getViewState();
+  revised.draft.name = "different projection's committed template";
+  await act(async () => { await view.store.updateViewState(revised, 1, Symbol(), "other-projection"); });
+  assert.equal(view.owner().draft_revision, 2);
+  await act(async () => proof.release());
+  assert.deepEqual(view.begins, [{ expected: 1, actual: 2, proof: "fixture-projection" }]);
+  assert.equal(view.owner().result_revision, 1);
+  assert.deepEqual(view.owner().result, previousResult);
+  assert.equal(view.submits.length, 0);
+});
+
+test("an intervening change to ordered draft content still requires review before starting", async (t) => {
+  const view = await fixture(t);
+  const reply = view.holdDraftReply();
+  await view.changeTemplateName("edited before generating");
+  await view.click("生成 5 轮");
+  const saved = view.owner().draft;
+  assert.ok(saved && saved.draft.row_axis.entries.length > 1);
+  const different = { ...structuredClone(saved), stage: "setup" as const };
+  different.draft.row_axis.entries.reverse();
+  await act(async () => { await view.store.updateViewState(different, 2, Symbol(), "other-projection"); });
+  await act(async () => reply.release());
+  assert.deepEqual(view.begins, []);
+  assert.deepEqual(view.submits, []);
+  assert.deepEqual(view.notices, ["草稿已变化，请核对后再生成。"]);
+});
+
+test("a delayed receipt cannot attach another projection's revision to the original writer", async (t) => {
+  const view = await fixture(t);
+  const firstWriter = Symbol();
+  const first = view.store.getViewState();
+  first.draft.name = "first projection";
+  const reply = view.holdDraftReply();
+  const receipt = view.store.updateViewState(first, 1, firstWriter, "first-projection");
+  assert.equal(view.owner().draft_revision, 2);
+  const second = view.store.getViewState();
+  second.draft.name = "second projection";
+  await act(async () => { await view.store.updateViewState(second, 2, Symbol(), "second-projection"); });
+  await act(async () => {
+    reply.release();
+    assert.equal(await receipt, 2);
+  });
+  first.draft.name = "first projection's queued edit";
+  await act(async () => {
+    await assert.rejects(Promise.resolve(view.store.updateViewState(first, 1, firstWriter, "first-projection")), /inspiration.revision_conflict/u);
+  });
+  assert.equal(view.owner().draft_revision, 3);
+  assert.equal(view.owner().draft?.draft.name, "second projection");
+  assert.equal(view.store.getDraftRevision(), 3);
+});

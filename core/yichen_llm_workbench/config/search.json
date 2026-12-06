@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "backend": "local_no_api",
+  "api_key": "",
+  "default_limit": 8,
+  "default_region": "cn-zh",
+  "default_safesearch": "moderate",
+  "default_time_range": null,
+  "request_timeout_seconds": 15.0
+}

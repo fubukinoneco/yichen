@@ -1,0 +1,50 @@
+[package]
+name = "yichen-webview-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+browser-exit-diagnostics = []
+browser-profile-e2e = []
+local-document-native-fixture = ["dep:windows-core", "windows/Win32_System_DataExchange", "windows/Win32_System_Ole", "windows/Win32_System_SystemServices"]
+
+[dependencies]
+yichen-process-native = { path = "../yichen-process-native" }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "=0.6.2"
+serde_json = "1"
+webview2-com = "=0.38.2"
+windows-core = { version = "=0.61.2", optional = true }
+windows = { version = "=0.61.3", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+png = "=0.18.1"
+tao = { version = "=0.35.3", default-features = false, features = ["rwh_06"] }
+
+[[example]]
+name = "local_document_fixture"
+required-features = ["local-document-native-fixture"]
+
+# This is the single audited native boundary for WebView2/Win32 handle calls.
+# Every business and application crate continues to inherit workspace `unsafe_code = forbid`.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "warn"

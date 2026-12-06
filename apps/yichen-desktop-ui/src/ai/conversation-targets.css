@@ -1,0 +1,16 @@
+.conversation-target-link {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-accent-text, currentColor);
+  font: inherit;
+  text-align: inherit;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+  white-space: inherit;
+  cursor: pointer;
+}
+
+.conversation-file-target { min-width: 0; }
+.conversation-target-error { display: block; font-size: .8em; }

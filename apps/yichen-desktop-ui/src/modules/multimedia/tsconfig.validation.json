@@ -1,0 +1,5 @@
+{
+  "extends": "../../../tsconfig.json",
+  "compilerOptions": { "types": ["node", "react", "react-dom"] },
+  "include": ["./**/*.ts", "./**/*.tsx", "../../env.d.ts", "../../../tests/multimedia-*.test.ts", "../../../tests/multimedia-*.test.tsx", "../../../tests/browser/multimedia-entry.tsx"]
+}

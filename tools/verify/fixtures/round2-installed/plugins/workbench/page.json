@@ -1,0 +1,5 @@
+{
+  "schema_id": "yichen.llm_workbench.plugin-page.v1",
+  "title": "Round 2 Workbench Panel",
+  "collections": [{"id": "records", "title": "Workbench Records", "item_label": "Record", "fields": [{"id": "label", "label": "Label", "kind": "text", "required": true}]}]
+}

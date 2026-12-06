@@ -1,0 +1,9 @@
+.object-field-editor{position:fixed;z-index:1000;box-sizing:border-box;max-width:calc(100vw - 24px);padding:12px;background:var(--surface-primary,#fff);color:var(--text-primary,#253b33);border:1px solid var(--border-color,#dfe6df);border-radius:4px;box-shadow:0 6px 24px #173a2e24;letter-spacing:0}
+.object-field-editor header{display:flex;gap:12px;align-items:center;margin-bottom:8px}
+.object-field-editor header strong{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px}
+.object-field-editor button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:32px;padding:5px 8px;background:transparent;color:inherit;border:1px solid var(--border-color,#dfe6df);border-radius:4px;cursor:pointer}
+.object-field-editor textarea{box-sizing:border-box;width:100%;resize:vertical;max-height:calc(100vh - 160px);font-family:inherit;font-size:16px;line-height:1.5;color:inherit;background:var(--surface-primary,#fff);border:1px solid var(--border-color,#dfe6df);padding:8px;caret-color:var(--accent-color,#317f83)}
+.object-field-editor footer{display:flex;justify-content:flex-end;margin-top:8px}
+.object-field-editor .field-save{background:var(--accent-color,#276b55);color:var(--accent-contrast,#fff)}
+.object-field-editor p{font-size:12px;overflow-wrap:anywhere;color:var(--error-color,#a13e37)}
+.object-field-editor :focus-visible{outline:2px solid var(--accent-color,#317f83);outline-offset:2px}

@@ -1,0 +1,18 @@
+{
+  "id": "class.general.v2",
+  "name": "类图",
+  "notationScope": "UML启发的类型结构子集；不宣称全UML支持。",
+  "semanticFields": {
+    "level": "概念类还是代码类？各类型是class、abstract、interface、enum或record中的哪一种？",
+    "relations": "每条关系的种类、方向、成员含义及未能表示的多重性是什么？"
+  },
+  "dataContract": [
+    "types:[{id,label,kind,row?,col?,attributes?:[{name,type?,visibility?,static?}],methods?:[{name,parameters?,returns?,visibility?,static?,abstract?}]}]；kind=class/abstract/interface/enum/record；visibility=public/protected/package/private；row为0..12整数，col为0..12的0.5倍数",
+    "relationships?:[{from,to,kind,label?}]；kind仅dependency/association/inheritance/realization/composition/aggregation。dependency：from依赖to；association：from持有to；inheritance：具体类型from→一般类型to，类和接口边界不能混用；realization：非接口from→所实现接口to；composition/aggregation：整体from→部分to，分别为生命周期拥有/分组关系。继承无环，不用虚构方法凑图"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://www.omg.org/spec/UML/2.5.1/",
+    "https://www.omg.org/spec/UML/20161101/UML.xmi"
+  ]
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-local-files-read"
+description = "Enables the client_local_files_read command without any pre-configured scope."
+commands.allow = ["client_local_files_read"]
+
+[[permission]]
+identifier = "deny-client-local-files-read"
+description = "Denies the client_local_files_read command without any pre-configured scope."
+commands.deny = ["client_local_files_read"]

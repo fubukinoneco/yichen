@@ -1,0 +1,1671 @@
+{
+  "render_schema": {
+    "type": "object",
+    "properties": {
+      "registration": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "title",
+          "prototype",
+          "purpose",
+          "limits",
+          "data"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,79}$",
+            "not": {
+              "pattern": "^(con|prn|aux|nul|com[1-9]|lpt[1-9])$"
+            }
+          },
+          "type": {
+            "enum": [
+              "architecture",
+              "workflow",
+              "sequence",
+              "dataflow",
+              "lifecycle",
+              "erd",
+              "class",
+              "tree",
+              "timeline",
+              "waterfall",
+              "mindmap",
+              "line",
+              "bar",
+              "pie"
+            ]
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180,
+            "pattern": "\\S"
+          },
+          "prototype": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "pattern": "\\S"
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "pattern": "\\S"
+          },
+          "limits": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000,
+            "pattern": "\\S"
+          },
+          "data": {
+            "type": "object"
+          }
+        },
+        "description": "Fixed renderer input. Output paths are host-owned. Only task-local PNG artifacts are delivered.",
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "architecture"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "diagram_type",
+                    "components"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "diagram_type": {
+                      "const": "architecture"
+                    },
+                    "meta": {
+                      "type": "object",
+                      "description": "title/output 缺省由固定工具补齐；不传文件路径、brand 或动画。"
+                    },
+                    "components": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "type": {
+                            "enum": [
+                              "frontend",
+                              "backend",
+                              "database",
+                              "cloud",
+                              "security",
+                              "messagebus",
+                              "external"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label",
+                          "type"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1,
+                      "maxItems": 150
+                    },
+                    "connections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "to": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 0
+                    }
+                  },
+                  "description": "components 可省 row/col，由固定网格补齐；connections 可省。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "workflow"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "diagram_type",
+                    "lanes",
+                    "nodes",
+                    "edges"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "enum": [
+                        1,
+                        2
+                      ]
+                    },
+                    "diagram_type": {
+                      "const": "workflow"
+                    },
+                    "meta": {
+                      "type": "object",
+                      "description": "title/output 缺省由固定工具补齐；不传文件路径、brand 或动画。"
+                    },
+                    "lanes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1
+                    },
+                    "nodes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "lane": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "col": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 5
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label",
+                          "type",
+                          "lane",
+                          "col"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1,
+                      "maxItems": 150
+                    },
+                    "edges": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "to": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 0
+                    }
+                  },
+                  "description": "nodes.type=frontend/backend/database/cloud/security/messagebus/external；edges.role 可选 main/branch/async/return/error；mainPath 可选引用节点 ID。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "sequence"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "diagram_type",
+                    "participants",
+                    "messages"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "diagram_type": {
+                      "const": "sequence"
+                    },
+                    "meta": {
+                      "type": "object",
+                      "description": "title/output 缺省由固定工具补齐；不传文件路径、brand 或动画。"
+                    },
+                    "participants": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "type": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label",
+                          "type"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 2,
+                      "maxItems": 150
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "to": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to",
+                          "label"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1
+                    }
+                  },
+                  "description": "participants至少2项，type=frontend/backend/database/cloud/security/messagebus/external；messages至少1项，按顺序，y 缺省自动补齐；variant=default/return 是线型。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "dataflow"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "diagram_type",
+                    "stages",
+                    "nodes",
+                    "flows"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "diagram_type": {
+                      "const": "dataflow"
+                    },
+                    "meta": {
+                      "type": "object",
+                      "description": "title/output 缺省由固定工具补齐；不传文件路径、brand 或动画。"
+                    },
+                    "stages": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "label"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 2,
+                      "maxItems": 5
+                    },
+                    "nodes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "type": {
+                            "type": "string"
+                          },
+                          "stage": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "row": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label",
+                          "type",
+                          "stage",
+                          "row"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 2,
+                      "maxItems": 150
+                    },
+                    "flows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "to": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to",
+                          "label"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 0
+                    }
+                  },
+                  "description": "stages为2..5项，nodes至少2项；nodes.type=external（来源/去向）、backend（处理）、database（存储）；flows.label 写数据内容，不写控制动作。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "lifecycle"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "diagram_type",
+                    "states",
+                    "mainPath",
+                    "transitions"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": 3
+                    },
+                    "diagram_type": {
+                      "const": "lifecycle"
+                    },
+                    "meta": {
+                      "type": "object",
+                      "description": "title/output 缺省由固定工具补齐；不传文件路径、brand 或动画。"
+                    },
+                    "states": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "type": {
+                            "enum": [
+                              "start",
+                              "active",
+                              "waiting",
+                              "decision",
+                              "success",
+                              "failure",
+                              "neutral",
+                              "external"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label",
+                          "type"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 2,
+                      "maxItems": 150
+                    },
+                    "mainPath": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                        "maxLength": 180
+                      },
+                      "minItems": 2,
+                      "maxItems": 150
+                    },
+                    "transitions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "to": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 0
+                    }
+                  },
+                  "description": "mainPath 节点不重复且每个相邻节点需有 transition；回退只写 transition；只追踪同一个对象。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "erd"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "diagram_type",
+                    "entities"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "diagram_type": {
+                      "const": "erd"
+                    },
+                    "meta": {
+                      "type": "object",
+                      "description": "title/output 缺省由固定工具补齐；不传文件路径、brand 或动画。"
+                    },
+                    "entities": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1,
+                      "maxItems": 150
+                    },
+                    "relationships": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "to": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "fromCardinality": {
+                            "enum": [
+                              "one",
+                              "many"
+                            ]
+                          },
+                          "toCardinality": {
+                            "enum": [
+                              "one",
+                              "many"
+                            ]
+                          },
+                          "fromOptional": {
+                            "type": "boolean"
+                          },
+                          "toOptional": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to",
+                          "fromCardinality",
+                          "toCardinality"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 0
+                    }
+                  },
+                  "description": "entities.attributes 可选 [{name,type?,key?,references?}]，references=实体ID.属性名；relationships 的 fromCardinality/toCardinality=one/many，fromOptional/toOptional 为布尔值。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "class"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "diagram_type",
+                    "types"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "diagram_type": {
+                      "const": "class"
+                    },
+                    "meta": {
+                      "type": "object",
+                      "description": "title/output 缺省由固定工具补齐；不传文件路径、brand 或动画。"
+                    },
+                    "types": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "kind": {
+                            "enum": [
+                              "class",
+                              "abstract",
+                              "interface",
+                              "enum",
+                              "record"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label",
+                          "kind"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1,
+                      "maxItems": 150
+                    },
+                    "relationships": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "to": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "kind": {
+                            "enum": [
+                              "dependency",
+                              "association",
+                              "inheritance",
+                              "realization",
+                              "composition",
+                              "aggregation"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "from",
+                          "to",
+                          "kind"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 0
+                    }
+                  },
+                  "description": "types 可填 row/col、attributes:[{name,type?}]、methods:[{name,returns?}]；inheritance 为具体→一般且不跨接口边界；realization 为非接口→接口；composition/aggregation 的 from 是整体。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "tree"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "diagram_type",
+                    "nodes"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "diagram_type": {
+                      "const": "tree"
+                    },
+                    "meta": {
+                      "type": "object",
+                      "description": "title/output 缺省由固定工具补齐；不传文件路径、brand 或动画。"
+                    },
+                    "nodes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "parent": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1,
+                      "maxItems": 150
+                    }
+                  },
+                  "description": "恰好一个节点不填 parent；其余 parent 引用节点 ID；连通无环。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "timeline"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "diagram_type",
+                    "meta",
+                    "events"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "diagram_type": {
+                      "const": "timeline"
+                    },
+                    "meta": {
+                      "type": "object",
+                      "required": [
+                        "evidence"
+                      ],
+                      "properties": {
+                        "evidence": {
+                          "enum": [
+                            "observed",
+                            "illustrative"
+                          ]
+                        },
+                        "timezone": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "at": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "kind": {
+                            "enum": [
+                              "default",
+                              "change",
+                              "alert",
+                              "action",
+                              "recovery"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "at",
+                          "title"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1,
+                      "maxItems": 150
+                    },
+                    "lanes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "label": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "label"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 0
+                    }
+                  },
+                  "description": "events.at 为带 Z 或 ±HH:MM 的 ISO 时间戳；可选 lane/detail；meta.timezone 是 IANA 时区，缺省 UTC。低精度资料不能补造月日。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "waterfall"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "required": [
+                    "schema_version",
+                    "diagram_type",
+                    "meta",
+                    "spans"
+                  ],
+                  "properties": {
+                    "schema_version": {
+                      "const": 1
+                    },
+                    "diagram_type": {
+                      "const": "waterfall"
+                    },
+                    "meta": {
+                      "type": "object",
+                      "required": [
+                        "evidence"
+                      ],
+                      "properties": {
+                        "evidence": {
+                          "enum": [
+                            "measured",
+                            "illustrative"
+                          ]
+                        },
+                        "unit": {
+                          "enum": [
+                            "us",
+                            "ms",
+                            "s"
+                          ]
+                        }
+                      }
+                    },
+                    "spans": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          },
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "start": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "duration": {
+                            "type": "number",
+                            "minimum": 0
+                          },
+                          "parent": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                            "maxLength": 180
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "start",
+                          "duration"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1,
+                      "maxItems": 150
+                    }
+                  },
+                  "description": "时长而非财务累计瀑布；所有 start/duration 同单位，meta.unit=us/ms/s，缺省ms；子区间须在 parent 内。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "mindmap"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+                      "maxLength": 100
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 180,
+                      "pattern": "\\S"
+                    },
+                    "intro": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1800,
+                      "pattern": "\\S"
+                    },
+                    "basis": {
+                      "type": [
+                        "object",
+                        "null"
+                      ]
+                    },
+                    "children": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label",
+                    "intro",
+                    "children"
+                  ],
+                  "additionalProperties": true,
+                  "description": "data 是递归节点；每个非叶 basis={type,logic,why} 三项非空文本<=1800，叶 basis=null；最多100节点、深度8；ID全图唯一，同级label不重复。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "line"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 600,
+                      "pattern": "\\S"
+                    },
+                    "unit": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 600,
+                      "pattern": "\\S"
+                    },
+                    "xLabel": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 180,
+                      "pattern": "\\S"
+                    },
+                    "yLabel": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 180,
+                      "pattern": "\\S"
+                    },
+                    "values": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": [
+                              "number",
+                              "string"
+                            ]
+                          },
+                          "y": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1,
+                      "maxItems": 100
+                    },
+                    "xType": {
+                      "enum": [
+                        "temporal",
+                        "quantitative",
+                        "ordinal"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "unit",
+                    "values",
+                    "xLabel",
+                    "yLabel",
+                    "xType"
+                  ],
+                  "additionalProperties": true,
+                  "description": "xType=quantitative 时 x 为有限数；temporal 为有效 ISO 日期或带时区时间戳；其余 x 为非空字符串<=180。时间/数值 x 严格递增，类别不重复；y=null断开，不补零；至少一个非空y。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "bar"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 600,
+                      "pattern": "\\S"
+                    },
+                    "unit": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 600,
+                      "pattern": "\\S"
+                    },
+                    "xLabel": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 180,
+                      "pattern": "\\S"
+                    },
+                    "yLabel": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 180,
+                      "pattern": "\\S"
+                    },
+                    "values": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 180,
+                            "pattern": "\\S"
+                          },
+                          "y": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1,
+                      "maxItems": 100
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "unit",
+                    "values",
+                    "xLabel",
+                    "yLabel"
+                  ],
+                  "additionalProperties": true,
+                  "description": "x 为唯一类别字符串，y 为已聚合有限数；不自动count，按输入顺序显示；允许负数，拒绝null。"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "type"
+              ],
+              "properties": {
+                "type": {
+                  "const": "pie"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "data": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 600,
+                      "pattern": "\\S"
+                    },
+                    "unit": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 600,
+                      "pattern": "\\S"
+                    },
+                    "xLabel": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 180,
+                      "pattern": "\\S"
+                    },
+                    "yLabel": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 180,
+                      "pattern": "\\S"
+                    },
+                    "values": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 180,
+                            "pattern": "\\S"
+                          },
+                          "y": {
+                            "type": "number",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y"
+                        ],
+                        "additionalProperties": true
+                      },
+                      "minItems": 1,
+                      "maxItems": 100
+                    },
+                    "denominator": {
+                      "type": "object",
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 600,
+                          "pattern": "\\S"
+                        },
+                        "value": {
+                          "type": "number",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "value"
+                      ],
+                      "additionalProperties": true
+                    },
+                    "exhaustive": {
+                      "const": true
+                    },
+                    "mutuallyExclusive": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "source",
+                    "unit",
+                    "values",
+                    "denominator",
+                    "exhaustive",
+                    "mutuallyExclusive"
+                  ],
+                  "additionalProperties": true,
+                  "description": "x 为唯一类别字符串，y 非负有限数；同一整体且互斥穷尽，合计须等于 denominator.value。"
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "required": [
+      "registration"
+    ],
+    "additionalProperties": false
+  },
+  "forms": {
+    "architecture": {
+      "name": "架构图",
+      "notationScope": "架构视图；参考C4原则，不宣称完整C4符合性。",
+      "semanticFields": {
+        "scope": "哪个系统、内外边界和抽象层级？",
+        "relations": "各组件职责是什么，箭头具体表示哪类依赖或协作？"
+      },
+      "dataContract": [
+        "components:[{id,label,type,row?,col?}]，type可选frontend/backend/database/external/security",
+        "connections:[{from,to,label}]；boundaries?:[{kind,label,wraps:[id]}]；未给坐标采用固定网格"
+      ],
+      "sources": [
+        "https://c4model.com/diagrams/notation"
+      ]
+    },
+    "bar": {
+      "name": "柱状图",
+      "notationScope": "统计图指南；柱长以零为基准，负数允许；当前分支单序列。",
+      "semanticFields": {
+        "measurement": "类别、总体、时期、计数/率/差值及单位分母是否可比？",
+        "ordering": "自然顺序还是按值排序？缺失类别怎样处理？当前工具拒绝null，不能删掉或补零。"
+      },
+      "dataContract": [
+        "source,unit,xLabel,yLabel；values:[{x:类别字符串,y:有限数}]",
+        "数值已经聚合，不再自动count；显示顺序按输入；负数可用，null须先澄清"
+      ],
+      "sources": [
+        "https://service-manual.ons.gov.uk/data-visualisation/chart-types/bar-charts"
+      ]
+    },
+    "class": {
+      "name": "类图",
+      "notationScope": "UML启发的类型结构子集；不宣称全UML支持。",
+      "semanticFields": {
+        "level": "概念类还是代码类？各类型是class、abstract、interface、enum或record中的哪一种？",
+        "relations": "每条关系的种类、方向、成员含义及未能表示的多重性是什么？"
+      },
+      "dataContract": [
+        "types:[{id,label,kind,row?,col?,attributes?:[{name,type?,visibility?,static?}],methods?:[{name,parameters?,returns?,visibility?,static?,abstract?}]}]；kind=class/abstract/interface/enum/record；visibility=public/protected/package/private；row为0..12整数，col为0..12的0.5倍数",
+        "relationships?:[{from,to,kind,label?}]；kind仅dependency/association/inheritance/realization/composition/aggregation。dependency：from依赖to；association：from持有to；inheritance：具体类型from→一般类型to，类和接口边界不能混用；realization：非接口from→所实现接口to；composition/aggregation：整体from→部分to，分别为生命周期拥有/分组关系。继承无环，不用虚构方法凑图"
+      ],
+      "sources": [
+        "https://www.omg.org/spec/UML/2.5.1/",
+        "https://www.omg.org/spec/UML/20161101/UML.xmi"
+      ]
+    },
+    "dataflow": {
+      "name": "数据流图",
+      "notationScope": "自定义分阶段数据流；参考DFD概念，未实现全部标准DFD符号。",
+      "semanticFields": {
+        "boundary": "逻辑/物理视角、系统边界和分解层级？",
+        "roles": "哪些是外部实体、处理、存储？每条流携带什么材料，跨层是否一致？"
+      },
+      "dataContract": [
+        "stages:[{label}]；nodes:[{id,label,type,stage,row}]；stage/row从0开始",
+        "type=external表示来源或去向、backend表示处理、database表示存储；flows:[{from,to,label}]；label写数据内容而非控制动作"
+      ],
+      "sources": [
+        "https://www.ibm.com/think/topics/data-flow-diagram"
+      ]
+    },
+    "erd": {
+      "name": "实体关系图",
+      "notationScope": "原生基数端点图；需声明端点读法，不声称覆盖Chen全部记法。",
+      "semanticFields": {
+        "level": "概念/逻辑/物理哪个层级，采用什么表示法？",
+        "cardinality": "两端各允许最少和最多多少，实体实例与记录标识如何区分？"
+      },
+      "dataContract": [
+        "entities:[{id,label,row?,col?,attributes?:[{name,type?,key?,references?}]}]；概念级可省属性，PK/FK非所有层级必需",
+        "relationships:[{from,to,label?,fromCardinality,toCardinality,fromOptional?,toOptional?}]；Cardinality=one/many；Optional=true代表该端允许0"
+      ],
+      "sources": [
+        "https://www.ibm.com/think/topics/entity-relationship-diagram"
+      ]
+    },
+    "lifecycle": {
+      "name": "生命周期／状态图",
+      "notationScope": "简化状态图；不支持完整并行区域、层次状态与执行语义。",
+      "semanticFields": {
+        "subject": "始终是哪一个对象？每个状态成立时什么条件保持为真？",
+        "transition": "初始/终止、触发/守卫/效果及回退？允许明确的自动完成转换。"
+      },
+      "dataContract": [
+        "states:[{id,label,type,sublabel?}]，至少2项；type仅start/active/waiting/decision/success/failure/neutral/external，分别表示初始/进行中/等待/判断/成功/失败/中性停放或结束/外部处理；没有end或stop类型",
+        "mainPath:[id]至少2项，列出从初始状态开始的主路径；每个相邻对需有transition，非主路径状态从已有状态分出，回到较早主路径状态表示回退；transitions:[{from,to,label?,note?,variant?}]。活动用“正在核查”等状态描述，勿偷换对象"
+      ],
+      "sources": [
+        "https://www.omg.org/spec/UML/2.5.1/",
+        "https://www.omg.org/spec/UML/20161101/UML.xmi"
+      ]
+    },
+    "line": {
+      "name": "折线图",
+      "notationScope": "统计图指南而非形式规范；当前分支单序列直线连接、缺失断线、保守零基线。",
+      "semanticFields": {
+        "measurement": "X的连续/顺序依据、采样间隔、Y的单位与统计口径？",
+        "encoding": "缺失和连线含义？若需阶梯/预测区间/非零基线，当前分支不支持，不偷偷替代。"
+      },
+      "dataContract": [
+        "source,unit,xLabel,yLabel,xType:temporal|quantitative|ordinal",
+        "values:[{x,y}]；y有限数或null；日期严格递增；时间戳含时区，日期按UTC；不得把漏掉的预期日期直接删除"
+      ],
+      "sources": [
+        "https://service-manual.ons.gov.uk/data-visualisation/chart-types/line-chart"
+      ]
+    },
+    "mindmap": {
+      "name": "思维导图",
+      "notationScope": "采用有依据的分解模板；basis与MECE是所选方法约束，非全部思维导图标准。",
+      "semanticFields": {
+        "scope": "中心问题、范围与停止展开的条件？",
+        "basis_test": "每层依据如何经重叠/遗漏反例检验？",
+        "mode": "采用本能力一次提交全树的适配模式；不是原技能逐层询问确认。"
+      },
+      "dataContract": [
+        "data直接是{id,label,intro,basis,children:[递归节点]}",
+        "每个非叶basis:{type,logic,why}；叶basis=null；全图ID唯一；同次分解同依据；跨分支事实可重叠但须解释"
+      ],
+      "sources": [
+        "https://github.com/Trouvaille-xx/mece-decompose-skill/blob/main/SKILL.md"
+      ]
+    },
+    "pie": {
+      "name": "饼图",
+      "notationScope": "统计图指南；少类别和显著差异是可读性建议，不是数学定义。",
+      "semanticFields": {
+        "whole": "整体的总体、时期、单位和总量具体是什么？",
+        "partition": "分类为何互斥且穷尽？剩余项如何计入？不能只勾true。",
+        "choice": "为什么强调组成而非精确差异？类别是否过多或相近？"
+      },
+      "dataContract": [
+        "source,unit,denominator:{label,value>0},exhaustive:true,mutuallyExclusive:true",
+        "values:[{x:类别,y:非负数量}]；合计等于分母；不把已四舍五入百分比当精确原始量；本工具只画单整体"
+      ],
+      "sources": [
+        "https://service-manual.ons.gov.uk/data-visualisation/chart-types/pie-and-doughnut-charts"
+      ]
+    },
+    "sequence": {
+      "name": "时序图",
+      "notationScope": "简化消息时序；不支持完整UML组合片段与并发语义。",
+      "semanticFields": {
+        "scenario": "生命线是谁、场景前提、设计还是实录？",
+        "messages": "消息的发送接收、已知先后、回复含义；是否省略并发或条件？"
+      },
+      "dataContract": [
+        "participants:[{id,label,type}]，type可选external/frontend/backend",
+        "messages:[{from,to,label,variant?}]按顺序填写；y由工具补；variant=default/return只是线型，不能单凭虚线声称UML操作回复"
+      ],
+      "sources": [
+        "https://www.omg.org/spec/UML/2.5.1/",
+        "https://www.omg.org/spec/UML/20161101/UML.xmi"
+      ]
+    },
+    "timeline": {
+      "name": "时间线",
+      "notationScope": "通用时间线，没有宣称统一国际图形标准；当前工具为时间点事件。",
+      "semanticFields": {
+        "time": "时间基准、时区、历法与精度？当前分支需明确可解析的时间点。",
+        "evidence": "计划/实录/模拟及来源、未知范围？时间先后不能证明因果。"
+      },
+      "dataContract": [
+        "meta:{evidence,timezone?}；evidence仅observed（实际记录）/illustrative（说明、计划或模拟）；timezone为IANA时区，缺省UTC；不是measured/actual/planned。计划身份还须在source与讲解中明确",
+        "events:[{id,at,title,lane?,detail?,kind?}]；kind仅default/change/alert/action/recovery。at为完整ISO时间戳YYYY-MM-DDTHH:MM[:SS[.sss]]Z或显式±HH:MM偏移；不能只给日期。lanes?:[{id,label}]，lane须引用存在的泳道；只有年份等低精度资料应退出本分支而非补造日期"
+      ],
+      "sources": []
+    },
+    "tree": {
+      "name": "树图",
+      "notationScope": "根树结构；分类互斥完备不是树的数学定义。",
+      "semanticFields": {
+        "relation": "根是什么？父子边统一表示什么关系？",
+        "coverage": "覆盖范围、兄弟顺序及有意省略的交叉关系？"
+      },
+      "dataContract": [
+        "nodes:[{id,label,parent?,sublabel?}]；恰好一个根无parent；其余一个有效parent；连通无环"
+      ],
+      "sources": [
+        "https://xlinux.nist.gov/dads/HTML/tree.html"
+      ]
+    },
+    "waterfall": {
+      "name": "时长瀑布图",
+      "notationScope": "参考请求时序瀑布；parent在本工具仅表示时间包含，不代表所有异步因果父子。",
+      "semanticFields": {
+        "time": "共同零点、单位、每行对象、计划还是实测？",
+        "totals": "哪些区间并行或包含，历时和累计工作量如何区分？"
+      },
+      "dataContract": [
+        "meta:{unit,evidence}；spans:[{id,name,start,duration,parent?,service?}]；start/duration非负同单位",
+        "parent若填写，子区间须位于父区间内；duration是本适配器要求，不是通用瀑布图定义"
+      ],
+      "sources": [
+        "https://developer.chrome.com/docs/devtools/network/reference/#waterfall"
+      ]
+    },
+    "workflow": {
+      "name": "流程图",
+      "notationScope": "自定义工作流表示；不是完整ISO5807或UML活动图。",
+      "semanticFields": {
+        "scope": "开始、完成和参与责任分别是什么？",
+        "control": "分支、未知、失败、循环与合流如何处理？无线性分支可明确写无。"
+      },
+      "dataContract": [
+        "lanes:[{id,label}]；nodes:[{id,label,type,lane,col,sublabel?}]；col是步骤列，从0开始",
+        "edges:[{from,to,label?,role?}]；分支role=branch；mainPath?:[id]；type可选backend/frontend/external/security"
+      ],
+      "sources": [
+        "https://www.iso.org/standard/11955.html",
+        "https://www.omg.org/spec/UML/2.5.1/"
+      ]
+    }
+  }
+}

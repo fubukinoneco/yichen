@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-conversation-attachment-ingress-check" },
+  "include": [
+    "../src/env.d.ts",
+    "../src/ui/authenticated-desktop.tsx",
+    "conversation-attachment-ingress.test.ts",
+    "interactive-attachments.test.tsx",
+    "ai-floating-view.test.tsx",
+    "conversation-media-content.test.tsx",
+    "../../../.tmp/yichen-contracts/**/*.ts"
+  ]
+}

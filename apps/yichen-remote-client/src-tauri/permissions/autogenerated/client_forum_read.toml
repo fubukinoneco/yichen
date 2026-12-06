@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-forum-read"
+description = "Enables the client_forum_read command without any pre-configured scope."
+commands.allow = ["client_forum_read"]
+
+[[permission]]
+identifier = "deny-client-forum-read"
+description = "Denies the client_forum_read command without any pre-configured scope."
+commands.deny = ["client_forum_read"]

@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.validation.json",
+  "include": [
+    "../**/*.ts", "../**/*.tsx", "../../../../src/env.d.ts",
+    "../../../../tests/multimedia-*.test.ts", "../../../../tests/multimedia-*.test.tsx",
+    "../../../../tests/media-system-controls.test.ts", "../../../../tests/media-player.test.ts",
+    "../../../../tests/resource-use-coordinator.test.ts", "../../../../tests/component-music-video-authority.test.ts",
+    "../../../../tests/component-author-host-api.test.ts", "../../../platform/multimedia-runtime.ts"
+  ]
+}

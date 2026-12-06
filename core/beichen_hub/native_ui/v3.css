@@ -1,0 +1,709 @@
+/* The native document retains its existing scroll owners. The host owns the domain bar. */
+body.v3-shell {
+  --shell-header-height: 52px;
+}
+body.v3-shell[data-embedded="true"] {
+  --shell-header-height: 0px;
+}
+body.v3-shell > header {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+}
+body.v3-shell > header .appHeaderInner {
+  display: flex;
+  align-items: center;
+  padding: 0 20px;
+}
+body.v3-shell > main {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+body.v3-shell .v3PageFrame {
+  position: relative;
+}
+body.v3-shell[data-embedded="true"]:not(.xingshi-page) {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+body.v3-shell[data-embedded="true"]:not(.xingshi-page) > main {
+  min-height: 0;
+  overflow: hidden;
+}
+body.v3-shell:is(.xingshi-page, :not([data-embedded="true"])) .v3PageFrame {
+  height: auto;
+  overflow: visible;
+}
+body.v3-shell:is(.xingshi-page, :not([data-embedded="true"])) .v3Directory {
+  position: sticky;
+  top: var(--shell-header-height);
+  max-height: calc(100dvh - var(--shell-header-height));
+}
+body.v3-shell:is(.xingshi-page, :not([data-embedded="true"])) .v3PageContent {
+  overflow: visible;
+}
+.settingsNavigationLoading {
+  position: absolute;
+  inset: 0 0 auto var(--settings-rail);
+  z-index: 2;
+  height: 2px;
+  pointer-events: none;
+}
+.settingsNavigationLoading:has(> span:not(:empty)) {
+  background: var(--settings-accent);
+}
+.settingsNavigationNotice {
+  position: absolute;
+  z-index: 2;
+  inset: 4px 8px auto auto;
+  max-width: min(440px, calc(100% - 16px));
+}
+.v3Directory {
+  display: flex;
+  flex-direction: column;
+}
+.v3Directory .settings-nav {
+  min-height: 0;
+  gap: 8px;
+}
+.v3Directory .settings-directory-toggle {
+  margin: 0;
+}
+.v3Directory .settings-nav-label {
+  color: var(--settings-nav-text);
+}
+.settings-group-head > .summaryGrid {
+  width: 100%;
+  flex: 1;
+}
+@container settings-standard (max-width: 760px) {
+  body.v3-shell:is(.xingshi-page, :not([data-embedded="true"])) .v3Directory {
+    position: relative;
+    top: auto;
+    max-height: none;
+  }
+  .settingsNavigationLoading, .settingsNavigationNotice {
+    top: 51px;
+  }
+  .settingsNavigationLoading {
+    left: 0;
+  }
+}
+.v3ModelPage .configLayout {
+  grid-template-columns: minmax(0, 1fr);
+}
+.v3ModelPage .configBody {
+  padding-top: 0;
+}
+.v3ModelPage #rolePage {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.v3ModelHome {
+  display: grid;
+  gap: 14px;
+}
+.modelSetupGuide {
+  padding: 12px 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+.modelSetupGuide h3 {
+  margin: 0 0 16px;
+  font-size: 16px;
+}
+.modelSetupSteps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.modelSetupSteps li {
+  position: relative;
+  min-width: 0;
+  padding-right: 16px;
+}
+.modelSetupSteps li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 14px;
+  left: 28px;
+  right: 0;
+  border-top: 1px solid var(--line);
+}
+.modelSetupNumber {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--ink-strong);
+  background: var(--panel);
+  font-weight: 600;
+}
+.modelSetupSteps strong {
+  font-size: 14px;
+}
+.modelSetupSteps p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .modelSetupSteps {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .modelSetupSteps li {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr);
+    gap: 12px;
+    padding: 0 0 20px;
+  }
+  .modelSetupSteps li:not(:last-child)::before {
+    left: 14px;
+    top: 28px;
+    bottom: 0;
+    right: auto;
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+  .modelSetupSteps li:last-child {
+    padding-bottom: 0;
+  }
+}
+.v3ModelHomeGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(260px, 1fr));
+  gap: 16px;
+}
+.v3ModelHomeGrid .settings-field > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+}
+#searchChannelsBody .settings-actions button,
+#beichenPrimarySearch .settings-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.v3ModelHomeGrid .settings-field input[type="checkbox"],
+#searchChannelsEnabled {
+  width: auto;
+  margin: 0;
+}
+.v3ReadonlyBlock {
+  display: grid;
+  gap: 6px;
+  padding: 14px 16px;
+  border-left: 3px solid var(--line);
+  background: var(--panel);
+}
+.v3ReadonlyBlock strong {
+  color: var(--ink-strong);
+}
+.v3InlineStatus {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.v3QQPage .settings-field-grid {
+  align-items: start;
+}
+.v3QQSplit {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.v3QQSplit > .settings-group {
+  margin: 0;
+}
+.v3QQPage .settings-group .settings-group {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--line-soft);
+  border-radius: 0;
+  box-shadow: none;
+}
+.v3QQPage section.settings-group > header.settings-group-head > button[id^="refreshQQ"] {
+  display: none;
+}
+.v3Table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--raised);
+}
+.v3Table th,
+.v3Table td {
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: left;
+  vertical-align: top;
+}
+.v3Table th {
+  color: var(--faint);
+  font-size: 12px;
+  font-weight: 700;
+}
+.v3Table input,
+.v3Table select {
+  width: 100%;
+  min-width: 0;
+}
+.v3EditableTable textarea {
+  min-width: 160px;
+  min-height: 72px;
+  resize: vertical;
+}
+.v3EditableTable .xingshiCellNumber {
+  width: 96px;
+  min-width: 80px;
+}
+.v3EditableTable .xingshiCellShort {
+  width: 140px;
+  min-width: 120px;
+}
+.v3TableActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.v3MissingValue {
+  color: var(--faint);
+  font-style: normal;
+}
+.v3RefreshToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.v3RefreshToolbar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.v3RefreshToolbar input[type="number"] {
+  width: 70px;
+}
+.v3RefreshState {
+  color: var(--muted);
+  font-size: 12px;
+}
+.v3RefreshState:empty,
+.status:empty {
+  display: none;
+}
+.iconButton {
+  width: 34px;
+  min-width: 34px;
+  padding: 0;
+  font-size: 18px;
+}
+.v3Pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 0;
+  flex-wrap: wrap;
+}
+.v3Pager label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.v3Pager select {
+  width: 72px;
+}
+.v3Pager input {
+  width: 70px;
+}
+.v3StatusCards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.v3StatusCards > .v3GuidanceCard {
+  grid-column: 1 / -1;
+}
+.v3Fact {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.45fr) minmax(0, 1fr);
+  gap: 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.v3Fact:last-child {
+  border-bottom: 0;
+}
+.v3Fact span {
+  color: var(--muted);
+}
+.v3Fact strong {
+  overflow-wrap: anywhere;
+}
+.v3GuidanceGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line-soft);
+}
+.v3GuidanceGrid a {
+  display: grid;
+  gap: 5px;
+  padding: 14px;
+  background: var(--raised);
+  color: var(--ink-strong);
+  text-decoration: none;
+}
+.v3GuidanceGrid a span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.v3DefinitionGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line-soft);
+}
+.v3DefinitionGrid > div {
+  min-width: 0;
+  padding: 12px;
+  background: var(--raised);
+}
+.v3DefinitionGrid span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.v3DefinitionGrid pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sequenceToolTree {
+  min-width: 0;
+  border: 1px solid var(--line);
+  background: var(--raised);
+}
+.sequenceTreeNode {
+  min-width: 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.sequenceTreeNode:last-child {
+  border-bottom: 0;
+}
+.sequenceTreeNode > summary {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  min-height: 48px;
+  padding: 8px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.sequenceTreeNode > summary::-webkit-details-marker {
+  display: none;
+}
+.sequenceTreeNode > summary:hover {
+  background: var(--panel);
+}
+.sequenceTreeNode > summary > span:nth-child(2) {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+.sequenceTreeNode > summary small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.sequenceTreeChevron {
+  color: var(--muted);
+  font-size: 20px;
+  transition: transform 120ms ease;
+}
+.sequenceTreeNode[open] > summary > .sequenceTreeChevron {
+  transform: rotate(90deg);
+}
+.sequenceTreeCount {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.sequenceTreeBranch {
+  min-width: 0;
+  padding: 0 12px 12px 28px;
+}
+.sequenceTreeBranch > .sequenceTreeNode {
+  border-left: 2px solid var(--line);
+}
+.sequenceCapabilityLeaves {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+  gap: 8px;
+  min-width: 0;
+  padding-top: 8px;
+}
+.sequenceCapabilityLeaf {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background: var(--panel);
+}
+.sequenceCapabilityLeaf header,
+.sequenceCapabilityLeaf footer {
+  display: flex;
+  min-width: 0;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+.sequenceCapabilityLeaf strong,
+.sequenceCapabilityLeaf p,
+.sequenceCapabilityLeaf .mini {
+  overflow-wrap: anywhere;
+}
+.sequenceCapabilityLeaf p {
+  margin: 0;
+  color: var(--ink);
+}
+.sequenceCapabilityLeaf footer {
+  justify-content: flex-start;
+  color: var(--muted);
+  font-size: 12px;
+}
+.sequenceReadToolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+}
+.sequenceReadToolbar label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+}
+.sequenceReadLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 28%);
+  min-height: 620px;
+  border: 1px solid var(--line);
+  border-top: 0;
+  background: var(--raised);
+}
+.sequenceViewport {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  cursor: grab;
+  background-color: #f7f9fa;
+  background-image:
+    linear-gradient(var(--line-soft) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line-soft) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.sequenceViewport:active {
+  cursor: grabbing;
+}
+.sequenceCanvas {
+  position: absolute;
+  inset: 0;
+  width: 1200px;
+  height: 900px;
+  transform-origin: 0 0;
+}
+.sequenceCanvas svg {
+  position: absolute;
+  inset: 0;
+}
+.sequenceCanvas line {
+  stroke: #617083;
+  stroke-width: 2;
+}
+.sequenceCanvas marker path {
+  fill: #617083;
+}
+.sequenceReadNode {
+  position: absolute;
+  display: grid;
+  gap: 7px;
+  width: 230px;
+  min-height: 92px;
+  padding: 12px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--ink-strong);
+  box-shadow: 0 4px 12px rgba(22, 31, 41, 0.08);
+}
+.sequenceReadNode span,
+.sequenceReadNode small {
+  color: var(--muted);
+}
+.sequenceDocument {
+  min-width: 0;
+  overflow: auto;
+  padding: 16px;
+  border-left: 1px solid var(--line);
+  background: var(--panel);
+}
+.sequenceDocument pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.xingshiFormalLayout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 26%);
+  min-height: 620px;
+  border: 1px solid var(--line);
+  border-top: 0;
+}
+.xingshiFormalViewport {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  cursor: grab;
+  background-color: #f7f9fa;
+  background-image:
+    linear-gradient(var(--line-soft) 1px, transparent 1px),
+    linear-gradient(90deg, var(--line-soft) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.xingshiFormalCanvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+.xingshiFormalCanvas svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.xingshiFormalCanvas line {
+  stroke: #617083;
+  stroke-width: 2;
+}
+.xingshiFormalCanvas marker path {
+  fill: #617083;
+}
+.xingshiFormalCanvas text {
+  fill: var(--muted);
+  font-size: 11px;
+}
+.xingshiFormalNode {
+  position: absolute;
+  display: grid;
+  gap: 6px;
+  padding: 11px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--faint);
+  border-radius: 6px;
+  background: var(--raised);
+  color: var(--ink-strong);
+  box-shadow: 0 4px 12px rgba(22, 31, 41, 0.08);
+}
+.xingshiFormalNode.ready {
+  border-left-color: var(--accent);
+}
+.xingshiFormalNode span,
+.xingshiFormalNode small {
+  color: var(--muted);
+}
+.sequenceDocument dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 7px 10px;
+}
+.sequenceDocument dt {
+  color: var(--muted);
+}
+.sequenceDocument dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 980px) {
+  .v3QQSplit {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 980px) {
+  .v3StatusCards {
+    grid-template-columns: 1fr;
+  }
+  .v3StatusCards > .v3GuidanceCard {
+    grid-column: auto;
+  }
+  .v3GuidanceGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sequenceReadLayout {
+    grid-template-columns: 1fr;
+    grid-template-rows: 520px auto;
+  }
+  .sequenceDocument {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+@media (max-width: 980px) {
+  .xingshiFormalLayout {
+    grid-template-columns: 1fr;
+    grid-template-rows: 520px auto;
+  }
+  .xingshiFormalLayout .sequenceDocument {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}
+@media (max-width: 620px) {
+  .v3ModelHomeGrid {
+    grid-template-columns: 1fr;
+  }
+  .v3ModelHomeGrid .settings-field,
+  .v3ModelHomeGrid .settings-field:nth-child(2n) {
+    border-right: 0;
+  }
+  .v3ModelHomeGrid .settings-field.wide {
+    grid-column: auto;
+  }
+  .v3GuidanceGrid,
+  .v3DefinitionGrid {
+    grid-template-columns: 1fr;
+  }
+  .v3RefreshToolbar,
+  .v3Pager {
+    justify-content: flex-start;
+  }
+}

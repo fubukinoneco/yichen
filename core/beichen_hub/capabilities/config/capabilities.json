@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "worker_threads": 4,
+  "default_timeout_seconds": 30.0,
+  "cancellation_poll_seconds": 0.05,
+  "shutdown_wait_seconds": 2.0,
+  "max_result_bytes": 1048576,
+  "generation_history_limit": 8,
+  "overrides": {}
+}

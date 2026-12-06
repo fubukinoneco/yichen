@@ -1,0 +1,8 @@
+{
+  "name": "@yichen/desktop",
+  "version": "0.2.3",
+  "private": true,
+  "scripts": {
+    "tauri": "tauri"
+  }
+}

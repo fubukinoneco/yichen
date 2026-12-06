@@ -1,0 +1,16 @@
+{
+  "id": "tree.general.v2",
+  "name": "树图",
+  "notationScope": "根树结构；分类互斥完备不是树的数学定义。",
+  "semanticFields": {
+    "relation": "根是什么？父子边统一表示什么关系？",
+    "coverage": "覆盖范围、兄弟顺序及有意省略的交叉关系？"
+  },
+  "dataContract": [
+    "nodes:[{id,label,parent?,sublabel?}]；恰好一个根无parent；其余一个有效parent；连通无环"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://xlinux.nist.gov/dads/HTML/tree.html"
+  ]
+}

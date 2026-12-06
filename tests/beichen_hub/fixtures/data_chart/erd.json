@@ -1,0 +1,115 @@
+{
+  "id": "erd",
+  "type": "erd",
+  "branch": "erd.general.v2",
+  "title": "一本书可以被不同读者先后借阅",
+  "note_id": "note-erd",
+  "note_version": 2,
+  "audience": "中学生信息技术拓展课",
+  "question": "为什么借阅记录要独立出来？",
+  "prototype": "在这个简化借阅系统中，每条借阅记录恰好关联一位读者和一本实体书册。一位读者可以没有借阅记录，也可以有多条；一本书册也可以先后出现在多条借阅记录里。因此借阅记录应独立编号，而不能把读者姓名直接当成书册的永久属性。",
+  "purpose": "解释为何历史借阅不能作为书册单一永久属性",
+  "object": "读者、实体书册与借阅记录",
+  "angle": "记录标识、外键与零到多的关系",
+  "source": "教学编写或模拟；非实测与史料",
+  "limits": "这是历史记录关系，不表示同一本书可同时外借给多人；并发借阅限制还需要业务规则。",
+  "data": {
+    "schema_version": 1,
+    "diagram_type": "erd",
+    "meta": {
+      "title": "一本书可以被不同读者先后借阅",
+      "locale": "zh-CN",
+      "quality_profile": "showcase"
+    },
+    "layout": {
+      "mode": "grid",
+      "gapX": 100,
+      "gapY": 70
+    },
+    "entities": [
+      {
+        "id": "reader",
+        "label": "读者",
+        "row": 0,
+        "col": 0,
+        "attributes": [
+          {
+            "name": "reader_id",
+            "type": "int",
+            "key": "pk"
+          },
+          {
+            "name": "姓名",
+            "type": "text"
+          }
+        ]
+      },
+      {
+        "id": "loan",
+        "label": "借阅记录",
+        "row": 0,
+        "col": 1,
+        "attributes": [
+          {
+            "name": "loan_id",
+            "type": "int",
+            "key": "pk"
+          },
+          {
+            "name": "reader_id",
+            "type": "int",
+            "key": "fk",
+            "references": "reader.reader_id"
+          },
+          {
+            "name": "copy_id",
+            "type": "int",
+            "key": "fk",
+            "references": "copy.copy_id"
+          }
+        ]
+      },
+      {
+        "id": "copy",
+        "label": "实体书册",
+        "row": 0,
+        "col": 2,
+        "attributes": [
+          {
+            "name": "copy_id",
+            "type": "int",
+            "key": "pk"
+          },
+          {
+            "name": "书名",
+            "type": "text"
+          }
+        ]
+      }
+    ],
+    "relationships": [
+      {
+        "id": "loan-reader",
+        "from": "loan",
+        "to": "reader",
+        "label": "由谁借",
+        "fromCardinality": "many",
+        "fromOptional": true,
+        "toCardinality": "one"
+      },
+      {
+        "id": "loan-copy",
+        "from": "loan",
+        "to": "copy",
+        "label": "借哪册",
+        "fromCardinality": "many",
+        "fromOptional": true,
+        "toCardinality": "one"
+      }
+    ]
+  },
+  "semantics": {
+    "level": "教学用逻辑数据模型；本例展示键，概念模型不强制要求物理外键。",
+    "cardinality": "按实例之间允许的关联数量解释基数；不是任务执行方向。"
+  }
+}

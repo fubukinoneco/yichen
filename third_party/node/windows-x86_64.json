@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "product": "Node.js",
+  "version": "24.22.1",
+  "platform": "windows-x86_64",
+  "distribution_provider": "Node.js project",
+  "source_page": "https://nodejs.org/en/download",
+  "checksums_url": "https://nodejs.org/dist/v24.22.1/SHASUMS256.txt",
+  "archive_file": "node-v24.22.1-win-x64.zip",
+  "archive_url": "https://nodejs.org/dist/v24.22.1/node-v24.22.1-win-x64.zip",
+  "archive_size_bytes": null,
+  "archive_sha256": "d2046d28c2c3dcd211ac5145c0bf30e2047ef9dfb306693c8c6e2eccd8b95fa5",
+  "source_directory": "var/build-tools/node-v24.22.1-win-x64",
+  "release_directory": "runtime/data-chart/node",
+  "license": "MIT and bundled third-party notices",
+  "files": [
+    {
+      "path": "node.exe",
+      "size_bytes": 93915464,
+      "sha256": "d702daa815eabbff763c7d3808e235cf031cf2ca70211b56847bc72f51e240e5",
+      "source_url": "https://nodejs.org/dist/v24.22.1/win-x64/node.exe"
+    },
+    {
+      "path": "LICENSE",
+      "size_bytes": 160555,
+      "sha256": "ed34dd8e3f0a78dbaf00d0444ce8e285b015b765379c2e17880455f70370f8e9",
+      "source_url": "https://raw.githubusercontent.com/nodejs/node/v24.22.1/LICENSE",
+      "line_endings": "CRLF",
+      "normalized_lf_size_bytes": 157609,
+      "normalized_lf_sha256": "5888dbb9a1d2b18f2c3e6c5f6af1b39de658372b402a0577b002777f14c62ace"
+    }
+  ]
+}

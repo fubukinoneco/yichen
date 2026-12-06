@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "runtime_id": "windows-command-sandbox",
+  "platform": "windows-x86_64",
+  "distribution_scope": "internal_local_validation_only",
+  "redistribution_gap": "exact_executable_linked_component_notices_not_established",
+  "protocol": "yichen.windows-command-sandbox.codex-mxc.v1",
+  "codex": {
+    "version": "0.169.0-alpha.11",
+    "commit": "4ca5e9756092085ab0e250a8e69598d226446a94",
+    "license": "Apache-2.0",
+    "archive": {
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.169.0-alpha.11/codex-app-server-x86_64-pc-windows-msvc.exe.tar.gz",
+      "size_bytes": 100391408,
+      "sha256": "6cbaa2bb4f49696d676dcfcf79513aa01c59cc69efbf16d947267dd551054a87"
+    },
+    "binary_url": "https://github.com/openai/codex/releases/download/rust-v0.169.0-alpha.11/codex-app-server-x86_64-pc-windows-msvc.exe"
+  },
+  "mxc": {
+    "version": "1.0.0",
+    "commit": "b21120168d70befe12356411423266bfef168446",
+    "license": "MIT"
+  },
+  "aws_lc": {
+    "version": "0.45.0",
+    "source_commit": "7943223c99d909bc399bdf1b856821bb04f1f3c5",
+    "native_commit": "02561621ffa4cf17c0c4f70bc11a82df36b42ae9",
+    "archive": {
+      "url": "https://static.crates.io/crates/aws-lc-sys/aws-lc-sys-0.45.0.crate",
+      "size_bytes": 9725710,
+      "sha256": "9bff6c3b54fad79a2e60b8102caf565819711497c1f5f092f49508e2f5c31b27"
+    }
+  },
+  "notice_urls": {
+    "aws-lc-NOTICE.txt": "https://raw.githubusercontent.com/aws/aws-lc/02561621ffa4cf17c0c4f70bc11a82df36b42ae9/NOTICE",
+    "aws-lc-sys-LICENSE.txt": "https://static.crates.io/crates/aws-lc-sys/aws-lc-sys-0.45.0.crate",
+    "codex-LICENSE.txt": "https://raw.githubusercontent.com/openai/codex/4ca5e9756092085ab0e250a8e69598d226446a94/LICENSE",
+    "codex-NOTICE.txt": "https://raw.githubusercontent.com/openai/codex/4ca5e9756092085ab0e250a8e69598d226446a94/NOTICE",
+    "fiat-crypto-LICENSE.txt": "https://static.crates.io/crates/aws-lc-sys/aws-lc-sys-0.45.0.crate",
+    "jitterentropy-LICENSE.bsd.txt": "https://raw.githubusercontent.com/aws/aws-lc/02561621ffa4cf17c0c4f70bc11a82df36b42ae9/third_party/jitterentropy/jitterentropy-library/LICENSE.bsd",
+    "microsoft-mxc-LICENSE.txt": "https://raw.githubusercontent.com/microsoft/mxc/b21120168d70befe12356411423266bfef168446/LICENSE.md"
+  },
+  "program_files": [
+    {
+      "path": "runtime/windows-command-sandbox/codex-app-server.exe",
+      "size_bytes": 298514736,
+      "sha256": "673affa9804325a72721f76db9f2427d6549f30f3ad0da621f30eceed81df0bf"
+    },
+    {
+      "path": "runtime/windows-command-sandbox/manifest.json",
+      "size_bytes": 246,
+      "sha256": "ed0cdf162a65cfc63656237acc4134cb9f8d1d71a727249f4543969cd3350cc8"
+    },
+    {
+      "path": "runtime/windows-command-sandbox/notices/aws-lc-NOTICE.txt",
+      "size_bytes": 75,
+      "sha256": "f97c469fa666b51b3dae2e1530504a5ee73bbf47b980aa76746d26c271dd591d"
+    },
+    {
+      "path": "runtime/windows-command-sandbox/notices/aws-lc-sys-LICENSE.txt",
+      "size_bytes": 20337,
+      "sha256": "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e"
+    },
+    {
+      "path": "runtime/windows-command-sandbox/notices/codex-LICENSE.txt",
+      "size_bytes": 10926,
+      "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc"
+    },
+    {
+      "path": "runtime/windows-command-sandbox/notices/codex-NOTICE.txt",
+      "size_bytes": 242,
+      "sha256": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915"
+    },
+    {
+      "path": "runtime/windows-command-sandbox/notices/fiat-crypto-LICENSE.txt",
+      "size_bytes": 1161,
+      "sha256": "43e358d7b6eb109d0f51f7b3a090fd82607965767c25fadee39e922475de2061"
+    },
+    {
+      "path": "runtime/windows-command-sandbox/notices/jitterentropy-LICENSE.bsd.txt",
+      "size_bytes": 1382,
+      "sha256": "13aa749a5b0a454917a944ed8fffc530b784f5ead522b1aacaf4ec8aa55a6239"
+    },
+    {
+      "path": "runtime/windows-command-sandbox/notices/microsoft-mxc-LICENSE.txt",
+      "size_bytes": 1140,
+      "sha256": "d9a1b1e30d633d5732ea18e3cba9538d293ebc53e1a9e4e96ab739e0c5c4f1cb"
+    }
+  ]
+}

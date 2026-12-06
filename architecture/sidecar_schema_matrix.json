@@ -1,0 +1,59 @@
+{
+  "schema_version": 2,
+  "families": [
+    {
+      "owner": "beichen.runtime_state",
+      "engine": "sqlite",
+      "schema_name": "runtime_state",
+      "target_version": 31
+    },
+    {
+      "owner": "yichen.component_instance_metadata",
+      "engine": "json",
+      "schema_name": "component_instance_metadata",
+      "target_version": 2
+    },
+    {
+      "owner": "yichen.component_user_data.document",
+      "engine": "chunked_files",
+      "schema_name": "document",
+      "target_version": 1
+    },
+    {
+      "owner": "yichen.multimedia",
+      "engine": "json",
+      "schema_name": "playlists",
+      "target_version": 1
+    },
+    {
+      "owner": "yichen.notebook",
+      "engine": "sqlite",
+      "schema_name": "notebook",
+      "target_version": 2
+    },
+    {
+      "owner": "yichen.personal_pixel_room",
+      "engine": "sqlite",
+      "schema_name": "personal_pixel_room",
+      "target_version": 6
+    },
+    {
+      "owner": "yichen.research_reader",
+      "engine": "json",
+      "schema_name": "research_reader_state",
+      "target_version": 3
+    },
+    {
+      "owner": "yichen.transfer.conversation_receive_cache",
+      "engine": "json",
+      "schema_name": "receive_cache",
+      "target_version": 1
+    },
+    {
+      "owner": "yichen.transfer.conversation_submitted_media",
+      "engine": "json",
+      "schema_name": "submitted_media",
+      "target_version": 3
+    }
+  ]
+}

@@ -1,0 +1,63 @@
+.chat-local-document__trigger { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+
+.chat-local-document__offers {
+  box-sizing: border-box;
+  width: min(580px, calc(100% - 24px));
+  max-height: min(75vh, 560px);
+  padding: 14px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 8px;
+  background: var(--color-surface-content);
+  color: var(--color-text-primary);
+  overflow: auto;
+}
+.chat-local-document__offers::backdrop { background: rgb(0 0 0 / 40%); }
+.chat-local-document__offers > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.chat-local-document__offers > header > h3 { margin: 0; font-size: 15px; }
+.chat-local-document__offers .chat-local-document__close {
+  flex: 0 0 32px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 5px;
+  background: var(--color-surface-control);
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+.chat-local-document__offers .chat-local-document__close:focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: 2px;
+}
+.chat-local-document__problem { margin: 0 0 10px; color: var(--color-warning-text); font-size: 12px; overflow-wrap: anywhere; }
+.chat-local-document__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 202px), 1fr));
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.chat-local-document__list > li { min-width: 0; }
+
+:is(.unified-conversation__bar, .interactive-workbench-main) .chat-local-document__offers > .chat-local-document__list .conversation-delivery-card {
+  display: grid;
+  align-items: center;
+  padding: 8px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 7px;
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+}
+:is(.unified-conversation__bar, .interactive-workbench-main) .chat-local-document__offers > .chat-local-document__list button.conversation-delivery-card:hover:not(:disabled) {
+  border-color: var(--color-accent-border);
+  background: var(--color-surface-control-hover);
+}

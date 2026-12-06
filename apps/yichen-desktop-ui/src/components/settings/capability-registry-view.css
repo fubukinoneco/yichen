@@ -1,0 +1,70 @@
+.capability-registry {
+  color: inherit;
+  container: capability-registry / inline-size;
+  min-inline-size: 0;
+}
+
+.capability-registry .settings-subtabs { margin-block: 14px; }
+
+.capability-registry__status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding-block: 8px;
+  border-block: 1px solid var(--settings-border);
+  color: var(--settings-muted);
+  font-size: 12px;
+}
+
+.capability-registry__status :is([data-state="stale"], [data-state="unavailable"]),
+.capability-registry-entry__title :is([data-availability="disabled"], [data-availability="unavailable"]) {
+  color: var(--color-warning-text, #85541b);
+}
+
+.capability-registry__tab-count { color: var(--settings-muted); font-size: 11px; }
+
+.capability-registry-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 16px;
+  padding-block: 12px;
+  border-block-end: 1px solid var(--settings-border);
+}
+
+.capability-registry-entry:last-child { border-block-end: 0; }
+.capability-registry-entry__body { min-inline-size: 0; }
+.capability-registry-entry__title, .capability-registry-entry__meta {
+  display: flex;
+  min-inline-size: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+  overflow-wrap: anywhere;
+}
+
+.capability-registry-entry__title strong { font-size: 14px; }
+.capability-registry-entry__title span { color: var(--settings-success); font-size: 12px; }
+.capability-registry-entry p { margin-block: 4px; color: var(--settings-muted); font-size: 13px; overflow-wrap: anywhere; }
+.capability-registry-entry__meta { color: var(--settings-muted); font-size: 12px; }
+.capability-registry-entry__toggle { display: inline-flex; min-inline-size: 0; align-items: center; gap: 6px; font-size: 12px; }
+.capability-registry-entry__toggle input { flex: 0 0 auto; }
+
+.capability-registry__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 10px;
+  border-inline-start: 2px solid var(--settings-danger);
+  background: var(--settings-panel);
+  color: var(--settings-danger);
+  font-size: 13px;
+}
+.capability-registry__error p { margin-block: 4px 0; }
+
+@container capability-registry (max-width: 560px) {
+  .capability-registry-entry { grid-template-columns: minmax(0, 1fr); }
+}

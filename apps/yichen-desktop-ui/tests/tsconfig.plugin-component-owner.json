@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.plugin-standardization.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-plugin-component-owner-tests" },
+  "include": [
+    "../src/env.d.ts",
+    "blank-component.test.tsx",
+    "inspiration-generator-controller.test.ts",
+    "inspiration-generator-domain.test.ts",
+    "inspiration-generator-instance-state-handoff.test.ts",
+    "inspiration-generator-instance-state-store.test.ts",
+    "inspiration-generator-renderer.test.ts",
+    "inspiration-primary-release.test.ts",
+    "interactive-plugin-extension-pages.test.tsx",
+    "interactive-plugin-extension-runtime.test.ts",
+    "interactive-plugin-page.test.tsx",
+    "interactive-plugins.test.tsx",
+    "external-channel-plugin-presentation.test.tsx"
+  ]
+}

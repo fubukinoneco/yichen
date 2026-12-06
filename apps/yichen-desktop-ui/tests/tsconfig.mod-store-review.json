@@ -1,0 +1,15 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-mod-store-review-tests" },
+  "include": [
+    "interactive-plugins.test.tsx",
+    "mod-store-review-runtime.test.ts",
+    "mod-store-review-worker.test.ts",
+    "mod-store-installed-projection.test.ts",
+    "mod-store-unsuccessful-review.test.ts",
+    "mod-store-disabled.test.tsx",
+    "../src/components/mod-store/mod-store-panel.tsx",
+    "../src/ui/desktop-shell.tsx",
+    "../src/env.d.ts"
+  ]
+}

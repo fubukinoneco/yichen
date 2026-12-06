@@ -1,0 +1,26 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "noEmit": true },
+  "include": [
+    "../src/env.d.ts",
+    "../src/modules/notebook/**/*.ts",
+    "../src/modules/notebook/**/*.tsx",
+    "../src/tools/document-core/**/*.ts",
+    "../src/tools/document-editor/**/*.ts",
+    "../src/tools/document-editor/**/*.tsx",
+    "../src/tools/document-capabilities/**/*.ts",
+    "../src/tools/document-capabilities/**/*.tsx",
+    "../src/tools/document-io/**/*.ts",
+    "../src/tools/document-reader/**/*.ts",
+    "document-core/**/*.test.ts",
+    "document-capabilities.test.ts",
+    "document-io.test.ts",
+    "document-reader-formats.test.ts",
+    "document-reader-xlsx.test.ts",
+    "notebook-runtime.test.ts",
+    "notebook-exit.test.ts",
+    "plain-text-buffer.test.ts",
+    "browser/notebook-view-harness.tsx",
+    "browser/document-reader-xlsx-harness.ts"
+  ]
+}

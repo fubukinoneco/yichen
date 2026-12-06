@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-interactive-schedule-tests" },
+  "include": [
+    "../src/env.d.ts",
+    "interactive-schedule-runtime.test.ts",
+    "interactive-schedules.test.tsx"
+  ]
+}

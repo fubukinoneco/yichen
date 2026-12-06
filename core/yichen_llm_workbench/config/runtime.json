@@ -1,0 +1,11 @@
+{
+  "schema_version": "1.0",
+  "worker_threads": 8,
+  "max_active_jobs": 5,
+  "queue_capacity": 256,
+  "request_timeout_seconds": 120,
+  "generation_read_timeout_seconds": 1800,
+  "max_retries": 1,
+  "completed_job_ttl_seconds": 900,
+  "max_result_bytes": 1048576
+}

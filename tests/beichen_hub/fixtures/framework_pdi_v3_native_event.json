@@ -1,0 +1,343 @@
+{
+  "event": {
+    "actor": {
+      "display_name": "Original author",
+      "external_id": "8888888888888888888888888888888888888888888888888888888888888888",
+      "kind": "user",
+      "metadata": {
+        "standard_actor_kind": "user"
+      },
+      "schema_version": "1.0"
+    },
+    "deduplication_key": "yichen.framework.main:pdi-desktop-v2:02d08fd3192a4b918dd8109b9363a1384d430d5c43687c0008b1b49b827628a6",
+    "direct_user_interaction": true,
+    "event_id": "evt_8cace71f7a28432da585bdc7e6fe5edf",
+    "event_type": "message",
+    "execution": {
+      "control_mode": "project",
+      "model_route": null,
+      "schema_version": "1.0",
+      "work_mode_id": 1
+    },
+    "metadata": {
+      "inbound_handling_candidate": {
+        "annotation": null,
+        "forced_trigger_suppressed": false,
+        "reason": "private_always",
+        "schema_version": "1.0",
+        "should_reply": true
+      },
+      "pdi_route": {
+        "account_id": "8888888888888888888888888888888888888888888888888888888888888888",
+        "actor_kind": "user",
+        "conversation_id": "cccccccccccccccccccccccccccccccc",
+        "conversation_kind": "direct",
+        "delivery": {
+          "event_id": "dddddddddddddddddddddddddddddddd",
+          "event_sha256": "1cac9883164db7f16d3e9f757c83e57fc8019ff5e470ee838ae1f3caaa69140b",
+          "origin_sha256": "3258605cbde22cf56e1b61bfa2640e6a7cdbb5361cbaffb4cd37cbafb8c41b83",
+          "recipient_actor_ref": "ffffffffffffffffffffffffffffffff",
+          "scope": {
+            "kind": "personal",
+            "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "target_source_ref": {
+            "device_id": "99999999999999999999999999999999",
+            "person_id": "8888888888888888888888888888888888888888888888888888888888888888",
+            "software_id": "beichen",
+            "source_workspace_id": "receiver-workspace"
+          }
+        },
+        "event_id": "dddddddddddddddddddddddddddddddd",
+        "event_sha256": "3b62675fec9cdbcc6ec3dd6834baa74adc987412eb7e0eb4f3662a532eeb5468",
+        "host_source_ref": {
+          "device_id": "11111111111111111111111111111111",
+          "person_id": "8888888888888888888888888888888888888888888888888888888888888888",
+          "source_workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "origin": {
+          "actor_ref": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "kind": "personal",
+          "native_author": {
+            "device_id": "22222222222222222222222222222222",
+            "native_principal_id": "c6df81ab6cbafcdac95f19cc4a5ec3b9ec63e0383e6579c96ab5165af1f374fe",
+            "person_id": "8888888888888888888888888888888888888888888888888888888888888888",
+            "source_workspace_id": "third-author-workspace"
+          },
+          "source_ref": null,
+          "version": 1,
+          "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "route_version": "pdi.desktop.v2",
+        "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "standard_information": {
+        "actor": {
+          "display_name": "Original author",
+          "external_id": "8888888888888888888888888888888888888888888888888888888888888888",
+          "kind": "user",
+          "metadata": {},
+          "schema_version": "1.0"
+        },
+        "connector_id": "yichen.framework.main",
+        "direct_user_interaction": true,
+        "information_id": "sinfo_61d5f75190144c77a3059b9490abb24f",
+        "information_type": "message",
+        "input_modality": null,
+        "memory_policy": "write",
+        "metadata": {
+          "authenticated_pdi_origin": {
+            "actor_ref": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "kind": "personal",
+            "native_author": {
+              "device_id": "22222222222222222222222222222222",
+              "native_principal_id": "c6df81ab6cbafcdac95f19cc4a5ec3b9ec63e0383e6579c96ab5165af1f374fe",
+              "person_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "source_workspace_id": "third-author-workspace"
+            },
+            "source_ref": null,
+            "version": 1,
+            "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "runtime_adapter": "yichen_framework",
+          "runtime_instance_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "payload_parts": [
+          {
+            "alt_text": null,
+            "asset_ref": null,
+            "attachment": null,
+            "content": "@Current original text",
+            "duration_seconds": null,
+            "metadata": {},
+            "mime_type": null,
+            "part_id": "part_ab9761f5821a4a78b7e2bfa95bcc9225",
+            "part_type": "text",
+            "schema_version": "1.0",
+            "size_bytes": null,
+            "transcript": null
+          }
+        ],
+        "payload_refs": [],
+        "reply_decision": {
+          "annotation": null,
+          "forced_trigger_suppressed": false,
+          "reason": "private_always",
+          "schema_version": "1.0",
+          "should_reply": true
+        },
+        "reply_policy": "should_reply",
+        "routing_policy": {
+          "control_mode": "project",
+          "metadata": {},
+          "model_route": null,
+          "priority": 0,
+          "schema_version": "1.0",
+          "session_id": "framework:pdi.desktop.v2:d2d097d87c4f38a7bcf384b44c73595a133686f27d5c56ea06e159587986c6f9:direct:cccccccccccccccccccccccccccccccc",
+          "work_mode_id": 1
+        },
+        "schema_version": "1.0",
+        "source": {
+          "channel": "personal",
+          "device_id": null,
+          "external_event_id": "pdi-desktop-v2:02d08fd3192a4b918dd8109b9363a1384d430d5c43687c0008b1b49b827628a6",
+          "metadata": {
+            "instance_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "platform": "yichen_framework",
+          "schema_version": "1.0"
+        },
+        "tags": [],
+        "target": {
+          "address": {
+            "account_id": "8888888888888888888888888888888888888888888888888888888888888888",
+            "conversation_id": "cccccccccccccccccccccccccccccccc",
+            "scope": "direct",
+            "session_id": "framework:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:direct:cccccccccccccccccccccccccccccccc",
+            "transport": "personal",
+            "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "kind": "direct_session",
+          "metadata": {},
+          "schema_version": "1.0",
+          "target_id": "cccccccccccccccccccccccccccccccc",
+          "thread_id": null
+        },
+        "timestamp": "1970-01-01T00:00:01Z",
+        "tool_hint": "none"
+      }
+    },
+    "occurred_at": "1970-01-01T00:00:01Z",
+    "payload": {
+      "content": [
+        {
+          "kind": "text",
+          "schema_version": "1.0",
+          "text": "@Current original text"
+        }
+      ],
+      "kind": "message",
+      "schema_version": "1.0"
+    },
+    "raw_payload": null,
+    "received_at": "2026-10-18T04:57:04.176820Z",
+    "reply_target": {
+      "adapter": "yichen_framework",
+      "address": {
+        "account_id": "8888888888888888888888888888888888888888888888888888888888888888",
+        "actor_display_name": "Original author",
+        "actor_id": "8888888888888888888888888888888888888888888888888888888888888888",
+        "conversation_id": "cccccccccccccccccccccccccccccccc",
+        "reply_to_external_message_id": "pdi-desktop-v2:02d08fd3192a4b918dd8109b9363a1384d430d5c43687c0008b1b49b827628a6",
+        "scope": "direct",
+        "session_id": "framework:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:direct:cccccccccccccccccccccccccccccccc",
+        "transport": "personal",
+        "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "instance_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "metadata": {
+        "connector_id": "yichen.framework.main",
+        "pdi_route": {
+          "account_id": "8888888888888888888888888888888888888888888888888888888888888888",
+          "actor_kind": "user",
+          "conversation_id": "cccccccccccccccccccccccccccccccc",
+          "conversation_kind": "direct",
+          "delivery": {
+            "event_id": "dddddddddddddddddddddddddddddddd",
+            "event_sha256": "1cac9883164db7f16d3e9f757c83e57fc8019ff5e470ee838ae1f3caaa69140b",
+            "origin_sha256": "3258605cbde22cf56e1b61bfa2640e6a7cdbb5361cbaffb4cd37cbafb8c41b83",
+            "recipient_actor_ref": "ffffffffffffffffffffffffffffffff",
+            "scope": {
+              "kind": "personal",
+              "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            "target_source_ref": {
+              "device_id": "99999999999999999999999999999999",
+              "person_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "software_id": "beichen",
+              "source_workspace_id": "receiver-workspace"
+            }
+          },
+          "event_id": "dddddddddddddddddddddddddddddddd",
+          "event_sha256": "3b62675fec9cdbcc6ec3dd6834baa74adc987412eb7e0eb4f3662a532eeb5468",
+          "host_source_ref": {
+            "device_id": "11111111111111111111111111111111",
+            "person_id": "8888888888888888888888888888888888888888888888888888888888888888",
+            "source_workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "origin": {
+            "actor_ref": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "kind": "personal",
+            "native_author": {
+              "device_id": "22222222222222222222222222222222",
+              "native_principal_id": "c6df81ab6cbafcdac95f19cc4a5ec3b9ec63e0383e6579c96ab5165af1f374fe",
+              "person_id": "8888888888888888888888888888888888888888888888888888888888888888",
+              "source_workspace_id": "third-author-workspace"
+            },
+            "source_ref": null,
+            "version": 1,
+            "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "route_version": "pdi.desktop.v2",
+          "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "target_kind": "direct_session"
+      },
+      "reply_to_external_message_id": "pdi-desktop-v2:02d08fd3192a4b918dd8109b9363a1384d430d5c43687c0008b1b49b827628a6",
+      "schema_version": "1.0"
+    },
+    "schema_version": "1.0",
+    "session": {
+      "external_id": "cccccccccccccccccccccccccccccccc",
+      "metadata": {
+        "target_kind": "direct_session"
+      },
+      "schema_version": "1.0",
+      "scope": "direct",
+      "session_id": "framework:pdi.desktop.v2:d2d097d87c4f38a7bcf384b44c73595a133686f27d5c56ea06e159587986c6f9:direct:cccccccccccccccccccccccccccccccc",
+      "thread_id": null
+    },
+    "source": {
+      "adapter": "yichen_framework",
+      "external_event_id": "pdi-desktop-v2:02d08fd3192a4b918dd8109b9363a1384d430d5c43687c0008b1b49b827628a6",
+      "instance_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "metadata": {
+        "connector_id": "yichen.framework.main",
+        "memory_policy": "write",
+        "reply_policy": "should_reply",
+        "source": {
+          "channel": "personal",
+          "device_id": null,
+          "external_event_id": "pdi-desktop-v2:02d08fd3192a4b918dd8109b9363a1384d430d5c43687c0008b1b49b827628a6",
+          "metadata": {
+            "instance_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          "platform": "yichen_framework",
+          "schema_version": "1.0"
+        },
+        "tags": [],
+        "tool_hint": "none"
+      },
+      "module_id": "yichen.framework.main",
+      "schema_version": "1.0"
+    }
+  },
+  "message": {
+    "account_id": "8888888888888888888888888888888888888888888888888888888888888888",
+    "account_name": "Original author",
+    "actor_kind": "user",
+    "conversation_id": "cccccccccccccccccccccccccccccccc",
+    "conversation_kind": "direct",
+    "delivery": {
+      "event_id": "dddddddddddddddddddddddddddddddd",
+      "event_sha256": "1cac9883164db7f16d3e9f757c83e57fc8019ff5e470ee838ae1f3caaa69140b",
+      "origin_sha256": "3258605cbde22cf56e1b61bfa2640e6a7cdbb5361cbaffb4cd37cbafb8c41b83",
+      "recipient_actor_ref": "ffffffffffffffffffffffffffffffff",
+      "scope": {
+        "kind": "personal",
+        "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "target_source_ref": {
+        "device_id": "99999999999999999999999999999999",
+        "person_id": "8888888888888888888888888888888888888888888888888888888888888888",
+        "software_id": "beichen",
+        "source_workspace_id": "receiver-workspace"
+      }
+    },
+    "event_id": "dddddddddddddddddddddddddddddddd",
+    "host_source_ref": {
+      "device_id": "11111111111111111111111111111111",
+      "person_id": "8888888888888888888888888888888888888888888888888888888888888888",
+      "source_workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "origin": {
+      "actor_ref": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "kind": "personal",
+      "native_author": {
+        "device_id": "22222222222222222222222222222222",
+        "native_principal_id": "c6df81ab6cbafcdac95f19cc4a5ec3b9ec63e0383e6579c96ab5165af1f374fe",
+        "person_id": "8888888888888888888888888888888888888888888888888888888888888888",
+        "source_workspace_id": "third-author-workspace"
+      },
+      "source_ref": null,
+      "version": 1,
+      "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "route_version": "pdi.desktop.v2",
+    "text": "@Current original text",
+    "timestamp_ms": 1000,
+    "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "receiver": {
+    "data_binding": "7777777777777777777777777777777777777777777777777777777777777777",
+    "device_id": "99999999999999999999999999999999",
+    "host_device_id": "11111111111111111111111111111111",
+    "host_workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "native_principal_id": "dbe8dfbdbf55c434c51766ee51f46199db54721e3dbe70cafc9570c84ee77c9d",
+    "person_id": "8888888888888888888888888888888888888888888888888888888888888888",
+    "source_workspace_id": "receiver-workspace",
+    "version": 1
+  }
+}

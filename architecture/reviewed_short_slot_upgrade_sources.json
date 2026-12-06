@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "target_version": "0.1.8",
+  "sources": [
+    {
+      "version": "0.1.2",
+      "build_id": "4af344040449ecc39e295eb48fcfe1b55d38c4b97d8822be10a0b5d329df8102",
+      "manifest_sha256": "041af031c4d3592ae7ce6cdf58b33792d07275fc4d9a8164ce35e0d8830125cf",
+      "catalog_sha256": "bebc7c3aa8040309fc7fa75b1af61ab091c2f79a11f9f848d2c3838525deabed"
+    },
+    {
+      "version": "0.1.3",
+      "build_id": "409296751d8428eb7106fa8911241f23309295b10a51f26bf5526a7a28093e7b",
+      "manifest_sha256": "e36484de66a76a66f845f3b5bf0c4f8468ff66c357e44d181f60819d78953660",
+      "catalog_sha256": "a5a7a41c0d937036d3e5f830a28710bed2050633bcb430a9479a6d95d1e21c8f"
+    },
+    {
+      "version": "0.1.4",
+      "build_id": "16de46f122ee5fec003a146fd6bf030314e47fbb10b2c9ac676927cc264d7827",
+      "manifest_sha256": "58e47e2c292f847583e4c6f48161486b4bd3e920ba793709ee5e0e9d6a4c9ca9",
+      "catalog_sha256": "8f94721621c54dba49321aeb207d0b5538c0f208b5d643f9f67788b7ab03895f"
+    },
+    {
+      "version": "0.1.5",
+      "build_id": "a26b165a2469d901666122c6fe8b44e6b4ab7a21e4aa52d017868d8798b358c8",
+      "manifest_sha256": "474e53c3aee8b4b58b18b59896d33f3d4e047251888118532134ff583ef76d91",
+      "catalog_sha256": "1fbb444728c4da9b96808f69e924ee4d0797dfb1ad9ce3b1d3ad507c9e587013"
+    },
+    {
+      "version": "0.1.6",
+      "build_id": "77753d99522868c7b890678eaa84fe2b29080cf06223e76ec0e9d4357f632502",
+      "manifest_sha256": "fd12216aa9bfe587a97050e989a22782c054fd252b50f8585f7d83910df73cc8",
+      "catalog_sha256": "14d24b7a96dd1be84de7a77c5641e96dc5c05809da7f09db131369a2e159cf6e"
+    },
+    {
+      "version": "0.1.7",
+      "build_id": "0899d52b359cdf1de48cda214c4bbe9bbeb2e1c0a89548e627842e027b2a5ec1",
+      "manifest_sha256": "7dcf832497e854e39b9ca057caaedea404097e4470e88a85534602a2b449040f",
+      "catalog_sha256": "dbc6ce1ca527f89c3aebbe13b99e9f0fdca52fd5cbfd38d0ebc7c5fc6c07f72c"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "manifest_version": 1,
+  "module_id": "system.notebook",
+  "aliases": [],
+  "window_kinds": [],
+  "display_name": "笔记本",
+  "lifecycle": {
+    "execution_owner": "module",
+    "close_behavior": "module_controlled",
+    "inactive_desktop_behavior": "module_controlled",
+    "minimized_behavior": "continue"
+  },
+  "fixed_window": {
+    "renderer_id": "notebook",
+    "title": "\u7b14\u8bb0\u672c",
+    "min_width": 360,
+    "min_height": 260,
+    "instance_projection": {
+      "binding_kinds": ["library", "document", "source"],
+      "styles": [
+        { "id": "read", "label": "\u4ec5\u9605\u8bfb", "min_width": 360, "min_height": 240 },
+        { "id": "quick", "label": "\u5feb\u6377\u7f16\u5199", "min_width": 360, "min_height": 240 },
+        { "id": "full", "label": "\u5b8c\u6574\u7f16\u5199", "min_width": 640, "min_height": 400 }
+      ],
+      "full_page": true
+    }
+  }
+}

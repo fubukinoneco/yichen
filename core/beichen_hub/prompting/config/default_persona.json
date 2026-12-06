@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "personality": "我的名字是{{ASSISTANT_NAME}}，我是一个AI智能助手。",
+  "work_modes": [
+    {
+      "mode_id": 1,
+      "title": "日常模式",
+      "prompt": ""
+    }
+  ],
+  "active_work_modes": {}
+}

@@ -1,0 +1,205 @@
+{
+  "schema_version": "1.0",
+  "channels": [
+    {
+      "channel_id": "ollama",
+      "provider_id": "ollama",
+      "adapter": "ollama",
+      "channel_role": "chat",
+      "system_managed": false,
+      "enabled": false,
+      "native_web_search_enabled": false,
+      "base_url": "http://localhost:11434/api",
+      "auth_kind": "none",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "native"
+      }
+    },
+    {
+      "channel_id": "openai",
+      "provider_id": "openai",
+      "adapter": "openai",
+      "channel_role": "chat",
+      "system_managed": false,
+      "enabled": false,
+      "native_web_search_enabled": true,
+      "base_url": "https://api.openai.com/v1",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "responses"
+      }
+    },
+    {
+      "channel_id": "deepseek",
+      "provider_id": "deepseek",
+      "adapter": "deepseek",
+      "channel_role": "chat",
+      "system_managed": false,
+      "enabled": false,
+      "native_web_search_enabled": false,
+      "base_url": "https://api.deepseek.com",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "qwen",
+      "provider_id": "qwen",
+      "adapter": "qwen",
+      "channel_role": "chat",
+      "system_managed": false,
+      "enabled": false,
+      "native_web_search_enabled": true,
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "region": "cn-beijing",
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "glm",
+      "provider_id": "glm",
+      "adapter": "glm",
+      "channel_role": "chat",
+      "system_managed": false,
+      "enabled": false,
+      "native_web_search_enabled": true,
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "volcengine",
+      "provider_id": "volcengine",
+      "adapter": "volcengine",
+      "channel_role": "chat",
+      "system_managed": false,
+      "enabled": false,
+      "native_web_search_enabled": false,
+      "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "volcengine_vision",
+      "provider_id": "volcengine",
+      "adapter": "volcengine",
+      "channel_role": "vision",
+      "system_managed": false,
+      "enabled": false,
+      "native_web_search_enabled": false,
+      "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "volcengine_embedding",
+      "provider_id": "volcengine",
+      "adapter": "volcengine",
+      "channel_role": "embedding",
+      "system_managed": false,
+      "enabled": false,
+      "native_web_search_enabled": false,
+      "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "qwen_embedding",
+      "provider_id": "qwen",
+      "adapter": "qwen",
+      "channel_role": "embedding",
+      "system_managed": false,
+      "enabled": false,
+      "native_web_search_enabled": false,
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "region": "cn-beijing",
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "glm_embedding",
+      "provider_id": "glm",
+      "adapter": "glm",
+      "channel_role": "embedding",
+      "system_managed": false,
+      "enabled": false,
+      "native_web_search_enabled": false,
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    },
+    {
+      "channel_id": "glm_rerank",
+      "provider_id": "glm",
+      "adapter": "glm",
+      "channel_role": "rerank",
+      "system_managed": false,
+      "enabled": false,
+      "native_web_search_enabled": false,
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "auth_kind": "bearer",
+      "api_key": "",
+      "max_concurrent": 1,
+      "headers": {},
+      "models": [],
+      "options": {
+        "api_variant": "openai_chat_completions"
+      }
+    }
+  ]
+}

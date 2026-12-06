@@ -1,0 +1,367 @@
+.notebook-view .page-add-shelf {
+  flex: none;
+  padding: 12px 24px 8px;
+  background: #e8ece7;
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+.notebook-view .page-add-bar {
+  margin: 0 auto;
+  display: flex;
+  justify-content: flex-end;
+  max-width: 100%;
+  pointer-events: none;
+}
+.notebook-view .office-workspace .page-add-shelf + .document-stage {
+  padding-top: 8px;
+}
+.notebook-view .canvas-host {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.notebook-view .semantic-output-peek {
+  position: absolute;
+  right: 18px;
+  bottom: 16px;
+  width: 340px;
+  max-width: calc(100% - 36px);
+  background: white;
+  border: 1px solid #9dbdb0;
+  border-radius: 6px;
+  box-shadow: 0 5px 18px #173a2e18;
+  z-index: 4;
+}
+.notebook-view .semantic-output-peek header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.notebook-view .semantic-output-peek header strong {
+  flex: 1;
+  font-size: 12px;
+}
+.notebook-view .semantic-output-peek pre {
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 150px;
+  margin: 0;
+  padding: 12px;
+  font: 13px/1.7 "Microsoft YaHei", sans-serif;
+}
+.notebook-view .semantic-output-peek footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 6px 12px;
+}
+.notebook-view .add-template-page {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 8px 15px;
+  background: #246c56;
+  color: white;
+  border-radius: 5px;
+  box-shadow: 0 3px 9px #233e2520;
+  font-size: 12px;
+  font-weight: 600;
+}
+.notebook-view .add-template-page:hover:not(:disabled) {
+  background: #1c5946;
+}
+.notebook-view .add-template-page small {
+  color: #e5f4ec;
+  font-weight: 400;
+  font-size: 11px;
+}
+.notebook-view .add-template-page:disabled {
+  background: #626d66;
+  opacity: 1;
+  color: #fff;
+}
+.notebook-view .snapshot-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  padding: 0 20px;
+}
+.notebook-view .snapshot-tabs button {
+  padding: 12px;
+  border-bottom: 2px solid transparent;
+}
+.notebook-view .snapshot-tabs button.active {
+  border-color: var(--green);
+  color: var(--green);
+}
+.notebook-view .snapshot-metadata {
+  padding: 10px 20px;
+  background: #f3f6f4;
+  color: #53665c;
+  font-size: 12px;
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.notebook-view .projection-output {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 14px/1.85 "Microsoft YaHei", sans-serif;
+  margin: 0;
+  min-height: 180px;
+}
+.notebook-view .template-count {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 12px 0;
+}
+.notebook-view .template-count input {
+  width: 75px;
+}
+.notebook-view .template-unit-badge {
+  color: #28695c;
+  font-weight: 600;
+  font-size: 11px;
+}
+.notebook-view .canvas-workspace {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  background: #f2f5f5;
+}
+.notebook-view .canvas-toolbar,
+.notebook-view .canvas-selection-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line);
+  background: white;
+  flex-wrap: wrap;
+}
+.notebook-view .canvas-toolbar fieldset,
+.notebook-view .canvas-selection-tools fieldset {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.notebook-view .canvas-toolbar button,
+.notebook-view .canvas-selection-tools button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 5px 9px;
+  border-radius: 4px;
+}
+.notebook-view .canvas-toolbar button:hover:not(:disabled),
+.notebook-view .canvas-selection-tools button:hover:not(:disabled) {
+  background: #edf4f0;
+}
+.notebook-view .canvas-toolbar-end {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  gap: 4px;
+}
+.notebook-view .canvas-toolbar output {
+  min-width: 40px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.notebook-view .canvas-divider {
+  height: 25px;
+  border-left: 1px solid var(--line);
+  margin: 0 5px;
+}
+.notebook-view .canvas-selection-tools {
+  font-size: 11px;
+  background: #f9fbf9;
+  min-height: 42px;
+}
+.notebook-view .canvas-selection-tools label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.notebook-view .canvas-selection-tools input {
+  width: 65px;
+  min-height: 27px;
+  padding: 3px;
+}
+.notebook-view .canvas-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+  overscroll-behavior: contain;
+}
+.notebook-view .canvas-scaled-area {
+  position: relative;
+}
+.notebook-view .infinite-plane {
+  position: absolute;
+  transform-origin: top left;
+  background-color: #f8faf9;
+  background-image: radial-gradient(#bdcbc6 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.notebook-view .canvas-node {
+  position: absolute;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+.notebook-view .canvas-node.selected {
+  border-color: #3d8b83;
+  box-shadow: 0 2px 8px #24423a15;
+}
+.notebook-view .canvas-node:focus-within {
+  border-color: #3d8b83;
+}
+.notebook-view .canvas-node-handle {
+  height: 22px;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  cursor: grab;
+  touch-action: none;
+  background: transparent;
+}
+.notebook-view .canvas-node-handle span {
+  width: 28px;
+  border-top: 2px solid #829a91;
+  opacity: .4;
+}
+.notebook-view .canvas-node:hover .canvas-node-handle,
+.notebook-view .canvas-node.selected .canvas-node-handle {
+  background: #e5efeb;
+}
+.notebook-view .canvas-node textarea {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  resize: none;
+  background: #ffffffd9;
+  border: 0;
+  border-radius: 2px;
+  font-size: 16px;
+  line-height: 1.65;
+  overflow: hidden;
+}
+.notebook-view .canvas-visual {
+  display: block;
+  padding: 0;
+  width: 100%;
+  text-align: left;
+}
+.notebook-view .canvas-visual img {
+  display: block;
+  width: 100%;
+  object-fit: contain;
+  object-position: top left;
+  pointer-events: none;
+}
+.notebook-view .canvas-status {
+  display: flex;
+  gap: 16px;
+  min-height: 33px;
+  align-items: center;
+  padding: 5px 12px;
+  border-top: 1px solid var(--line);
+  font-size: 11px;
+  background: white;
+  color: #54655d;
+}
+.notebook-view .canvas-empty-menu {
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+}
+.notebook-view .document-stage .page-add-bar + .engine-mount {
+  margin-top: 0;
+}
+.notebook-view .new-kind-options {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+.notebook-view .new-kind-options label {
+  display: flex;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  align-items: center;
+}
+.notebook-view .new-kind-options label:has(input:checked) {
+  border-color: #43856f;
+  background: #eef6f0;
+}
+.notebook-view .new-kind-options input {
+  accent-color: var(--green);
+}
+@media (max-width: 650px) {
+  .notebook-view .add-template-page {
+    padding: 7px 10px;
+    font-size: 11px;
+    min-height: 36px;
+  }
+  .notebook-view .page-add-bar {
+    margin-bottom: 8px;
+  }
+  .notebook-view .canvas-toolbar {
+    padding: 5px;
+    gap: 3px;
+  }
+  .notebook-view .canvas-toolbar-end {
+    margin-left: 0;
+  }
+  .notebook-view .canvas-status {
+    gap: 8px;
+    font-size: 10px;
+  }
+  .notebook-view .new-kind-options {
+    grid-template-columns: 1fr;
+  }
+  .notebook-view .snapshot-tabs {
+    padding: 0 8px;
+  }
+  .notebook-view .snapshot-tabs button {
+    padding: 10px 8px;
+    font-size: 11px;
+  }
+  .notebook-view .canvas-selection-tools {
+    gap: 6px;
+    padding: 5px;
+  }
+  .notebook-view .canvas-selection-tools input {
+    width: 56px;
+  }
+}
+@media (max-width: 900px) {
+  .notebook-view .page-add-shelf {
+    padding: 10px 12px 8px;
+  }
+}
+@media (max-width: 650px) {
+  .notebook-view .page-add-shelf {
+    scrollbar-gutter: auto;
+  }
+  .notebook-view .page-add-bar {
+    margin-bottom: 0;
+  }
+}

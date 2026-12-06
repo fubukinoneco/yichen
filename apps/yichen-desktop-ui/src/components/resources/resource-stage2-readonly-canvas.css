@@ -1,0 +1,76 @@
+.resource-stage2-overview {
+  width: 100%;
+  min-width: 0;
+  height: clamp(180px, 24vh, 260px);
+  overflow: hidden;
+  border: 1px solid
+    color-mix(in srgb, var(--border-color, #8a919a) 42%, transparent);
+  border-radius: 6px;
+  background: var(--surface-subtle, #f4f5f6);
+}
+
+.resource-stage2-overview__viewport {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.resource-stage2-overview__viewport:active {
+  cursor: grabbing;
+}
+
+.resource-stage2-overview__track {
+  position: relative;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.resource-stage2-overview__edges {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.resource-stage2-overview__edges path {
+  fill: none;
+  stroke: #68717b;
+  stroke-width: 1.6;
+}
+
+.resource-stage2-overview__edges marker path {
+  fill: #68717b;
+  stroke: none;
+}
+
+.resource-stage2-overview__node {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 184px;
+  height: 72px;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border: 1px solid #8b939c;
+  border-radius: 6px;
+  background: #fff;
+  color: #252a30;
+  text-align: center;
+  pointer-events: none;
+}
+
+.resource-stage2-overview__node strong {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.35;
+  letter-spacing: 0;
+}
+
+.resource-stage2-overview__node[data-node-id="classification_pipeline"] {
+  border-color: #557a70;
+  background: #eef5f1;
+}

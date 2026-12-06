@@ -1,0 +1,65 @@
+{
+  "generator": "test_android_public_output_original_owner_cross_side_golden: labelled processor FINAL, original Bridge/MobileWorkspaceRuntime/save_response_preparation/SQLite outbox",
+  "host": {
+    "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "event_account": "b862d94847c8491f62be6efded31479101afafc2c9565c0fc3076b9e6dcebc02",
+  "conversation_kind": "direct",
+  "expected_text": "Offline original outbox fixture.",
+  "publication": {
+    "publication_id": "pdi-ai-bdcc11df05fbcf31042e9b35fce2d03e1ae4293b2ab39ddbbe92ebf8dbb62eaf",
+    "event_id": "dddddddddddddddddddddddddddddddd",
+    "conversation_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "output": {
+      "schema_version": "1.0",
+      "action_id": "sout_4464a150dc979bdcd706c2e0426bfcc5",
+      "case_id": "run_ea9d0070417e346b40924d2724d3e837",
+      "connector_id": "yichen.framework.main",
+      "target": {
+        "schema_version": "1.0",
+        "kind": "direct_session",
+        "target_id": "framework:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:direct:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "thread_id": null,
+        "address": {
+          "workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "transport": "personal",
+          "conversation_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "account_id": "b862d94847c8491f62be6efded31479101afafc2c9565c0fc3076b9e6dcebc02",
+          "session_id": "framework:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:direct:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "scope": "direct",
+          "actor_id": "b862d94847c8491f62be6efded31479101afafc2c9565c0fc3076b9e6dcebc02",
+          "actor_display_name": "Authenticated source participant"
+        },
+        "metadata": {}
+      },
+      "output_type": "send_message",
+      "payload_parts": [
+        {
+          "schema_version": "1.0",
+          "part_id": "part_53b8e51c25256df8e4caeffff81e107d",
+          "part_type": "text",
+          "content": "Offline original outbox fixture.",
+          "asset_ref": null,
+          "attachment": null,
+          "mime_type": null,
+          "duration_seconds": null,
+          "size_bytes": null,
+          "alt_text": null,
+          "transcript": null,
+          "metadata": {}
+        }
+      ],
+      "payload_refs": [],
+      "send_policy": {},
+      "memory_policy": "write",
+      "tags": [],
+      "metadata": {
+        "response_kind": "final",
+        "sequence": 1
+      }
+    },
+    "output_sha256": "b61db371d2b468841f0928ccda99f36c9dc342c45e7fa970e80b35b8b2440b8a"
+  }
+}

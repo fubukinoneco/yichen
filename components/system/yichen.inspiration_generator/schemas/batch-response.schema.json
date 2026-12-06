@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "yichen.inspiration_generator/batch-response.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "description": "运行时按冻结模板实例化 row_entry_id、field_id、round_id 和 session_id 的闭合 schema。",
+  "required": ["schema_version", "generation_session_id", "round_id", "round_index", "rows"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1" },
+    "generation_session_id": { "type": "string" },
+    "round_id": { "type": "string" },
+    "round_index": { "type": "integer", "minimum": 1 },
+    "rows": {
+      "type": "array",
+      "description": "必须覆盖冻结模板的全部行条目，顺序不可信，由组件本地规范化。",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["row_entry_id", "values"],
+        "properties": {
+          "row_entry_id": { "type": "string" },
+          "values": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "运行时精确填入所有 field_id。"
+          }
+        }
+      }
+    }
+  }
+}

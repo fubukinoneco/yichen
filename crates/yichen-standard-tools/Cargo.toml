@@ -1,0 +1,12 @@
+[package]
+name = "yichen-standard-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json = "=1.0.149"
+yichen-contracts = { path = "../yichen-contracts" }
+
+[lints]
+workspace = true

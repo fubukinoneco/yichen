@@ -1,0 +1,12 @@
+{
+  "id": "text_custom.general.v2", "type": "text_custom", "name": "纯文本自定义结构",
+  "notationScope": "固定纯文本块布局，不是任意HTML或复合图。", "semanticFields": {},
+  "dataContract": [
+    "登记仅{id,data}；type与branch继承，不需要note/title/prototype/purpose/limits或semantics。",
+    "data.source={paragraphs:[{id,text,position?}],position_axis?:paragraph|media}。原文只写一份；不改字，不补造标题。",
+    "data.layout={width:1280..3200,height:1..12000,blocks:[{id,order,role,ref,x,y,width,height}],font_size?:22..40,line_height?:1.25..1.8,paragraph_gap?:8..40,alignment?:left|center,accent?:ink|teal|berry}；整稿只提交一次参数。",
+    "每块id唯一；order必须从1连续并与数组及原文顺序一致。x/y/width/height为逻辑像素整数，边界不得越过画布，块间不允许重叠。",
+    "ref={paragraph_id,start?,end?}；范围按Unicode码点半开区间，默认整段。role=heading|subheading|body|quote|list_item，仅组织原文。所有原文必须完整一次覆盖，集中反馈遗漏、重复、错序、越界与实际文本溢出。",
+    "固定2x，每张最终32MiB/16384边/64Mi像素，取交集。优先一张，必要时安全纵向分页为两张同稿，保持每块和阅读顺序；不能安全分页则失败保留文本，不裁切或缩小字体。"
+  ], "sources": []
+}

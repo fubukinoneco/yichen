@@ -1,0 +1,23 @@
+{
+  "extends": "../tsconfig.test.json",
+  "include": [
+    "../src/env.d.ts",
+    "../src/modules/local-files/local-files-view.tsx",
+    "./local-files-controller.test.ts",
+    "./local-files-runtime.test.ts",
+    "./local-files-actions.test.ts",
+    "./local-files-actions-ui.test.tsx",
+    "./local-files-recycle.test.tsx",
+    "./local-files-download.test.ts",
+    "./local-files-window-sessions.test.tsx",
+    "./transfer-center-navigation.test.tsx",
+    "./workspace-transfer-runtime.test.ts",
+    "./fixed-module-window.test.tsx",
+    "./desktop-shell-view.test.tsx",
+    "./activity-context.test.ts",
+    "./app-state.test.ts",
+    "./music-player-controller.test.ts",
+    "./video-player-model.test.ts",
+    "./component-local-file-media-source.test.ts"
+  ]
+}

@@ -1,0 +1,67 @@
+.blank-component-page {
+  display: grid;
+  min-width: 0;
+  min-height: 100%;
+  align-content: start;
+  justify-items: center;
+  padding: clamp(16px, 6%, 48px);
+  color: var(--color-text-primary);
+}
+
+.blank-component-page__body {
+  width: min(100%, 38rem);
+  min-width: 0;
+}
+
+.blank-component-page header {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding-block-end: 18px;
+}
+
+.blank-component-page__mark {
+  display: grid;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+
+.blank-component-page h1 {
+  margin: 0;
+  font-size: 1.375rem;
+  line-height: 1.3;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+.blank-component-page dl {
+  margin: 0;
+  padding-block-start: 16px;
+  border-block-start: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+}
+
+.blank-component-page dt {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--color-text-muted);
+  font-size: 0.8125rem;
+}
+
+.blank-component-page dd {
+  margin: 8px 0 0;
+  font-size: 0.875rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.blank-component-page code {
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+  user-select: text;
+}

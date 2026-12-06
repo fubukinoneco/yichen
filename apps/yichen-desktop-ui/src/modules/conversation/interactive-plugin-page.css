@@ -1,0 +1,18 @@
+.interactive-plugin-page { overflow-wrap: anywhere; }
+.interactive-plugin-page h3 { margin: 0; font-size: 14px; }
+.interactive-plugin-page__session, .interactive-plugin-page__form { margin-block: 10px; }
+.interactive-plugin-page__tools { align-items: end; }
+.interactive-plugin-page__tools > label { flex: 0 1 170px; }
+.interactive-plugin-page__form {
+  display: grid; max-width: 480px; gap: 8px; padding-block: 12px; border-block: 1px solid var(--color-border-subtle);
+}
+.interactive-plugin-page__form textarea {
+  box-sizing: border-box; width: 100%; padding: 7px 9px; border: 1px solid var(--color-border-control); border-radius: 5px;
+  background: var(--color-surface-control); color: var(--color-text-primary); font: inherit; resize: vertical;
+}
+.interactive-plugin-page__checkbox { display: flex; align-items: center; gap: 6px; min-height: 28px; font-size: 13px; }
+.interactive-plugin-page__count, .interactive-plugin-page__record dt { color: var(--color-text-muted); font-size: 12px; }
+.interactive-plugin-page__record {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); gap: 6px 12px; margin: 0;
+}
+.interactive-plugin-page__record dd { margin: 3px 0 0; white-space: pre-wrap; }

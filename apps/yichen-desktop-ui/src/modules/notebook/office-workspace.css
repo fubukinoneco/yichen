@@ -1,0 +1,38 @@
+.notebook-view .notebook-office-main { min-height: 0; min-width: 0; overflow: hidden; }
+.notebook-view .notebook-office-editor { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
+.notebook-view .notebook-office-heading { display: flex; align-items: center; justify-content: space-between; flex: none; gap: 12px; min-height: 46px; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--color-surface-raised, #fff); }
+.notebook-view .notebook-office-heading > div:first-child { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.notebook-view .notebook-office-heading strong { font-size: 13px; font-weight: 600; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.notebook-view .notebook-office-heading span { color: var(--muted); font-size: 11px; flex: none; }
+.notebook-view .notebook-office-commands { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; flex: none; }
+.notebook-view .notebook-office-surface { flex: 1; min-height: 0; min-width: 0; overflow: auto; }
+.notebook-view .notebook-office-surface[aria-busy=true] { pointer-events: none; }
+.notebook-view .notebook-office-source-state { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; flex: none; max-height: 25%; overflow: auto; padding: 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.notebook-view .notebook-office-source-state > span { min-width: 0; overflow-wrap: anywhere; }
+.notebook-view .notebook-office-source-state > button { display: inline-flex; gap: 5px; align-items: center; color: var(--teal); }
+.notebook-view .notebook-office-source-state > strong { font-size: 11px; color: var(--color-warning-text, #835d12); }
+.notebook-view .notebook-office-source-state details { flex: 1 1 100%; }
+.notebook-view .notebook-office-source-state p { margin-block: 6px; overflow-wrap: anywhere; }
+.notebook-view .notebook-office-source-state small { display: block; }
+.notebook-view .notebook-office-notice { display: flex; align-items: center; flex: none; gap: 8px; min-height: 35px; padding: 6px 12px; color: var(--color-warning-text, #835d12); background: var(--color-warning-surface, #fff6df); border-bottom: 1px solid var(--line); font-size: 12px; }
+.notebook-view .notebook-office-notice > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.notebook-view .notebook-office-recovery { flex: none; max-height: 160px; overflow: auto; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--color-surface-raised, #fff); }
+.notebook-view .notebook-office-recovery summary { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 12px; }
+.notebook-view .notebook-office-recovery button { display: block; padding: 8px 0; text-align: left; }
+.notebook-view .notebook-office-exchange { flex: none; max-height: 45%; overflow: auto; border-bottom: 1px solid var(--line); }
+.notebook-view .notebook-office-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; flex: none; min-height: 29px; padding: 5px 12px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); background: var(--color-surface-raised, #fff); }
+.notebook-view .notebook-office-footer > span:first-child { flex: 1; }
+.notebook-view .notebook-office-footer button { color: var(--teal); font-size: 11px; }
+.notebook-view .notebook-paged-import-losses { display: grid; gap: 10px; max-height: 45vh; overflow: auto; margin-block: 14px; }
+.notebook-view .notebook-paged-import-losses > label { display: flex; align-items: flex-start; gap: 10px; line-height: 1.6; }
+.notebook-view .notebook-paged-import-losses > label > input { flex: none; margin-top: 3px; }
+.notebook-view .notebook-paged-import-losses > label > span { min-width: 0; overflow-wrap: anywhere; }
+.notebook-view .notebook-paged-import-losses > label > span > span { display: block; }
+.notebook-view .notebook-paged-import-losses small { display: block; font-size: 11px; }
+@media(max-width:650px) {
+  .notebook-view .notebook-office-heading { flex-wrap: wrap; gap: 5px; padding: 6px 10px; }
+  .notebook-view .notebook-office-heading > div:first-child { flex: 1 1 200px; }
+  .notebook-view .notebook-office-heading span { font-size: 10px; }
+  .notebook-view .notebook-office-commands { gap: 1px; }
+  .notebook-view .notebook-office-footer { gap: 8px; padding-inline: 10px; }
+}

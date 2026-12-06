@@ -1,0 +1,146 @@
+{
+  "id": "workflow",
+  "type": "workflow",
+  "branch": "workflow.general.v2",
+  "title": "要不要替朋友隐瞒迟到",
+  "note_id": "note-workflow",
+  "note_version": 2,
+  "audience": "中学生课堂",
+  "question": "能不能先想清楚，再答应朋友？",
+  "prototype": "听到朋友的请求，先问清楚他希望你做什么，并核对自己知道的事实。如果表达不会误导，可以只说明已确认的部分；如果需要编造事实，就另找帮助方式，例如陪他解释和补救。这个框架不涵盖所有紧急或受威胁的情境。如果暂时无法确认是否会误导，就先不代述并继续核实，不能把未知当成不会。",
+  "purpose": "避免读者把不确定误当成不会误导",
+  "object": "是否替朋友代述及可选行动",
+  "angle": "核查后的三种条件与行动分支",
+  "source": "教学编写或模拟；非实测与史料",
+  "limits": "这是可讨论的行动框架，不覆盖威胁、紧急避险等全部情境。",
+  "data": {
+    "schema_version": 2,
+    "diagram_type": "workflow",
+    "meta": {
+      "title": "要不要替朋友隐瞒迟到",
+      "locale": "zh-CN",
+      "quality_profile": "showcase",
+      "legend": {
+        "mode": "hidden"
+      }
+    },
+    "lanes": [
+      {
+        "id": "think",
+        "label": "先思考"
+      },
+      {
+        "id": "act",
+        "label": "再回应"
+      }
+    ],
+    "mainPath": [
+      "situation",
+      "check",
+      "consider",
+      "respond"
+    ],
+    "nodes": [
+      {
+        "id": "situation",
+        "label": "听清请求",
+        "sublabel": "朋友希望你怎么说",
+        "lane": "think",
+        "col": 0,
+        "type": "external",
+        "icon": "person"
+      },
+      {
+        "id": "check",
+        "label": "核对事实",
+        "sublabel": "不知道的先问清",
+        "lane": "think",
+        "col": 1,
+        "type": "backend",
+        "icon": "none"
+      },
+      {
+        "id": "consider",
+        "label": "会误导吗",
+        "sublabel": "有没有编造事实",
+        "lane": "think",
+        "col": 2,
+        "type": "security",
+        "icon": "decision"
+      },
+      {
+        "id": "respond",
+        "label": "如实说明",
+        "sublabel": "只说已确认的事实",
+        "lane": "act",
+        "col": 2,
+        "type": "frontend",
+        "icon": "person"
+      },
+      {
+        "id": "alternative",
+        "label": "另找帮助",
+        "sublabel": "陪朋友解释与补救",
+        "lane": "act",
+        "col": 3,
+        "type": "backend",
+        "icon": "person"
+      },
+      {
+        "id": "uncertain",
+        "label": "暂不代述",
+        "sublabel": "继续核实，不猜测",
+        "lane": "act",
+        "col": 4,
+        "type": "backend",
+        "icon": "none"
+      }
+    ],
+    "edges": [
+      {
+        "id": "situation-check",
+        "from": "situation",
+        "to": "check"
+      },
+      {
+        "id": "check-consider",
+        "from": "check",
+        "to": "consider"
+      },
+      {
+        "id": "consider-respond",
+        "from": "consider",
+        "to": "respond",
+        "label": "不会"
+      },
+      {
+        "id": "consider-alternative",
+        "from": "consider",
+        "to": "alternative",
+        "label": "会",
+        "role": "branch"
+      },
+      {
+        "id": "consider-uncertain",
+        "from": "consider",
+        "to": "uncertain",
+        "label": "不确定",
+        "role": "branch"
+      }
+    ],
+    "cards": [
+      {
+        "dot": "emerald",
+        "title": "课堂讨论，不是道德判决器",
+        "items": [
+          "流程把事实核查与可选行动分开，不替所有情境宣布唯一正确答案。",
+          "追问：如果迟到是因为帮助别人，事实和你的理由怎样变化？"
+        ]
+      }
+    ]
+  },
+  "semantics": {
+    "scope": "核查消息的操作步骤；开始于收到消息，结束于带条件表达判断。",
+    "control": "决定节点的分支按图中条件选择；线性流程也允许，不强造判断节点。"
+  }
+}

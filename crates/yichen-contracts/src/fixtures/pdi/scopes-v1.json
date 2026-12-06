@@ -1,0 +1,76 @@
+{
+  "fixture_version": 1,
+  "status": "agreed_contract_not_implemented_endpoint",
+  "operation": "pdi.relay_scopes",
+  "client_version": "yichen.pdi.client.v3",
+  "capability": "pdi.server_origin.v1",
+  "request": {
+    "effect": "read_only",
+    "payload": {},
+    "idempotency_present": false,
+    "envelope_workspace_id": "11111111111111111111111111111111"
+  },
+  "response": {
+    "version": 1,
+    "host_source_ref": {
+      "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "source_workspace_id": "11111111111111111111111111111111"
+    },
+    "target_source_ref": {
+      "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "device_id": "cccccccccccccccccccccccccccccccc",
+      "source_workspace_id": "android-workspace.synthetic",
+      "software_id": "beichen"
+    },
+    "scopes": [
+      {"kind": "personal", "workspace_id": "11111111111111111111111111111111"},
+      {"kind": "server", "server_id": "33333333333333333333333333333333", "workspace_id": "22222222222222222222222222222222"}
+    ]
+  },
+  "required_keys": {
+    "response": ["version", "host_source_ref", "target_source_ref", "scopes"],
+    "host_source_ref": ["person_id", "device_id", "source_workspace_id"],
+    "target_source_ref": ["person_id", "device_id", "source_workspace_id", "software_id"],
+    "personal_scope": ["kind", "workspace_id"],
+    "server_scope": ["kind", "server_id", "workspace_id"]
+  },
+  "positive_scope_arrays": [
+    [],
+    [{"kind": "personal", "workspace_id": "11111111111111111111111111111111"}],
+    [{"kind": "server", "server_id": "33333333333333333333333333333333", "workspace_id": "22222222222222222222222222222222"}],
+    [
+      {"kind": "personal", "workspace_id": "11111111111111111111111111111111"},
+      {"kind": "server", "server_id": "33333333333333333333333333333333", "workspace_id": "22222222222222222222222222222222"}
+    ]
+  ],
+  "rejections": [
+    {"case": "v2_session", "expected": "remote.unsupported_operation"},
+    {"case": "wire_effect_read_instead_of_read_only", "expected": "original_envelope_deserialization_rejected"},
+    {"case": "request_payload_has_source_or_scope", "expected": "workspace.invalid_request"},
+    {"case": "request_has_idempotency", "expected": "workspace.invalid_request"},
+    {"case": "host_or_target_differs_from_native_session", "expected": "source_binding_rejected"},
+    {"case": "personal_uses_internal_scope_dddddddddddddddddddddddddddddddd", "expected": "source_binding_rejected"},
+    {"case": "unknown_field_in_any_wire_object", "expected": "strict_dto_rejected"},
+    {"case": "duplicate_or_second_same_kind_scope", "expected": "strict_dto_rejected"},
+    {"case": "more_than_two_scopes_or_wrong_order", "expected": "strict_dto_rejected"},
+    {"case": "known_remote_server_substituted_for_local_binding", "expected": "native_scope_rejected"}
+  ],
+  "transition_invariants": [
+    {"case": "exposure_off_after_discovery", "expected": "new_server_issuance_and_admission_rejected"},
+    {"case": "verification_unavailable", "expected": "original_read_error_not_empty_success"},
+    {"case": "accepted_output_after_scope_omitted", "expected": "same_frozen_delivery_receipt_and_settlement"},
+    {"case": "durable_source_admission_before_scope_omitted", "expected": "same_frozen_delivery_ack_reconciliation"},
+    {"case": "actual_native_authorization_revoked", "expected": "reject_preserve_original_pending_no_reroute"},
+    {"case": "receive_off", "expected": "outbound_reconciliation_still_precedes_new_input_branch"},
+    {"case": "reenable_exposure", "expected": "original_watermark_no_disabled_history_backfill"}
+  ],
+  "batch_bounds": {
+    "discovery_reads_per_original_drain": 1,
+    "maximum_scopes": 2,
+    "maximum_pulls_per_scope": 1,
+    "maximum_events_per_pull": 40,
+    "maximum_new_inputs_per_batch": 80,
+    "new_timer_or_controller": false
+  }
+}

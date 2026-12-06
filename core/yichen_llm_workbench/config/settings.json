@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "default_chat_route": null,
+  "default_tool_call_limit": 64,
+  "execution_policy": {
+    "agent_session_timeout_seconds": 300,
+    "max_protocol_corrections": 3,
+    "planner_max_attempts": 2,
+    "worker_max_attempts": 2,
+    "reviewer_max_attempts": 2
+  },
+  "base_prompt": "Use the supplied context and registered tools to complete the current task autonomously. Verify evidence when required, state material uncertainty, and never invent context, tool results, sources, files, or actions."
+}

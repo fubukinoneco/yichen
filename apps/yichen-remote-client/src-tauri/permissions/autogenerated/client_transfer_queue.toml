@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-transfer-queue"
+description = "Enables the client_transfer_queue command without any pre-configured scope."
+commands.allow = ["client_transfer_queue"]
+
+[[permission]]
+identifier = "deny-client-transfer-queue"
+description = "Denies the client_transfer_queue command without any pre-configured scope."
+commands.deny = ["client_transfer_queue"]

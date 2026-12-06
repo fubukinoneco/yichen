@@ -1,0 +1,253 @@
+{
+  "schema_id": "yichen.llm_workbench.tool_package.v1",
+  "schema_version": 1,
+  "package_id": "resource_index.stage3",
+  "package_version": 2,
+  "package_digest": "7fa1e2128392337f7f8b63df0e3a616b00dafef7d61f514ee1a1cf939299a18c",
+  "owner_module": "resource_index",
+  "tools": [
+    {
+      "name": "resource_stage3_read",
+      "version": "1.0",
+      "description": "Read bounded pages from one host-frozen Stage 3 source, session, artifact set, node set, candidate, temporary semantic lane, or host-bound OCR experiment.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "base_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 18446744073709551615
+          },
+          "action": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": { "kind": { "const": "read_context" } },
+                "required": ["kind"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": { "kind": { "const": "read_frozen_source" } },
+                "required": ["kind"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": { "kind": { "const": "read_frozen_session" } },
+                "required": ["kind"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "read_artifact_page" },
+                  "cursor": {
+                    "anyOf": [
+                      { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+                      { "type": "null" }
+                    ]
+                  },
+                  "page_size": { "type": "integer", "minimum": 1, "maximum": 8 }
+                },
+                "required": ["kind", "cursor", "page_size"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "read_node_page" },
+                  "cursor": {
+                    "anyOf": [
+                      { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+                      { "type": "null" }
+                    ]
+                  },
+                  "page_size": { "type": "integer", "minimum": 1, "maximum": 8 }
+                },
+                "required": ["kind", "cursor", "page_size"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": { "kind": { "const": "read_candidate_summary" } },
+                "required": ["kind"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "read_semantic_record_page" },
+                  "cursor": {
+                    "anyOf": [
+                      { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+                      { "type": "null" }
+                    ]
+                  },
+                  "page_size": { "type": "integer", "minimum": 1, "maximum": 8 }
+                },
+                "required": ["kind", "cursor", "page_size"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "read_verification_record_page" },
+                  "cursor": {
+                    "anyOf": [
+                      { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+                      { "type": "null" }
+                    ]
+                  },
+                  "page_size": { "type": "integer", "minimum": 1, "maximum": 8 }
+                },
+                "required": ["kind", "cursor", "page_size"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": { "kind": { "const": "read_bound_ocr_summary" } },
+                "required": ["kind"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "read_bound_ocr_text_page" },
+                  "cursor": {
+                    "anyOf": [
+                      { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+                      { "type": "null" }
+                    ]
+                  },
+                  "page_size": { "type": "integer", "minimum": 1, "maximum": 8 }
+                },
+                "required": ["kind", "cursor", "page_size"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": ["base_revision", "action"],
+        "additionalProperties": false
+      },
+      "handler_ref": "resource.stage3.resource_stage3_read",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 128,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["resource_stage3_knowledge"],
+      "exposure_scope": "resource.stage3",
+      "exposure_planning_hint": "Read the frozen Stage 3 material with resource_stage3_read before writing. In the semantic lane, call resource_stage3_write with upsert_semantic_records for every evidence-bound record, then call it with finalize. In the verification lane, call resource_stage3_write with upsert_verification_records for every parent semantic record, then call it with finalize. Use the latest tool result current_revision as the next base_revision and write only the bound lane. Ordinary prose is not an index result.",
+      "activation_instruction": null
+    },
+    {
+      "name": "resource_stage3_write",
+      "version": "1.0",
+      "description": "CAS-write evidence-bound semantic or verification records to one temporary Stage 3 lane and finalize that lane.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "pattern": "^[!-~]{1,128}$"
+          },
+          "base_revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 18446744073709551615
+          },
+          "action": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "upsert_semantic_records" },
+                  "records": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "record_id": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+                        "node_id": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+                        "record_kind": {
+                          "enum": ["summary", "topic", "claim", "relation", "keyword", "question_answer"]
+                        },
+                        "statement": { "type": "string", "minLength": 1, "maxLength": 16384 },
+                        "evidence_node_ids": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 64,
+                          "uniqueItems": true,
+                          "items": { "type": "string", "pattern": "^[!-~]{1,128}$" }
+                        }
+                      },
+                      "required": ["record_id", "node_id", "record_kind", "statement", "evidence_node_ids"],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": ["kind", "records"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "upsert_verification_records" },
+                  "records": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "verification_id": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+                        "semantic_record_id": { "type": "string", "pattern": "^[!-~]{1,128}$" },
+                        "verdict": { "enum": ["supported", "needs_revision", "rejected"] },
+                        "note": { "type": "string", "minLength": 1, "maxLength": 8192 },
+                        "evidence_node_ids": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 64,
+                          "uniqueItems": true,
+                          "items": { "type": "string", "pattern": "^[!-~]{1,128}$" }
+                        }
+                      },
+                      "required": ["verification_id", "semantic_record_id", "verdict", "note", "evidence_node_ids"],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": ["kind", "records"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": { "kind": { "const": "finalize" } },
+                "required": ["kind"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": ["operation_id", "base_revision", "action"],
+        "additionalProperties": false
+      },
+      "handler_ref": "resource.stage3.resource_stage3_write",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 128,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["resource_stage3_knowledge"],
+      "exposure_scope": "resource.stage3",
+      "exposure_planning_hint": "Read the frozen Stage 3 material with resource_stage3_read before writing. In the semantic lane, call resource_stage3_write with upsert_semantic_records for every evidence-bound record, then call it with finalize. In the verification lane, call resource_stage3_write with upsert_verification_records for every parent semantic record, then call it with finalize. Use the latest tool result current_revision as the next base_revision and write only the bound lane. Ordinary prose is not an index result.",
+      "activation_instruction": null,
+      "completes_run_on_success_when": {
+        "result_json_pointer": "/finalized",
+        "equals": true
+      }
+    }
+  ]
+}

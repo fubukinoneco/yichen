@@ -1,0 +1,48 @@
+{
+  "vector_version": 1,
+  "source_ref": {
+    "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "source_workspace_id": "wire-source",
+    "software_id": "beichen"
+  },
+  "content_version": "af7e3862fdc677fda2eb8451ee957c8e06d22b6b12dccbbd959a4b4e46e1c725",
+  "content_encoded": "{\"assets\":[{\"asset_id\":\"cccccccccccccccccccccccccccccccc\",\"byte_length\":1,\"mime_type\":\"image/png\",\"sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"}],\"character\":{\"id\":\"wire-golden\",\"image\":{\"assetRef\":\"cccccccccccccccccccccccccccccccc\",\"height\":2,\"kind\":\"asset\",\"width\":2},\"name\":\"\u754c\",\"ownerId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"wireNumbers\":[1.0,-0.0]}}",
+  "describe": {
+    "source_ref": {
+      "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "source_workspace_id": "wire-source",
+      "software_id": "beichen"
+    },
+    "content_version": "af7e3862fdc677fda2eb8451ee957c8e06d22b6b12dccbbd959a4b4e46e1c725",
+    "selection_revision": "af7e3862fdc677fda2eb8451ee957c8e06d22b6b12dccbbd959a4b4e46e1c725",
+    "total_byte_length": 416,
+    "unique_uploaded_asset_bytes": 0
+  },
+  "reads": [
+    {
+      "request": {"byte_offset":0,"max_bytes":8,"known_version":"af7e3862fdc677fda2eb8451ee957c8e06d22b6b12dccbbd959a4b4e46e1c725"},
+      "response": {
+        "source_ref": {"person_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","device_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","source_workspace_id":"wire-source","software_id":"beichen"},
+        "content_version":"af7e3862fdc677fda2eb8451ee957c8e06d22b6b12dccbbd959a4b4e46e1c725",
+        "selection_revision":"af7e3862fdc677fda2eb8451ee957c8e06d22b6b12dccbbd959a4b4e46e1c725",
+        "total_byte_length":416,"byte_offset":0,"next_byte_offset":8,"eof":false,"cached":true,"fragment":""
+      }
+    },
+    {
+      "request": {"byte_offset":308,"max_bytes":3,"known_version":null},
+      "response": {
+        "source_ref": {"person_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","device_id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","source_workspace_id":"wire-source","software_id":"beichen"},
+        "content_version":"af7e3862fdc677fda2eb8451ee957c8e06d22b6b12dccbbd959a4b4e46e1c725",
+        "selection_revision":"af7e3862fdc677fda2eb8451ee957c8e06d22b6b12dccbbd959a4b4e46e1c725",
+        "total_byte_length":416,"byte_offset":308,"next_byte_offset":311,"eof":false,"cached":false,"fragment":"\u754c"
+      }
+    }
+  ],
+  "rejections": [
+    {"byte_offset":309,"max_bytes":16,"known_version":null},
+    {"byte_offset":417,"max_bytes":16,"known_version":null},
+    {"byte_offset":0,"max_bytes":0,"known_version":null}
+  ]
+}

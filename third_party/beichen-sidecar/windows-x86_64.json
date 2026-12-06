@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "product": "PyInstaller",
+  "version": "6.21.0",
+  "platform": "windows-x86_64",
+  "purpose": "build-tool",
+  "source_url": "https://pypi.org/project/pyinstaller/6.21.0/",
+  "source_repository": "https://github.com/pyinstaller/pyinstaller",
+  "license": "GPL-2.0-or-later WITH Bootloader-exception",
+  "license_file": "COPYING.txt",
+  "packaging_mode": "onedir",
+  "build_lock": "tools/sidecar/requirements-sidecar-build.lock",
+  "release_directory": "runtime/beichen-sidecar"
+}

@@ -1,0 +1,221 @@
+{
+  "authority_class": "protocol_parent_authority",
+  "effect_profile": "external_or_local_effect",
+  "handlers": [
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/browser_automation/browser_close.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.browser_automation.browser_close",
+      "node_id": "browser_close",
+      "profile": "bundled_published_v1",
+      "protocol_id": "browser_automation.execute",
+      "source_path": "browser_automation/browser_close.py",
+      "source_sha256": "41c0d2ac1217ed70f319369ebe5643f240cf94fdebba4c62639bc957754ac815"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/browser_automation/browser_get_text.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.browser_automation.browser_get_text",
+      "node_id": "browser_get_text",
+      "profile": "bundled_published_v1",
+      "protocol_id": "browser_automation.execute",
+      "source_path": "browser_automation/browser_get_text.py",
+      "source_sha256": "e7fb87d1bb6fdef60a1339ced88d53c83890d27ecf7a681a453f65249478f463"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/browser_automation/browser_launch.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.browser_automation.browser_launch",
+      "node_id": "browser_launch",
+      "profile": "bundled_published_v1",
+      "protocol_id": "browser_automation.execute",
+      "source_path": "browser_automation/browser_launch.py",
+      "source_sha256": "dda899b816399aab70c9dbfd7ec137ac8b146be7cdb58223612fb210667463a3"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/browser_automation/browser_navigate.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.browser_automation.browser_navigate",
+      "node_id": "browser_navigate",
+      "profile": "bundled_published_v1",
+      "protocol_id": "browser_automation.execute",
+      "source_path": "browser_automation/browser_navigate.py",
+      "source_sha256": "41d118ce67ab7db3d3f264038ee14a406ca8c705c7bc7466724a14b07c076f30"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/browser_automation/browser_screenshot.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.browser_automation.browser_screenshot",
+      "node_id": "browser_screenshot",
+      "profile": "bundled_published_v1",
+      "protocol_id": "browser_automation.execute",
+      "source_path": "browser_automation/browser_screenshot.py",
+      "source_sha256": "fdd1bd24bf77223b9b0110426bd25d34d63fb118a1a3c82bfd98404ef37e46ce"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/browser_automation/http_text_fetch.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.browser_automation.http_text_fetch",
+      "node_id": "http_text_fetch",
+      "profile": "bundled_published_v1",
+      "protocol_id": "browser_automation.execute",
+      "source_path": "browser_automation/http_text_fetch.py",
+      "source_sha256": "de7b3f5d661084004cd8fe10b84ea481459dfb3b2ec18b5ecf044c6935726da3"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/general_search/search_mcp_router.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.general_search.search_mcp_router",
+      "node_id": "search_mcp_router",
+      "profile": "bundled_published_v1",
+      "protocol_id": "general_search.search",
+      "source_path": "general_search/search_mcp_router.py",
+      "source_sha256": "eba6e2b3d19ce56cde07c021eb5a6196300be922ddefb2cf242ce2db643fffdb"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/general_search/semantic_weight_sort.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.general_search.semantic_weight_sort",
+      "node_id": "semantic_rank_script",
+      "profile": "bundled_published_v1",
+      "protocol_id": "general_search.search",
+      "source_path": "general_search/semantic_weight_sort.py",
+      "source_sha256": "9c015fa12a5ad273fad8f63a4f065d8a54715686feb78d72914cdd7c72fc62ba"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/sd_image_generation/capability_discover.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.sd_image_generation.capability_discover",
+      "node_id": "cap_comfyui",
+      "profile": "bundled_published_v1",
+      "protocol_id": "sd_image_generation.generate",
+      "source_path": "sd_image_generation/capability_discover.py",
+      "source_sha256": "eec47a3ffd40f0f2f29b76c51e8478d2344fd7b8b982ed0e378a391bc252f6e6"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/sd_image_generation/capability_discover.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.sd_image_generation.capability_discover",
+      "node_id": "cap_webui",
+      "profile": "bundled_published_v1",
+      "protocol_id": "sd_image_generation.generate",
+      "source_path": "sd_image_generation/capability_discover.py",
+      "source_sha256": "eec47a3ffd40f0f2f29b76c51e8478d2344fd7b8b982ed0e378a391bc252f6e6"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/sd_image_generation/comfyui_run.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.sd_image_generation.comfyui_run",
+      "node_id": "comfyui_run",
+      "profile": "bundled_published_v1",
+      "protocol_id": "sd_image_generation.generate",
+      "source_path": "sd_image_generation/comfyui_run.py",
+      "source_sha256": "9cb0341e930e92a267cc8436dcf91953bef3a5895b0d110094d1553d643734e3"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/sd_image_generation/backend_detect.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.sd_image_generation.backend_detect",
+      "node_id": "detect_backend",
+      "profile": "bundled_published_v1",
+      "protocol_id": "sd_image_generation.generate",
+      "source_path": "sd_image_generation/backend_detect.py",
+      "source_sha256": "95a4ac7d6f0cf56bbe681454eb93c5b056161181c3b8d7979d51498df08083be"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/sd_image_generation/direct_txt2img.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.sd_image_generation.direct_txt2img",
+      "node_id": "health_fallback",
+      "profile": "bundled_published_v1",
+      "protocol_id": "sd_image_generation.generate",
+      "source_path": "sd_image_generation/direct_txt2img.py",
+      "source_sha256": "1211bcadc63718a324c763130d2ab6d520c9c5d9a8976999433fcd84e1e534a1"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/sd_image_generation/qq_send_image.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.sd_image_generation.qq_send_image",
+      "node_id": "qq_send_image",
+      "profile": "bundled_published_v1",
+      "protocol_id": "sd_image_generation.generate",
+      "source_path": "sd_image_generation/qq_send_image.py",
+      "source_sha256": "900f55425434fbd66c521d08bf8d2a16cc3e5abe03d856949e871686430f306a"
+    },
+    {
+      "authority_class": "protocol_parent_authority",
+      "effect_profile": "external_or_local_effect",
+      "entrypoint": "run",
+      "interface_ref_id": "core/beichen_hub/sequence_protocol/sd_image_generation/webui_txt2img.py",
+      "manifest_version": 1,
+      "module_name": "core.beichen_hub.sequence_protocol.sd_image_generation.webui_txt2img",
+      "node_id": "webui_txt2img",
+      "profile": "bundled_published_v1",
+      "protocol_id": "sd_image_generation.generate",
+      "source_path": "sd_image_generation/webui_txt2img.py",
+      "source_sha256": "900dec84fa8a6dc113094d29717c1ce9e946dee283d0bea1ab8875768f06247b"
+    }
+  ],
+  "manifest_hash": "fd9fe777663d86cb50fc8b5cddcfcec58a7d6d60452a14fb2fc7b53cb97cbfe0",
+  "manifest_version": 1,
+  "profile": "bundled_published_v1",
+  "protocols": [
+    {
+      "protocol_id": "browser_automation.execute",
+      "protocol_path": "browser_automation/PROTOCOL.md",
+      "protocol_sha256": "d8f0fe1bf4eae1aa3cb94e7f912b1cad0737e4be5fdb8ee25801e288585fb1da"
+    },
+    {
+      "protocol_id": "general_search.search",
+      "protocol_path": "general_search/PROTOCOL.md",
+      "protocol_sha256": "5a71ed50486e568eb89b0a66b6e98478cdd9fc8f8ef7cf4e109369f0260a7825"
+    },
+    {
+      "protocol_id": "sd_image_generation.generate",
+      "protocol_path": "sd_image_generation/PROTOCOL.md",
+      "protocol_sha256": "1ef3f01a822eb644a90eb977a9fc14fe38c0f96f45cd0b30a328789359411154"
+    }
+  ]
+}

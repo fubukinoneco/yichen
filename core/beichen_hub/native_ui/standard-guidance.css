@@ -1,0 +1,154 @@
+.standardGuidanceEntries {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.standardGuidanceEntry {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink-strong);
+  background: var(--raised);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.standardGuidanceEntry span,
+.standardGuidanceEntry small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.standardGuidanceEntry:hover {
+  border-color: var(--accent);
+}
+.standardGuidanceProtocolEntry {
+  color: inherit;
+  text-decoration: none;
+}
+.standardGuidanceLayout {
+  grid-template-columns: minmax(230px, 29%) minmax(0, 1fr);
+  border-top: 1px solid var(--line);
+  align-items: start;
+}
+.standardGuidanceViewport {
+  overflow: auto;
+  max-height: calc(100vh - 190px);
+  cursor: auto;
+  background: var(--panel);
+}
+.standardGuidanceViewport:active {
+  cursor: auto;
+}
+.sequenceCanvas.standardGuidanceCanvas {
+  position: relative;
+  inset: auto;
+  width: auto;
+  height: auto;
+  padding: 16px;
+  transform: none !important;
+}
+.standardGuidanceRoots {
+  display: grid;
+  gap: 6px;
+}
+.standardGuidanceRoots button {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.standardGuidanceRoots [aria-current="page"] {
+  background: var(--accent);
+  color: #fff;
+}
+.standardGuidanceBranchHeader {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.standardGuidanceBranchHeader h3 {
+  flex: 1;
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.standardGuidancePurposes {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  margin: 16px 0 0;
+  padding: 0;
+  border: 0;
+}
+.standardGuidancePurposes legend {
+  padding-bottom: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.standardGuidancePurposes label {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 4px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.standardGuidancePurposes input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+.standardGuidancePurposes label:has(input:checked) {
+  background: var(--raised);
+  color: var(--ink-strong);
+}
+.standardGuidanceDocument {
+  padding: 24px;
+  max-height: calc(100vh - 190px);
+}
+.standardGuidanceReadMeta {
+  color: var(--muted);
+  font-size: 12px;
+}
+.sequenceDocument .standardGuidanceContent {
+  max-width: 75ch;
+  margin: 24px auto 0;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+.standardGuidanceEntry:focus-visible,
+.standardGuidanceProtocolEntry:focus-visible,
+.standardGuidanceRoots button:focus-visible,
+.standardGuidancePurposes input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+@media (max-width: 900px) {
+  .standardGuidanceEntries {
+    grid-template-columns: 1fr;
+  }
+  .sequenceReadLayout.standardGuidanceLayout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .standardGuidanceViewport {
+    max-height: 300px;
+  }
+  .standardGuidanceDocument {
+    max-height: none;
+    padding: 16px;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+}

@@ -1,0 +1,56 @@
+{
+  "fixture_version": 1,
+  "operation": "workspace.connection.keepalive",
+  "client_version": "yichen.pdi.client.v3",
+  "request": {"effect": "read_only", "payload": {}, "idempotency_present": false},
+  "ack": {
+    "host_source_ref": {
+      "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "source_workspace_id": "11111111111111111111111111111111"
+    },
+    "source_ref": {
+      "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "device_id": "cccccccccccccccccccccccccccccccc",
+      "source_workspace_id": "android-workspace.synthetic",
+      "software_id": "beichen"
+    },
+    "observed_at_unix_ms": 1000
+  },
+  "connection_at_deadline": {
+    "connection_state": "connected",
+    "last_authenticated_contact_at_unix_ms": 1000,
+    "connected_until_unix_ms": 1201000,
+    "source_now_unix_ms": 1201000
+  },
+  "connection_after_deadline": {
+    "connection_state": "disconnected",
+    "last_authenticated_contact_at_unix_ms": 1000,
+    "connected_until_unix_ms": 1201000,
+    "source_now_unix_ms": 1201001
+  },
+  "directory_contact_without_observation": {
+    "actor_id": "dddddddddddddddddddddddddddddddd",
+    "actor_kind": "ai",
+    "display_name": "Source Beichen",
+    "source_device_id": "cccccccccccccccccccccccccccccccc",
+    "source_workspace_id": "android-workspace.synthetic",
+    "conversation_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "profile_revision": "profile-1",
+    "source_connection": null
+  },
+  "rejections": [
+    "v2_session",
+    "mutation_effect",
+    "idempotency_present",
+    "nonempty_request_payload",
+    "host_source_mismatch",
+    "sending_source_mismatch",
+    "server_member_ack_substitution",
+    "unknown_wire_field",
+    "missing_v3_source_connection_key",
+    "deadline_not_exactly_twenty_minutes",
+    "connected_after_deadline",
+    "disconnected_at_deadline"
+  ]
+}

@@ -1,0 +1,1158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MECE 逐级拆解 · 思维导图</title>
+<style>
+:root{
+  --bg:#F3F5F8; --surface:#FFFFFF; --text:#1E293B; --muted:#64748B; --faint:#94A3B8;
+  --line:#E3E8EF; --line-strong:#CBD5E1; --accent:#4F46E5; --link:#C7D0DB;
+  --shadow:0 1px 2px rgba(15,23,42,.05), 0 4px 14px rgba(15,23,42,.07);
+  --shadow-hover:0 2px 6px rgba(15,23,42,.07), 0 14px 30px rgba(15,23,42,.13);
+  --radius:14px; --gap:44px; --cardw:216px; --pad:13px 16px 13px 20px;
+  --barw:4px; --barinset:11px; --clamp:3;
+  /* 字号 = 基准 × 档位倍率。这是为了让「画布密度」和「字号档位」两个设置能同时存在而不打架：
+     密度只管基准（紧凑模式基准更小），字号档位只管倍率。改一个不会覆盖另一个。
+     ⚠️ 乘法必须写在使用处（.card-label / .card-intro），不能在这里先算好再继承：
+     普通自定义属性的值在「声明它的那条规则上」就求值完毕，之后整体继承下去，
+     所以 body.compact 覆写 --fs-base-label、body.fs-l 覆写 --fs-scale 都不会影响
+     这里算出来的结果 —— 踩过一次，密度和字号档位双双失效，值永远是 13.5px×1。 */
+  --fs-base-label:13.5px; --fs-base-intro:11.5px; --fs-scale:1;
+  /* 兄弟间距按层级分档，越浅的分组之间留白越大。
+     规则：组内小、跨组大。没有这个差，同级卡片贴在一起就分不出「哪几张是一伙的」。 */
+  --sp0:56px; --sp1:22px; --sp2:9px; --sp3:6px;
+}
+*{box-sizing:border-box;}
+html,body{height:100%;margin:0;}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
+  background:var(--bg);color:var(--text);display:flex;flex-direction:column;overflow:hidden;
+  -webkit-font-smoothing:antialiased;transition:background .25s;
+}
+header{
+  flex:0 0 auto;background:var(--surface);border-bottom:1px solid var(--line);
+  padding:13px 20px;display:flex;align-items:center;gap:16px;flex-wrap:wrap;z-index:30;
+  box-shadow:0 1px 3px rgba(15,23,42,.04);transition:background .25s;
+}
+.brand{display:flex;flex-direction:column;gap:2px;min-width:0;}
+.brand h1{margin:0;font-size:15.5px;font-weight:650;white-space:nowrap;}
+.brand p{margin:0;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:400px;}
+.tools{display:flex;align-items:center;gap:9px;margin-left:auto;flex-wrap:wrap;}
+.search-wrap{position:relative;}
+.search-wrap svg{position:absolute;left:9px;top:50%;transform:translateY(-50%);opacity:.45;pointer-events:none;}
+#search{
+  width:170px;padding:7px 11px 7px 30px;font-size:12.5px;border:1px solid var(--line-strong);
+  border-radius:8px;background:var(--bg);color:var(--text);outline:none;transition:.18s;font-family:inherit;
+}
+#search:focus{border-color:var(--accent);width:210px;}
+#search::placeholder{color:var(--faint);}
+.btn{
+  padding:7px 11px;font-size:12px;font-family:inherit;cursor:pointer;font-weight:500;
+  border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--muted);
+  transition:.16s;white-space:nowrap;
+}
+.btn:hover{border-color:var(--accent);color:var(--accent);}
+.btn.active{background:var(--accent);border-color:var(--accent);color:#fff;}
+.group{display:flex;}
+.group .btn{border-radius:0;margin-left:-1px;}
+.group .btn:first-child{border-radius:8px 0 0 8px;margin-left:0;}
+.group .btn:last-child{border-radius:0 8px 8px 0;}
+.sep{width:1px;height:20px;background:var(--line);}
+.stat{font-size:11.5px;color:var(--faint);white-space:nowrap;}
+
+.legend{
+  flex:0 0 auto;background:var(--surface);border-bottom:1px solid var(--line);
+  padding:8px 20px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;z-index:29;
+}
+.legend-label{font-size:11.5px;color:var(--faint);margin-right:2px;}
+.chip{
+  display:inline-flex;align-items:center;gap:5px;padding:4px 10px;font-size:11.5px;border-radius:20px;
+  cursor:pointer;border:1px solid var(--line);background:var(--surface);color:var(--muted);
+  transition:.16s;user-select:none;font-weight:500;
+}
+.chip:hover{border-color:var(--line-strong);}
+.chip .dot{width:7px;height:7px;border-radius:50%;background:var(--dc);flex:0 0 auto;}
+.chip.on{background:var(--dc);border-color:var(--dc);color:#fff;}
+.chip.on .dot{background:#fff;}
+.chip.dim{opacity:.38;}
+
+main{flex:1 1 auto;overflow:hidden;position:relative;}
+#canvas{
+  position:absolute;inset:0;overflow:auto;padding:44px 52px;
+  background-image:radial-gradient(circle, var(--line) 1px, transparent 1px);
+  background-size:22px 22px;
+}
+#tree{position:relative;display:inline-flex;transform-origin:0 0;transition:transform .2s ease;padding-right:110px;}
+#links{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-index:0;}
+
+.node{position:relative;display:flex;align-items:center;z-index:1;}
+.node.collapsed > .kids{display:none;}
+.kids{position:relative;display:flex;flex-direction:column;justify-content:center;padding-left:var(--gap);gap:var(--sp3);}
+/* 按深度覆盖 gap：第 1 层分档最宽，往下递减。
+   展开到第 3 层时可见列就是「第 3 层」那一列，它的组内间距取 --sp1、跨组取 --sp0；
+   展开到第 4 层时组内取 --sp2、跨组取 --sp1。每层都保证跨组 > 组内。 */
+#tree > .node > .kids{gap:var(--sp0);}
+#tree > .node > .kids > .node > .kids{gap:var(--sp1);}
+#tree > .node > .kids > .node > .kids > .node > .kids{gap:var(--sp2);}
+
+.card{
+  position:relative;flex:0 0 auto;width:var(--cardw);padding:var(--pad);
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
+  box-shadow:var(--shadow);cursor:pointer;transition:.18s ease;
+  display:flex;align-items:flex-start;gap:10px;
+}
+.card:hover{box-shadow:var(--shadow-hover);transform:translateY(-1px);border-color:var(--line-strong);}
+.card.selected{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent),var(--shadow-hover);}
+.card::before{
+  content:'';position:absolute;left:0;top:var(--barinset);bottom:var(--barinset);
+  width:var(--barw);border-radius:4px;background:var(--accent);transition:.18s;
+}
+.card-body{flex:1 1 auto;min-width:0;}
+.card-label{font-size:calc(var(--fs-base-label) * var(--fs-scale));font-weight:650;line-height:1.35;display:flex;align-items:center;gap:6px;flex-wrap:wrap;}
+.card-intro{
+  margin-top:5px;font-size:calc(var(--fs-base-intro) * var(--fs-scale));line-height:1.55;color:var(--muted);
+  display:-webkit-box;-webkit-line-clamp:var(--clamp);-webkit-box-orient:vertical;overflow:hidden;
+}
+.tag{
+  display:inline-block;padding:1px 7px;font-size:calc(10px * var(--fs-scale));font-weight:600;border-radius:20px;
+  background:color-mix(in srgb, var(--tagc,var(--accent)) 13%, transparent);color:var(--tagc,var(--accent));white-space:nowrap;
+}
+.tag.layer-decide{background:var(--tagc,var(--accent));color:#fff;}
+.tag.layer-exec{border:1px solid var(--tagc,var(--accent));background:transparent;color:var(--tagc,var(--accent));}
+.layer-hint{display:block;margin-top:3px;font-size:calc(9.5px * var(--fs-scale));font-weight:600;letter-spacing:.3px;color:var(--tagc,var(--accent));opacity:.85;}
+.toggle{
+  flex:0 0 auto;width:20px;height:20px;margin-top:1px;border-radius:50%;
+  border:1px solid var(--line-strong);background:var(--surface);cursor:pointer;
+  display:flex;align-items:center;justify-content:center;font-size:14px;line-height:1;color:var(--muted);
+  padding:0;transition:.16s;font-family:inherit;
+}
+.toggle:hover{background:var(--accent);border-color:var(--accent);color:#fff;}
+.toggle .ico{display:block;transform:translateY(-1px);}
+
+.card.hit{border-color:#F59E0B;box-shadow:0 0 0 3px rgba(245,158,11,.22),var(--shadow-hover);}
+.card.hit mark{background:#FEF3C7;color:#92400E;border-radius:3px;padding:0 2px;}
+.card.muted{opacity:.24;filter:saturate(.3);}
+.card.muted:hover{opacity:.75;}
+
+/* ===== 方框样式 ===== */
+body.box-sharp .card{border-radius:3px;box-shadow:none;border-width:1.5px;}
+body.box-flat .card{border:none;box-shadow:none;background:transparent;padding-left:18px;}
+body.box-flat .card:hover{transform:none;background:color-mix(in srgb, var(--accent) 7%, transparent);}
+body.box-flat .card::before{top:50%;transform:translateY(-50%);height:60%;bottom:auto;}
+body.box-underline .card{
+  border:none;border-radius:0;box-shadow:none;background:transparent;
+  border-bottom:2px solid var(--accent);padding:8px 4px 10px;
+}
+body.box-underline .card::before{display:none;}
+body.box-underline .card:hover{transform:none;background:color-mix(in srgb, var(--accent) 6%, transparent);}
+
+/* ===== 紧凑密度 ===== */
+body.compact{--cardw:170px;--gap:34px;--pad:9px 12px 9px 16px;--barw:3px;--barinset:8px;--fs-base-label:12.5px;--fs-base-intro:10.5px;--clamp:2;--sp0:46px;--sp1:18px;--sp2:7px;--sp3:5px;}
+body.compact .card-intro{line-height:1.45;}
+body.compact .tag{padding:0 5px;font-size:calc(9px * var(--fs-scale));}
+body.compact .toggle{width:17px;height:17px;font-size:12px;}
+body.compact .node.leaf .card-intro{display:none;}
+body.compact .node.leaf .card{padding:8px 12px 8px 16px;}
+body.compact .layer-hint{font-size:8.5px;}
+
+/* ===== 字体样式 ===== */
+/* 字号档位只改倍率，不动基准，所以跟密度可以共存。
+   三档的倍率差要够大（0.88 / 1 / 1.16），否则调了看不出变化 —— 尤其在大树上用户是靠「整体观感」判断的。 */
+body.fs-s{--fs-scale:.88;}
+body.fs-l{--fs-scale:1.16;}
+
+/* 字体族用系统栈，不引外部字体（离线单文件是硬要求）。
+   中文回退：衬线走宋体系，等宽没有真正的中文等宽字体，中文会回退成默认无衬线，
+   只是英文数字呈等宽 —— 这是取舍，不为一个视觉选项引入体积巨大的网络字体。 */
+body.font-serif{font-family:Georgia,"Times New Roman","Songti SC","SimSun","Noto Serif SC",serif;}
+body.font-mono{font-family:"Cascadia Code",Consolas,"SF Mono",Menlo,"Liberation Mono","Courier New",monospace;}
+
+#mask{position:fixed;inset:0;background:rgba(15,23,42,.3);opacity:0;pointer-events:none;transition:opacity .26s;z-index:40;}
+#mask.show{opacity:1;pointer-events:auto;}
+.drawer{
+  position:fixed;top:0;right:0;bottom:0;width:420px;max-width:92vw;background:var(--surface);
+  border-left:1px solid var(--line);box-shadow:-16px 0 44px rgba(15,23,42,.14);
+  transform:translateX(102%);transition:transform .3s cubic-bezier(.4,0,.2,1);z-index:41;
+  display:flex;flex-direction:column;
+}
+.drawer.show{transform:translateX(0);}
+
+/* ===== 样式调整：右侧居中的可折叠胶囊 =====
+   收起时只有一个 48px 宽的图标列，圆角 24px 正好等于半宽 —— 两端成半圆，就是一颗长条胶囊。
+   展开时向左长出内容面板，图标列保持可见，方便连续跳组。
+   刻意不做遮罩：这是常驻工具面板，挡住内容就没法边看树边调了。
+
+   高度靠 max-height 过渡，不用 height:auto —— auto 不可过渡，面板会「啪」地跳出来。
+   收起值 308px 就是图标列的自然高度（7×38 按钮 + 2×11 分隔线 + 8×1 间隙 + 12 上下内边距）。
+   收起时若不加这个上限，内容面板的高度（哪怕宽度为 0、被 overflow 裁掉）照样会把容器撑到
+   满屏减去 120px，胶囊就成了一条顶天立地的白带 —— 截图确认过。 */
+#styleDock{
+  position:fixed;right:20px;top:50%;transform:translateY(-50%);
+  display:flex;align-items:stretch;
+  background:var(--surface);border:1px solid var(--line);border-radius:24px;
+  box-shadow:0 8px 32px rgba(15,23,42,.14);
+  z-index:42;max-height:308px;
+  transition:max-height .3s cubic-bezier(.4,0,.2,1), border-radius .3s;
+  overflow:hidden;
+}
+#styleDock.open{max-height:calc(100vh - 120px);border-radius:16px;}
+.dock-rail{
+  flex:0 0 auto;width:48px;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:1px;padding:6px 0;
+}
+.rail-btn{
+  flex:0 0 auto;width:38px;height:38px;border:none;background:transparent;
+  border-radius:11px;cursor:pointer;color:var(--muted);padding:0;
+  display:flex;align-items:center;justify-content:center;transition:.16s;
+}
+.rail-btn:hover{background:var(--bg);color:var(--text);}
+.rail-btn.on{background:color-mix(in srgb, var(--accent) 13%, transparent);color:var(--accent);}
+.rail-sep{flex:0 0 auto;width:22px;height:1px;background:var(--line);margin:5px 0;}
+.dock-pane{
+  flex:0 0 auto;width:0;overflow:hidden;
+  transition:width .3s cubic-bezier(.4,0,.2,1);
+}
+/* 分隔线用 inset 阴影画，不用 border-left —— 收起时 width 为 0，border 仍会占住 1px，
+   整颗胶囊就变成 51px，左右半圆的半径对不上。inset 阴影不参与布局。 */
+#styleDock.open .dock-pane{width:338px;box-shadow:inset 1px 0 0 var(--line);}
+.dock-pane-inner{width:338px;height:100%;display:flex;flex-direction:column;}
+#dockBody{padding:14px 18px 22px;overflow-y:auto;flex:1 1 auto;}
+.sub-t{font-size:11px;font-weight:600;color:var(--muted);margin:11px 0 6px;}
+.sub-t:first-child{margin-top:0;}
+.sub-t small{font-weight:400;color:var(--faint);margin-left:6px;}
+.d-head{padding:18px 20px 14px;border-bottom:1px solid var(--line);flex:0 0 auto;position:relative;}
+.d-title{font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px;}
+.d-sub{font-size:11.5px;color:var(--faint);margin-top:4px;line-height:1.6;}
+.d-close{
+  position:absolute;top:14px;right:16px;width:26px;height:26px;border-radius:7px;border:1px solid var(--line);
+  background:var(--surface);cursor:pointer;color:var(--muted);font-size:15px;line-height:1;padding:0;transition:.16s;
+}
+.d-close:hover{background:var(--bg);color:var(--text);}
+.d-body{padding:16px 20px 40px;overflow-y:auto;flex:1 1 auto;}
+.sec{margin-bottom:19px;position:relative;}
+/* 定位提示：点胶囊图标后，目标组左边闪一道强调色竖条。
+   用 absolute 画，不占布局，所以不会把面板撑高、也不会让别的组跳位。 */
+.sec.pulse::before{
+  content:'';position:absolute;left:-11px;top:-1px;bottom:-1px;width:2px;border-radius:2px;
+  background:var(--accent);animation:secFade .95s ease-out forwards;
+}
+@keyframes secFade{0%{opacity:1;}65%{opacity:1;}100%{opacity:0;}}
+.sec-t{font-size:10.5px;font-weight:700;letter-spacing:.8px;color:var(--faint);margin-bottom:8px;}
+.sec-c{font-size:13px;line-height:1.75;}
+.sec-c.muted{color:var(--muted);}
+.p-path{font-size:11px;color:var(--faint);line-height:1.7;margin-bottom:7px;word-break:break-all;}
+.p-path b{color:var(--muted);font-weight:600;}
+.p-title{font-size:18px;font-weight:700;line-height:1.35;}
+.basis-box{border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:10px;padding:11px 13px;background:var(--bg);}
+.basis-row{margin-bottom:9px;}
+.basis-row:last-child{margin-bottom:0;}
+.basis-k{font-size:10.5px;font-weight:600;color:var(--faint);margin-bottom:3px;}
+.basis-v{font-size:12.5px;line-height:1.7;}
+.superseded{border:1px dashed var(--line-strong);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.7;color:var(--muted);}
+.superseded .old{font-weight:600;color:var(--faint);text-decoration:line-through;}
+.kid-list{display:flex;flex-direction:column;gap:6px;}
+.kid{
+  display:flex;align-items:flex-start;gap:8px;padding:8px 11px;border:1px solid var(--line);
+  border-radius:9px;background:var(--bg);font-size:12.5px;line-height:1.6;cursor:pointer;transition:.16s;
+}
+.kid:hover{border-color:var(--accent);}
+.kid .kdot{width:7px;height:7px;border-radius:50%;background:var(--kdot);flex:0 0 auto;margin-top:6px;}
+.kid b{font-weight:650;}
+
+.swatches{display:grid;grid-template-columns:repeat(5,1fr);gap:7px;}
+.sw{
+  aspect-ratio:1;border-radius:9px;cursor:pointer;border:2px solid transparent;transition:.16s;
+  display:flex;align-items:flex-end;justify-content:center;padding-bottom:3px;
+  font-size:8.5px;font-weight:600;color:#fff;text-shadow:0 1px 2px rgba(0,0,0,.45);overflow:hidden;
+}
+.sw:hover{transform:scale(1.06);}
+.sw.on{border-color:var(--text);box-shadow:0 0 0 2px var(--surface) inset;}
+.opts{display:flex;flex-wrap:wrap;gap:6px;}
+.opt{
+  padding:6px 11px;font-size:11.5px;border:1px solid var(--line);border-radius:8px;background:var(--surface);
+  cursor:pointer;transition:.16s;font-family:inherit;color:var(--muted);font-weight:500;
+}
+.opt:hover{border-color:var(--accent);color:var(--accent);}
+.opt.on{background:var(--accent);border-color:var(--accent);color:#fff;}
+.opt small{display:block;font-size:9px;opacity:.75;font-weight:400;margin-top:1px;}
+.zoom{position:absolute;right:18px;bottom:18px;display:flex;flex-direction:column;z-index:20;}
+.zoom button{
+  width:32px;height:32px;border:1px solid var(--line-strong);background:var(--surface);color:var(--muted);
+  font-size:15px;cursor:pointer;transition:.16s;display:flex;align-items:center;justify-content:center;font-family:inherit;
+}
+.zoom button:first-child{border-radius:8px 8px 0 0;}
+.zoom button:last-child{border-radius:0 0 8px 8px;margin-top:-1px;}
+.zoom button:hover{background:var(--bg);color:var(--accent);}
+.zoom .lv{font-size:10.5px;font-weight:600;}
+.toast{
+  position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(20px);
+  background:var(--text);color:var(--surface);padding:10px 18px;border-radius:9px;font-size:12.5px;
+  opacity:0;pointer-events:none;transition:.25s;z-index:99;box-shadow:0 8px 24px rgba(0,0,0,.2);
+}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
+::-webkit-scrollbar{width:9px;height:9px;}
+::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:5px;border:2px solid var(--bg);}
+::-webkit-scrollbar-track{background:transparent;}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <h1 id="pageTitle">MECE 逐级拆解</h1>
+    <p id="pageSub">按树状逐级拆解，每层标注拆解依据</p>
+  </div>
+  <div class="tools">
+    <div class="search-wrap">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+        <circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>
+      </svg>
+      <input id="search" type="text" placeholder="搜索节点…">
+    </div>
+    <div class="sep"></div>
+    <div class="group" id="levels"></div>
+    <div class="group">
+      <button class="btn" id="expandAll">展开全部</button>
+      <button class="btn" id="collapseAll">收起全部</button>
+    </div>
+    <div class="sep"></div>
+    <button class="btn" id="density">紧凑模式</button>
+    <button class="btn" id="exportBtn">导出 JSON</button>
+    <div class="sep"></div>
+    <span class="stat" id="stat"></span>
+  </div>
+</header>
+
+<div class="legend" id="legend"></div>
+
+<main>
+  <div id="canvas"><div id="tree"><svg id="links"></svg></div></div>
+  <div class="zoom">
+    <button id="zin" title="放大">+</button>
+    <button class="lv" id="zlv" title="重置">100%</button>
+    <button id="zout" title="缩小">−</button>
+  </div>
+</main>
+
+<div id="mask"></div>
+
+<aside class="drawer" id="panel">
+  <div class="d-head">
+    <button class="d-close" id="pclose">✕</button>
+    <div class="p-path" id="pPath"></div>
+    <div class="p-title" id="pTitle"></div>
+  </div>
+  <div class="d-body" id="pBody"></div>
+</aside>
+
+<div id="styleDock" class="collapsed">
+  <div class="dock-rail" id="dockRail"></div>
+  <div class="dock-pane">
+    <div class="dock-pane-inner">
+      <div class="d-head">
+        <button class="d-close" id="sclose">✕</button>
+        <div class="d-title">样式调整</div>
+        <div class="d-sub">改动即时生效，可复制配置用于固定风格</div>
+      </div>
+      <div class="d-body" id="dockBody">
+        <div class="sec" id="sec-theme">
+          <div class="sec-t">主题配色</div>
+          <div class="swatches" id="themeSw"></div>
+        </div>
+        <div class="sec" id="sec-color">
+          <div class="sec-t">配色模式</div>
+          <div class="opts" id="colorMode"></div>
+        </div>
+        <div class="sec" id="sec-box">
+          <div class="sec-t">方框样式</div>
+          <div class="opts" id="boxMode"></div>
+        </div>
+        <div class="sec" id="sec-link">
+          <div class="sec-t">连接线样式</div>
+          <div class="opts" id="linkMode"></div>
+        </div>
+        <div class="sec" id="sec-font">
+          <div class="sec-t">字体样式</div>
+          <div class="sub-t">字体族</div>
+          <div class="opts" id="fontMode"></div>
+          <div class="sub-t">字号档位<small>与画布密度叠加生效</small></div>
+          <div class="opts" id="fsizeMode"></div>
+        </div>
+        <div class="sec" id="sec-density">
+          <div class="sec-t">画布密度</div>
+          <div class="opts" id="densMode"></div>
+        </div>
+        <div class="sec" id="sec-more">
+          <div class="sec-t">其他</div>
+          <div class="opts">
+            <button class="opt" id="resetStyle">恢复默认</button>
+            <button class="opt" id="copyCfg">复制配置</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* =====================================================================
+   1. 数据区 —— 替换此处即可
+   ===================================================================== */
+const DATA = {
+  "id":"n0","label":"示例主题","intro":"把主题拆成一棵带依据的树，每层说明凭什么这么切",
+  "basis":{"type":"包含性","logic":"整体由若干可分别掌握、可分别出问题的部分构成","why":"示例数据，用于预览样式","superseded":null},
+  "children":[
+    {"id":"n1","label":"第一部分","intro":"要素列举、要素列举，决定它管什么","basis":null,"children":[
+      {"id":"n1-1","label":"子项 A","intro":"具体内容，决定细节","basis":null,"children":[]},
+      {"id":"n1-2","label":"子项 B","intro":"具体内容，决定细节","basis":null,"children":[]}
+    ]},
+    {"id":"n2","label":"第二部分","intro":"要素列举、要素列举，决定它管什么","basis":null,"children":[
+      {"id":"n2-1","label":"子项 C","intro":"具体内容，决定细节","basis":null,"children":[]}
+    ]}
+  ]
+};
+
+/* =====================================================================
+   2. 主题库 —— 10 套风格
+   ===================================================================== */
+const THEMES = [
+  {id:"minimal", name:"极简白", box:"card", link:"bezier",
+   vars:{"--bg":"#F7F8FA","--surface":"#FFFFFF","--text":"#1F2937","--muted":"#6B7280","--faint":"#9CA3AF",
+         "--line":"#E8EAED","--line-strong":"#D6D9DE","--accent":"#3B82F6","--link":"#C9D2DC",
+         "--shadow":"0 1px 2px rgba(15,23,42,.04),0 4px 12px rgba(15,23,42,.055)",
+         "--shadow-hover":"0 2px 6px rgba(15,23,42,.07),0 12px 26px rgba(15,23,42,.11)","--radius":"12px"}},
+
+  {id:"ink", name:"墨玉黑", box:"underline", link:"tapered",
+   vars:{"--bg":"#FBFAF8","--surface":"#FFFFFF","--text":"#2C2C2A","--muted":"#6B6B66","--faint":"#9E9E97",
+         "--line":"#EAE8E3","--line-strong":"#D6D3CB","--accent":"#444441","--link":"#C4C1B8",
+         "--shadow":"none","--shadow-hover":"none","--radius":"0px"}},
+
+  {id:"space", name:"深空暗", box:"card", link:"bezier",
+   vars:{"--bg":"#0F1720","--surface":"#18222E","--text":"#E6EDF5","--muted":"#93A4B8","--faint":"#63758A",
+         "--line":"#253241","--line-strong":"#33455A","--accent":"#38BDF8","--link":"#33455A",
+         "--shadow":"0 1px 2px rgba(0,0,0,.3),0 4px 14px rgba(0,0,0,.35)",
+         "--shadow-hover":"0 2px 8px rgba(0,0,0,.4),0 14px 30px rgba(0,0,0,.5)","--radius":"14px"}},
+
+  {id:"corp", name:"商务蓝", box:"sharp", link:"elbow",
+   vars:{"--bg":"#F4F6F9","--surface":"#FFFFFF","--text":"#152B44","--muted":"#5A7089","--faint":"#8FA3B8",
+         "--line":"#DFE5EC","--line-strong":"#C3CDD9","--accent":"#1D4ED8","--link":"#B6C2D1",
+         "--shadow":"none","--shadow-hover":"0 2px 10px rgba(29,78,216,.13)","--radius":"3px"}},
+
+  {id:"mint", name:"薄荷绿", box:"flat", link:"elbow",
+   vars:{"--bg":"#F1FAF6","--surface":"#FFFFFF","--text":"#0F3A2E","--muted":"#4E7D6E","--faint":"#87AFA1",
+         "--line":"#D8EDE4","--line-strong":"#B6DCCB","--accent":"#0D9488","--link":"#A8D5C6",
+         "--shadow":"0 1px 2px rgba(13,148,136,.06),0 4px 14px rgba(13,148,136,.1)",
+         "--shadow-hover":"0 3px 10px rgba(13,148,136,.14),0 14px 30px rgba(13,148,136,.16)","--radius":"12px"}},
+
+  {id:"lav", name:"薰衣草", box:"flat", link:"tapered",
+   vars:{"--bg":"#F9F7FD","--surface":"#FFFFFF","--text":"#312A47","--muted":"#6B6285","--faint":"#9C93B5",
+         "--line":"#EBE5F5","--line-strong":"#D3C9E8","--accent":"#7C3AED","--link":"#C4B5E8",
+         "--shadow":"none","--shadow-hover":"none","--radius":"10px"}},
+
+  {id:"amber", name:"暖阳橙", box:"sharp", link:"bezier",
+   vars:{"--bg":"#FFF9F0","--surface":"#FFFFFF","--text":"#4A2C0A","--muted":"#8A6534","--faint":"#B99B6E",
+         "--line":"#F5E4C8","--line-strong":"#E8CEA0","--accent":"#D97706","--link":"#E5C79A",
+         "--shadow":"0 1px 2px rgba(217,119,6,.08),0 4px 14px rgba(217,119,6,.12)",
+         "--shadow-hover":"0 3px 10px rgba(217,119,6,.16),0 14px 30px rgba(217,119,6,.18)","--radius":"14px"}},
+
+  {id:"sakura", name:"樱花粉", box:"underline", link:"elbow",
+   vars:{"--bg":"#FDF6F8","--surface":"#FFFFFF","--text":"#4A1F2E","--muted":"#8A5A6B","--faint":"#B98CA0",
+         "--line":"#F6E3EA","--line-strong":"#E8C2D0","--accent":"#DB2777","--link":"#E5B8CB",
+         "--shadow":"0 1px 2px rgba(219,39,119,.06),0 4px 14px rgba(219,39,119,.1)",
+         "--shadow-hover":"0 3px 10px rgba(219,39,119,.14),0 14px 30px rgba(219,39,119,.16)","--radius":"8px"}},
+
+  {id:"forest", name:"森林绿", box:"card", link:"tapered",
+   vars:{"--bg":"#F5F8F2","--surface":"#FFFFFF","--text":"#1C2E14","--muted":"#546B45","--faint":"#8AA177",
+         "--line":"#E1EAD8","--line-strong":"#C4D6B4","--accent":"#4D7C0F","--link":"#B8CDA3",
+         "--shadow":"0 1px 2px rgba(77,124,15,.06),0 4px 14px rgba(77,124,15,.1)",
+         "--shadow-hover":"0 3px 10px rgba(77,124,15,.14),0 14px 30px rgba(77,124,15,.16)","--radius":"12px"}},
+
+  {id:"graphite", name:"石墨灰", box:"sharp", link:"elbow",
+   vars:{"--bg":"#F5F5F5","--surface":"#FFFFFF","--text":"#1A1A1A","--muted":"#666666","--faint":"#999999",
+         "--line":"#E4E4E4","--line-strong":"#CCCCCC","--accent":"#525252","--link":"#BBBBBB",
+         "--shadow":"none","--shadow-hover":"0 0 0 1px var(--accent)","--radius":"2px"}}
+];
+
+const COLOR_MODES = [
+  {id:"group",  name:"分组分色", desc:"同组同色，相邻组换色"},
+  {id:"unified",name:"统一配色", desc:"全文一个主色"},
+  {id:"rainbow",name:"彩虹配色", desc:"每支一个色相"}
+];
+const BOX_MODES = [
+  {id:"card",name:"圆角卡片"},{id:"sharp",name:"直角方框"},
+  {id:"flat",name:"左色条"},{id:"underline",name:"下划线"}
+];
+const LINK_MODES = [
+  {id:"bezier",name:"平滑曲线"},{id:"elbow",name:"直角折线"},{id:"tapered",name:"锥形收束"}
+];
+const DENS_MODES = [{id:"normal",name:"标准"},{id:"compact",name:"紧凑"}];
+const FONT_MODES = [
+  {id:"sans", name:"无衬线", desc:"默认，通用性最强"},
+  {id:"serif",name:"衬线",   desc:"书籍感，适合长文阅读"},
+  {id:"mono", name:"等宽",   desc:"工程风，适合技术内容"}
+];
+const FSIZE_MODES = [{id:"s",name:"小"},{id:"m",name:"中"},{id:"l",name:"大"}];
+
+const BASIS_COLORS = {
+  "根":"#334155","包含性":"#4F46E5","流程性":"#0284C7","类型学":"#D97706","属性维度":"#059669",
+  "因果链":"#DC2626","要素角色":"#7C3AED","生命周期":"#0D9488","粒度层级":"#DB2777"
+};
+const RAINBOW = ["#4F46E5","#D97706","#059669","#DB2777","#0284C7","#DC2626","#7C3AED","#0D9488","#CA8A04","#E11D48"];
+
+/* 分组色板 —— 同一个父节点下的子节点共用一色，相邻组必然换色。
+   挑色的标准是「相邻两个色相一眼能分开」，不是好看，所以按 蓝→橙→绿→紫→琥珀→粉→青→红 交替排，
+   相邻两色的色相距离都在 60° 以上。八色循环，隔七组才会重复，实际视觉上不会误认。 */
+const GROUP_PALETTE = ["#3B82F6","#F97316","#10B981","#8B5CF6","#EAB308","#EC4899","#06B6D4","#EF4444"];
+
+/* =====================================================================
+   3. 运行时状态
+   ===================================================================== */
+let cfg = {theme:"minimal", color:"group", box:null, link:null, density:"normal", font:"sans", fsize:"m"};
+let allNodes = [], maxDepth = 0, selectedEl = null, activeBasis = null, zoom = 1, groupCounter = 0;
+
+let activeSec = null;
+
+const treeEl=document.getElementById('tree'), canvasEl=document.getElementById('canvas'),
+      linksEl=document.getElementById('links'), panelEl=document.getElementById('panel'),
+      dockEl=document.getElementById('styleDock'), dockRailEl=document.getElementById('dockRail'),
+      maskEl=document.getElementById('mask'),
+      searchEl=document.getElementById('search'), statEl=document.getElementById('stat');
+
+const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+const themeOf = id => THEMES.find(t=>t.id===id) || THEMES[0];
+const colorOf = t => BASIS_COLORS[t] || "#64748B";
+
+/* 分组色。颜色代表「这批人是同一个父节点生的」，也就是读者最关心的「谁和谁是一伙的」。
+   注意：这跟「依据色」是两回事。依据回答的是「这一刀按什么逻辑切」，
+   分组回答的是「谁和谁同源」。原先用依据色当卡片主色，在节点一多时反而更糊
+   （一次拆解十几个分支，其中十一个都是同一个依据），所以把依据色收进标签里，主色让给分组。
+
+   组号（ownGroup）在构建时单独计数，只发给「有孩子的节点」——不能拿构建序号去除以调色板长度：
+   构建是深度优先的，同一层的两个父节点序号可能差着整棵子树的规模，
+   一旦差值是调色板长度的整数倍就会撞色（实测：学科分支序号 1、理论流派序号 57，57%8 === 1%8，
+   于是两组的子节点全成了同一个橙色）。独立计数器保证相邻组一定差 1。 */
+function groupColorOf(rec){
+  const gi = rec.parent ? rec.parent.ownGroup : 0;
+  return GROUP_PALETTE[gi % GROUP_PALETTE.length];
+}
+
+function accentFor(rec){
+  if (cfg.color === "unified"){
+    return getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || "#4F46E5";
+  }
+  if (cfg.color === "rainbow") return RAINBOW[rec.branch % RAINBOW.length];
+  if (cfg.color === "group") return groupColorOf(rec);
+  return colorOf(rec.parentBasis);
+}
+
+/* =====================================================================
+   4. 构建树
+   ===================================================================== */
+function build(node, depth, parentBasis, branch){
+  const producedBy = depth===0 ? "根" : parentBasis;
+  const hasKids = node.children && node.children.length;
+
+  const wrap = document.createElement('div');
+  wrap.className = 'node';
+  if (!hasKids) wrap.classList.add('leaf');
+  wrap.dataset.id = node.id;
+
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.dataset.id = node.id;
+
+  const body = document.createElement('div');
+  body.className = 'card-body';
+
+  const layer = node.layer;
+  const label = document.createElement('div');
+  label.className = 'card-label';
+  const tagCls = layer==='decide' ? ' layer-decide' : layer==='exec' ? ' layer-exec' : '';
+  /* 依据标签固定用「依据色」着色，不跟随配色模式。
+     卡片主色已经让给分组了，标签再跟着变就会把「这是哪种依据」这个信息丢掉。 */
+  const tagc = depth===0 ? '' : ` style="--tagc:${colorOf(producedBy)}"`;
+  label.innerHTML = `<span class="lbl">${esc(node.label)}</span>` +
+    (depth===0 ? '' : `<span class="tag${tagCls}"${tagc}>${esc(producedBy)}</span>`);
+
+  body.appendChild(label);
+  if (layer){
+    const lh = document.createElement('span');
+    lh.className = 'layer-hint';
+    const bt = node.basis ? node.basis.type : '';
+    lh.textContent = (layer==='decide'?'决策层':'执行层') + (bt ? ' · 本层按「'+bt+'」拆' : '');
+    body.appendChild(lh);
+  }
+  const intro = document.createElement('div');
+  intro.className = 'card-intro';
+  intro.innerHTML = `<span class="itxt">${esc(node.intro||'')}</span>`;
+  body.appendChild(intro);
+  card.appendChild(body);
+
+  if (hasKids){
+    const tg = document.createElement('button');
+    tg.className = 'toggle';
+    tg.innerHTML = '<span class="ico">−</span>';
+    tg.title = '折叠 / 展开';
+    tg.addEventListener('click', e => {
+      e.stopPropagation();
+      const c = wrap.classList.toggle('collapsed');
+      tg.querySelector('.ico').textContent = c ? '+' : '−';
+      setTimeout(redrawLinks, 30);
+    });
+    card.appendChild(tg);
+  }
+
+  card.addEventListener('click', () => selectNode(node, card, depth));
+  wrap.appendChild(card);
+
+  /* ownGroup = 这一批孩子的组号，只发给有孩子的节点（叶子不占号）。
+     它的孩子共用这个号 → 同父必同色；相邻父节点拿号连续 → 相邻组必换色。 */
+  const ownGroup = hasKids ? groupCounter++ : -1;
+  const rec = {data:node, depth, el:wrap, card, parentBasis:producedBy, parent:null, branch, color:"#64748B", ownGroup};
+  allNodes.push(rec);
+  maxDepth = Math.max(maxDepth, depth);
+
+  if (hasKids){
+    const kids = document.createElement('div');
+    kids.className = 'kids';
+    node.children.forEach((ch,i) => {
+      const childRec = build(ch, depth+1, node.basis ? node.basis.type : producedBy,
+                             depth===0 ? i : branch);
+      childRec.parent = rec;
+      kids.appendChild(childRec.el);
+    });
+    wrap.appendChild(kids);
+  }
+  return rec;
+}
+
+/* =====================================================================
+   5. SVG 连接线
+   ===================================================================== */
+function cardBox(card){
+  const tr = treeEl.getBoundingClientRect();
+  const cr = card.getBoundingClientRect();
+  const z = zoom || 1;
+  return {
+    left:(cr.left-tr.left)/z, right:(cr.right-tr.left)/z,
+    cy:(cr.top+cr.height/2-tr.top)/z
+  };
+}
+
+function redrawLinks(){
+  /* 尺寸不能用 treeEl.scrollWidth/scrollHeight 量：
+     SVG 本身是 #tree 的子元素，上一轮设进去的 width/height 会撑大 #tree 的 scroll 尺寸，
+     于是量出来的永远是上一轮的值（改动后看起来「没反应」，还会多出一大片空白）。
+     这里先把 SVG 归零再量，量的是「只有节点时的真实尺寸」。 */
+  linksEl.setAttribute('width', 0);
+  linksEl.setAttribute('height', 0);
+  const W = treeEl.scrollWidth, H = treeEl.scrollHeight;
+  linksEl.setAttribute('width', W);
+  linksEl.setAttribute('height', H);
+  linksEl.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  let out = '';
+
+  allNodes.forEach(rec => {
+    if (!rec.data.children || !rec.data.children.length) return;
+    if (rec.el.classList.contains('collapsed')) return;
+    const p = cardBox(rec.card);
+    const stroke = accentFor(rec);
+
+    rec.data.children.forEach(ch => {
+      const cRec = allNodes.find(r => r.data.id === ch.id);
+      if (!cRec || cRec.el.offsetParent === null) return;
+      const c = cardBox(cRec.card);
+      const x1 = p.right, y1 = p.cy, x2 = c.left, y2 = c.cy;
+      const mx = x1 + (x2-x1)*0.5;
+      const mode = cfg.link || themeOf(cfg.theme).link || 'bezier';
+
+      if (mode === 'bezier'){
+        out += `<path d="M${x1} ${y1} C${mx} ${y1} ${mx} ${y2} ${x2} ${y2}" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linecap="round" opacity=".72"/>`;
+      } else if (mode === 'elbow'){
+        const r = Math.min(10, Math.abs(y2-y1)/2, Math.abs(x2-x1)/2);
+        const s = y2 > y1 ? 1 : -1;
+        out += `<path d="M${x1} ${y1} H${mx-r} Q${mx} ${y1} ${mx} ${y1+s*r} V${y2-s*r} Q${mx} ${y2} ${mx+r} ${y2} H${x2}" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round" opacity=".72"/>`;
+      } else if (mode === 'tapered'){
+        const th = 11, tn = 2.2;
+        out += `<path d="M${x1} ${y1-th/2} L${x2} ${y2-tn/2} L${x2} ${y2+tn/2} L${x1} ${y1+th/2} Z" fill="${stroke}" opacity=".5"/>`;
+        out += `<path d="M${x1} ${y1} L${x2} ${y2}" fill="none" stroke="${stroke}" stroke-width="1" opacity=".55"/>`;
+      }
+    });
+  });
+
+  linksEl.innerHTML = out;
+}
+
+/* =====================================================================
+   6. 详情面板
+   ===================================================================== */
+function selectNode(node, card, depth){
+  if (selectedEl) selectedEl.classList.remove('selected');
+  card.classList.add('selected');
+  selectedEl = card;
+
+  const rec = allNodes.find(r => r.data.id === node.id) || {depth:0,branch:0,parentBasis:'根'};
+  const path = [];
+  let cur = allNodes.find(r => r.data.id === node.id);
+  while (cur){ path.unshift(cur.data.label); cur = cur.parent; }
+  document.getElementById('pPath').innerHTML = path
+    .map((p,i)=> i===path.length-1 ? `<b>${esc(p)}</b>` : esc(p))
+    .join(' <span style="opacity:.45">›</span> ');
+  document.getElementById('pTitle').innerHTML = `<span style="color:${accentFor(rec)}">${esc(node.label)}</span>`;
+
+  const B = document.getElementById('pBody');
+  let html = `<div class="sec"><div class="sec-t">简介</div><div class="sec-c">${esc(node.intro||'—')}</div></div>`;
+
+  if (depth > 0){
+    html += `<div class="sec"><div class="sec-t">产生方式</div><div class="sec-c muted">由上层按「${esc(rec.parentBasis)}」依据拆出</div></div>`;
+  }
+  if (node.basis){
+    html += `<div class="sec"><div class="sec-t">本层拆解依据</div>
+      <div class="basis-box" style="--accent:${colorOf(node.basis.type)}">
+        <div class="basis-row"><div class="basis-k">依据类型</div>
+          <div class="basis-v"><span class="tag" style="--accent:${colorOf(node.basis.type)}">${esc(node.basis.type)}</span></div></div>
+        <div class="basis-row"><div class="basis-k">切分逻辑</div><div class="basis-v">${esc(node.basis.logic||'—')}</div></div>
+        <div class="basis-row"><div class="basis-k">为什么用它</div><div class="basis-v">${esc(node.basis.why||'—')}</div></div>
+      </div></div>`;
+  } else if (depth > 0){
+    html += `<div class="sec"><div class="sec-t">本层拆解依据</div>
+      <div class="sec-c muted">叶子节点，已达终止条件（可执行动作 / 可测量指标 / 公认原子概念），不再下拆。</div></div>`;
+  }
+  if (node.layerNote){
+    html += `<div class="sec"><div class="sec-t">本层为什么用两条依据</div><div class="sec-c">${esc(node.layerNote)}</div></div>`;
+  }
+  if (node.basis && node.basis.superseded){
+    html += `<div class="sec"><div class="sec-t">曾用依据</div><div class="superseded">
+      <div><span class="old">${esc(node.basis.superseded.type)}</span></div>
+      <div style="margin-top:5px">${esc(node.basis.superseded.reason||'')}</div></div></div>`;
+  }
+  if (node.children && node.children.length){
+    html += `<div class="sec"><div class="sec-t">子节点（${node.children.length}）</div><div class="kid-list">` +
+      node.children.map(ch => {
+        const r = allNodes.find(x=>x.data.id===ch.id);
+        return `<div class="kid" data-goto="${ch.id}"><span class="kdot" style="--kdot:${r?accentFor(r):'#94A3B8'}"></span>
+          <span><b>${esc(ch.label)}</b><br><span style="color:var(--muted)">${esc(ch.intro||'')}</span></span></div>`;
+      }).join('') + `</div></div>`;
+  }
+  B.innerHTML = html;
+  B.querySelectorAll('[data-goto]').forEach(el => el.addEventListener('click', () => {
+    const t = allNodes.find(r=>r.data.id===el.dataset.goto);
+    if (t){ t.card.click(); t.el.scrollIntoView({behavior:'smooth',block:'center',inline:'center'}); }
+  }));
+
+  panelEl.classList.add('show');
+  maskEl.classList.add('show');
+  closeDock();
+}
+function closeDrawers(){
+  panelEl.classList.remove('show');
+  maskEl.classList.remove('show');
+  if (selectedEl){ selectedEl.classList.remove('selected'); selectedEl = null; }
+}
+document.getElementById('pclose').addEventListener('click', closeDrawers);
+document.getElementById('sclose').addEventListener('click', closeDock);
+maskEl.addEventListener('click', closeDrawers);
+document.addEventListener('keydown', e => { if (e.key==='Escape'){ closeDrawers(); closeDock(); } });
+
+/* =====================================================================
+   7. 样式引擎
+   ===================================================================== */
+function applyTheme(){
+  const t = themeOf(cfg.theme);
+  Object.entries(t.vars).forEach(([k,v]) => document.documentElement.style.setProperty(k,v));
+  if (!cfg.box) cfg.box = t.box;
+  if (!cfg.link) cfg.link = t.link;
+  document.body.className = '';
+  document.body.classList.add('box-'+cfg.box);
+  if (cfg.density === 'compact') document.body.classList.add('compact');
+  /* 字体族与字号档位用 class 表达（sans / m 是默认值，不加类） */
+  if (cfg.font && cfg.font !== 'sans') document.body.classList.add('font-'+cfg.font);
+  if (cfg.fsize && cfg.fsize !== 'm') document.body.classList.add('fs-'+cfg.fsize);
+  const d = document.getElementById('density');
+  d.classList.toggle('active', cfg.density==='compact');
+  d.textContent = cfg.density==='compact' ? '标准模式' : '紧凑模式';
+  buildDockRail();
+}
+function repaint(){
+  allNodes.forEach(r => {
+    const c = accentFor(r);
+    r.color = c;
+    r.card.style.setProperty('--accent', c);
+  });
+  redrawLinks();
+  buildLegend();
+}
+function refreshStylePanel(){
+  document.querySelectorAll('#themeSw .sw').forEach(el => el.classList.toggle('on', el.dataset.id === cfg.theme));
+  ['colorMode','boxMode','linkMode','fontMode','fsizeMode','densMode'].forEach((boxId,i) => {
+    const key = ['color','box','link','font','fsize','density'][i];
+    document.querySelectorAll('#'+boxId+' .opt').forEach(el => el.classList.toggle('on', el.dataset.id === cfg[key]));
+  });
+}
+function buildStylePanel(){
+  document.getElementById('themeSw').innerHTML = THEMES.map(t =>
+    `<div class="sw" data-id="${t.id}" title="${t.name}"
+       style="background:linear-gradient(135deg, ${t.vars['--accent']} 0%, ${t.vars['--accent']} 58%, ${t.vars['--bg']} 58%, ${t.vars['--bg']} 100%)">${t.name}</div>`).join('');
+  document.getElementById('colorMode').innerHTML = COLOR_MODES.map(m =>
+    `<button class="opt" data-id="${m.id}">${m.name}<small>${m.desc}</small></button>`).join('');
+  document.getElementById('boxMode').innerHTML = BOX_MODES.map(m =>
+    `<button class="opt" data-id="${m.id}">${m.name}</button>`).join('');
+  document.getElementById('linkMode').innerHTML = LINK_MODES.map(m =>
+    `<button class="opt" data-id="${m.id}">${m.name}</button>`).join('');
+  document.getElementById('densMode').innerHTML = DENS_MODES.map(m =>
+    `<button class="opt" data-id="${m.id}">${m.name}</button>`).join('');
+  document.getElementById('fontMode').innerHTML = FONT_MODES.map(m =>
+    `<button class="opt" data-id="${m.id}">${m.name}<small>${m.desc}</small></button>`).join('');
+  document.getElementById('fsizeMode').innerHTML = FSIZE_MODES.map(m =>
+    `<button class="opt" data-id="${m.id}">${m.name}</button>`).join('');
+
+  document.querySelectorAll('#themeSw .sw').forEach(el => el.addEventListener('click', () => {
+    cfg.theme = el.dataset.id;
+    cfg.box = themeOf(cfg.theme).box;
+    cfg.link = themeOf(cfg.theme).link;
+    applyTheme(); repaint(); refreshStylePanel();
+  }));
+  const bind = (boxId, key, after) => {
+    document.querySelectorAll('#'+boxId+' .opt').forEach(el => el.addEventListener('click', () => {
+      cfg[key] = el.dataset.id; applyTheme(); refreshStylePanel(); if (after) after();
+    }));
+  };
+  bind('colorMode','color', repaint);
+  bind('boxMode','box', redrawLinks);
+  bind('linkMode','link', redrawLinks);
+  bind('fontMode','font', applyTheme);
+  bind('fsizeMode','fsize', () => setTimeout(redrawLinks, 60));
+  bind('densMode','density', () => setTimeout(redrawLinks, 60));
+
+  document.getElementById('resetStyle').addEventListener('click', () => {
+    cfg = {theme:"minimal", color:"group", box:"card", link:"bezier", density:"normal", font:"sans", fsize:"m"};
+    applyTheme(); repaint(); refreshStylePanel(); toast('已恢复默认样式');
+  });
+  document.getElementById('copyCfg').addEventListener('click', () => {
+    const txt = JSON.stringify(cfg, null, 2);
+    if (navigator.clipboard) navigator.clipboard.writeText(txt).then(()=>toast('配置已复制')).catch(()=>toast(txt));
+    else toast(txt);
+  });
+}
+/* =====================================================================
+   7.5 样式胶囊 —— 收起时是一列图标，展开时向左长出面板
+   ---------------------------------------------------------------------
+   收起状态下用户看不到面板，图标就是唯一的「当前风格」回显：
+   配色看圆点的颜色关系（同色=统一、异色=分组、彩带=彩虹），
+   方框看形状（圆角/直角/左色条/下划线），连线看线型，字体看字体本身。
+   点图标 = 展开面板并滚到那一组；再点一次 = 收起。刻意不做遮罩：
+   这是常驻工具，挡住画布就没法边看树边调了。
+   ===================================================================== */
+const DOCK_SECS = [
+  {id:'theme',   label:'主题配色'},
+  {id:'color',   label:'配色模式'},
+  {id:'box',     label:'方框样式'},
+  {id:'link',    label:'连接线样式'},
+  {id:'font',    label:'字体样式'},
+  {id:'density', label:'画布密度'},
+  {id:'more',    label:'其他操作'}
+];
+
+function dockIcon(k){
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#3B82F6';
+  const S = 'fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"';
+  if (k === 'theme')
+    return `<circle cx="10" cy="10" r="6" fill="${accent}"/><circle cx="10" cy="10" r="7.4" fill="none" stroke="${accent}" stroke-opacity=".3" stroke-width="1.8"/>`;
+
+  if (k === 'color'){
+    const ds = cfg.color === 'unified' ? [accent,accent,accent]
+             : cfg.color === 'rainbow' ? [RAINBOW[0],RAINBOW[5],RAINBOW[4]]
+             : [GROUP_PALETTE[0],GROUP_PALETTE[1],GROUP_PALETTE[2]];
+    return ds.map((c,i)=>`<circle cx="${4.6+i*5.4}" cy="10" r="2.8" fill="${c}"/>`).join('');
+  }
+
+  if (k === 'box'){
+    if (cfg.box === 'sharp')
+      return `<rect x="3.2" y="5.2" width="13.6" height="9.6" rx="0.7" ${S}/>`;
+    if (cfg.box === 'flat')
+      return `<rect x="3.2" y="5.2" width="13.6" height="9.6" rx="2" ${S}/><path d="M4.4 6.9v6.2" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/>`;
+    if (cfg.box === 'underline')
+      return `<path d="M3.6 6.6h12.8" ${S} stroke-width="1.1" opacity=".5"/><path d="M3.6 13.4h12.8" ${S} stroke-width="2.4"/>`;
+    return `<rect x="3.2" y="5.2" width="13.6" height="9.6" rx="3" ${S}/>`;
+  }
+
+  if (k === 'link'){
+    if (cfg.link === 'elbow')
+      return `<path d="M4.4 4.6V10h11.2v5.4" ${S}/>`;
+    if (cfg.link === 'tapered')
+      return `<path d="M4 4.6C6.4 10 13.6 10 16 15.4C13.4 9.4 6.2 9.4 4 4.6Z" fill="currentColor" opacity=".9"/>`;
+    return `<path d="M4.4 4.6C4.4 12 15.6 8 15.6 15.4" ${S}/>`;
+  }
+
+  if (k === 'density')
+    return cfg.density === 'compact'
+      ? `<path d="M4.2 5.4h11.6M4.2 8.6h11.6M4.2 11.8h11.6M4.2 15h11.6" ${S} stroke-width="1.35"/>`
+      : `<path d="M4.2 6.6h11.6M4.2 10h11.6M4.2 13.4h11.6" ${S}/>`;
+
+  if (k === 'font'){
+    const fam = cfg.font === 'serif' ? 'Georgia,\'Songti SC\',serif'
+              : cfg.font === 'mono'  ? 'Consolas,\'Courier New\',monospace'
+              : 'inherit';
+    const size = cfg.fsize === 'l' ? 12.4 : cfg.fsize === 's' ? 9.9 : 11.2;
+    return `<text x="10" y="14.7" text-anchor="middle" font-size="${size}" font-weight="600" fill="currentColor" font-family="${fam}">Aa</text>`;
+  }
+
+  /* more */
+  return `<path d="M4.2 7.6h11.6M4.2 12.4h11.6" ${S} stroke-width="1.5"/>` +
+         `<circle cx="7.6" cy="7.6" r="1.9" fill="var(--surface)" stroke="currentColor" stroke-width="1.5"/>` +
+         `<circle cx="12.4" cy="12.4" r="1.9" fill="var(--surface)" stroke="currentColor" stroke-width="1.5"/>`;
+}
+
+function buildDockRail(){
+  dockRailEl.innerHTML = '<div class="rail-sep"></div>' + DOCK_SECS.map(s =>
+    `<button class="rail-btn${activeSec===s.id?' on':''}" data-rail="${s.id}" title="${s.label}" aria-label="${s.label}">
+       <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">${dockIcon(s.id)}</svg>
+     </button>`).join('') + '<div class="rail-sep"></div>';
+  dockRailEl.querySelectorAll('.rail-btn').forEach(b => b.addEventListener('click', e => {
+    e.stopPropagation();
+    const id = b.dataset.rail;
+    if (dockEl.classList.contains('open') && activeSec === id) closeDock();
+    else openDock(id);
+  }));
+}
+
+function openDock(id){
+  activeSec = id || activeSec || 'theme';
+  dockEl.classList.add('open');
+  panelEl.classList.remove('show');
+  maskEl.classList.remove('show');
+  refreshStylePanel();
+  buildDockRail();
+  markSec(activeSec);
+  /* 等内容面板展开到位再去判断要不要滚：宽度从 0 长到 338 的过程中文字会重新换行，
+     这期间量出来的位置是过渡中的中间值，量了不准。 */
+  const target = activeSec;
+  setTimeout(() => scrollSecIntoView(target), 340);
+}
+function closeDock(){
+  if (!dockEl.classList.contains('open')) return;
+  dockEl.classList.remove('open');
+  activeSec = null;
+  buildDockRail();
+}
+/* 目标组闪一下左侧竖条。面板一般能撑到视口高、六组全露着，这时没必要滚，
+   但「点了图标要有反应」得让用户一眼看到落到哪一组，就靠这一下。 */
+function markSec(id){
+  document.querySelectorAll('#dockBody .sec.pulse').forEach(el => el.classList.remove('pulse'));
+  const sec = document.getElementById('sec-' + id);
+  if (!sec) return;
+  void sec.offsetWidth;
+  sec.classList.add('pulse');
+}
+function scrollSecIntoView(id){
+  const body = document.getElementById('dockBody');
+  const sec = document.getElementById('sec-' + id);
+  if (!body || !sec) return;
+  /* 只滚「刚好露出来」：目标在可视区就不动，在下方就滚到刚露出底边，在上方就滚回刚露出顶边。
+     上一版直接按 offsetTop 设 scrollTop，可这时可滚范围往往只剩几十像素（内容本来就快全露了），
+     硬设的结果是滚到极限、目标仍停在偏下位置，用户看着像点了没反应。 */
+  const br = body.getBoundingClientRect(), sr = sec.getBoundingClientRect(), pad = 12;
+  let dy = 0;
+  if (sr.top < br.top + pad) dy = sr.top - br.top - pad;
+  else if (sr.bottom > br.bottom - pad) dy = sr.bottom - br.bottom + pad;
+  if (dy) body.scrollBy({top: dy, behavior:'smooth'});
+}
+
+/* =====================================================================
+   8. 图例
+   ===================================================================== */
+function buildLegend(){
+  const box = document.getElementById('legend');
+  if (cfg.color !== 'group'){
+    box.innerHTML = `<span class="legend-label">当前配色模式</span>
+      <span class="chip" style="--dc:var(--accent)"><span class="dot"></span>${COLOR_MODES.find(m=>m.id===cfg.color).name}</span>
+      <span style="font-size:11.5px;color:var(--faint);margin-left:6px">切到「分组分色」可按一级分支筛选</span>`;
+    return;
+  }
+  /* 分组色模式下列「一级分支」，色块用该分支下子节点的组色，
+     这样图例上的颜色和画布上那一片卡片的颜色是对得上的。
+     不列全部组——一次拆解可能有二十来个组，列出来比画布还长。 */
+  const branches = allNodes.filter(r => r.depth === 1);
+  box.innerHTML = '<span class="legend-label">一级分支</span>' + branches.map((r,i) =>
+    `<span class="chip" data-br="${i}" style="--dc:${GROUP_PALETTE[r.ownGroup % GROUP_PALETTE.length]}"><span class="dot"></span>${esc(r.data.label)}</span>`).join('');
+  box.querySelectorAll('.chip').forEach(ch => ch.addEventListener('click', () => {
+    const idx = +ch.dataset.br;
+    if (activeBasis === idx){
+      activeBasis = null;
+      box.querySelectorAll('.chip').forEach(c=>c.classList.remove('on','dim'));
+      allNodes.forEach(r=>r.card.classList.remove('muted'));
+    } else {
+      activeBasis = idx;
+      box.querySelectorAll('.chip').forEach(c=>{
+        c.classList.toggle('on', +c.dataset.br===idx);
+        c.classList.toggle('dim', +c.dataset.br!==idx);
+      });
+      /* 一级分支的 index 就是 rec.branch，后代在构建时已继承，直接比对即可 */
+      allNodes.forEach(r=>r.card.classList.toggle('muted', r.branch!==idx));
+    }
+  }));
+}
+
+/* =====================================================================
+   9. 层级 / 密度 / 搜索 / 缩放
+   ===================================================================== */
+function buildLevels(){
+  const box = document.getElementById('levels');
+  box.innerHTML = '';
+  for (let n=1; n<=maxDepth+1; n++){
+    const b = document.createElement('button');
+    b.className='btn'; b.textContent=n+'层'; b.title=`展开至第 ${n} 层`; b.dataset.level=n;
+    b.addEventListener('click', ()=>expandTo(n));
+    box.appendChild(b);
+  }
+}
+function expandTo(n){
+  allNodes.forEach(r => {
+    if (!(r.data.children && r.data.children.length)) return;
+    const open = r.depth < n-1;
+    r.el.classList.toggle('collapsed', !open);
+    const ico = r.card.querySelector('.toggle .ico');
+    if (ico) ico.textContent = open ? '−' : '+';
+  });
+  document.querySelectorAll('#levels .btn').forEach(b=>b.classList.toggle('active', +b.dataset.level===n));
+  setTimeout(redrawLinks, 40);
+}
+function setAll(expand){
+  allNodes.forEach(r => {
+    if (!(r.data.children && r.data.children.length)) return;
+    r.el.classList.toggle('collapsed', !expand);
+    const ico = r.card.querySelector('.toggle .ico');
+    if (ico) ico.textContent = expand ? '−' : '+';
+  });
+  document.querySelectorAll('#levels .btn').forEach(b=>b.classList.remove('active'));
+  setTimeout(redrawLinks, 40);
+}
+document.getElementById('expandAll').addEventListener('click', ()=>setAll(true));
+document.getElementById('collapseAll').addEventListener('click', ()=>setAll(false));
+document.getElementById('density').addEventListener('click', () => {
+  cfg.density = cfg.density==='compact' ? 'normal' : 'compact';
+  applyTheme(); refreshStylePanel();
+  setTimeout(redrawLinks, 80);
+});
+
+searchEl.addEventListener('input', () => {
+  const q = searchEl.value.trim().toLowerCase();
+  allNodes.forEach(r => {
+    r.card.classList.remove('hit');
+    r.card.querySelector('.lbl').innerHTML = esc(r.data.label);
+    r.card.querySelector('.itxt').innerHTML = esc(r.data.intro||'');
+  });
+  if (!q){ redrawLinks(); return; }
+  allNodes.forEach(r => {
+    const inL = r.data.label.toLowerCase().includes(q);
+    const inI = (r.data.intro||'').toLowerCase().includes(q);
+    if (!inL && !inI) return;
+    r.card.classList.add('hit');
+    if (inL) r.card.querySelector('.lbl').innerHTML = hl(r.data.label, q);
+    if (inI) r.card.querySelector('.itxt').innerHTML = hl(r.data.intro, q);
+    let p = r.parent;
+    while (p){
+      p.el.classList.remove('collapsed');
+      const ico = p.card.querySelector('.toggle .ico');
+      if (ico) ico.textContent = '−';
+      p = p.parent;
+    }
+  });
+  const first = allNodes.find(r=>r.card.classList.contains('hit'));
+  if (first) first.el.scrollIntoView({behavior:'smooth',block:'center',inline:'center'});
+  setTimeout(redrawLinks, 40);
+});
+function hl(text,q){
+  const i = text.toLowerCase().indexOf(q);
+  if (i<0) return esc(text);
+  return esc(text.slice(0,i))+'<mark>'+esc(text.slice(i,i+q.length))+'</mark>'+esc(text.slice(i+q.length));
+}
+
+function applyZoom(){
+  treeEl.style.transform = `scale(${zoom})`;
+  document.getElementById('zlv').textContent = Math.round(zoom*100)+'%';
+  setTimeout(redrawLinks, 30);
+}
+document.getElementById('zin').addEventListener('click', ()=>{ zoom=Math.min(1.6,zoom+.1); applyZoom(); });
+document.getElementById('zout').addEventListener('click', ()=>{ zoom=Math.max(.4,zoom-.1); applyZoom(); });
+document.getElementById('zlv').addEventListener('click', ()=>{ zoom=1; applyZoom(); });
+canvasEl.addEventListener('wheel', e => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  zoom = Math.min(1.6, Math.max(.4, zoom + (e.deltaY<0?.08:-.08)));
+  applyZoom();
+}, {passive:false});
+
+/* =====================================================================
+   10. 导出 JSON
+   ===================================================================== */
+function stripIds(n){
+  const o = {label:n.label, intro:n.intro||''};
+  if (n.basis) o.basis = {type:n.basis.type, logic:n.basis.logic, why:n.basis.why};
+  if (n.basis && n.basis.superseded) o.basis.superseded = n.basis.superseded;
+  if (n.layer) o.layer = n.layer;
+  if (n.layerNote) o.layerNote = n.layerNote;
+  o.children = (n.children||[]).map(stripIds);
+  return o;
+}
+function exportJSON(){
+  const out = {
+    title: document.getElementById('pageTitle').textContent,
+    exportedAt: new Date().toISOString(),
+    style: {theme:cfg.theme, colorMode:cfg.color, box:cfg.box, link:cfg.link,
+            font:cfg.font, fontSize:cfg.fsize, density:cfg.density},
+    stats: {nodes: allNodes.length, depth: maxDepth+1},
+    tree: stripIds(DATA)
+  };
+  const blob = new Blob([JSON.stringify(out, null, 2)], {type:'application/json;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (out.title || 'mece') + '.json';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
+  toast('已导出 JSON（含样式配置）');
+}
+document.getElementById('exportBtn').addEventListener('click', exportJSON);
+
+/* =====================================================================
+   11. 提示
+   ===================================================================== */
+let toastTimer = null;
+function toast(msg){
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>el.classList.remove('show'), 2000);
+}
+
+/* =====================================================================
+   12. 初始化
+   ===================================================================== */
+const rootRec = build(DATA, 0, null, 0, 0);
+treeEl.appendChild(rootRec.el);
+applyTheme();
+buildStylePanel();
+repaint();
+buildLevels();
+expandTo(3);
+applyZoom();
+refreshStylePanel();
+
+const total = (function c(n){ return 1 + (n.children||[]).reduce((s,x)=>s+c(x),0); })(DATA);
+statEl.textContent = `共 ${total} 个节点 · ${maxDepth+1} 层`;
+if (total > 40){
+  cfg.density = 'compact';
+  applyTheme();
+  /* 必须补一次刷新：上面那次 refreshStylePanel() 跑在改密度之前，
+     不补的话面板上「标准」还高亮着，但画布已经是紧凑了 —— 状态和显示对不上。 */
+  refreshStylePanel();
+  setTimeout(redrawLinks, 80);
+}
+window.addEventListener('resize', redrawLinks);
+setTimeout(redrawLinks, 120);
+</script>
+</body>
+</html>

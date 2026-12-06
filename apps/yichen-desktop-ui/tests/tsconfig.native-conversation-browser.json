@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-native-conversation-browser-tests" },
+  "include": ["../src/env.d.ts", "chat-browser-runtime.test.ts", "chat-browser-workspace.test.tsx", "interactive-attachments.test.tsx", "browser/normal-conversation-restore-harness.tsx"]
+}

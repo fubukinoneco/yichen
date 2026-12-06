@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.test.json",
+  "include": [
+    "../src/env.d.ts",
+    "../src/ui/authenticated-desktop.tsx",
+    "color-themes.test.ts",
+    "visual-preferences-storage.test.ts",
+    "visual-customization.test.ts",
+    "visual-customization-settings-view.test.tsx",
+    "fixtures/qionghua-appearance-browser.tsx"
+  ]
+}

@@ -1,0 +1,59 @@
+.conversation-delivery-card {
+  --delivery-accent: var(--color-text-secondary);
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 33px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 55px;
+  padding: 8px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 7px;
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  text-align: start;
+}
+
+.conversation-delivery-card[data-file-kind="archive"],
+.conversation-delivery-card[data-file-kind="presentation"] { --delivery-accent: #ac5234; }
+.conversation-delivery-card[data-file-kind="audio"],
+.conversation-delivery-card[data-file-kind="video"] { --delivery-accent: #6853a3; }
+.conversation-delivery-card[data-file-kind="code"],
+.conversation-delivery-card[data-file-kind="document"] { --delivery-accent: #3c67a4; }
+.conversation-delivery-card[data-file-kind="image"],
+.conversation-delivery-card[data-file-kind="sheet"] { --delivery-accent: #267d62; }
+
+button.conversation-delivery-card { cursor: pointer; }
+button.conversation-delivery-card:hover:not(:disabled) {
+  border-color: var(--color-accent-border);
+  background: var(--color-surface-control-hover);
+}
+button.conversation-delivery-card:focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: 2px;
+}
+button.conversation-delivery-card:disabled { opacity: .7; cursor: default; }
+
+.conversation-delivery-card__type {
+  display: grid;
+  place-items: center;
+  width: 33px;
+  height: 33px;
+  border-radius: 5px;
+  color: color-mix(in srgb, var(--delivery-accent), var(--color-text-primary) 40%);
+  background: color-mix(in srgb, var(--delivery-accent) 16%, var(--color-surface-control));
+}
+.conversation-delivery-card__copy { display: grid; min-width: 0; gap: 3px; }
+.conversation-delivery-card__copy > :is(strong, small) {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.25;
+}
+.conversation-delivery-card__copy > strong { font-size: 13px; font-weight: 650; }
+.conversation-delivery-card__copy > small { color: var(--color-text-secondary); font-size: 12px; }
+.conversation-delivery-card__action { color: var(--color-text-muted); }

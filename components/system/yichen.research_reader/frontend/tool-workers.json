@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "component_id": "yichen.research_reader",
+  "modules": [
+    {
+      "module_ref": "yichen.research_reader.private_tools",
+      "entry": "frontend/private-tool-worker.ts",
+      "exports": [
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.target.describe", "host_operation": "research_reader.target.describe", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.target.profile", "host_operation": "research_reader.target.profile", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.source.list", "host_operation": "research_reader.source.list", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.source.read", "host_operation": "research_reader.source.read", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.source.span", "host_operation": "research_reader.source.span", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.form.describe", "host_operation": "research_reader.form.describe", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.form.read", "host_operation": "research_reader.form.read", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.form.write", "host_operation": "research_reader.form.write", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.target.batch", "host_operation": "research_reader.target.batch", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.target.configure", "host_operation": "research_reader.target.configure", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.target.check", "host_operation": "research_reader.target.check", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.target.seal", "host_operation": "research_reader.target.seal", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.question.context", "host_operation": "research_reader.question.context", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.question.prior_answer", "host_operation": "research_reader.question.prior_answer", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.question.schema", "host_operation": "research_reader.question.schema", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.question.answer", "host_operation": "research_reader.question.answer", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.question.rows", "host_operation": "research_reader.question.rows", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.question.metadata", "host_operation": "research_reader.question.metadata", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.question.metadata_list", "host_operation": "research_reader.question.metadata_list", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.question.metadata_read", "host_operation": "research_reader.question.metadata_read", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.correction.begin", "host_operation": "research_reader.correction.begin", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.correction.describe", "host_operation": "research_reader.correction.describe", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.correction.read", "host_operation": "research_reader.correction.read", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.correction.write", "host_operation": "research_reader.correction.write", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.correction.metadata", "host_operation": "research_reader.correction.metadata", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.correction.check", "host_operation": "research_reader.correction.check", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.correction.closure", "host_operation": "research_reader.correction.closure", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.question.read", "host_operation": "research_reader.question.read", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.question.check", "host_operation": "research_reader.question.check", "export_name": "invokeResearchReaderTool" },
+        { "package_id": "yichen.research_reader.private", "package_version": 1, "handler_ref": "research_reader.question.seal", "host_operation": "research_reader.question.seal", "export_name": "invokeResearchReaderTool" }
+      ]
+    }
+  ]
+}

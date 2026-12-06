@@ -1,0 +1,136 @@
+{
+  "chat_forward": {
+    "task": {
+      "protocol": "yichen.llm-workbench.ocr.v1",
+      "task_id": "ocr-24c93a756a42ae23df50ce0694613a23",
+      "request_id": "current-ocr-request",
+      "state": "succeeded",
+      "revision": 4,
+      "model_id": "fixture_vision",
+      "source_sha256": "6f5b9de097b5e83d2f5e3923112ac9390f98b6369add29c6a8b3fa190da8dfef",
+      "source_size_bytes": 77,
+      "execution_kind": "chat_forward",
+      "frozen_execution": null,
+      "frozen_chat_route": {
+        "channel_id": "fixture_chat",
+        "model_id": "fixture_vision",
+        "definition_fingerprint": "9fc2dd799e29ffd99bdc4b12820e4f7d127a8e3bdbff07a201bcb249b4ab11a3"
+      },
+      "attempt_count": 1,
+      "created_at_unix_ms": 1790315213101,
+      "updated_at_unix_ms": 1790315213156,
+      "started_at_unix_ms": 1790315213110,
+      "completed_at_unix_ms": 1790315213147,
+      "cancel_requested": false,
+      "resources_released": true,
+      "error_code": null,
+      "result_available": true
+    },
+    "result": {
+      "request_id": "current-ocr-request",
+      "source_sha256": "6f5b9de097b5e83d2f5e3923112ac9390f98b6369add29c6a8b3fa190da8dfef",
+      "model_id": "fixture_vision",
+      "execution_kind": "chat_forward",
+      "engine_version": "workbench-chat-forward.v1",
+      "model_revision": "9fc2dd799e29ffd99bdc4b12820e4f7d127a8e3bdbff07a201bcb249b4ab11a3",
+      "pages": [
+        {
+          "page_index": 0,
+          "width": 8,
+          "height": 6,
+          "source_sha256": "6f5b9de097b5e83d2f5e3923112ac9390f98b6369add29c6a8b3fa190da8dfef",
+          "text": "Fixture transcription\nSecond line",
+          "regions": [
+            {
+              "region_id": "region-0",
+              "order": 0,
+              "polygon": [
+                {
+                  "x": 0,
+                  "y": 0
+                },
+                {
+                  "x": 8,
+                  "y": 0
+                },
+                {
+                  "x": 8,
+                  "y": 6
+                },
+                {
+                  "x": 0,
+                  "y": 6
+                }
+              ],
+              "text": "Fixture transcription\nSecond line"
+            }
+          ],
+          "warnings": [
+            "llm.workbench.ocr.chat_forward"
+          ]
+        }
+      ],
+      "wall_time_ms": 24
+    }
+  },
+  "local_ocr": {
+    "task": {
+      "protocol": "yichen.llm-workbench.ocr.v1",
+      "task_id": "ocr-94eceb2a7a570f2c923ebd29f3425efb",
+      "request_id": "current-ocr-request",
+      "state": "succeeded",
+      "revision": 3,
+      "model_id": "pp-ocrv5-mobile-cpu",
+      "source_sha256": "6f5b9de097b5e83d2f5e3923112ac9390f98b6369add29c6a8b3fa190da8dfef",
+      "source_size_bytes": 77,
+      "execution_kind": "local_ocr",
+      "frozen_execution": {
+        "engine_version": "fixture-engine-1",
+        "model_revision": "fixture-model-1",
+        "model_digest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "dependency_digest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "policy": {
+          "policy_revision": 1,
+          "timeout_ms": 120000,
+          "max_input_bytes": 67108864,
+          "max_output_bytes": 3145728,
+          "max_rss_bytes": 4294967296
+        }
+      },
+      "frozen_chat_route": null,
+      "attempt_count": 1,
+      "created_at_unix_ms": 1790315214478,
+      "updated_at_unix_ms": 1790315214497,
+      "started_at_unix_ms": 1790315214487,
+      "completed_at_unix_ms": 1790315214497,
+      "cancel_requested": false,
+      "resources_released": true,
+      "error_code": null,
+      "result_available": true
+    },
+    "result": {
+      "request_id": "current-ocr-request",
+      "source_sha256": "6f5b9de097b5e83d2f5e3923112ac9390f98b6369add29c6a8b3fa190da8dfef",
+      "model_id": "pp-ocrv5-mobile-cpu",
+      "execution_kind": "local_ocr",
+      "engine_version": "fixture-engine-1",
+      "model_revision": "fixture-model-1",
+      "model_digest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "dependency_digest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "pages": [
+        {
+          "page_index": 0,
+          "width": 8,
+          "height": 6,
+          "source_sha256": "6f5b9de097b5e83d2f5e3923112ac9390f98b6369add29c6a8b3fa190da8dfef",
+          "text": "Local fixture",
+          "regions": [],
+          "warnings": []
+        }
+      ],
+      "wall_time_ms": 1,
+      "peak_rss_bytes": 1024,
+      "resource_limit_enforced": true
+    }
+  }
+}

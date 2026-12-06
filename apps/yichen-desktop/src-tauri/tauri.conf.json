@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "易辰",
+  "version": "0.2.3",
+  "identifier": "io.yichen.desktop",
+  "build": {
+    "beforeDevCommand": "npm --prefix ../.. run frontend:dev",
+    "beforeBuildCommand": "npm --prefix ../.. run frontend:build",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../../../build/yichen-desktop-ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "易辰",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 960,
+        "minHeight": 640,
+        "center": true,
+        "visible": false,
+        "resizable": false,
+        "maximizable": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: blob: data: yichen-attachment: http://yichen-attachment.localhost yichen-visual: http://yichen-visual.localhost yichen-cover: http://yichen-cover.localhost yichen-avatar: http://yichen-avatar.localhost; media-src 'self' blob: yichen-attachment: http://yichen-attachment.localhost yichen-media: http://yichen-media.localhost yichen-avatar: http://yichen-avatar.localhost https://*.hdslb.com https://*.bilivideo.com https://*.akamaized.net; connect-src 'self' ipc: http://ipc.localhost yichen-avatar: http://yichen-avatar.localhost https://*.bilibili.com https://*.hdslb.com; frame-src http://127.0.0.1:*"
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}

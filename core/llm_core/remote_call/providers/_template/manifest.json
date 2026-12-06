@@ -1,0 +1,7 @@
+{
+  "provider_id": "new_provider",
+  "name": "New Provider",
+  "module": "core.llm_core.remote_call.providers.new_provider.adapter",
+  "class": "NewProviderAdapter"
+}
+

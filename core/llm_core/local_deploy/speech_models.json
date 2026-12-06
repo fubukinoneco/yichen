@@ -1,0 +1,118 @@
+{
+  "schema_version": "1.0",
+  "runtime": {
+    "package": "sherpa-onnx",
+    "version": "1.13.4",
+    "license": "Apache-2.0",
+    "source": "https://github.com/k2-fsa/sherpa-onnx"
+  },
+  "third_party_notice": {
+    "path": "models/THIRD_PARTY_NOTICES.md",
+    "size": 2327,
+    "sha256": "959c46a94defc0785ef7506f2ab3a24a4c55cbb9698a40fba7a6c0453108f03a"
+  },
+  "models": [
+    {
+      "model_id": "sensevoice_zh_int8",
+      "operation": "speech_to_text",
+      "display_name": "SenseVoice Small INT8（中文）",
+      "directory": "sensevoice-zh-int8",
+      "upstream_model": "FunAudioLLM/SenseVoiceSmall",
+      "license": "FunASR-Model-License-1.1",
+      "license_url": "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE",
+      "revision": "2365baeacb507f821a0c8120fcee3d484dba7a07",
+      "files": [
+        {
+          "path": "model.int8.onnx",
+          "size": 239233841,
+          "sha256": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/model.int8.onnx?download=true"
+        },
+        {
+          "path": "tokens.txt",
+          "size": 315894,
+          "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/tokens.txt?download=true"
+        },
+        {
+          "path": "UPSTREAM_LICENSE",
+          "size": 71,
+          "sha256": "221c6df10b0931a5629adad671ea48fb7747e034c414b6d2bfa275bc3dd4ea17",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/LICENSE?download=true"
+        },
+        {
+          "path": "MODEL_LICENSE",
+          "size": 5306,
+          "sha256": "7dba975a2069691db4992b0592d70828b330d2f8a30a71450f4e152a554e84f8",
+          "url": "https://raw.githubusercontent.com/modelscope/FunASR/main/MODEL_LICENSE"
+        },
+        {
+          "path": "UPSTREAM_README.md",
+          "size": 104,
+          "sha256": "763991a00edaea534ab36bf1b7cf89e61e911666dcfabbba71f91f9f7c593a63",
+          "url": "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/README.md?download=true"
+        }
+      ]
+    },
+    {
+      "model_id": "vits_aishell3_zh_int8",
+      "operation": "text_to_speech",
+      "display_name": "VITS AISHELL-3 INT8（中文）",
+      "directory": "vits-aishell3-zh-int8",
+      "upstream_model": "csukuangfj/vits-zh-aishell3",
+      "license": "Apache-2.0 dataset; converted model attribution required",
+      "license_url": "https://www.openslr.org/93/",
+      "revision": "e3e808eaab2385b812286c6707323362251bba65",
+      "files": [
+        {
+          "path": "model.int8.onnx",
+          "size": 39870124,
+          "sha256": "5ef667dbbe0795688da93d779828cf38e6ad8ef8e82aa7dc5804873a50556057",
+          "url": "https://huggingface.co/csukuangfj/vits-zh-aishell3/resolve/e3e808eaab2385b812286c6707323362251bba65/vits-aishell3.int8.onnx?download=true"
+        },
+        {
+          "path": "tokens.txt",
+          "size": 1671,
+          "sha256": "50b45a7b7de1752fd3c7b4755661c285f1547f59186eca2281089a81307ad953",
+          "url": "https://huggingface.co/csukuangfj/vits-zh-aishell3/resolve/e3e808eaab2385b812286c6707323362251bba65/tokens.txt?download=true"
+        },
+        {
+          "path": "lexicon.txt",
+          "size": 2042943,
+          "sha256": "ab2e61d357551e7b24ddd965d924aca784c20165ff58c150794e539c6b5e9e35",
+          "url": "https://huggingface.co/csukuangfj/vits-zh-aishell3/resolve/e3e808eaab2385b812286c6707323362251bba65/lexicon.txt?download=true"
+        },
+        {
+          "path": "phone.fst",
+          "size": 88630,
+          "sha256": "1ac2b6fa56b1442320c4de7db08353bab8963a2b57f365eebcdd3a2d3562f8d7",
+          "url": "https://huggingface.co/csukuangfj/vits-zh-aishell3/resolve/e3e808eaab2385b812286c6707323362251bba65/phone.fst?download=true"
+        },
+        {
+          "path": "date.fst",
+          "size": 59154,
+          "sha256": "eb8aa079ae3cb81d8f4404992f39d61a0cb990947512b5b8d1e54d1f6980e718",
+          "url": "https://huggingface.co/csukuangfj/vits-zh-aishell3/resolve/e3e808eaab2385b812286c6707323362251bba65/date.fst?download=true"
+        },
+        {
+          "path": "number.fst",
+          "size": 64482,
+          "sha256": "743f402181fcfebf76cc2f0546b71fa26476e626fbe4e460fb7b4c3a7a8bd5bd",
+          "url": "https://huggingface.co/csukuangfj/vits-zh-aishell3/resolve/e3e808eaab2385b812286c6707323362251bba65/number.fst?download=true"
+        },
+        {
+          "path": "UPSTREAM_README.md",
+          "size": 475,
+          "sha256": "befdc6ac6d95a439488a766cd1a0a47dd26b412ccae13afe29754a741f6cc3f4",
+          "url": "https://huggingface.co/csukuangfj/vits-zh-aishell3/resolve/e3e808eaab2385b812286c6707323362251bba65/README.md?download=true"
+        },
+        {
+          "path": "LICENSE-APACHE-2.0.txt",
+          "size": 11358,
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt"
+        }
+      ]
+    }
+  ]
+}

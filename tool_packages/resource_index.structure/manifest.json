@@ -1,0 +1,100 @@
+{
+  "schema_id": "yichen.llm_workbench.tool_package.v1",
+  "schema_version": 1,
+  "package_id": "resource_index.structure",
+  "package_version": 1,
+  "package_digest": "69c14243e124c37384cbb57a364304a3f02a75982274d742ecb783bf4d66b63d",
+  "owner_module": "resource_index",
+  "tools": [
+    {
+      "name": "resource_structure_read_directory",
+      "version": "1.0",
+      "description": "Read one bounded view of the entries directly under a resource-relative directory, including complete suffix statistics when entries are abbreviated.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "relative_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Path relative to the bound resource root. Use . for the root and / as the separator."
+          }
+        },
+        "required": ["relative_path"],
+        "additionalProperties": false
+      },
+      "handler_ref": "resource.structure.read_directory",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["resource_classification"],
+      "exposure_scope": "resource.structure",
+      "exposure_planning_hint": "Start at . and decide whether each visible entry is already a smallest useful resource item. Read deeper only when needed. If a bounded listing omits entries that could change the decision, use the fixed-page full reader."
+    },
+    {
+      "name": "resource_structure_read_directory_full_page",
+      "version": "1.0",
+      "description": "Read one fixed page of the complete entries directly under a resource-relative directory.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "relative_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Path relative to the bound resource root. Use . for the root and / as the separator."
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8739,
+            "description": "One-based page number. Each page contains at most 30 entries."
+          }
+        },
+        "required": ["relative_path", "page"],
+        "additionalProperties": false
+      },
+      "handler_ref": "resource.structure.read_directory_full_page",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 64,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["resource_classification"],
+      "exposure_scope": "resource.structure",
+      "exposure_planning_hint": "Use this only when omitted entries in the bounded directory view could change the structural choice. Continue page by page using the host's returned pagination fields."
+    },
+    {
+      "name": "resource_structure_complete_structure",
+      "version": "1.0",
+      "description": "Seal one candidate set of smallest useful resource-relative paths for the bound resource task.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "selected_paths": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "minItems": 0,
+            "maxItems": 4095,
+            "uniqueItems": true,
+            "description": "Resource-relative paths using /. A selected directory and any of its descendants are mutually exclusive. An empty selection is accepted only when the host-authorized force rebuild determines that the package has no resource items."
+          }
+        },
+        "required": ["selected_paths"],
+        "additionalProperties": false
+      },
+      "handler_ref": "resource.structure.complete_structure",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 4,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["resource_classification"],
+      "exposure_scope": "resource.structure",
+      "exposure_planning_hint": "Call once after inspecting the full relevant structure. If the host returns validation_failed or revision_conflict, use its structured issues to correct the candidate and retry. A successful call seals the domain candidate; it does not end the Workbench Task."
+    }
+  ]
+}

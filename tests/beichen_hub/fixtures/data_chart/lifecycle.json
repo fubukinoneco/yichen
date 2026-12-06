@@ -1,0 +1,133 @@
+{
+  "id": "lifecycle",
+  "type": "lifecycle",
+  "branch": "lifecycle.general.v2",
+  "title": "改变观点不等于没有主见",
+  "note_id": "note-lifecycle",
+  "note_version": 2,
+  "audience": "中学生课堂",
+  "question": "说“我还不知道”，算不算进步？",
+  "prototype": "我们始终检查同一个命题，例如“今天整座图书馆都关闭”。先可能相信它，遇到疑点就检查：支持理由较充分时暂时接受，材料不足时暂缓判断，反驳理由成立时不再接受。以后获得新材料，可以重新检查。另提出一个修改后的命题，是新的判断对象，不在这里偷偷替换。",
+  "purpose": "区分缺乏支持与已有反驳，并看清可重新检查",
+  "object": "对同一个命题的接受态度",
+  "angle": "接受、存疑、暂缓与不再接受的转换",
+  "source": "教学编写或模拟；非实测与史料",
+  "limits": "状态是教学整理，不是对学生能力的固定分级。",
+  "data": {
+    "schema_version": 3,
+    "diagram_type": "lifecycle",
+    "meta": {
+      "title": "改变观点不等于没有主见",
+      "locale": "zh-CN",
+      "quality_profile": "showcase"
+    },
+    "mainPath": [
+      "initial",
+      "question",
+      "checking",
+      "revised"
+    ],
+    "states": [
+      {
+        "id": "initial",
+        "type": "start",
+        "label": "初步相信",
+        "sublabel": "我目前这样想"
+      },
+      {
+        "id": "question",
+        "type": "decision",
+        "label": "产生疑问",
+        "sublabel": "遇到不同的理由"
+      },
+      {
+        "id": "checking",
+        "type": "active",
+        "label": "正在核查",
+        "sublabel": "核对证据与反例"
+      },
+      {
+        "id": "revised",
+        "type": "neutral",
+        "label": "暂时接受",
+        "sublabel": "保留修正的可能"
+      },
+      {
+        "id": "waiting",
+        "type": "waiting",
+        "label": "暂缓判断",
+        "sublabel": "材料还不够"
+      },
+      {
+        "id": "rejected",
+        "type": "neutral",
+        "label": "不再接受",
+        "sublabel": "对该命题有反驳理由"
+      }
+    ],
+    "transitions": [
+      {
+        "id": "initial-question",
+        "from": "initial",
+        "to": "question",
+        "label": "遇到反例"
+      },
+      {
+        "id": "question-checking",
+        "from": "question",
+        "to": "checking",
+        "label": "开始核查"
+      },
+      {
+        "id": "checking-revised",
+        "from": "checking",
+        "to": "revised",
+        "label": "理由较充分"
+      },
+      {
+        "id": "checking-waiting",
+        "from": "checking",
+        "to": "waiting",
+        "label": "材料不足"
+      },
+      {
+        "id": "waiting-checking",
+        "from": "waiting",
+        "to": "checking",
+        "label": "得到新材料"
+      },
+      {
+        "id": "revised-question",
+        "from": "revised",
+        "to": "question",
+        "label": "新疑点"
+      },
+      {
+        "id": "checking-rejected",
+        "from": "checking",
+        "to": "rejected",
+        "label": "反驳成立"
+      },
+      {
+        "id": "rejected-checking",
+        "from": "rejected",
+        "to": "checking",
+        "label": "新材料"
+      }
+    ],
+    "cards": [
+      {
+        "dot": "emerald",
+        "title": "状态不是人的标签",
+        "items": [
+          "暂缓判断是一种负责的选择，不是失败。",
+          "暂时接受仍可以重新检查，不把学习画成永远不会回头的直线。"
+        ]
+      }
+    ]
+  },
+  "semantics": {
+    "subject": "同一个命题的判断状态；正在核查是持续状态，不是一个瞬时动作。",
+    "transition": "事件与条件推动转移；材料不足可暂缓，新材料可重启核查，不表示必然进步。"
+  }
+}

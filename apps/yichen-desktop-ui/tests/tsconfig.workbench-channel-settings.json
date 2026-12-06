@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-workbench-channel-settings-tests" },
+  "include": ["../src/env.d.ts", "llm-workbench-settings.test.tsx"]
+}

@@ -1,0 +1,17 @@
+{
+  "id": "waterfall.general.v2",
+  "name": "时长瀑布图",
+  "notationScope": "参考请求时序瀑布；parent在本工具仅表示时间包含，不代表所有异步因果父子。",
+  "semanticFields": {
+    "time": "共同零点、单位、每行对象、计划还是实测？",
+    "totals": "哪些区间并行或包含，历时和累计工作量如何区分？"
+  },
+  "dataContract": [
+    "meta:{unit,evidence}；spans:[{id,name,start,duration,parent?,service?}]；start/duration非负同单位",
+    "parent若填写，子区间须位于父区间内；duration是本适配器要求，不是通用瀑布图定义"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://developer.chrome.com/docs/devtools/network/reference/#waterfall"
+  ]
+}

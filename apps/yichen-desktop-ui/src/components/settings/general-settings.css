@@ -1,0 +1,33 @@
+.settings-standard .general-settings-fields {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  max-inline-size: 860px;
+}
+
+.settings-standard .general-settings-segments {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.settings-standard .general-settings-segments [aria-pressed="true"] {
+  border-color: var(--settings-accent);
+  background: var(--settings-accent-soft);
+  color: var(--settings-accent-text);
+}
+
+.settings-standard .general-settings-choice {
+  display: flex;
+  min-inline-size: 0;
+  min-block-size: 36px;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.settings-standard .general-settings-choice input {
+  margin: 0;
+  flex: 0 0 auto;
+}

@@ -1,0 +1,28 @@
+{
+  "channel_id": "qwen_new",
+  "provider_id": "qwen",
+  "adapter": "qwen",
+  "enabled": false,
+  "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+  "auth_kind": "bearer",
+  "api_key": "",
+  "max_concurrent": 1,
+  "headers": {},
+  "models": [],
+  "options": {
+    "region": "cn-beijing",
+    "api_variant": "openai_chat_completions"
+  },
+  "supported_roles": [
+    "chat",
+    "tts",
+    "stt",
+    "embedding"
+  ],
+  "role_defaults": {
+    "chat": {},
+    "tts": {},
+    "stt": {},
+    "embedding": {}
+  }
+}

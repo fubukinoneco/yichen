@@ -1,0 +1,657 @@
+{
+  "schema_id": "yichen.llm_workbench.tool_package.v1",
+  "schema_version": 1,
+  "package_id": "browser.service",
+  "package_version": 2,
+  "package_digest": "04d3f1dfb4e48c86688438229d90d3fcc3751589bee16c5e605d31b9e504c80b",
+  "owner_module": "browser_service",
+  "tools": [
+    {
+      "name": "browser_acquire",
+      "version": "1.0",
+      "description": "Acquire one service-owned browser lease for bounded reading, visual verification, or a managed recipe.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "intent": { "enum": ["structured_reading", "visual_verification", "managed_recipe"] }
+        },
+        "required": ["intent"],
+        "additionalProperties": false
+      },
+      "handler_ref": "browser_service.acquire",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 16,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service",
+      "exposure_planning_hint": "Acquire once before page operations. Keep the returned lease reference and generation. Every lease must end with browser_release, including cancelled or failed work.",
+      "activation_instruction": "Do not invent identity or storage inputs; the host binds them privately."
+    },
+    {
+      "name": "browser_open",
+      "version": "1.0",
+      "description": "Open one HTTP or HTTPS page inside an acquired browser lease without forcing repeated foreground activation.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "lease": { "$ref": "#/$defs/lease" },
+          "destination": { "type": "string", "minLength": 1, "maxLength": 8192, "pattern": "^https?://[^\\s]+$" }
+        },
+        "required": ["lease", "destination"],
+        "additionalProperties": false,
+        "$defs": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+              "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            },
+            "required": ["lease_ref", "generation"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "handler_ref": "browser_service.open",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service"
+    },
+    {
+      "name": "browser_observe",
+      "version": "1.0",
+      "description": "Read a bounded visible-text or semantic projection committed as a page-bound artifact.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "lease": { "$ref": "#/$defs/lease" },
+          "page": { "$ref": "#/$defs/page" },
+          "observation": { "enum": ["visible_text", "semantic_outline", "document_outline", "combined"] }
+        },
+        "required": ["lease", "page", "observation"],
+        "additionalProperties": false,
+        "$defs": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+              "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            },
+            "required": ["lease_ref", "generation"],
+            "additionalProperties": false
+          },
+          "page": {
+            "type": "object",
+            "properties": {
+              "page_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+              "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            },
+            "required": ["page_ref", "generation"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "handler_ref": "browser_service.observe",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 64,
+      "timeout_ms": 120000,
+      "max_result_bytes": 131072,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service",
+      "exposure_planning_hint": "Prefer this semantic read before visual fallback. Re-resolve elements after navigation or document generation changes."
+    },
+    {
+      "name": "browser_find",
+      "version": "1.0",
+      "description": "Find bounded semantic element references in the current page generation.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "lease": { "$ref": "#/$defs/lease" },
+          "page": { "$ref": "#/$defs/page" },
+          "query": {
+            "type": "object",
+            "properties": {
+              "text": { "type": "string", "minLength": 1, "maxLength": 4096 },
+              "semantic_role": { "type": "string", "pattern": "^[a-z0-9_-]{1,128}$" },
+              "exact": { "type": "boolean" }
+            },
+            "required": ["text", "exact"],
+            "additionalProperties": false
+          },
+          "maximum_matches": { "type": "integer", "minimum": 1, "maximum": 128 }
+        },
+        "required": ["lease", "page", "query", "maximum_matches"],
+        "additionalProperties": false,
+        "$defs": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+              "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            },
+            "required": ["lease_ref", "generation"],
+            "additionalProperties": false
+          },
+          "page": {
+            "type": "object",
+            "properties": {
+              "page_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+              "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            },
+            "required": ["page_ref", "generation"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "handler_ref": "browser_service.find",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 64,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service"
+    },
+    {
+      "name": "browser_act",
+      "version": "1.0",
+      "description": "Perform one bounded semantic action or a capture-bound image-local fallback action on a leased page.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "lease": { "$ref": "#/$defs/lease" },
+          "page": { "$ref": "#/$defs/page" },
+          "action": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "click" },
+                  "element": { "$ref": "#/$defs/element" }
+                },
+                "required": ["kind", "element"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "type" },
+                  "element": { "$ref": "#/$defs/element" },
+                  "text": { "type": "string", "maxLength": 16384 },
+                  "replace_existing": { "type": "boolean" }
+                },
+                "required": ["kind", "element", "text", "replace_existing"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "select" },
+                  "element": { "$ref": "#/$defs/element" },
+                  "value": { "type": "string", "minLength": 1, "maxLength": 2048 }
+                },
+                "required": ["kind", "element", "value"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "scroll" },
+                  "delta_x_px": { "type": "integer", "minimum": -100000, "maximum": 100000 },
+                  "delta_y_px": { "type": "integer", "minimum": -100000, "maximum": 100000 }
+                },
+                "required": ["kind", "delta_x_px", "delta_y_px"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "press" },
+                  "key": { "enum": ["enter", "escape", "tab", "backspace", "delete", "home", "end", "page_up", "page_down", "arrow_up", "arrow_down", "arrow_left", "arrow_right"] }
+                },
+                "required": ["kind", "key"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "set_zoom" },
+                  "zoom_percent": { "type": "integer", "minimum": 25, "maximum": 500 }
+                },
+                "required": ["kind", "zoom_percent"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "set_viewport" },
+                  "viewport": { "$ref": "#/$defs/viewport" }
+                },
+                "required": ["kind", "viewport"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "click_point" },
+                  "anchor": { "$ref": "#/$defs/visual_anchor" },
+                  "x_px": { "type": "integer", "minimum": 0, "maximum": 32767 },
+                  "y_px": { "type": "integer", "minimum": 0, "maximum": 32767 }
+                },
+                "required": ["kind", "anchor", "x_px", "y_px"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": { "const": "type_at_point" },
+                  "anchor": { "$ref": "#/$defs/visual_anchor" },
+                  "x_px": { "type": "integer", "minimum": 0, "maximum": 32767 },
+                  "y_px": { "type": "integer", "minimum": 0, "maximum": 32767 },
+                  "text": { "type": "string", "maxLength": 16384 },
+                  "replace_existing": { "type": "boolean" }
+                },
+                "required": ["kind", "anchor", "x_px", "y_px", "text", "replace_existing"],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": ["lease", "page", "action"],
+        "additionalProperties": false,
+        "$defs": {
+          "ref_token": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "lease": {
+            "type": "object",
+            "properties": {
+              "lease_ref": { "$ref": "#/$defs/ref_token" },
+              "generation": { "$ref": "#/$defs/generation" }
+            },
+            "required": ["lease_ref", "generation"],
+            "additionalProperties": false
+          },
+          "page": {
+            "type": "object",
+            "properties": {
+              "page_ref": { "$ref": "#/$defs/ref_token" },
+              "generation": { "$ref": "#/$defs/generation" }
+            },
+            "required": ["page_ref", "generation"],
+            "additionalProperties": false
+          },
+          "element": {
+            "type": "object",
+            "properties": {
+              "element_ref": { "$ref": "#/$defs/ref_token" },
+              "page": { "$ref": "#/$defs/page" },
+              "document_generation": { "$ref": "#/$defs/generation" },
+              "expires_at_unix_ms": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            },
+            "required": ["element_ref", "page", "document_generation", "expires_at_unix_ms"],
+            "additionalProperties": false
+          },
+          "viewport": {
+            "type": "object",
+            "properties": {
+              "width_px": { "type": "integer", "minimum": 1, "maximum": 16384 },
+              "height_px": { "type": "integer", "minimum": 1, "maximum": 16384 }
+            },
+            "required": ["width_px", "height_px"],
+            "additionalProperties": false
+          },
+          "image_size": {
+            "type": "object",
+            "properties": {
+              "width_px": { "type": "integer", "minimum": 1, "maximum": 32768 },
+              "height_px": { "type": "integer", "minimum": 1, "maximum": 32768 }
+            },
+            "required": ["width_px", "height_px"],
+            "additionalProperties": false
+          },
+          "visual_state": {
+            "type": "object",
+            "properties": {
+              "viewport": { "$ref": "#/$defs/viewport" },
+              "device_scale_milli": { "type": "integer", "minimum": 1, "maximum": 8000 },
+              "zoom_percent": { "type": "integer", "minimum": 25, "maximum": 500 },
+              "scroll_x_px": { "type": "integer", "minimum": -10000000, "maximum": 10000000 },
+              "scroll_y_px": { "type": "integer", "minimum": -10000000, "maximum": 10000000 }
+            },
+            "required": ["viewport", "device_scale_milli", "zoom_percent", "scroll_x_px", "scroll_y_px"],
+            "additionalProperties": false
+          },
+          "capture_receipt": {
+            "type": "object",
+            "properties": {
+              "artifact_ref": { "$ref": "#/$defs/ref_token" },
+              "kind": { "const": "capture" },
+              "content_digest": { "$ref": "#/$defs/sha256" },
+              "byte_length": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+              "provenance": {
+                "type": "object",
+                "properties": {
+                  "operation": { "$ref": "#/$defs/ref_token" },
+                  "page": { "$ref": "#/$defs/page" },
+                  "document_generation": { "$ref": "#/$defs/generation" },
+                  "final_url": { "type": "string", "minLength": 1, "maxLength": 8192, "pattern": "^https?://[^\\s]+$" },
+                  "document_digest": { "$ref": "#/$defs/sha256" },
+                  "produced_at_unix_ms": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+                },
+                "required": ["operation", "page", "document_generation", "final_url", "document_digest", "produced_at_unix_ms"],
+                "additionalProperties": false
+              }
+            },
+            "required": ["artifact_ref", "kind", "content_digest", "byte_length", "provenance"],
+            "additionalProperties": false
+          },
+          "visual_anchor": {
+            "type": "object",
+            "properties": {
+              "capture": { "$ref": "#/$defs/capture_receipt" },
+              "page": { "$ref": "#/$defs/page" },
+              "document_generation": { "$ref": "#/$defs/generation" },
+              "visual_state": { "$ref": "#/$defs/visual_state" },
+              "image_size": { "$ref": "#/$defs/image_size" }
+            },
+            "required": ["capture", "page", "document_generation", "visual_state", "image_size"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "handler_ref": "browser_service.act",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 64,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service",
+      "exposure_planning_hint": "Prefer element actions. Use point actions only with an unmodified capture receipt returned for the same live page generation; points are capture-local pixels, not desktop coordinates.",
+      "activation_instruction": "Point fallback does not promise trusted physical input and must not be used to defeat access challenges."
+    },
+    {
+      "name": "browser_capture",
+      "version": "1.0",
+      "description": "Capture the current rendered viewport with page generation, visual state, pixel dimensions, and a canonical artifact receipt.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "lease": { "$ref": "#/$defs/lease" },
+          "page": { "$ref": "#/$defs/page" },
+          "area": {
+            "type": "object",
+            "properties": { "kind": { "const": "viewport" } },
+            "required": ["kind"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["lease", "page", "area"],
+        "additionalProperties": false,
+        "$defs": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+              "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            },
+            "required": ["lease_ref", "generation"],
+            "additionalProperties": false
+          },
+          "page": {
+            "type": "object",
+            "properties": {
+              "page_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+              "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            },
+            "required": ["page_ref", "generation"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "handler_ref": "browser_service.capture",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 120000,
+      "max_result_bytes": 131072,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service"
+    },
+    {
+      "name": "browser_release",
+      "version": "1.0",
+      "description": "Release a browser lease and close its remaining pages with a cleanup receipt.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "lease": { "$ref": "#/$defs/lease" },
+          "reason": { "enum": ["caller_finished", "operation_cancelled", "caller_finalizing"] }
+        },
+        "required": ["lease", "reason"],
+        "additionalProperties": false,
+        "$defs": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+              "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            },
+            "required": ["lease_ref", "generation"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "handler_ref": "browser_service.release",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 16,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service",
+      "exposure_planning_hint": "This is the mandatory final action for every acquired lease. Reconcile an outcome-unknown release rather than abandoning it.",
+      "activation_instruction": "A browser workflow is incomplete until cleanup has a known receipt or an explicit outcome-unknown obligation."
+    },
+    {
+      "name": "browser_status",
+      "version": "1.0",
+      "description": "Read the current pages and operation closures for one browser lease.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "object",
+            "properties": {
+              "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+              "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            },
+            "required": ["lease_ref", "generation"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["lease"],
+        "additionalProperties": false
+      },
+      "handler_ref": "browser_service.status",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service"
+    },
+    {
+      "name": "browser_cancel",
+      "version": "1.0",
+      "description": "Request cancellation of one active or recently retained browser operation and return its recorded state.",
+      "argument_schema": { "$ref": "#/$defs/operation_args", "$defs": { "operation_args": { "type": "object", "properties": { "lease": { "$ref": "#/$defs/lease" }, "operation": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" } }, "required": ["lease", "operation"], "additionalProperties": false }, "lease": { "type": "object", "properties": { "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["lease_ref", "generation"], "additionalProperties": false } } },
+      "handler_ref": "browser_service.cancel",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service",
+      "exposure_planning_hint": "Cancel promptly while the operation is active or remains in the bounded local operation cache."
+    },
+    {
+      "name": "browser_reconcile",
+      "version": "1.0",
+      "description": "Resolve the retained local closure state of one recently correlated browser operation.",
+      "argument_schema": { "$ref": "#/$defs/operation_args", "$defs": { "operation_args": { "type": "object", "properties": { "lease": { "$ref": "#/$defs/lease" }, "operation": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" } }, "required": ["lease", "operation"], "additionalProperties": false }, "lease": { "type": "object", "properties": { "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["lease_ref", "generation"], "additionalProperties": false } } },
+      "handler_ref": "browser_service.reconcile",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service",
+      "exposure_planning_hint": "Reconcile promptly. The service retains only the 16 most recent settled operations per person; after eviction, absence is not proof of outcome and an old correlation must not be reused."
+    },
+    {
+      "name": "browser_navigate",
+      "version": "1.0",
+      "description": "Navigate an existing leased page to one policy-checked HTTP or HTTPS destination.",
+      "argument_schema": { "$ref": "#/$defs/page_destination_args", "$defs": { "page_destination_args": { "type": "object", "properties": { "lease": { "$ref": "#/$defs/lease" }, "page": { "$ref": "#/$defs/page" }, "destination": { "type": "string", "minLength": 1, "maxLength": 8192, "pattern": "^https?://[^\\s]+$" } }, "required": ["lease", "page", "destination"], "additionalProperties": false }, "lease": { "type": "object", "properties": { "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["lease_ref", "generation"], "additionalProperties": false }, "page": { "type": "object", "properties": { "page_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["page_ref", "generation"], "additionalProperties": false } } },
+      "handler_ref": "browser_service.navigate",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service"
+    },
+    {
+      "name": "browser_refresh",
+      "version": "1.0",
+      "description": "Refresh one leased page and return its new page generation state.",
+      "argument_schema": { "$ref": "#/$defs/page_args", "$defs": { "page_args": { "type": "object", "properties": { "lease": { "$ref": "#/$defs/lease" }, "page": { "$ref": "#/$defs/page" } }, "required": ["lease", "page"], "additionalProperties": false }, "lease": { "type": "object", "properties": { "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["lease_ref", "generation"], "additionalProperties": false }, "page": { "type": "object", "properties": { "page_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["page_ref", "generation"], "additionalProperties": false } } },
+      "handler_ref": "browser_service.refresh",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service"
+    },
+    {
+      "name": "browser_wait",
+      "version": "1.0",
+      "description": "Wait for one bounded implemented page or element condition.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "lease": { "$ref": "#/$defs/lease" },
+          "page": { "$ref": "#/$defs/page" },
+          "condition": {
+            "oneOf": [
+              { "type": "object", "properties": { "kind": { "const": "page_ready" } }, "required": ["kind"], "additionalProperties": false },
+              { "type": "object", "properties": { "kind": { "const": "document_changed" } }, "required": ["kind"], "additionalProperties": false },
+              { "type": "object", "properties": { "kind": { "const": "text_present" }, "text": { "type": "string", "minLength": 1, "maxLength": 4096 } }, "required": ["kind", "text"], "additionalProperties": false },
+              { "type": "object", "properties": { "kind": { "const": "element_visible" }, "element": { "$ref": "#/$defs/element" } }, "required": ["kind", "element"], "additionalProperties": false }
+            ]
+          },
+          "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 120000 }
+        },
+        "required": ["lease", "page", "condition", "timeout_ms"],
+        "additionalProperties": false,
+        "$defs": {
+          "token": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+          "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+          "lease": { "type": "object", "properties": { "lease_ref": { "$ref": "#/$defs/token" }, "generation": { "$ref": "#/$defs/generation" } }, "required": ["lease_ref", "generation"], "additionalProperties": false },
+          "page": { "type": "object", "properties": { "page_ref": { "$ref": "#/$defs/token" }, "generation": { "$ref": "#/$defs/generation" } }, "required": ["page_ref", "generation"], "additionalProperties": false },
+          "element": { "type": "object", "properties": { "element_ref": { "$ref": "#/$defs/token" }, "page": { "$ref": "#/$defs/page" }, "document_generation": { "$ref": "#/$defs/generation" }, "expires_at_unix_ms": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["element_ref", "page", "document_generation", "expires_at_unix_ms"], "additionalProperties": false }
+        }
+      },
+      "handler_ref": "browser_service.wait",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 64,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service"
+    },
+    {
+      "name": "browser_close",
+      "version": "1.0",
+      "description": "Idempotently close one page while retaining the lease for other pages.",
+      "argument_schema": { "$ref": "#/$defs/page_args", "$defs": { "page_args": { "type": "object", "properties": { "lease": { "$ref": "#/$defs/lease" }, "page": { "$ref": "#/$defs/page" } }, "required": ["lease", "page"], "additionalProperties": false }, "lease": { "type": "object", "properties": { "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["lease_ref", "generation"], "additionalProperties": false }, "page": { "type": "object", "properties": { "page_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["page_ref", "generation"], "additionalProperties": false } } },
+      "handler_ref": "browser_service.close",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 120000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service"
+    },
+    {
+      "name": "browser_dom_source_fragment",
+      "version": "1.0",
+      "description": "Read one complete byte-bounded snapshot of the sanitized current DOM serialization and its exact artifact provenance.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "lease": { "$ref": "#/$defs/lease" },
+          "page": { "$ref": "#/$defs/page" },
+          "offset_bytes": { "const": 0 },
+          "max_bytes": { "const": 65536 }
+        },
+        "required": ["lease", "page", "offset_bytes", "max_bytes"],
+        "additionalProperties": false,
+        "$defs": {
+          "lease": { "type": "object", "properties": { "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["lease_ref", "generation"], "additionalProperties": false },
+          "page": { "type": "object", "properties": { "page_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["page_ref", "generation"], "additionalProperties": false }
+        }
+      },
+      "handler_ref": "browser_service.dom_source_fragment",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 64,
+      "timeout_ms": 120000,
+      "max_result_bytes": 131072,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service",
+      "exposure_planning_hint": "This is one sanitized current DOM snapshot, not an original network response. The published tool fixes offset_bytes=0 and max_bytes=65536; do not concatenate fragments from separate live-page snapshots."
+    },
+    {
+      "name": "browser_extract",
+      "version": "1.0",
+      "description": "Run one host-managed declarative recipe by reference with bounded typed parameters.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "lease": { "$ref": "#/$defs/lease" },
+          "page": { "$ref": "#/$defs/page" },
+          "recipe_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" },
+          "parameters": {
+            "type": "object",
+            "maxProperties": 32,
+            "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+            "additionalProperties": {
+              "oneOf": [
+                { "type": "object", "properties": { "kind": { "const": "text" }, "value": { "type": "string", "maxLength": 4096 } }, "required": ["kind", "value"], "additionalProperties": false },
+                { "type": "object", "properties": { "kind": { "const": "integer" }, "value": { "type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991 } }, "required": ["kind", "value"], "additionalProperties": false },
+                { "type": "object", "properties": { "kind": { "const": "boolean" }, "value": { "type": "boolean" } }, "required": ["kind", "value"], "additionalProperties": false }
+              ]
+            }
+          }
+        },
+        "required": ["lease", "page", "recipe_ref", "parameters"],
+        "additionalProperties": false,
+        "$defs": {
+          "lease": { "type": "object", "properties": { "lease_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["lease_ref", "generation"], "additionalProperties": false },
+          "page": { "type": "object", "properties": { "page_ref": { "type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$" }, "generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 } }, "required": ["page_ref", "generation"], "additionalProperties": false }
+        }
+      },
+      "handler_ref": "browser_service.extract",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 120000,
+      "max_result_bytes": 131072,
+      "required_capabilities": ["browser_automation", "tool_calling"],
+      "exposure_scope": "browser.service",
+      "exposure_planning_hint": "recipe_ref must come from trusted administration-time configuration supplied by the host. Never invent a recipe reference; arbitrary executable content is not accepted."
+    }
+  ]
+}

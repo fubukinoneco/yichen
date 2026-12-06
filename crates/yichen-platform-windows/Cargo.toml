@@ -1,0 +1,19 @@
+[package]
+name = "yichen-platform-windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+f14-real-thread-diagnostics = ["yichen-platform-credentials/f14-real-thread-diagnostics"]
+
+[dependencies]
+sha2 = "0.10.9"
+sysinfo = { version = "=0.36.1", default-features = false, features = ["system", "network"] }
+yichen-identity = { path = "../yichen-identity" }
+yichen-platform-credentials = { path = "../yichen-platform-credentials" }
+yichen-contracts = { path = "../yichen-contracts" }
+yichen-resource = { path = "../yichen-resource" }
+
+[lints]
+workspace = true

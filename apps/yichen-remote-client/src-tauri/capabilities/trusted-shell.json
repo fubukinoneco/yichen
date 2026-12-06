@@ -1,0 +1,16 @@
+{
+  "identifier": "trusted-shell",
+  "description": "Only bundled main-window fixed client operations; no remote origins or generic invoke/path/network proxy.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-client-snapshot", "allow-client-identity-import", "allow-client-identity-unlock", "allow-client-identity-lock",
+    "allow-client-source-add", "allow-client-source-connect", "allow-client-source-login", "allow-client-source-disconnect",
+    "allow-client-source-forget", "allow-client-account-logout", "allow-client-forum-read", "allow-client-feedback-save",
+    "allow-client-conversation-read", "allow-client-conversation-mutate", "allow-client-forum-mutate",
+    "allow-client-pixel-room-read", "allow-client-pixel-room-mutate", "allow-client-source-page-refresh",
+    "allow-client-server-authorization-manage",
+    "allow-client-local-files-read", "allow-client-transfer-queue", "allow-client-transfer-query",
+    "allow-client-transfer-cancel-download", "allow-client-file-pick", "allow-client-file-discard-unused-choices",
+    "allow-client-component-open", "allow-client-component-layout", "allow-client-component-detach"
+  ]
+}

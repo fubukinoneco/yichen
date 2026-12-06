@@ -1,0 +1,4 @@
+[data-document-presentation="quick"] .ce-resizer-selection,
+[data-document-presentation="quick"] [class*="ce-table-tool__"],
+[data-document-presentation="quick"] .ce-contextmenu{display:none!important}
+[data-document-presentation] canvas{max-width:none}

@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-command-isolation-status-tests" },
+  "include": ["../src/env.d.ts", "command-isolation-status.test.tsx"]
+}

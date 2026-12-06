@@ -1,0 +1,18 @@
+{
+  "channel_id": "openai_new",
+  "provider_id": "openai",
+  "adapter": "openai",
+  "enabled": false,
+  "base_url": "https://api.openai.com/v1",
+  "auth_kind": "bearer",
+  "api_key": "",
+  "max_concurrent": 1,
+  "headers": {},
+  "models": [],
+  "options": {
+    "api_variant": "responses"
+  },
+  "supported_roles": [
+    "chat"
+  ]
+}

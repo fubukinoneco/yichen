@@ -1,0 +1,30 @@
+[package]
+name = "yichen-local-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+read-diagnostics = ["yichen-file-native/read-diagnostics", "yichen-file-worker/read-diagnostics"]
+worker-proof = ["yichen-file-worker/worker-proof"]
+
+[dependencies]
+getrandom = "=0.4.3"
+hmac = "=0.12.1"
+postgres = { version = "=0.19.14", features = ["with-serde_json-1"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.10.9"
+yichen-contracts = { path = "../yichen-contracts" }
+yichen-file-native = { path = "../yichen-file-native" }
+yichen-file-worker = { path = "../yichen-file-worker" }
+yichen-postgres-runtime = { path = "../yichen-postgres-runtime" }
+yichen-transfer = { path = "../yichen-transfer", default-features = false, features = ["host"] }
+
+[dev-dependencies]
+yichen-runtime = { path = "../yichen-runtime" }
+yichen-server = { path = "../yichen-server" }
+yichen-transfer = { path = "../yichen-transfer", default-features = false, features = ["host"] }
+
+[lints]
+workspace = true

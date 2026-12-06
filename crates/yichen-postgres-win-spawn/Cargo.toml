@@ -1,0 +1,38 @@
+[package]
+name = "yichen-postgres-win-spawn"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+process-times-diagnostics = []
+tcp-table-diagnostics = [
+    "windows-sys/Win32_NetworkManagement_IpHelper",
+    "windows-sys/Win32_Networking_WinSock",
+    "windows-sys/Win32_System_IO",
+    "windows-sys/Win32_System_LibraryLoader",
+]
+
+[dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+
+# This crate hosts the unsafe Windows token/process interop required to launch
+# the official PostgreSQL server from an elevated desktop session. Business
+# crates continue to inherit `unsafe_code = forbid` from the workspace.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "warn"

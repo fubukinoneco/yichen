@@ -1,0 +1,6 @@
+{
+  "provider_id": "qwen",
+  "name": "Qwen (Alibaba Model Studio)",
+  "module": "core.llm_core.remote_call.providers.qwen.adapter",
+  "class": "QwenAdapter"
+}

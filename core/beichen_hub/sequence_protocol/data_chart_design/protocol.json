@@ -1,0 +1,126 @@
+{
+  "schema_version": "1.0",
+  "protocol_id": "beichen.data_chart.design",
+  "protocol_name": "数据图表设计",
+  "version": "0.0.0",
+  "description": "数据图表设计：真实教学、对话者明确要求图示，或已有解释仍明确不理解且图能解决具体困难时使用。普通问答、简短定义、润色和无图示增益时不进入；允许退出不画图。固定入口是工具包beichen.tools.data_chart中的beichen.data_chart.design_stage。",
+  "disclosure": "on_request",
+  "group_id": null,
+  "entry_node": "disclose",
+  "nodes": [
+    {
+      "schema_version": "1.0",
+      "node_id": "disclose",
+      "node_type": "tool",
+      "title": "按会话阶段披露",
+      "description": "按能力的request合同从原序轨入口调用，不另调同一阶段工具。如需直接调用入口工具而本轮没有其定义，只补读beichen_describe_capability({\"name\":\"beichen.data_chart.design_stage\",\"target_kind\":\"tool\"})；定义已提供就不重复读，不必再展开已知工具包。描述能力不披露或授权工具，执行仍受当前目录和宿主权限约束。",
+      "interface_ref": {
+        "schema_version": "1.0",
+        "kind": "tool",
+        "ref_id": "beichen.data_chart.design_stage",
+        "display_name": null,
+        "registry_hint": null
+      },
+      "instruction": null,
+      "frontend_fields": {},
+      "metadata": {
+        "argument_bindings": {
+          "request": {
+            "context_key": "request"
+          }
+        }
+      }
+    },
+    {
+      "schema_version": "1.0",
+      "node_id": "output",
+      "node_type": "output",
+      "title": "返回本阶段材料",
+      "description": "",
+      "interface_ref": null,
+      "instruction": null,
+      "frontend_fields": {},
+      "metadata": {
+        "argument_bindings": {
+          "result": {
+            "node_output": {
+              "node_id": "disclose",
+              "path": []
+            }
+          }
+        }
+      }
+    }
+  ],
+  "bindings": [
+    {
+      "schema_version": "1.0",
+      "from_node": "disclose",
+      "to_node": "output",
+      "label": null,
+      "condition": null,
+      "is_default": false
+    }
+  ],
+  "allowed_node_types": [
+    "tool",
+    "mcp",
+    "skill",
+    "script",
+    "protocol",
+    "llm_step",
+    "condition",
+    "frontend",
+    "memory",
+    "output",
+    "policy"
+  ],
+  "when_to_use": "真实教学、明确图示需求、连续解释仍不理解，且有具体图示增益。",
+  "when_not_to_use": "普通问答、简短定义、无图示增益；进入后可退出。",
+  "output_contract": "三步：完整导航、所选登记表、提交后固定工具直接出图。允许退出。第三步不回显整表，不另调render或发送工具；已验证的PNG由北辰原回复附件链处理，生成成功不等于用户已收到。原14图合同不变；text_custom/reading/table只提交id/data，原文与布局分离，不填note或无关论证字段。自定义支持块ID/阅读顺序/原文范围/位置/宽高；标准阅读稿与三线表自然高度，优先一张、最多两张同稿，不按分页要求pairwise。超限明确失败保留文本，不截文或缩小字号。",
+  "repair_notes": "沿用本次会话已读的表单和已确认的成果；仅修正已明确失败且可续作的图。结果不明先核对原回执，不换会话重画。",
+  "allow_normal_users": false,
+  "frontend_fields": {
+    "bundled": true,
+    "business_stages": [
+      "navigate",
+      "select",
+      "submit"
+    ],
+    "maintenance_entry": "entry.json",
+    "materials": [
+      "entry.json",
+      "forms-v2/",
+      "ability.mjs",
+      "../../data_chart_toolkit/schema.py",
+      "../../data_chart_toolkit/assets/toolkit.mjs"
+    ],
+    "independent_tool_package": "beichen.tools.data_chart"
+  },
+  "metadata": {
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "request": {
+          "type": "object",
+          "description": "运行时由data_chart_toolkit.schema.design_input_schema注入与固定工具相同的完整条件合同。首次action=navigate，必填session、trigger、trigger_evidence、need、expected_gain；persistent_confusion另填prior_explanation_refs和confusion_evidence。",
+          "required": ["action", "session"],
+          "properties": {
+            "action": {"enum": ["navigate", "select", "submit", "exit"]},
+            "session": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$"}
+          },
+          "examples": [{"action": "navigate", "session": "lesson_1", "trigger": "explicit_visual_request", "trigger_evidence": "用户明确要求图示", "need": "比较相同口径的类别", "expected_gain": "看清类别差异"}]
+        }
+      },
+      "required": [
+        "request"
+      ],
+      "additionalProperties": false
+    },
+    "input_schema_source": "core.beichen_hub.data_chart_toolkit.schema.design_input_schema"
+  },
+  "tags": [
+    "education",
+    "visual-explanation"
+  ]
+}

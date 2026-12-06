@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "python_scan_roots": [
+    "apps",
+    "core",
+    "crates",
+    "tools"
+  ],
+  "logging_call_names": [
+    "critical",
+    "debug",
+    "error",
+    "exception",
+    "info",
+    "log",
+    "print",
+    "warning"
+  ],
+  "forbidden_identifier_fragments": [
+    "api_key",
+    "authorization",
+    "bearer",
+    "database_password",
+    "identity_package",
+    "passphrase",
+    "password",
+    "private_key",
+    "refresh_token",
+    "root_secret",
+    "session_token"
+  ],
+  "safe_identifier_suffixes": [
+    "_count",
+    "_hash",
+    "_present",
+    "_redacted"
+  ],
+  "allowed_log_fields": [
+    "category",
+    "channel_id",
+    "code",
+    "component_id",
+    "device_id_hash",
+    "duration_ms",
+    "error_code",
+    "event_id",
+    "idempotency_key",
+    "level",
+    "member_id_hash",
+    "message_key",
+    "method",
+    "model_id",
+    "module",
+    "operation",
+    "person_id_hash",
+    "provider_id",
+    "request_id",
+    "request_fingerprint",
+    "resource_id",
+    "result_size",
+    "retryable",
+    "route_template",
+    "span_id",
+    "status",
+    "task_id",
+    "timestamp",
+    "trace_id",
+    "parent_span_id",
+    "workspace_id_hash"
+  ]
+}

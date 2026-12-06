@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-sticker-ui-tests" },
+  "include": [
+    "../src/env.d.ts",
+    "../src/app/use-app-controller.ts",
+    "conversation-sticker-library.test.tsx",
+    "conversation-media-content.test.tsx",
+    "ai-conversation-request-scope.test.ts",
+    "personal-conversation.test.tsx",
+    "conversation-module.test.tsx",
+    "../../../.tmp/yichen-contracts/**/*.ts"
+  ]
+}

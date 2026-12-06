@@ -1,0 +1,212 @@
+.conversation-sticker-picker {
+  position: fixed;
+  z-index: 1600;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  overflow: auto;
+  box-sizing: border-box;
+  padding: 12px;
+  color: var(--color-text-primary);
+  background: var(--color-surface-panel);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 8px;
+  scrollbar-color: var(--color-border-subtle) var(--color-surface-panel);
+}
+.conversation-sticker-picker.conversation-sticker-picker--manager {
+  position: static;
+  z-index: auto;
+  width: 100%;
+  overflow: visible;
+  padding: 0 0 20px;
+  border: 0;
+  border-block-end: 1px solid var(--settings-border, var(--color-border-subtle));
+  border-radius: 0;
+  background: transparent;
+}
+.conversation-sticker-picker--manager .settings-group-head { margin-block-end: 2px; justify-content: space-between; }
+.conversation-sticker-picker--manager .conversation-sticker-picker__search,
+.conversation-sticker-picker--manager .conversation-sticker-picker__editor { max-inline-size: 680px; }
+.conversation-sticker-picker--manager .conversation-sticker-picker__items {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 110px), 1fr));
+}
+.conversation-sticker-picker header,
+.conversation-sticker-picker footer,
+.conversation-sticker-picker__state,
+.conversation-sticker-picker__item-actions,
+.conversation-sticker-picker__editor-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.conversation-sticker-picker header > strong {
+  flex: 1;
+  font-size: 14px;
+}
+.conversation-sticker-picker button,
+.conversation-sticker-picker input,
+.conversation-sticker-picker textarea {
+  color: inherit;
+  font: inherit;
+  letter-spacing: 0;
+}
+.conversation-sticker-picker button {
+  cursor: pointer;
+}
+.conversation-sticker-picker button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.conversation-sticker-picker button:focus-visible,
+.conversation-sticker-picker input:focus-visible,
+.conversation-sticker-picker textarea:focus-visible {
+  outline: 2px solid var(--color-accent-border);
+  outline-offset: 2px;
+}
+.conversation-sticker-picker header > button,
+.conversation-sticker-picker footer > button,
+.conversation-sticker-picker .conversation-sticker-picker__state > button,
+.conversation-sticker-picker
+  .conversation-sticker-picker__item-actions
+  > button,
+.conversation-sticker-picker
+  .conversation-sticker-picker__editor-actions
+  > button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: var(--color-surface-control);
+}
+.conversation-sticker-picker button:not(:disabled):hover,
+.conversation-sticker-picker header > button[aria-pressed="true"] {
+  background: var(--color-accent-surface);
+}
+.conversation-sticker-picker__search {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 4px;
+}
+.conversation-sticker-picker__search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+  caret-color: var(--color-text-primary);
+}
+.conversation-sticker-picker__search input::placeholder {
+  color: var(--color-text-secondary);
+  opacity: 1;
+}
+.conversation-sticker-picker__items {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: start;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.conversation-sticker-picker__item {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 4px;
+}
+.conversation-sticker-picker .conversation-sticker-picker__send {
+  display: grid;
+  grid-template-rows: 76px auto;
+  gap: 6px;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  padding: 6px;
+  border: 0;
+  background: transparent;
+  text-align: start;
+}
+.conversation-sticker-picker__tags {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 17px;
+}
+.conversation-sticker-picker__thumbnail {
+  display: grid;
+  width: 100%;
+  height: 76px;
+  min-width: 0;
+  place-items: center;
+}
+.conversation-sticker-picker__thumbnail img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.conversation-sticker-picker__small-error {
+  display: block;
+  padding: 0 6px 6px;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+  line-height: 15px;
+}
+.conversation-sticker-picker__state {
+  margin: 0;
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 19px;
+}
+.conversation-sticker-picker__state > span {
+  overflow-wrap: anywhere;
+}
+.conversation-sticker-picker__item-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  padding: 3px;
+  gap: 2px;
+  font-size: 11px;
+}
+.conversation-sticker-picker__item-actions > span {
+  flex-basis: 100%;
+  text-align: center;
+}
+.conversation-sticker-picker footer {
+  justify-content: center;
+  font-size: 12px;
+}
+.conversation-sticker-picker__editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+}
+.conversation-sticker-picker .conversation-sticker-picker__editor textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-height: 240px;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 4px;
+  background: var(--color-surface-control);
+  line-height: 21px;
+  caret-color: var(--color-text-primary);
+}
+.conversation-sticker-picker__editor-actions {
+  justify-content: flex-end;
+}

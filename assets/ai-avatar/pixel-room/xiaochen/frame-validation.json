@@ -1,0 +1,233 @@
+{
+  "format": "yichen-pixel-character",
+  "frames": [
+    {
+      "name": "idle-down-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 18957,
+      "source": "original-actions"
+    },
+    {
+      "name": "idle-left-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 18046,
+      "source": "original-actions"
+    },
+    {
+      "name": "idle-up-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 15818,
+      "source": "original-actions"
+    },
+    {
+      "name": "idle-right-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 17504,
+      "source": "original-actions"
+    },
+    {
+      "name": "walk-down-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 18417,
+      "source": "original-actions"
+    },
+    {
+      "name": "walk-left-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 19365,
+      "source": "original-actions"
+    },
+    {
+      "name": "walk-up-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 15601,
+      "source": "original-actions"
+    },
+    {
+      "name": "walk-right-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 18672,
+      "source": "original-actions"
+    },
+    {
+      "name": "walk-down-1.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 18236,
+      "source": "original-actions"
+    },
+    {
+      "name": "walk-left-1.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 19014,
+      "source": "original-actions"
+    },
+    {
+      "name": "walk-up-1.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 15853,
+      "source": "original-actions"
+    },
+    {
+      "name": "walk-right-1.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 18777,
+      "source": "original-actions"
+    },
+    {
+      "name": "sit-down-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 16592,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "sit-left-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 16153,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "sit-up-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 13737,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "sit-right-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 15481,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "lie-down-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 15163,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "lie-left-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 14315,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "lie-up-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 13349,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "lie-right-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 14073,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "work-down-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 18124,
+      "source": "original-actions"
+    },
+    {
+      "name": "work-left-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 18254,
+      "source": "original-actions"
+    },
+    {
+      "name": "work-up-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 15356,
+      "source": "original-actions"
+    },
+    {
+      "name": "work-right-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 18140,
+      "source": "original-actions"
+    },
+    {
+      "name": "work-seated-down-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 17218,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "work-seated-left-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 16543,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "work-seated-up-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 14472,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "work-seated-right-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 15549,
+      "source": "chair-bed-corrected"
+    },
+    {
+      "name": "exercise-down-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 18841,
+      "source": "original-actions"
+    },
+    {
+      "name": "exercise-left-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 18931,
+      "source": "original-actions"
+    },
+    {
+      "name": "exercise-up-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 17075,
+      "source": "original-actions"
+    },
+    {
+      "name": "exercise-right-0.png",
+      "width": 128,
+      "height": 128,
+      "bytes": 19045,
+      "source": "original-actions"
+    }
+  ],
+  "package_bytes": 1031632,
+  "action_count": 7,
+  "direction_count": 4,
+  "visual_approval": "User accepted the current actual chair and four-direction bed preview on 2026-10-04; asset frozen"
+}

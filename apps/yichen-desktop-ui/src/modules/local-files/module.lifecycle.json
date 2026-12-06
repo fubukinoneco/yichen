@@ -1,0 +1,19 @@
+{
+  "manifest_version": 1,
+  "module_id": "system.local_file_manager",
+  "aliases": ["server.local_files"],
+  "window_kinds": [],
+  "display_name": "\u6587\u4ef6",
+  "lifecycle": {
+    "execution_owner": "module",
+    "close_behavior": "module_controlled",
+    "inactive_desktop_behavior": "module_controlled",
+    "minimized_behavior": "continue"
+  },
+  "fixed_window": {
+    "renderer_id": "local_files",
+    "title": "\u6587\u4ef6",
+    "min_width": 360,
+    "min_height": 280
+  }
+}

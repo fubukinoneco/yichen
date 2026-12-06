@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.json",
+  "include": [
+    "../../src/env.d.ts",
+    "../../src/tools/office/exchange/vendor.d.ts",
+    "../../src/modules/notebook/NotebookView.tsx",
+    "../../src/modules/notebook/repository.ts",
+    "../../src/modules/notebook/instance-service.ts",
+    "browser-harness.tsx"
+  ]
+}

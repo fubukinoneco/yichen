@@ -1,0 +1,41 @@
+.beichen-maintenance-menu {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.beichen-maintenance-menu > summary {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  cursor: pointer;
+  list-style: none;
+  border-radius: 4px;
+}
+
+.beichen-maintenance-menu > summary::-webkit-details-marker {
+  display: none;
+}
+
+.beichen-maintenance-menu[open] > .beichen-settings-actions {
+  position: absolute;
+  z-index: 10;
+  inset-block-start: 36px;
+  inset-inline-end: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 150px;
+  padding: 6px;
+  border: 1px solid var(--color-border-control);
+  border-radius: 6px;
+  background: var(--color-surface-panel);
+  box-shadow: 0 4px 16px #00000018;
+}
+
+.beichen-maintenance-menu .beichen-settings-actions > p {
+  max-width: 280px;
+  margin: 0;
+  color: var(--color-danger-text);
+  overflow-wrap: anywhere;
+}

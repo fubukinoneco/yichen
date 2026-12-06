@@ -1,0 +1,26 @@
+{
+  "channel_id": "glm_new",
+  "provider_id": "glm",
+  "adapter": "glm",
+  "enabled": false,
+  "base_url": "https://open.bigmodel.cn/api/paas/v4",
+  "auth_kind": "bearer",
+  "api_key": "",
+  "max_concurrent": 1,
+  "headers": {},
+  "models": [],
+  "options": {
+    "video_poll_interval_seconds": 2,
+    "video_poll_timeout_seconds": 600
+  },
+  "supported_roles": [
+    "chat",
+    "embedding",
+    "rerank"
+  ],
+  "role_defaults": {
+    "chat": {},
+    "embedding": {},
+    "rerank": {}
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "schema_id": "yichen.llm_workbench.plugin.v1",
+  "plugin_id": "user.round2_acceptance_workbench",
+  "version": "1.0.0",
+  "display_name": "Round 2 Workbench Panel",
+  "files": ["page.json"],
+  "extension_api_version": 1,
+  "pages": [{"page_id": "panel", "display_name": "Workbench Panel", "slot": "workbench_plugin", "presentation": {"kind": "declarative", "asset": "page.json"}}]
+}

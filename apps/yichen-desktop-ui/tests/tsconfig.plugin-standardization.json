@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-plugin-standardization-tests" },
+  "include": [
+    "../src/env.d.ts",
+    "interactive-plugins.test.tsx",
+    "interactive-plugin-page.test.tsx",
+    "interactive-plugin-extension-runtime.test.ts",
+    "interactive-plugin-extension-pages.test.tsx",
+    "external-channel-plugin-presentation.test.tsx"
+  ]
+}

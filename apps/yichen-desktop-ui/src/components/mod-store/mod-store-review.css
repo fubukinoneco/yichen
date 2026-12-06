@@ -1,0 +1,155 @@
+.mod-store-panel {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.mod-store-review {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  font-size: 13px;
+}
+
+.mod-store-review-heading,
+.mod-store-review-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.mod-store-review-heading {
+  justify-content: space-between;
+}
+
+.mod-store-review button {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border-control);
+  border-radius: 4px;
+  background: var(--color-surface-control);
+  color: var(--color-text-strong);
+}
+
+.mod-store-review button:not(:disabled):hover {
+  background: var(--color-surface-raised);
+}
+
+.mod-store-review button:focus-visible {
+  outline: 2px solid var(--color-text-primary);
+  outline-offset: 2px;
+}
+
+.mod-store-review button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mod-store-review-run {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding-block: 12px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.mod-store-review-run strong {
+  color: var(--color-text-primary);
+}
+
+.mod-store-review strong,
+.mod-store-review label span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mod-store-review p,
+.mod-store-review dl,
+.mod-store-review dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.mod-store-review dl {
+  display: grid;
+  grid-template-columns: minmax(90px, auto) minmax(0, 1fr);
+  gap: 6px 12px;
+}
+
+.mod-store-saved-reviews,
+.mod-store-review-material {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+  padding-block: 12px;
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.mod-store-review h3 {
+  margin: 4px 0 0;
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+
+.mod-store-review-summary {
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.mod-store-review select {
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid var(--color-border-control);
+  border-radius: 4px;
+  color: var(--color-text-primary);
+  background: var(--color-surface-control);
+}
+
+.mod-store-review fieldset {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  gap: 8px;
+  border: 0;
+}
+
+.mod-store-review legend {
+  margin-bottom: 8px;
+  color: var(--color-text-primary);
+}
+
+.mod-store-review label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.mod-store-review label input {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.mod-store-review-ref {
+  overflow-wrap: anywhere;
+  color: var(--color-text-muted);
+}
+
+.mod-store-review [role="alert"] {
+  color: var(--color-text-primary);
+}
+
+@media (max-width: 560px) {
+  .mod-store-review dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

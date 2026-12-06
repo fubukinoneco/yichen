@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "易辰网页捕获",
+  "version": "0.1.0",
+  "description": "把浏览器当前打开的页面发送到易辰外部索引（仅本机 127.0.0.1 回环服务）。",
+  "permissions": ["activeTab", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "action": {
+    "default_title": "发送当前页到易辰",
+    "default_popup": "popup.html"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "yichen-capture@localhost",
+      "strict_min_version": "115.0"
+    }
+  }
+}

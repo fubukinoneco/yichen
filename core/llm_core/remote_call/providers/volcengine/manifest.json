@@ -1,0 +1,8 @@
+{
+  "provider_id": "volcengine",
+  "name": "火山引擎",
+  "module": "core.llm_core.remote_call.providers.volcengine.adapter",
+  "class": "VolcengineAdapter",
+  "reserved_operations": [],
+  "notes": "火山方舟 OpenAI 兼容对话/视觉/向量，以及豆包语音 TTS/STT WebSocket 协议。"
+}

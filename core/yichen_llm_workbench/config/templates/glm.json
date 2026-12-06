@@ -1,0 +1,13 @@
+{
+  "channel_id": "glm_new",
+  "provider_id": "glm",
+  "adapter": "glm",
+  "enabled": false,
+  "base_url": "https://open.bigmodel.cn/api/paas/v4",
+  "auth_kind": "bearer",
+  "api_key": "",
+  "max_concurrent": 1,
+  "headers": {},
+  "models": [],
+  "options": {"api_variant": "openai_chat_completions", "legacy": true}
+}

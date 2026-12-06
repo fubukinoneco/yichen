@@ -1,0 +1,12 @@
+const fs=require('node:fs');
+const append=fs.appendFileSync;
+const counts={pid:process.pid,readFileSync:0,readFile:0,promiseReadFile:0,successfulBytes:0,failedReads:0};
+const size=x=>typeof x==='string'||Buffer.isBuffer(x)?Buffer.byteLength(x):0;
+const sync=fs.readFileSync;
+fs.readFileSync=function(...args){counts.readFileSync++;try{const value=sync.apply(this,args);counts.successfulBytes+=size(value);return value;}catch(error){counts.failedReads++;throw error;}};
+const read=fs.readFile;
+fs.readFile=function(...args){counts.readFile++;const cb=args.pop();return read.call(this,...args,(error,value)=>{if(error)counts.failedReads++;else counts.successfulBytes+=size(value);cb(error,value);});};
+const promiseRead=fs.promises.readFile;
+fs.promises.readFile=async function(...args){counts.promiseReadFile++;try{const value=await promiseRead.apply(this,args);counts.successfulBytes+=size(value);return value;}catch(error){counts.failedReads++;throw error;}};
+require('node:module').syncBuiltinESMExports();
+process.on('exit',()=>{if(process.env.CHART_TOOLKIT_IO_LOG)append(process.env.CHART_TOOLKIT_IO_LOG,JSON.stringify(counts)+'\n');});

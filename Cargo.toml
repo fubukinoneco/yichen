@@ -1,0 +1,61 @@
+[workspace]
+members = [
+  "crates/yichen-beichen-sidecar",
+  "crates/yichen-component-realm",
+  "crates/yichen-components",
+  "crates/yichen-contracts",
+  "crates/yichen-data-chart-renderer",
+  "crates/yichen-document-native",
+  "crates/yichen-file-native",
+  "crates/yichen-file-worker",
+  "crates/yichen-files",
+  "crates/yichen-identity",
+  "crates/yichen-instance-runtime",
+  "crates/yichen-interconnect",
+  "crates/yichen-journal",
+  "crates/yichen-jobs",
+  "crates/yichen-llm-toolbox",
+  "crates/yichen-local-files",
+  "crates/yichen-managed-sidecar",
+  "crates/yichen-kernel",
+  "crates/yichen-mod-store",
+  "crates/yichen-notebook",
+  "crates/yichen-platform-windows",
+  "crates/yichen-platform-credentials",
+  "crates/yichen-planning",
+  "crates/yichen-postgres-runtime",
+  "crates/yichen-postgres-win-spawn",
+  "crates/yichen-process-native",
+  "crates/yichen-runtime",
+  "crates/yichen-resource",
+  "crates/yichen-server",
+  "crates/yichen-sqlite-native",
+  "crates/yichen-standard-tools",
+  "crates/yichen-tool-executor",
+  "crates/yichen-tool-gateway",
+  "crates/yichen-tool-registry",
+  "crates/yichen-transfer",
+  "crates/yichen-webview-native",
+  "crates/yichen-xingshi-bridge",
+  "crates/yichen-xingshi-runtime",
+  "tools/ai-avatar-renderer-probe",
+  "apps/yichen-desktop/src-tauri",
+  "apps/yichen-maintenance",
+  "apps/yichen-remote-client/src-tauri",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.2.3"
+edition = "2024"
+rust-version = "1.85"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "warn"

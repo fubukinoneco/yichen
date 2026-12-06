@@ -1,0 +1,18 @@
+{
+  "id": "workflow.general.v2",
+  "name": "流程图",
+  "notationScope": "自定义工作流表示；不是完整ISO5807或UML活动图。",
+  "semanticFields": {
+    "scope": "开始、完成和参与责任分别是什么？",
+    "control": "分支、未知、失败、循环与合流如何处理？无线性分支可明确写无。"
+  },
+  "dataContract": [
+    "lanes:[{id,label}]；nodes:[{id,label,type,lane,col,sublabel?}]；col是步骤列，从0开始",
+    "edges:[{from,to,label?,role?}]；分支role=branch；mainPath?:[id]；type可选backend/frontend/external/security"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://www.iso.org/standard/11955.html",
+    "https://www.omg.org/spec/UML/2.5.1/"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "module_id": "server.forum",
+  "aliases": [],
+  "window_kinds": ["server_forum"],
+  "display_name": "\u8bba\u575b",
+  "lifecycle": {
+    "execution_owner": "projection_leases",
+    "close_behavior": "freeze_retain",
+    "inactive_desktop_behavior": "freeze_retain",
+    "minimized_behavior": "continue"
+  }
+}

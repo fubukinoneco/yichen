@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "zones": {
+    "A": [
+      "core", "apps", "tools", "android", "architecture", "00_project_guidance",
+      "docs", "tests", "runtime", "third_party", ".git", ".codex", ".agents"
+    ],
+    "B": [
+      "node_modules", ".pnpm-store", "var/build-tools", "var/vendor", "target/release",
+      "build/model-assets", "build/ocr-runtime-source", "build/ocr-cuda-runtime-source",
+      "build/runtime", "build/s21l11/build", "tts-inference-study-20261008",
+      ".validation/b22/.cache", ".validation/r13-20261016/nsis-tool",
+      ".validation/update-manager-20261105/7zip", ".validation/r4-20261012/sovits-native-source-a04",
+      ".validation/rel17/reviewed-model-source", ".validation/rel021-export-local-a13",
+      ".validation/rel021-s21l11-upgrade"
+    ],
+    "C": [
+      ".tmp/managed-runs/*/evidence", ".tmp/managed-runs/*/result.json",
+      ".validation/r22r", ".validation/u22-owner-review-plan-20261125",
+      ".validation/w22t02-desktop-01", ".validation/t21-a13-w22t01-newdata-01",
+      ".validation/*.json", ".validation/*.md", ".validation/*.jsonl"
+    ],
+    "D": {
+      "slots": ".work/*",
+      "managed-scratch": ".tmp/managed-runs/*/scratch",
+      "debug-target": "target/debug",
+      "var-test": "var/test"
+    }
+  },
+  "protected_builds": [
+    "s21l11",
+    "model-assets", "runtime", "ocr-runtime-source", "ocr-cuda-runtime-source"
+  ],
+  "retired_install_volumes": {
+    "r4d02": "7db91957cdfb17e490a0ad7f2cb30f4a51561439e8148891307867cbe8fa4e37",
+    "r5d04": "59fef4136c1411487ee04e3b3d951c9b26ace91218c3dd3828312295c3df3b13",
+    "v019d01": "c4a0c09230d498fda3f62c07f2d2e17e03fdd9cc4037be6450f02f1f498084b4"
+  },
+  "completed_explicit_retirements": [
+    {
+      "receipt": ".validation/u22-owner-review-plan-20261125/formal-retirement-20261127.json",
+      "descriptor_sha256_by_build": {
+        "p22u1": "874ebc96ab774752c474301465e3ee3925922edf8b5336ea848603d4b8d9a3a2",
+        "p22u2": "331b5862c7cfce2c00423a86f367dbac12c17e9aeb03fc095d3f505d7ed09e8f"
+      }
+    }
+  ],
+  "reviewed_special_predecessor_staging": {
+    "descriptor_sha256": "eb9eab2dfa77452f4b5ef2e75a41e5d651c635f1f0a46ec86ae351ef4f8eaf91",
+    "cold_fixture_receipts": {
+      "r3u-s02": "84ea7a1c7c3a3ca7e08817fc22de6c2db5057f91b68c57fcaddc348cc8d7126b",
+      "r4u-s01": "d0427f6d637094716613ff8eca003f6e5ed0f558f50d726cd6992968ac62c0cc",
+      "r5u-s01": "fa4d9b342c07980793f59518680ae4cdd62219527d83381293a52554535510fe"
+    }
+  },
+  "debug_symbols_keep_per_crate": 2,
+  "debug_symbol_min_age_days": 3,
+  "scratch_min_age_days": 2
+}

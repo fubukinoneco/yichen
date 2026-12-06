@@ -1,0 +1,14 @@
+{
+  "extends": "../../../tsconfig.test.json",
+  "compilerOptions": {
+    "rootDir": "../../../../..",
+    "outDir": "../../../../../.tmp/pixel-room-validation"
+  },
+  "include": [
+    "./*.test.ts",
+    "../conversation/visible-conversation.test.ts",
+    "../../platform/server-pixel-room-world-runtime.test.ts",
+    "../../env.d.ts"
+  ],
+  "exclude": []
+}

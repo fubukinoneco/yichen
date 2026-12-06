@@ -1,0 +1,20 @@
+[package]
+name = "yichen-xingshi-bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+getrandom = "=0.4.3"
+postgres = "=0.19.14"
+serde = "1"
+serde_json = "1"
+sha2 = "=0.10.9"
+yichen-contracts = { path = "../yichen-contracts" }
+yichen-postgres-runtime = { path = "../yichen-postgres-runtime" }
+
+[dev-dependencies]
+yichen-runtime = { path = "../yichen-runtime" }
+
+[lints]
+workspace = true

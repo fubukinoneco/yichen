@@ -1,0 +1,221 @@
+{
+  "fixture": "synthetic-test-only",
+  "device_signing_seed_hex": "0707070707070707070707070707070707070707070707070707070707070707",
+  "device_public_key_hex": "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c",
+  "binding": {
+    "host_source_ref": {
+      "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "device_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "source_workspace_id": "original-host/workspace"
+    },
+    "source_ref": {
+      "person_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "device_id": "cccccccccccccccccccccccccccccccc",
+      "source_workspace_id": "original-source/workspace",
+      "software_id": "beichen"
+    },
+    "content_version": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "asset": {
+      "asset_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "byte_length": 1,
+      "mime_type": "image/png"
+    }
+  },
+  "received_stream": {
+    "claims": {
+      "protocol_version": 1,
+      "descriptor": {
+        "identity": {
+          "protocol_version": 1,
+          "source_id": "pdi-appearance-c7b431586f36972fefdd88a07dfc456abc8e06c31a8ef32094c3ed501493d0ec",
+          "transfer_id": "8988c265ebff1f3bb1ee597c22fc52a8a11e78e4649e991eb4ec44d8247818c5",
+          "idempotency_key": "original-operation"
+        },
+        "direction": "download",
+        "source": {
+          "domain": "pixel.appearance",
+          "object_id": "personal-appearance-9558f1bd1744afbbcc46edacb7de4fe5ddcd1773814961c68c8adcbbc99b49df",
+          "version": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "binding_generation": 1
+        },
+        "sink": {
+          "domain": "pixel.appearance",
+          "object_id": "native-receiver-staging",
+          "version": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "binding_generation": 1
+        },
+        "total_bytes": 1,
+        "chunk_bytes": 1,
+        "checksum_algorithm": "sha256",
+        "expected_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "context": {
+        "source_id": "pdi-appearance-c7b431586f36972fefdd88a07dfc456abc8e06c31a8ef32094c3ed501493d0ec",
+        "actor": {
+          "kind": "trusted_device",
+          "owner_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "device_id": "cccccccccccccccccccccccccccccccc"
+        },
+        "session_binding": "original-pdi-session",
+        "connection_epoch": 7
+      },
+      "ticket_id": "qualification",
+      "receiver": {
+        "preparation_id": "actual-prepare",
+        "device_id": "cccccccccccccccccccccccccccccccc",
+        "storage_owner": "actual-native-host",
+        "destination": {
+          "domain": "pixel.appearance",
+          "object_id": "native-receiver-staging",
+          "version": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "binding_generation": 1
+        }
+      },
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    "device_signature": "e7ce33707a8082ce673ffc293c364fae58323d96d25e256c27b25ac59eb8d06fc9a314cb983afcfcf71fb50907fed6dc6fa81a2a1718ffd3f9ea15f34b2ef407"
+  },
+  "acceptance": {
+    "claims": {
+      "protocol_version": 1,
+      "descriptor": {
+        "identity": {
+          "protocol_version": 1,
+          "source_id": "pdi-appearance-c7b431586f36972fefdd88a07dfc456abc8e06c31a8ef32094c3ed501493d0ec",
+          "transfer_id": "8988c265ebff1f3bb1ee597c22fc52a8a11e78e4649e991eb4ec44d8247818c5",
+          "idempotency_key": "original-operation"
+        },
+        "direction": "download",
+        "source": {
+          "domain": "pixel.appearance",
+          "object_id": "personal-appearance-9558f1bd1744afbbcc46edacb7de4fe5ddcd1773814961c68c8adcbbc99b49df",
+          "version": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "binding_generation": 1
+        },
+        "sink": {
+          "domain": "pixel.appearance",
+          "object_id": "native-receiver-staging",
+          "version": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "binding_generation": 1
+        },
+        "total_bytes": 1,
+        "chunk_bytes": 1,
+        "checksum_algorithm": "sha256",
+        "expected_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "context": {
+        "source_id": "pdi-appearance-c7b431586f36972fefdd88a07dfc456abc8e06c31a8ef32094c3ed501493d0ec",
+        "actor": {
+          "kind": "trusted_device",
+          "owner_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "device_id": "cccccccccccccccccccccccccccccccc"
+        },
+        "session_binding": "original-pdi-session",
+        "connection_epoch": 7
+      },
+      "ticket_id": "qualification",
+      "receiver": {
+        "preparation_id": "actual-prepare",
+        "device_id": "cccccccccccccccccccccccccccccccc",
+        "storage_owner": "actual-native-host",
+        "destination": {
+          "domain": "pixel.appearance",
+          "object_id": "native-receiver-staging",
+          "version": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "binding_generation": 1
+        }
+      },
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    },
+    "accepted_revision": 4,
+    "accepted_at_unix_ms": 100
+  },
+  "receiver_receipt": {
+    "claims": {
+      "protocol_version": 1,
+      "acceptance": {
+        "claims": {
+          "protocol_version": 1,
+          "descriptor": {
+            "identity": {
+              "protocol_version": 1,
+              "source_id": "pdi-appearance-c7b431586f36972fefdd88a07dfc456abc8e06c31a8ef32094c3ed501493d0ec",
+              "transfer_id": "8988c265ebff1f3bb1ee597c22fc52a8a11e78e4649e991eb4ec44d8247818c5",
+              "idempotency_key": "original-operation"
+            },
+            "direction": "download",
+            "source": {
+              "domain": "pixel.appearance",
+              "object_id": "personal-appearance-9558f1bd1744afbbcc46edacb7de4fe5ddcd1773814961c68c8adcbbc99b49df",
+              "version": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "binding_generation": 1
+            },
+            "sink": {
+              "domain": "pixel.appearance",
+              "object_id": "native-receiver-staging",
+              "version": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "binding_generation": 1
+            },
+            "total_bytes": 1,
+            "chunk_bytes": 1,
+            "checksum_algorithm": "sha256",
+            "expected_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          },
+          "context": {
+            "source_id": "pdi-appearance-c7b431586f36972fefdd88a07dfc456abc8e06c31a8ef32094c3ed501493d0ec",
+            "actor": {
+              "kind": "trusted_device",
+              "owner_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "device_id": "cccccccccccccccccccccccccccccccc"
+            },
+            "session_binding": "original-pdi-session",
+            "connection_epoch": 7
+          },
+          "ticket_id": "qualification",
+          "receiver": {
+            "preparation_id": "actual-prepare",
+            "device_id": "cccccccccccccccccccccccccccccccc",
+            "storage_owner": "actual-native-host",
+            "destination": {
+              "domain": "pixel.appearance",
+              "object_id": "native-receiver-staging",
+              "version": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+              "binding_generation": 1
+            }
+          },
+          "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        "accepted_revision": 4,
+        "accepted_at_unix_ms": 100
+      },
+      "receipt": {
+        "identity": {
+          "protocol_version": 1,
+          "source_id": "pdi-appearance-c7b431586f36972fefdd88a07dfc456abc8e06c31a8ef32094c3ed501493d0ec",
+          "transfer_id": "8988c265ebff1f3bb1ee597c22fc52a8a11e78e4649e991eb4ec44d8247818c5",
+          "idempotency_key": "original-operation"
+        },
+        "status": "committed",
+        "object": {
+          "domain": "pixel.appearance",
+          "object_id": "native-receiver-staging",
+          "version": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "binding_generation": 1
+        },
+        "storage_owner": "actual-native-host",
+        "actor": {
+          "kind": "trusted_device",
+          "owner_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "device_id": "cccccccccccccccccccccccccccccccc"
+        },
+        "size_bytes": 1,
+        "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "receipt_id": "original-durable-receipt"
+      }
+    },
+    "device_signature": "ff769b20a0c26163f6e002408da38f05cc01fa9045144ad9669c612777d3ab1bdb30fccfac29781f6837d9f6e53371f4449184ef6c39e1f94b4533a1607dae03"
+  },
+  "received_stream_domain": "yichen.transfer.received.stream.v1",
+  "receiver_receipt_domain": "yichen.transfer.download.receipt.v1"
+}

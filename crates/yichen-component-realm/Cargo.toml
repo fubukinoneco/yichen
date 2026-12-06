@@ -1,0 +1,30 @@
+[package]
+name = "yichen-component-realm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+connection-policy-diagnostic = []
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "=0.6.2"
+wry = { version = "=0.55.1", default-features = false, features = ["protocol", "os-webview"] }
+yichen-file-native = { path = "../yichen-file-native" }
+yichen-webview-native = { path = "../yichen-webview-native" }
+
+[target.'cfg(windows)'.dev-dependencies]
+rcgen = { version = "=0.13.2", default-features = false, features = ["crypto", "ring"] }
+rustls = { version = "=0.23.41", default-features = false, features = ["ring", "std", "tls12"] }
+tao = { version = "=0.35.3", default-features = false, features = ["rwh_06"] }
+
+[[example]]
+name = "realm_loopback_probe"
+required-features = ["connection-policy-diagnostic"]
+
+[lints]
+workspace = true

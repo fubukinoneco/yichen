@@ -1,0 +1,18 @@
+{
+  "id": "pie.general.v2",
+  "name": "饼图",
+  "notationScope": "统计图指南；少类别和显著差异是可读性建议，不是数学定义。",
+  "semanticFields": {
+    "whole": "整体的总体、时期、单位和总量具体是什么？",
+    "partition": "分类为何互斥且穷尽？剩余项如何计入？不能只勾true。",
+    "choice": "为什么强调组成而非精确差异？类别是否过多或相近？"
+  },
+  "dataContract": [
+    "source,unit,denominator:{label,value>0},exhaustive:true,mutuallyExclusive:true",
+    "values:[{x:类别,y:非负数量}]；合计等于分母；不把已四舍五入百分比当精确原始量；本工具只画单整体"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://service-manual.ons.gov.uk/data-visualisation/chart-types/pie-and-doughnut-charts"
+  ]
+}

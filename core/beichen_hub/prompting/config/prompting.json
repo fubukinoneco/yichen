@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "module_order": [
+    "personality",
+    "framework",
+    "permission",
+    "tool_navigation",
+    "memory_context",
+    "task_context",
+    "output_protocol"
+  ],
+  "max_context_fragments": 64,
+  "max_context_characters": 2097152,
+  "max_personality_characters": 131072,
+  "max_work_mode_prompt_characters": 131072
+}

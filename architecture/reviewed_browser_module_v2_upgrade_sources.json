@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "source_version": "0.1.8",
+  "sources": [
+    {
+      "version": "0.1.8",
+      "build_id": "63501c1db4ee82af153f874de9e03862a4fd932177c2fdb9acf450aa5c39131c",
+      "manifest_sha256": "f43dfeae081e13a311ded88e614401b9a350926379d6d18f400bf288c8438cb7",
+      "catalog_sha256": "4c14ea96454d468877218e2ebad0d59dc97bb8a4b99fb318b6d3bf76f5b3c8da"
+    },
+    {
+      "version": "0.1.8",
+      "build_id": "791534407997145f6afa9f88a2630e4fcdd1e71f91c0b34e4161b12f50c9caf3",
+      "manifest_sha256": "0f00f48eb7d76821046eef2847887542f3c02829243b17f398d7bea2f61c622d",
+      "catalog_sha256": "a60812f7cd4c3932be8751cc1f3e4c4b3d6f3b9d32336d24577d4607b19970c3"
+    }
+  ]
+}

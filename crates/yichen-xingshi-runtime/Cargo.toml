@@ -1,0 +1,28 @@
+[package]
+name = "yichen-xingshi-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64 = "=0.22.1"
+chrono = { version = "=0.4.45", default-features = true }
+chrono-tz = "=0.10.4"
+getrandom = "=0.4.3"
+postgres = "=0.19.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.10.9"
+zeroize = "=1.9.0"
+yichen-contracts = { path = "../yichen-contracts" }
+yichen-jobs = { path = "../yichen-jobs" }
+yichen-postgres-runtime = { path = "../yichen-postgres-runtime" }
+
+[dev-dependencies]
+csv = "=1.4.0"
+yichen-identity = { path = "../yichen-identity" }
+yichen-postgres-win-spawn = { path = "../yichen-postgres-win-spawn", features = ["process-times-diagnostics"] }
+yichen-runtime = { path = "../yichen-runtime" }
+
+[lints]
+workspace = true

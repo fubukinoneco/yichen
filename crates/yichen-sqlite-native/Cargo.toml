@@ -1,0 +1,21 @@
+[package]
+name = "yichen-sqlite-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rusqlite = { version = "=0.32.1", features = ["bundled", "serialize"] }
+
+# The only unsafe boundary is an owned SQLite allocation and bounded copy.
+# Business crates retain the workspace unsafe-code prohibition.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "warn"

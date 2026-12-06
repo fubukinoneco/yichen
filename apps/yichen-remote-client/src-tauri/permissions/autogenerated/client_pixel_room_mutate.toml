@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-pixel-room-mutate"
+description = "Enables the client_pixel_room_mutate command without any pre-configured scope."
+commands.allow = ["client_pixel_room_mutate"]
+
+[[permission]]
+identifier = "deny-client-pixel-room-mutate"
+description = "Denies the client_pixel_room_mutate command without any pre-configured scope."
+commands.deny = ["client_pixel_room_mutate"]

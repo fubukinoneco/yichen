@@ -1,0 +1,13 @@
+{
+  "manifest_version": 1,
+  "module_id": "system.ai_avatar",
+  "aliases": ["system.live2d"],
+  "window_kinds": [],
+  "display_name": "AI 形象设置",
+  "lifecycle": {
+    "execution_owner": "module",
+    "close_behavior": "module_controlled",
+    "inactive_desktop_behavior": "module_controlled",
+    "minimized_behavior": "continue"
+  }
+}

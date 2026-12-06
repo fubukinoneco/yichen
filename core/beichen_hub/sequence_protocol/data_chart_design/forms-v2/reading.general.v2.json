@@ -1,0 +1,10 @@
+{
+  "id": "reading.general.v2", "type": "reading", "name": "标准阅读稿",
+  "notationScope": "只为已有原文排版，不获取文章或生成新内容。", "semanticFields": {},
+  "dataContract": [
+    "登记仅{id,data}；data.source={paragraphs:[{id,text,position?}],position_axis?:paragraph|media}。原文与布局分离，不补标题或改字。",
+    "可选data.layout={width:1280..3200,refs?:[{paragraph_id,start?,end?}]}；省略refs按全部原段落顺序。范围按Unicode码点半开区间；必须完整无重复有序覆盖原文，所有错误集中反馈。",
+    "白底、24逻辑像素正文、紧凑自然高度。位置轴只有一列：paragraph按输入原段落固定1..n，不随换行或分页改变；media显示每段原有position时间，必须由调用方提供，不猜测。",
+    "优先一张，超限最多两张同稿；固定2x，逻辑宽1280..3200、高<=12000，最终32MiB/16384边/64Mi像素取交集。仍超限失败并保留原文，不截文、缩小字号或扩大预算。"
+  ], "sources": []
+}

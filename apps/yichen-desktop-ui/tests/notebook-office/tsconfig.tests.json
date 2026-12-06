@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../../.validation/notebook-office-production-20261027-a01/compiled", "noEmitOnError": true },
+  "include": ["../../src/env.d.ts", "../../src/tools/office/exchange/vendor.d.ts", "production.test.ts", "../notebook-runtime.test.ts", "../notebook-exit.test.ts"]
+}

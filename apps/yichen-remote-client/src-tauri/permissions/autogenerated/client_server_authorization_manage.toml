@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-client-server-authorization-manage"
+description = "Enables the client_server_authorization_manage command without any pre-configured scope."
+commands.allow = ["client_server_authorization_manage"]
+
+[[permission]]
+identifier = "deny-client-server-authorization-manage"
+description = "Denies the client_server_authorization_manage command without any pre-configured scope."
+commands.deny = ["client_server_authorization_manage"]

@@ -1,0 +1,27 @@
+YiChen 0.2.1 - bundled media tools and upstream source
+
+The software includes FFmpeg, ffprobe, their shared libraries, and yt-dlp in
+runtime/media. Install, update, or repair these files with YiChen; the links
+below describe upstream source code, not downloads needed to use YiChen.
+runtime/media/manifest.json lists the exact bundled programs and SHA-256 values.
+
+FFmpeg and ffprobe: N-128340-gf80a436ffd-20261102, Win64 GPL shared build.
+- License and attribution supplied with the binaries: runtime/media/notices/LICENSE.txt
+- FFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/f80a436ffd922aebb6d64824b301884da2cc1ee4
+- Build scripts, dependency recipes and patches:
+  https://github.com/yt-dlp/FFmpeg-Builds/tree/58084b7cf4984303a34b610ba3ad8f04059d5d89
+
+yt-dlp: Windows x64 executable, 2026.10.26.
+- License and notices: runtime/media/notices/yt-dlp-LICENSE and
+  runtime/media/notices/yt-dlp-THIRD_PARTY_LICENSES.txt
+- yt-dlp project source and dependency build inputs:
+  https://github.com/yt-dlp/yt-dlp/tree/f264a6cbd1f630894da0f368df00f8aae50140e0
+- Project source archive:
+  https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.26/yt-dlp.tar.gz
+  SHA-256: 21f942d258d25cc4e60b4982a25c423460f0bebb835f38e6dfd1fcb140087f95
+
+These upstream project links identify known sources; they are not descriptions
+of the complete linked or embedded dependency sources. For the corresponding
+source delivery for these exact builds, see the release accompanying this
+installation. The use of these components does not grant a license to any
+other YiChen files.

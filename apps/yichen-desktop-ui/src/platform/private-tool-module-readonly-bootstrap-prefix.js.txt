@@ -1,0 +1,264 @@
+"use strict";
+(function installPrivateToolWorkerBootstrap() {
+  const global = globalThis;
+  const sendRaw = global.postMessage.bind(global);
+  const listenRaw = global.addEventListener.bind(global);
+  const encodeText = new TextEncoder();
+  const MAX_BYTES = 1048576;
+  const MAX_RESULT_BYTES = 245760;
+  const MAX_LIST_ITEMS = 100;
+  const MAX_TEXT_PAGE_BYTES = 8192;
+  const MAX_PENDING = 8;
+  const PROFILE = "private-tool-no-ambient-v1";
+  const bindingName = "__YICHEN_PRIVATE_TOOL_BIND__";
+  let exportsObject = null;
+  let active = null;
+  let invoked = false;
+  let sequence = 0;
+  const pending = new Map();
+
+  function fault(code) {
+    return Object.assign(new Error(code), { code });
+  }
+  function record(value) {
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+    const prototype = Object.getPrototypeOf(value);
+    return (prototype === Object.prototype || prototype === null) &&
+      Reflect.ownKeys(value).every(key => typeof key === "string" &&
+        Object.hasOwn(Object.getOwnPropertyDescriptor(value, key), "value"));
+  }
+  function keys(value, required, optional = []) {
+    return record(value) && required.every(key => Object.hasOwn(value, key)) &&
+      Object.keys(value).every(key => required.includes(key) || optional.includes(key));
+  }
+  function json(value, seen = new Set()) {
+    if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+    if (typeof value === "number") return Number.isFinite(value);
+    if (typeof value !== "object" || seen.has(value)) return false;
+    seen.add(value);
+    const result = Array.isArray(value) ? Array.from(value).every(item => json(item, seen)) :
+      record(value) && Object.values(value).every(item => json(item, seen));
+    seen.delete(value);
+    return result;
+  }
+  function freeze(value) {
+    if (value !== null && typeof value === "object") {
+      for (const child of Object.values(value)) freeze(child);
+      Object.freeze(value);
+    }
+    return value;
+  }
+  function bounded(value, maximum = MAX_BYTES) {
+    return json(value) && encodeText.encode(JSON.stringify(value)).byteLength <= maximum;
+  }
+  function send(value) {
+    if (!bounded(value)) throw fault("private_tool_worker.message_too_large");
+    sendRaw(value);
+  }
+  function ref(value) {
+    return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,191}$/.test(value);
+  }
+  function natural(value) {
+    return Number.isSafeInteger(value) && value >= 0;
+  }
+  function entryRef(value) {
+    return typeof value === "string" && value.length > 0 && value.length <= 1024 &&
+      !/[\\\x00-\x1f\x7f-\x9f]/.test(value);
+  }
+  function validResources(resources) {
+    if (!Array.isArray(resources) || resources.length < 1 || resources.length > 64) return false;
+    const names = new Set();
+    return resources.every(resource => {
+      if (!keys(resource, ["resource_ref", "kind", "representation", "operations", "max_list_items", "max_text_page_bytes", "max_result_bytes"]) ||
+        !ref(resource.resource_ref) || names.has(resource.resource_ref) || resource.kind !== "readonly_input" ||
+        resource.representation !== "readonly_input" || !Array.isArray(resource.operations) || resource.operations.length < 1 ||
+        new Set(resource.operations).size !== resource.operations.length ||
+        !resource.operations.every(operation => ["describe", "list", "read_text_page"].includes(operation)) ||
+        !natural(resource.max_list_items) || resource.max_list_items < 1 || resource.max_list_items > MAX_LIST_ITEMS ||
+        !natural(resource.max_text_page_bytes) || resource.max_text_page_bytes < 1 || resource.max_text_page_bytes > MAX_TEXT_PAGE_BYTES ||
+        !natural(resource.max_result_bytes) || resource.max_result_bytes < 1 || resource.max_result_bytes > MAX_RESULT_BYTES) return false;
+      names.add(resource.resource_ref);
+      return true;
+    });
+  }
+  function validPage(value, request, resource) {
+    if (!bounded(value, resource.max_result_bytes)) return false;
+    if (request.operation === "describe") return true;
+    const text = request.operation === "read_text_page";
+    const total = text ? "total_bytes" : "total_items";
+    if (!keys(value, [text ? "text" : "items", "offset", "next_offset", total, "complete"]) ||
+      value.offset !== request.offset || !natural(value.offset) || !natural(value.next_offset) || !natural(value[total]) ||
+      value.next_offset < value.offset || value.next_offset > value[total] ||
+      typeof value.complete !== "boolean" || value.complete !== (value.next_offset === value[total])) return false;
+    const length = text ? (typeof value.text === "string" ? encodeText.encode(value.text).byteLength : -1) :
+      (Array.isArray(value.items) ? value.items.length : -1);
+    return length >= 0 && length <= request.limit && value.next_offset - value.offset === length &&
+      (value.complete || length > 0);
+  }
+  function resourceRequest(resourceRef, request) {
+    if (active === null || active.closed) return Promise.reject(fault("private_tool_worker.invocation_closed"));
+    const resource = active.resources.find(item => item.resource_ref === resourceRef);
+    if (resource === undefined || !resource.operations.includes(request.operation))
+      return Promise.reject(fault("private_tool_worker.resource_denied"));
+    if (request.operation !== "describe" && (!natural(request.offset) || !natural(request.limit) || request.limit < 1 ||
+      request.limit > (request.operation === "list" ? resource.max_list_items : resource.max_text_page_bytes)))
+      return Promise.reject(fault("private_tool_worker.invalid_readonly_input"));
+    if (request.operation === "read_text_page" && !entryRef(request.entry_ref))
+      return Promise.reject(fault("private_tool_worker.invalid_readonly_input"));
+    if (pending.size >= MAX_PENDING || sequence >= Number.MAX_SAFE_INTEGER)
+      return Promise.reject(fault("private_tool_worker.port_busy"));
+    const id = ++sequence;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject, request, resource });
+      try { send({ protocol_version: 1, type: "resource", invocation_id: active.id, sequence: id,
+        request: { resource_ref: resourceRef, readonly_input: request } }); }
+      catch (error) { pending.delete(id); reject(error); }
+    });
+  }
+  function context(message) {
+    return Object.freeze({
+      operation: message.operation,
+      arguments: freeze(message.arguments),
+      identity: freeze(message.identity),
+      resources: freeze(message.resources),
+      describeInput: resourceRef => resourceRequest(resourceRef, { operation: "describe" }),
+      listInput: (resourceRef, page) => {
+        if (!keys(page, ["offset", "limit"])) return Promise.reject(fault("private_tool_worker.invalid_readonly_input"));
+        return resourceRequest(resourceRef, { operation: "list", offset: page.offset, limit: page.limit });
+      },
+      readInputTextPage: (resourceRef, page) => {
+        if (!keys(page, ["entry_ref", "offset", "limit"])) return Promise.reject(fault("private_tool_worker.invalid_readonly_input"));
+        return resourceRequest(resourceRef, { operation: "read_text_page", entry_ref: page.entry_ref, offset: page.offset, limit: page.limit });
+      },
+    });
+  }
+  function unknown(errorCode) {
+    return { status: "outcome_unknown", disposition: "unknown", retryable: false, retry_after_unix_ms: null,
+      result: null, error: { code: errorCode, message: "Private tool execution is not confirmed.", retryable: false, details: {}, cause_ref: null } };
+  }
+  function validOutcome(value) {
+    return keys(value, ["status", "disposition", "retryable", "retry_after_unix_ms", "result", "error"]) &&
+      ["succeeded", "failed", "cancelled", "outcome_unknown"].includes(value.status) &&
+      typeof value.disposition === "string" && value.disposition.length > 0 && value.disposition.length <= 192 &&
+      typeof value.retryable === "boolean" &&
+      (value.retry_after_unix_ms === null || (Number.isSafeInteger(value.retry_after_unix_ms) && value.retry_after_unix_ms >= 0)) &&
+      (value.error === null || (keys(value.error, ["code", "message", "retryable", "details", "cause_ref"]) &&
+        typeof value.error.code === "string" && typeof value.error.message === "string" &&
+        typeof value.error.retryable === "boolean" && record(value.error.details) &&
+        (value.error.cause_ref === null || typeof value.error.cause_ref === "string")));
+  }
+  async function receive(event) {
+    if (!event.isTrusted) return;
+    const message = event.data;
+    if (!record(message) || !bounded(message) || message.protocol_version !== 1) return;
+    if (message.type === "resource_result") {
+      if (active === null || message.invocation_id !== active.id || !Number.isSafeInteger(message.sequence)) return;
+      const waiting = pending.get(message.sequence);
+      if (waiting === undefined) return;
+      if (message.ok === true && keys(message, ["protocol_version", "type", "invocation_id", "sequence", "ok", "value"])) {
+        pending.delete(message.sequence);
+        if (validPage(message.value, waiting.request, waiting.resource)) waiting.resolve(freeze(message.value));
+        else waiting.reject(fault("private_tool_worker.invalid_readonly_result"));
+      } else if (message.ok === false && keys(message, ["protocol_version", "type", "invocation_id", "sequence", "ok", "error_code"]) &&
+        typeof message.error_code === "string" && /^[a-z0-9_.]{1,192}$/.test(message.error_code)) {
+        pending.delete(message.sequence); waiting.reject(fault(message.error_code));
+      }
+      return;
+    }
+    const identityKeys = ["package_id", "package_version", "package_digest", "handler_ref", "host_operation", "execution_id",
+      "generation", "step_id", "attempt_ref", "idempotency_key", "controller_request_sha256", "request_sha256",
+      "root_execution_id", "public_execution_ref"];
+    if (!keys(message, ["protocol_version", "type", "invocation_id", "export_name", "operation", "arguments", "identity", "resources"]) ||
+      message.type !== "invoke" || invoked || exportsObject === null || !ref(message.invocation_id) ||
+      typeof message.export_name !== "string" || !Object.hasOwn(exportsObject, message.export_name) ||
+      !["execute", "reconcile"].includes(message.operation) || !validResources(message.resources) ||
+      !keys(message.identity, identityKeys) ||
+      !identityKeys.every(key => key === "generation" || key === "package_version" ?
+        Number.isSafeInteger(message.identity[key]) && message.identity[key] > 0 :
+        typeof message.identity[key] === "string" && message.identity[key].length > 0 && message.identity[key].length <= 512)) return;
+    invoked = true;
+    active = { id: message.invocation_id, resources: message.resources, closed: false };
+    let outcome;
+    try {
+      const handler = exportsObject[message.export_name];
+      if (typeof handler !== "function") throw fault("private_tool_worker.export_unavailable");
+      outcome = await handler(context(message));
+      if (!bounded(outcome) || !validOutcome(outcome)) throw fault("private_tool_worker.invalid_outcome");
+    } catch {
+      outcome = unknown("private_tool_worker.domain_outcome_unknown");
+    }
+    active.closed = true;
+    try { send({ protocol_version: 1, type: "outcome", invocation_id: message.invocation_id, outcome }); }
+    catch { sendRaw({ protocol_version: 1, type: "fault", invocation_id: message.invocation_id, error_code: "private_tool_worker.message_too_large" }); }
+  }
+  listenRaw("message", event => { void receive(event).catch(() => undefined); });
+  Object.defineProperty(global, bindingName, { configurable: false, writable: false, value: function bindPrivateToolExports(value) {
+    if (exportsObject !== null || value === null || typeof value !== "object") throw fault("private_tool_worker.exports_invalid");
+    const names = Object.keys(value).sort();
+    if (names.length < 1 || names.length > 64 || names.some(name => !/^[A-Za-z_$][A-Za-z0-9_$]{0,127}$/.test(name) ||
+      ["__proto__", "prototype", "constructor"].includes(name))) throw fault("private_tool_worker.exports_invalid");
+    exportsObject = value;
+    send({ protocol_version: 1, type: "ready", hardening_profile: PROFILE, exports: names });
+  } });
+
+  function hardenAmbientGlobals() {
+    const allowed = new Set([
+      "globalThis", "self", "undefined", "NaN", "Infinity", bindingName,
+      "Object", "Function", "Boolean", "Symbol", "Error", "AggregateError", "EvalError", "RangeError",
+      "ReferenceError", "SyntaxError", "TypeError", "URIError", "Number", "BigInt", "Math", "Date", "String",
+      "RegExp", "Array", "ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array", "Uint8Array",
+      "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array",
+      "BigInt64Array", "BigUint64Array", "JSON", "Promise", "Map", "Set", "WeakMap", "WeakSet", "WeakRef",
+      "FinalizationRegistry", "Reflect", "Proxy", "Intl", "Atomics", "structuredClone", "TextEncoder", "TextDecoder", "URL",
+      "URLSearchParams", "atob", "btoa", "encodeURI", "encodeURIComponent", "decodeURI", "decodeURIComponent",
+      "parseInt", "parseFloat", "isFinite", "isNaN", "crypto", "Blob", "File", "DOMException",
+      "ReadableStream", "WritableStream", "TransformStream", "TextEncoderStream", "TextDecoderStream",
+      "CompressionStream", "DecompressionStream", "TEMPORARY", "PERSISTENT"
+    ]);
+    if (("TEMPORARY" in global && global.TEMPORARY !== 0) || ("PERSISTENT" in global && global.PERSISTENT !== 1))
+      throw fault("private_tool_worker.invalid_legacy_constants");
+    let target = global;
+    while (target !== null && target !== Object.prototype) {
+      for (const key of Reflect.ownKeys(target)) {
+        const descriptor = Object.getOwnPropertyDescriptor(target, key);
+        if (typeof key === "string" && allowed.has(key)) {
+          if (descriptor.configurable) {
+            if (Object.hasOwn(descriptor, "value")) Object.defineProperty(target, key,
+              { ...descriptor, writable: false, configurable: false });
+            else Object.defineProperty(target, key, { ...descriptor, set: undefined, configurable: false });
+          } else if (Object.hasOwn(descriptor, "value") && descriptor.writable) {
+            Object.defineProperty(target, key, { writable: false });
+          }
+          continue;
+        }
+        if (descriptor.configurable) {
+          Object.defineProperty(target, key, { value: undefined, writable: false, configurable: false,
+            enumerable: descriptor.enumerable });
+        } else if (!Object.hasOwn(descriptor, "value") || descriptor.value !== undefined) {
+          throw fault("private_tool_worker.ambient_not_sealable:" + String(key));
+        }
+      }
+      target = Object.getPrototypeOf(target);
+    }
+    for (const name of allowed) {
+      const value = global[name];
+      if ((typeof value === "function" || (value !== null && typeof value === "object")) && name !== "globalThis" && name !== "self") {
+        if (typeof value === "function" && value.prototype) Object.freeze(value.prototype);
+        Object.freeze(value);
+      }
+    }
+    Object.freeze(Object.prototype);
+    Object.freeze(Function.prototype);
+    Object.freeze(Array.prototype);
+    Object.freeze(Promise.prototype);
+    Object.preventExtensions(global);
+  }
+  try { hardenAmbientGlobals(); }
+  catch (error) {
+    sendRaw({ protocol_version: 1, type: "fault", error_code: "private_tool_worker.ambient_not_sealable" });
+    throw error;
+  }
+})();
+(function runPrivateToolCallerModule() {
+  const module = { exports: {} };
+  (function privateToolCallerModule(module, exports) {

@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "nodes": [
+    {"id":"index","type":"output","title":"对话工作台使用短目录"},
+    {"id":"use","type":"output","title":"对话工作台使用指南"}
+  ],
+  "edges": []
+}

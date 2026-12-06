@@ -1,0 +1,15 @@
+{
+  "channel_id": "volcengine_new",
+  "provider_id": "volcengine",
+  "adapter": "volcengine",
+  "enabled": false,
+  "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+  "auth_kind": "bearer",
+  "api_key": "",
+  "max_concurrent": 1,
+  "headers": {},
+  "models": [],
+  "options": {
+    "api_variant": "openai_chat_completions"
+  }
+}

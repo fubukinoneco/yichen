@@ -1,0 +1,188 @@
+.pixel-scene-painter-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgb(25 39 42 / 38%);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.pixel-scene-painter-dialog {
+  width: min(100%, 664px);
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  background: var(--color-surface-raised, #ffffff);
+  color: #263c3c;
+  border: 1px solid #ccd6d3;
+  border-radius: 8px;
+  box-shadow: 0 16px 48px rgb(18 36 33 / 18%);
+  outline: none;
+}
+
+.pixel-scene-painter-header,
+.pixel-scene-painter-footer {
+  min-height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 16px;
+}
+
+.pixel-scene-painter-header {
+  border-bottom: 1px solid #e5eae7;
+}
+
+.pixel-scene-painter-header h2 {
+  font-size: 15px;
+  font-weight: 650;
+  margin: 0;
+}
+
+.pixel-scene-painter-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 160px;
+  gap: 18px;
+  padding: 16px;
+}
+
+.pixel-scene-painter-workspace,
+.pixel-scene-painter-options {
+  min-width: 0;
+}
+
+.pixel-scene-painter-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.pixel-scene-painter-toolbar-divider {
+  height: 18px;
+  border-left: 1px solid #dce3df;
+  margin: 0 4px;
+}
+
+.pixel-scene-painter-canvas-wrap {
+  width: 100%;
+  aspect-ratio: 1;
+  border: 1px solid #b8c6c0;
+  background: #eef1ef;
+}
+
+.pixel-scene-painter-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  image-rendering: pixelated;
+  cursor: crosshair;
+}
+
+.pixel-scene-painter-canvas:focus-visible {
+  outline: 2px solid #438377;
+  outline-offset: 2px;
+}
+
+.pixel-scene-painter-canvas--pick {
+  cursor: copy;
+}
+
+.pixel-scene-painter-options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pixel-scene-painter-color {
+  width: 100%;
+  min-height: 32px;
+  padding: 2px;
+  cursor: pointer;
+}
+
+.pixel-scene-painter-palette {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.pixel-scene-painter-swatch {
+  width: 100%;
+  aspect-ratio: 1;
+  min-width: 0;
+  border: 1px solid rgb(25 41 39 / 18%);
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.pixel-scene-painter-swatch[aria-pressed="true"] {
+  outline: 2px solid #2e665a;
+  outline-offset: 2px;
+}
+
+.pixel-scene-painter-preview {
+  width: 96px;
+  height: 96px;
+  align-self: center;
+  background-color: #f3f5f2;
+  background-image:
+    linear-gradient(45deg, #dce4de 25%, transparent 25%),
+    linear-gradient(-45deg, #dce4de 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #dce4de 75%),
+    linear-gradient(-45deg, transparent 75%, #dce4de 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    0 8px,
+    8px -8px,
+    -8px 0;
+  border: 1px solid var(--color-border-subtle, #d7e0d9);
+}
+
+.pixel-scene-painter-preview img {
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+  object-fit: contain;
+}
+
+.pixel-scene-painter-footer {
+  justify-content: flex-end;
+  border-top: 1px solid #e5eae7;
+}
+
+@media (max-width: 560px) {
+  .pixel-scene-painter-backdrop {
+    padding: 10px;
+  }
+
+  .pixel-scene-painter-dialog {
+    max-height: calc(100dvh - 20px);
+  }
+
+  .pixel-scene-painter-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+    padding: 12px;
+  }
+
+  .pixel-scene-painter-options {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .pixel-scene-painter-palette {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+  }
+
+  .pixel-scene-painter-preview {
+    width: 64px;
+    height: 64px;
+  }
+}

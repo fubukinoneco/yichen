@@ -1,0 +1,68 @@
+.interactive-schedules-entry,
+.interactive-schedules { --is-line: rgba(127, 127, 127, .28); --is-fill: rgba(127, 127, 127, .10); }
+.interactive-schedules-entry { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; margin: 2px 0; padding: 6px 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; box-sizing: border-box; }
+.interactive-schedules-entry[aria-current="page"] { border-color: var(--is-line); background: var(--is-fill); }
+.interactive-schedules-entry:disabled { opacity: .45; cursor: not-allowed; }
+.interactive-schedules { display: flex; flex: 1 1 0; flex-direction: column; gap: 12px; width: 100%; height: 100%; min-width: 0; min-height: 0; padding: 16px; overflow: auto; box-sizing: border-box; color: inherit; font-size: 13px; }
+.interactive-schedules[hidden],
+.interactive-schedules-conversation[hidden] { display: none; }
+.interactive-schedules__heading,
+.interactive-schedules__editor-heading { display: flex; align-items: center; gap: 12px; min-height: 32px; }
+.interactive-schedules__heading { flex-wrap: wrap; }
+.interactive-schedules__heading h1 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; }
+.interactive-schedules__actions,
+.interactive-schedules__row-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.interactive-schedules__actions { flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; margin-left: auto; }
+.interactive-schedules__button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 0 auto; min-height: 32px; padding: 0 10px; border: 1px solid var(--is-line); border-radius: 6px; background: transparent; color: inherit; font: inherit; line-height: 1.2; white-space: nowrap; cursor: pointer; box-sizing: border-box; }
+.interactive-schedules__icon { width: 32px; height: 32px; padding: 0; }
+.interactive-schedules__button:not(:disabled):hover,
+.interactive-schedules-entry:not(:disabled):hover { background: var(--is-fill); }
+.interactive-schedules__button:disabled { opacity: .45; cursor: not-allowed; }
+.interactive-schedules__button:focus-visible,
+.interactive-schedules-entry:focus-visible,
+.interactive-schedules__field input:focus-visible,
+.interactive-schedules__field textarea:focus-visible,
+.interactive-schedules__field select:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.interactive-schedules__state { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.interactive-schedules__notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--is-line); border-radius: 6px; }
+.interactive-schedules__notice code { font-size: 11px; overflow-wrap: anywhere; }
+.interactive-schedules__notice .interactive-schedules__button { margin-left: auto; }
+.interactive-schedules__table-scroll { flex: 0 0 auto; width: 100%; overflow-x: auto; }
+.interactive-schedules__table { width: 100%; min-width: 660px; border-collapse: collapse; font-size: 12px; text-align: left; }
+.interactive-schedules__table th { font-weight: 500; opacity: .7; }
+.interactive-schedules__table th,
+.interactive-schedules__table td { padding: 8px; border-bottom: 1px solid var(--is-line); vertical-align: top; line-height: 1.5; }
+.interactive-schedules__table th:first-child,
+.interactive-schedules__table td:first-child { padding-left: 0; }
+.interactive-schedules__table th:last-child,
+.interactive-schedules__table td:last-child { width: 104px; padding-right: 0; }
+.interactive-schedules__title { min-width: 110px; max-width: 220px; overflow-wrap: anywhere; }
+.interactive-schedules__title strong { font-weight: 500; }
+.interactive-schedules__timing { min-width: 160px; max-width: 300px; overflow-wrap: anywhere; }
+.interactive-schedules__due { min-width: 180px; font-variant-numeric: tabular-nums; }
+.interactive-schedules__enabled { white-space: nowrap; }
+.interactive-schedules__editor { flex: 0 0 auto; min-width: 0; margin: 0; }
+.interactive-schedules__editor-heading { justify-content: space-between; margin-bottom: 10px; }
+.interactive-schedules__editor-heading h2 { min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: 13px; font-weight: 600; }
+.interactive-schedules__editor-heading > span { font-size: 11px; opacity: .65; }
+.interactive-schedules__fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.interactive-schedules__field { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: 12px; }
+.interactive-schedules__field > span { opacity: .75; }
+.interactive-schedules__wide { grid-column: 1 / -1; }
+.interactive-schedules__field input,
+.interactive-schedules__field select,
+.interactive-schedules__field textarea { width: 100%; min-width: 0; min-height: 32px; padding: 6px 8px; border: 1px solid var(--is-line); border-radius: 5px; background: transparent; color: inherit; font: inherit; box-sizing: border-box; }
+.interactive-schedules__field textarea { min-height: 96px; resize: vertical; line-height: 1.5; }
+.interactive-schedules__field output { display: flex; align-items: center; min-height: 32px; font-size: 11px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.interactive-schedules__weekdays { display: flex; flex-wrap: wrap; gap: 4px; }
+.interactive-schedules__weekday { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 34px; height: 32px; padding: 0 5px; border: 1px solid var(--is-line); border-radius: 5px; box-sizing: border-box; }
+.interactive-schedules__weekday input { width: 13px; height: 13px; min-height: 13px; margin: 0; padding: 0; accent-color: currentColor; }
+.interactive-schedules__footer { display: flex; justify-content: flex-end; gap: 6px; margin-top: 12px; }
+.interactive-schedules__footer .interactive-schedules__button { min-width: 76px; }
+.interactive-schedules__footer .interactive-schedules__save { min-width: 96px; }
+.interactive-schedules__editor > .interactive-schedules__state { margin-top: 10px; }
+@media (max-width: 720px) {
+  .interactive-schedules { padding: 12px; }
+  .interactive-schedules__heading { gap: 8px; }
+  .interactive-schedules__fields { grid-template-columns: minmax(0, 1fr); }
+}

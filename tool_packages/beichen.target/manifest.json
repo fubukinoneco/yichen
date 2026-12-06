@@ -1,0 +1,56 @@
+{
+  "schema_id": "yichen.llm_workbench.tool_package.v1",
+  "schema_version": 1,
+  "package_id": "beichen.target",
+  "package_version": 1,
+  "package_digest": "0dc4f5e9d9702980c0713998879c477d49e0509fe772e22d0e74787c9182883d",
+  "owner_module": "beichen_hub",
+  "tools": [
+    {
+      "name": "beichen_target_read",
+      "version": "1.0",
+      "description": "Read a bounded UTF-8 chunk from this task's Desktop-managed business target or bound text input.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "target_ref": { "type": "string", "minLength": 1, "maxLength": 192 },
+          "offset": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+          "max_bytes": { "type": "integer", "minimum": 1, "maximum": 65536 }
+        },
+        "required": ["target_ref", "offset", "max_bytes"],
+        "additionalProperties": false
+      },
+      "handler_ref": "beichen_target.read",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 64,
+      "timeout_ms": 30000,
+      "max_result_bytes": 131072,
+      "required_capabilities": ["file_input", "tool_calling"],
+      "exposure_scope": "beichen.target",
+      "exposure_planning_hint": "Read the current target before replacing it and keep the returned sha256 for optimistic concurrency."
+    },
+    {
+      "name": "beichen_target_write",
+      "version": "1.0",
+      "description": "Atomically replace this task's single Desktop-managed business target after matching its current SHA-256.",
+      "argument_schema": {
+        "type": "object",
+        "properties": {
+          "target_ref": { "type": "string", "minLength": 1, "maxLength": 192 },
+          "expected_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "content": { "type": "string", "maxLength": 1048576 }
+        },
+        "required": ["target_ref", "expected_sha256", "content"],
+        "additionalProperties": false
+      },
+      "handler_ref": "beichen_target.write",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "max_calls_per_step": 32,
+      "timeout_ms": 30000,
+      "max_result_bytes": 65536,
+      "required_capabilities": ["tool_calling"],
+      "exposure_scope": "beichen.target",
+      "activation_instruction": "The host binds the only writable target from the authenticated Beichen task; never invent paths or alternate references."
+    }
+  ]
+}

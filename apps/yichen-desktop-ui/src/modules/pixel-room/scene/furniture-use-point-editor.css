@@ -1,0 +1,172 @@
+.pixel-tools-use-point-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 216px;
+  align-items: start;
+  gap: 20px;
+  min-width: 0;
+}
+
+.pixel-tools-use-point-main,
+.pixel-tools-use-point-controls {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 12px;
+}
+
+.pixel-tools-use-point-stage {
+  display: grid;
+  place-items: center;
+  min-height: 344px;
+  padding: 38px 34px;
+  box-sizing: border-box;
+  overflow: hidden;
+  background-color: #f6f8f8;
+  background-image:
+    linear-gradient(45deg, #e9eeee 25%, transparent 25%),
+    linear-gradient(-45deg, #e9eeee 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #e9eeee 75%),
+    linear-gradient(-45deg, transparent 75%, #e9eeee 75%);
+  background-size: 20px 20px;
+  background-position:
+    0 0,
+    0 10px,
+    10px -10px,
+    -10px 0;
+  outline: 1px solid #dce4e5;
+  outline-offset: -1px;
+}
+
+.pixel-tools-use-point-image {
+  position: relative;
+  width: min(100%, var(--use-point-image-width));
+  min-width: 0;
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+  box-shadow: inset 0 0 0 1px rgb(101 125 129 / 24%);
+  isolation: isolate;
+}
+
+.pixel-tools-use-point-image[data-readonly="true"] {
+  cursor: default;
+}
+
+.pixel-tools-use-point-furniture {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.pixel-tools-use-point-avatar {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.pixel-tools-use-point-marker {
+  position: absolute;
+  z-index: 3;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border: 1px solid #568892;
+  border-radius: 50%;
+  background: var(--color-surface-raised, #ffffff);
+  color: #347984;
+  cursor: grab;
+  touch-action: none;
+}
+
+.pixel-tools-use-point-marker:active {
+  cursor: grabbing;
+}
+
+.pixel-tools-use-point-marker[aria-pressed="true"] {
+  color: #936019;
+  border-color: #b78a3d;
+  background: #fff5d6;
+  box-shadow: 0 0 0 2px rgb(255 255 255 / 88%);
+}
+
+.pixel-tools-use-point-marker--fallback {
+  border-style: dashed;
+}
+
+.pixel-tools-use-point-marker > span {
+  position: absolute;
+  top: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: #41656b;
+  background: var(--color-surface-raised, #ffffff);
+  padding: 1px 4px;
+  line-height: 12px;
+  font-size: 10px;
+  pointer-events: none;
+}
+
+.pixel-tools-use-point-marker:focus-visible {
+  outline: 2px solid #347984;
+  outline-offset: 3px;
+}
+
+.pixel-tools-use-point-preview-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-top: 1px solid #e0e6e4;
+  padding-top: 16px;
+  margin-top: 2px;
+}
+
+.pixel-tools-use-point-show-avatar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  color: #607b74;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pixel-tools-use-point-show-avatar input {
+  accent-color: #347984;
+}
+
+@media (max-width: 850px) {
+  .pixel-tools-use-point-editor {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .pixel-tools-use-point-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pixel-tools-use-point-controls > .pixel-tools-subsection-heading,
+  .pixel-tools-use-point-controls > .pixel-tools-field-pair,
+  .pixel-tools-use-point-preview-controls {
+    grid-column: 1 / -1;
+  }
+
+  .pixel-tools-use-point-preview-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pixel-tools-use-point-show-avatar {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 600px) {
+  .pixel-tools-use-point-stage {
+    min-height: 290px;
+    padding: 34px 26px;
+  }
+}

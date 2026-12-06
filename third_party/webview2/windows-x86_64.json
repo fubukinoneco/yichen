@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "product": "Microsoft Edge WebView2 Runtime",
+  "version": "157.0.4341.60",
+  "platform": "windows-x86_64",
+  "distribution_provider": "Microsoft",
+  "distribution_mode": "fixed_version",
+  "archive_format": "cab",
+  "archive_file": "Microsoft.WebView2.FixedVersionRuntime.157.0.4341.60.x64.cab",
+  "archive_root": "Microsoft.WebView2.FixedVersionRuntime.157.0.4341.60.x64/",
+  "archive_size_bytes": 310954844,
+  "archive_sha256": "1bad3df802a4c21f6b271cf3cd640912056291e3915b86fa7577a18899f761b9",
+  "archive_source": "var/build-tools/webview2/Microsoft.WebView2.FixedVersionRuntime.157.0.4341.60.x64.cab",
+  "source_page": "https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section",
+  "source_metadata": "https://developer.microsoft.com/microsoft-edge/api/webview2",
+  "source_url": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/9d6605ff-c172-41a1-8116-e1bb02b93a01/Microsoft.WebView2.FixedVersionRuntime.157.0.4341.60.x64.cab",
+  "distribution_documentation": "https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#the-fixed-version-runtime-distribution-mode",
+  "license_terms": "https://developer.microsoft.com/microsoft-edge/api/eula/webview2?locale=en-us&fixed=true",
+  "release_notice": "docs/third-party/webview2/NOTICE.txt",
+  "release_directory": "runtime/webview2",
+  "required_files": [
+    "msedgewebview2.exe",
+    "msedge.dll",
+    "icudtl.dat",
+    "resources.pak",
+    "v8_context_snapshot.bin",
+    "Locales/en-US.pak",
+    "Locales/zh-CN.pak",
+    "EBWebView/x64/EmbeddedBrowserWebView.dll",
+    "show_third_party_software_licenses.bat"
+  ]
+}

@@ -1,0 +1,103 @@
+{
+  "id": "sequence",
+  "type": "sequence",
+  "branch": "sequence.general.v2",
+  "title": "朋友就应该无条件帮忙吗",
+  "note_id": "note-sequence",
+  "note_version": 2,
+  "audience": "中学生课堂",
+  "question": "追问会怎样改变一句话？",
+  "prototype": "学生说：“好朋友应该帮忙。”老师没有立刻判错，而是问：“替朋友编造理由也算帮忙吗？”学生发现原说法范围太宽，于是改为“帮助朋友，也要说明帮助的边界”。这是教学改编，不是历史人物的原话。",
+  "purpose": "看清最后主张如何响应前面的追问",
+  "object": "老师与学生的六轮追问",
+  "angle": "谁提出反例、谁修正主张的往返顺序",
+  "source": "教学编写或模拟；非实测与史料",
+  "limits": "模拟苏格拉底式追问，不是历史原文。",
+  "data": {
+    "schema_version": 1,
+    "diagram_type": "sequence",
+    "meta": {
+      "title": "朋友就应该无条件帮忙吗",
+      "locale": "zh-CN",
+      "quality_profile": "showcase"
+    },
+    "participants": [
+      {
+        "id": "teacher",
+        "label": "老师",
+        "type": "external",
+        "icon": "person"
+      },
+      {
+        "id": "student",
+        "label": "学生",
+        "type": "frontend",
+        "icon": "person"
+      }
+    ],
+    "messages": [
+      {
+        "id": "turn-1",
+        "from": "teacher",
+        "to": "student",
+        "label": "朋友就要答应所有请求吗",
+        "y": 170,
+        "variant": "default"
+      },
+      {
+        "id": "turn-2",
+        "from": "student",
+        "to": "teacher",
+        "label": "我觉得好朋友应该帮忙",
+        "y": 240,
+        "variant": "return"
+      },
+      {
+        "id": "turn-3",
+        "from": "teacher",
+        "to": "student",
+        "label": "替朋友编造理由也算帮忙吗",
+        "y": 310,
+        "variant": "default"
+      },
+      {
+        "id": "turn-4",
+        "from": "student",
+        "to": "teacher",
+        "label": "这可能让另一个人受误导",
+        "y": 380,
+        "variant": "return"
+      },
+      {
+        "id": "turn-5",
+        "from": "teacher",
+        "to": "student",
+        "label": "那你愿意怎样修改原来的说法",
+        "y": 450,
+        "variant": "default"
+      },
+      {
+        "id": "turn-6",
+        "from": "student",
+        "to": "teacher",
+        "label": "帮助朋友，也要说明帮助的边界",
+        "y": 520,
+        "variant": "return"
+      }
+    ],
+    "cards": [
+      {
+        "dot": "emerald",
+        "title": "教学改编对话",
+        "items": [
+          "这是模拟追问，不是苏格拉底原话。",
+          "追问针对定义和理由，不是让提问者赢过学生。"
+        ]
+      }
+    ]
+  },
+  "semantics": {
+    "scenario": "假设课堂问答场景，生命线为参与者，不是知识分类。",
+    "messages": "消息按先后排列；返回仅指回应，纵向间距不表示实际耗时。"
+  }
+}

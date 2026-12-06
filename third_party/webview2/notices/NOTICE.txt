@@ -1,0 +1,23 @@
+Microsoft Edge WebView2 Runtime, Fixed Version 157.0.4341.60 (Windows x64)
+
+This Microsoft proprietary runtime is separate from YiChen's own license.
+The package preserves the complete contents of Microsoft's Fixed Version CAB.
+To read its third-party credits, use Microsoft's unmodified
+runtime/webview2/show_third_party_software_licenses.bat.
+
+Microsoft Fixed Version Runtime license terms:
+https://developer.microsoft.com/microsoft-edge/api/eula/webview2?locale=en-us&fixed=true
+
+Microsoft deployment documentation:
+https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution#the-fixed-version-runtime-distribution-mode
+
+Microsoft version and architecture metadata:
+https://developer.microsoft.com/microsoft-edge/api/webview2
+
+Official input: Microsoft.WebView2.FixedVersionRuntime.157.0.4341.60.x64.cab
+SHA-256: 1bad3df802a4c21f6b271cf3cd640912056291e3915b86fa7577a18899f761b9
+
+This notice does not replace the Microsoft license terms or any agreement with
+end users required for redistribution. Do not distribute the standalone CAB as
+part of a YiChen download. External distribution requires the distributor's
+review and compliance with the Microsoft terms and third-party notices.

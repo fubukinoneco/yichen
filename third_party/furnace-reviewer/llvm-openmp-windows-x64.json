@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "platform": "windows-x86_64",
+  "llvm_version": "20.1.8",
+  "license": "Apache-2.0 WITH LLVM-exception",
+  "installer": {
+    "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-20.1.8/LLVM-20.1.8-win64.exe",
+    "github_asset_id": 271333229,
+    "size_bytes": 385658654,
+    "sha256": "3197846a2b19063687dd56e93e34cd941e3548d907f23a6131571321bdf9fe7b"
+  },
+  "library": {
+    "member": "bin/libomp.dll",
+    "size_bytes": 768000,
+    "sha256": "a12116ba72d1d6820407cf30be23da04ce79d6bb8a71a5ee71759c5a1faa6f1c"
+  },
+  "license_source": {
+    "url": "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-20.1.8/openmp/LICENSE.TXT",
+    "size_bytes": 19741,
+    "sha256": "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4"
+  }
+}

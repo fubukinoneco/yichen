@@ -1,0 +1,375 @@
+{
+  "manifest_version": 2,
+  "component_id": "yichen.journal",
+  "component_version": "0.2.0",
+  "display_name": "日志",
+  "summary": "读取受支持文档、完整编辑并由用户明确另存为的本地日志组件。",
+  "icon_ref": "icon.journal",
+  "provider_id": "provider.yichen",
+  "trust_level": "system",
+  "content": {
+    "manual_ref": "manual.component.yichen_journal",
+    "style_scope": ".journal-document",
+    "render_targets": [
+      {
+        "render_target_id": "renderer.yichen_journal_document",
+        "kind": "host_builtin",
+        "renderer_id": "renderer.yichen_journal_document"
+      }
+    ],
+    "surfaces": [
+      {
+        "surface_id": "yichen.journal.surface.document",
+        "host_kinds": [
+          "full_page",
+          "window"
+        ],
+        "render_target_id": "renderer.yichen_journal_document",
+        "tool_feature_slices": [
+          "document.export",
+          "document.import",
+          "file_picker.files",
+          "file_picker.read_bytes",
+          "file_picker.release",
+          "file_picker.save_destination",
+          "text.code_block",
+          "text.inline_code",
+          "text.link",
+          "text.list",
+          "text.media.audio",
+          "text.media.gif",
+          "text.media.image",
+          "text.media.video",
+          "text.rich",
+          "text.selection",
+          "text.table",
+          "text.undo_redo"
+        ],
+        "visible_fields": [
+          "document.body",
+          "document.dirty",
+          "document.format",
+          "document.selection_reference",
+          "document.title",
+          "document.word_count"
+        ],
+        "submit_commands": [
+          "yichen.journal.command.export_as",
+          "yichen.journal.command.import"
+        ],
+        "activity_projection": [
+          "active_surface",
+          "committed_title",
+          "draft_presence",
+          "instance",
+          "selection_reference",
+          "workspace"
+        ]
+      }
+    ],
+    "tool_requirements": [
+      {
+        "package_id": "yichen.document_io",
+        "version_requirement": "^0.2",
+        "requirement": "required",
+        "feature_slices": [
+          "document.export",
+          "document.import"
+        ]
+      },
+      {
+        "package_id": "yichen.system_file_picker",
+        "version_requirement": "^0.3",
+        "requirement": "required",
+        "feature_slices": [
+          "file_picker.files",
+          "file_picker.read_bytes",
+          "file_picker.release",
+          "file_picker.save_destination"
+        ]
+      },
+      {
+        "package_id": "yichen.text_editor",
+        "version_requirement": ">=0.2, <0.4",
+        "requirement": "required",
+        "feature_slices": [
+          "text.code_block",
+          "text.inline_code",
+          "text.link",
+          "text.list",
+          "text.media.audio",
+          "text.media.gif",
+          "text.media.image",
+          "text.media.video",
+          "text.rich",
+          "text.selection",
+          "text.table",
+          "text.undo_redo"
+        ]
+      }
+    ],
+    "backend_capability_requirements": [],
+    "content_tools": [
+      {
+        "tool_id": "yichen.journal.content.inspect",
+        "version": "0.2.0",
+        "mode": "read",
+        "runtime_kind": "rich_document_inspect",
+        "purpose": "在实例授权范围内读取明确请求的文档块或选区。",
+        "input_schema_ref": "schemas/document-inspect.input.schema.json",
+        "output_schema_ref": "schemas/document-inspect.output.schema.json",
+        "required_permissions": [
+          "component.journal.content.read"
+        ],
+        "confirmation_policy": "not_required",
+        "requires_expected_revision": false,
+        "max_result_bytes": 65536
+      },
+      {
+        "tool_id": "yichen.journal.content.patch",
+        "version": "0.2.0",
+        "mode": "write",
+        "runtime_kind": "rich_document_patch",
+        "purpose": "以结构化 patch 修改当前实例文档，不直接写状态缓存或文件。",
+        "input_schema_ref": "schemas/document-patch.input.schema.json",
+        "output_schema_ref": "schemas/document-patch.output.schema.json",
+        "required_permissions": [
+          "component.journal.content.write"
+        ],
+        "confirmation_policy": "before_execution",
+        "requires_expected_revision": true,
+        "max_result_bytes": 65536
+      }
+    ],
+    "document_formats": {
+      "canonical_format": "application/vnd.yichen.rich-document+json;version=1",
+      "import": [
+        {
+          "format_id": "application/msword",
+          "extensions": [
+            "doc"
+          ],
+          "fidelity": "optional_converter",
+          "degradation": "仅在二进制中存在可信文本片段时做受限恢复，不保留布局或嵌入元素；无法可靠恢复时返回 converter_required。"
+        },
+        {
+          "format_id": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "extensions": [
+            "docx"
+          ],
+          "fidelity": "best_effort",
+          "degradation": "保留常用段落、标题、列表、表格和图片；复杂域、宏和嵌入对象不执行。"
+        },
+        {
+          "format_id": "application/vnd.wps-writer",
+          "extensions": [
+            "wps"
+          ],
+          "fidelity": "optional_converter",
+          "degradation": "OOXML 容器按受支持文档结构读取；旧二进制仅做可信文本片段的受限恢复，无法可靠恢复时返回 converter_required。"
+        },
+        {
+          "format_id": "text/html",
+          "extensions": [
+            "html",
+            "htm"
+          ],
+          "fidelity": "best_effort",
+          "degradation": "脚本、远程资源和不安全样式被移除。"
+        },
+        {
+          "format_id": "text/markdown",
+          "extensions": [
+            "md",
+            "markdown"
+          ],
+          "fidelity": "best_effort",
+          "degradation": "不支持的富媒体转换为受控引用或占位。"
+        },
+        {
+          "format_id": "text/plain",
+          "extensions": [
+            "txt"
+          ],
+          "fidelity": "lossless_for_plain_text",
+          "degradation": "输入本身不包含富文本结构。"
+        }
+      ],
+      "export": [
+        {
+          "format_id": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "extensions": [
+            "docx"
+          ],
+          "fidelity": "best_effort",
+          "degradation": "视频、音频和不可嵌入对象导出为海报、链接或说明。"
+        },
+        {
+          "format_id": "text/html",
+          "extensions": [
+            "html"
+          ],
+          "fidelity": "best_effort",
+          "degradation": "只生成离线安全 HTML，不保留脚本。"
+        },
+        {
+          "format_id": "text/markdown",
+          "extensions": [
+            "md"
+          ],
+          "fidelity": "best_effort",
+          "degradation": "表格和媒体按 Markdown 可表达范围转换。"
+        },
+        {
+          "format_id": "text/plain",
+          "extensions": [
+            "txt"
+          ],
+          "fidelity": "lossy",
+          "degradation": "只导出文字，格式和嵌入元素被移除，并在确认层说明。"
+        }
+      ]
+    }
+  },
+  "instance_rules": {
+    "scope": "person",
+    "cardinality": {
+      "kind": "limited",
+      "max_instances": 8
+    },
+    "service_mode": "local_only",
+    "temporary_identity_allowed": false,
+    "instance_persistence": "metadata",
+    "content_persistence": "memory_until_export",
+    "unsaved_close_policy": "confirm",
+    "background_policy": "suspend_when_unprojected",
+    "status_summary": {
+      "schema_version": 1,
+      "schema_ref": "schemas/instance-status.schema.json",
+      "max_bytes": 16384,
+      "update_debounce_ms": 300,
+      "fields": [
+        "active_surface_id",
+        "document_format",
+        "draft_presence",
+        "dirty",
+        "has_unsaved_changes",
+        "selection_reference",
+        "title",
+        "word_count"
+      ]
+    },
+    "resource_budget": {
+      "initialization": "lazy",
+      "max_background_tasks": 0,
+      "media_policy": "stop_when_unmounted"
+    }
+  },
+  "viewport_styles": {
+    "default_style_id": "yichen.journal.style.quick_capture",
+    "surface_defaults": [
+      {
+        "surface_id": "yichen.journal.surface.document",
+        "host_kind": "full_page",
+        "style_profile_id": "yichen.journal.style.writing_desk"
+      },
+      {
+        "surface_id": "yichen.journal.surface.document",
+        "host_kind": "window",
+        "style_profile_id": "yichen.journal.style.quick_capture"
+      }
+    ],
+    "profiles": [
+      {
+        "style_profile_id": "yichen.journal.style.quick_capture",
+        "display_name": "速记",
+        "purpose": "紧凑输入与当前字数摘要。",
+        "target_surface_id": "yichen.journal.surface.document",
+        "host_kinds": [
+          "window"
+        ],
+        "information_fields": [
+          "document.body",
+          "document.dirty",
+          "document.title",
+          "document.word_count"
+        ],
+        "geometry": {
+            "min_width": 320,
+            "min_height": 220,
+            "default_width": 460,
+            "default_height": 320,
+          "max_width": null,
+          "max_height": null,
+          "resizable": true
+        },
+        "information_density": "compact",
+        "background_policy": "none",
+        "effect_ids": [
+          "effect.fade_in"
+        ]
+      },
+      {
+        "style_profile_id": "yichen.journal.style.reading_card",
+        "display_name": "阅读",
+        "purpose": "弱化工具栏，突出排版和文档摘要。",
+        "target_surface_id": "yichen.journal.surface.document",
+        "host_kinds": [
+          "window"
+        ],
+        "information_fields": [
+          "document.body",
+          "document.format",
+          "document.title",
+          "document.word_count"
+        ],
+        "geometry": {
+            "min_width": 420,
+            "min_height": 300,
+            "default_width": 600,
+            "default_height": 480,
+          "max_width": null,
+          "max_height": null,
+          "resizable": true
+        },
+        "information_density": "comfortable",
+        "background_policy": "none",
+        "effect_ids": [
+          "effect.fade_in"
+        ]
+      },
+      {
+        "style_profile_id": "yichen.journal.style.writing_desk",
+        "display_name": "写作台",
+        "purpose": "完整工具、结构导航和长文写作。",
+        "target_surface_id": "yichen.journal.surface.document",
+        "host_kinds": [
+          "full_page",
+          "window"
+        ],
+        "information_fields": [
+          "document.body",
+          "document.dirty",
+          "document.format",
+          "document.selection_reference",
+          "document.title",
+          "document.word_count"
+        ],
+        "geometry": {
+            "min_width": 600,
+            "min_height": 420,
+            "default_width": 820,
+            "default_height": 620,
+          "max_width": null,
+          "max_height": null,
+          "resizable": true
+        },
+        "information_density": "full",
+        "background_policy": "none",
+        "effect_ids": [
+          "effect.fade_in"
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,117 @@
+{
+  "id": "live2d-hiyori",
+  "package_id": "hiyori",
+  "url": "https://cubism.live2d.com/sample-data/bin/hiyori/hiyori_zh-Hans.zip",
+  "size_bytes": 46203600,
+  "sha256": "598ca2e9aeae2ec3d40fd7fdc7a1a66989aa621c34ffabbc4f6dfee14577a7bf",
+  "files": [
+    {
+      "member": "hiyori_pro/ReadMe.txt",
+      "path": "ReadMe.txt",
+      "size_bytes": 1877,
+      "sha256": "4bcae2db95031260cac487cffefef5fabcb5501b29656f424a61a156ef6d2c3e"
+    },
+    {
+      "member": "hiyori_pro/runtime/hiyori_pro_t11.2048/texture_00.png",
+      "path": "hiyori_pro_t11.2048/texture_00.png",
+      "size_bytes": 1814313,
+      "sha256": "a7d930d42814d8fb69e787b0aef5b60e5afd52b4d4557551c8a58e5bea3a4bb1"
+    },
+    {
+      "member": "hiyori_pro/runtime/hiyori_pro_t11.2048/texture_01.png",
+      "path": "hiyori_pro_t11.2048/texture_01.png",
+      "size_bytes": 2504416,
+      "sha256": "87fe9ab7db81ab3025e0407229e449233581e00fa92c8e911923bc6c7d98ce84"
+    },
+    {
+      "member": "hiyori_pro/runtime/hiyori_pro_t11.cdi3.json",
+      "path": "hiyori_pro_t11.cdi3.json",
+      "size_bytes": 9467,
+      "sha256": "5dc7516ce639a25e75682db5692eb9fde49219c352efc7a2d1b00e0de0005a1a"
+    },
+    {
+      "member": "hiyori_pro/runtime/hiyori_pro_t11.moc3",
+      "path": "hiyori_pro_t11.moc3",
+      "size_bytes": 444480,
+      "sha256": "608d62c9a65cf537ac25ca9e710e687dbef98ee0a0575e0ee8e27bfdc446cd5e"
+    },
+    {
+      "member": "hiyori_pro/runtime/hiyori_pro_t11.model3.json",
+      "path": "hiyori_pro_t11.model3.json",
+      "size_bytes": 1350,
+      "sha256": "9e40e4dd71beab5bef5c1df9e8223b111549bf1f836d276d1b471003cd754824"
+    },
+    {
+      "member": "hiyori_pro/runtime/hiyori_pro_t11.physics3.json",
+      "path": "hiyori_pro_t11.physics3.json",
+      "size_bytes": 26112,
+      "sha256": "7d24b8d69eda62f695a4223a7670469f7abadc131159a2394010a5cecc000640"
+    },
+    {
+      "member": "hiyori_pro/runtime/hiyori_pro_t11.pose3.json",
+      "path": "hiyori_pro_t11.pose3.json",
+      "size_bytes": 146,
+      "sha256": "c4986e9fe16fee6d4d18fdac826bfa09917a8179d1bdfd6c44d1c33174b03893"
+    },
+    {
+      "member": "hiyori_pro/runtime/motion/hiyori_m01.motion3.json",
+      "path": "motion/hiyori_m01.motion3.json",
+      "size_bytes": 10622,
+      "sha256": "c4f0d982c685b81c1af0ced96c8f6bd5118b8a3fa972c3a12a46652b8d78461d"
+    },
+    {
+      "member": "hiyori_pro/runtime/motion/hiyori_m02.motion3.json",
+      "path": "motion/hiyori_m02.motion3.json",
+      "size_bytes": 14248,
+      "sha256": "858c582874a0c4badfec38d4caf19e232fea5ba714f5a2ac6a282c617910c154"
+    },
+    {
+      "member": "hiyori_pro/runtime/motion/hiyori_m03.motion3.json",
+      "path": "motion/hiyori_m03.motion3.json",
+      "size_bytes": 12719,
+      "sha256": "fe7251179eefd36d9eeec24928e0a8fe924349bb34295d50e8712eab187ea560"
+    },
+    {
+      "member": "hiyori_pro/runtime/motion/hiyori_m04.motion3.json",
+      "path": "motion/hiyori_m04.motion3.json",
+      "size_bytes": 8772,
+      "sha256": "54ddb94d0494772e10355429c547bb7e29601f38d663087804b0c793b29cc51f"
+    },
+    {
+      "member": "hiyori_pro/runtime/motion/hiyori_m05.motion3.json",
+      "path": "motion/hiyori_m05.motion3.json",
+      "size_bytes": 16049,
+      "sha256": "96ba24d0c4b18d068a282f52708fecab4c5d67d0f0cff4e2fc85237e3d52bc1f"
+    },
+    {
+      "member": "hiyori_pro/runtime/motion/hiyori_m06.motion3.json",
+      "path": "motion/hiyori_m06.motion3.json",
+      "size_bytes": 19480,
+      "sha256": "3506c2f0049e31f9bfdf582f34f87e09d19bc19c8f2396191b273ae95953ab61"
+    },
+    {
+      "member": "hiyori_pro/runtime/motion/hiyori_m07.motion3.json",
+      "path": "motion/hiyori_m07.motion3.json",
+      "size_bytes": 9639,
+      "sha256": "0140c5da76e7c5a214815d5b485b902e2b23df932831458af73eef762199ecb0"
+    },
+    {
+      "member": "hiyori_pro/runtime/motion/hiyori_m08.motion3.json",
+      "path": "motion/hiyori_m08.motion3.json",
+      "size_bytes": 10596,
+      "sha256": "aa1a9fd2608b2083aa80f38146615a016acb0f11ba5bba1a8b500d02a82e5a7b"
+    },
+    {
+      "member": "hiyori_pro/runtime/motion/hiyori_m09.motion3.json",
+      "path": "motion/hiyori_m09.motion3.json",
+      "size_bytes": 11479,
+      "sha256": "0f6e3ea9cde0cfe16dbd35bc006a8ca4b8c223645f744dadce84d58c0aa4ae52"
+    },
+    {
+      "member": "hiyori_pro/runtime/motion/hiyori_m10.motion3.json",
+      "path": "motion/hiyori_m10.motion3.json",
+      "size_bytes": 9607,
+      "sha256": "6c19086df4e8e1caa1cb3958d641f4ee40d3639e2c63b4f043bbab824742124e"
+    }
+  ]
+}

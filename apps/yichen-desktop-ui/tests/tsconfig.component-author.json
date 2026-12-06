@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "include": [
+    "component-author-runtime.test.ts",
+    "component-author-runtime-core.test.ts",
+    "../src/env.d.ts"
+  ]
+}

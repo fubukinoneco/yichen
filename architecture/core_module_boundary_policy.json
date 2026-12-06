@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "production_source_rules": [
+    {
+      "path": "apps/yichen-desktop/src-tauri/src/main.rs",
+      "forbidden_patterns": [
+        "(?i)\\bSELECT\\s+(?:\\*|[a-z_][a-z0-9_]*(?:\\s*,\\s*[a-z_][a-z0-9_]*)*)\\s+FROM\\b",
+        "(?i)\\bINSERT\\s+INTO\\b",
+        "(?i)\\bUPDATE\\s+(?:[a-z_][a-z0-9_.]*|\\\"[^\\\"]+\\\")\\s+SET\\b",
+        "(?i)\\bDELETE\\s+FROM\\b",
+        "(?i)\\bCREATE\\s+TABLE\\b",
+        "std::fs",
+        "(?:tokio_postgres|postgres_types|deadpool_postgres|sqlx)::"
+      ]
+    },
+    {
+      "path": "apps/yichen-desktop/src-tauri/src/component_host.rs",
+      "forbidden_patterns": [
+        "(?i)\\bSELECT\\s+(?:\\*|[a-z_][a-z0-9_]*(?:\\s*,\\s*[a-z_][a-z0-9_]*)*)\\s+FROM\\b",
+        "(?i)\\bINSERT\\s+INTO\\b",
+        "(?i)\\bUPDATE\\s+(?:[a-z_][a-z0-9_.]*|\\\"[^\\\"]+\\\")\\s+SET\\b",
+        "(?i)\\bDELETE\\s+FROM\\b",
+        "(?i)\\bCREATE\\s+TABLE\\b",
+        "std::fs",
+        "std::process",
+        "(?:tokio_postgres|postgres_types|deadpool_postgres|sqlx)::"
+      ]
+    },
+    {
+      "path": "crates/yichen-components/src",
+      "forbidden_patterns": [
+        "(?i)\\bSELECT\\s+(?:\\*|[a-z_][a-z0-9_]*(?:\\s*,\\s*[a-z_][a-z0-9_]*)*)\\s+FROM\\b",
+        "(?i)\\bINSERT\\s+INTO\\b",
+        "(?i)\\bUPDATE\\s+(?:[a-z_][a-z0-9_.]*|\\\"[^\\\"]+\\\")\\s+SET\\b",
+        "(?i)\\bDELETE\\s+FROM\\b",
+        "(?i)\\bCREATE\\s+TABLE\\b",
+        "std::fs",
+        "std::process",
+        "(?:tokio_postgres|postgres_types|deadpool_postgres|sqlx)::",
+        "yichen_resource::",
+        "yichen_xingshi_bridge::"
+      ]
+    },
+    {
+      "path": "crates/yichen-standard-tools/src",
+      "forbidden_patterns": [
+        "(?i)\\bSELECT\\s+(?:\\*|[a-z_][a-z0-9_]*(?:\\s*,\\s*[a-z_][a-z0-9_]*)*)\\s+FROM\\b",
+        "(?i)\\bINSERT\\s+INTO\\b",
+        "(?i)\\bUPDATE\\s+(?:[a-z_][a-z0-9_.]*|\\\"[^\\\"]+\\\")\\s+SET\\b",
+        "(?i)\\bDELETE\\s+FROM\\b",
+        "(?i)\\bCREATE\\s+TABLE\\b",
+        "std::fs",
+        "std::process",
+        "(?:tokio_postgres|postgres_types|deadpool_postgres|sqlx)::",
+        "yichen_resource::",
+        "yichen_xingshi_bridge::"
+      ]
+    },
+    {
+      "path": "crates/yichen-resource/src",
+      "forbidden_patterns": [
+        "yichen_xingshi\\.",
+        "yichen_xingshi_bridge::"
+      ]
+    },
+    {
+      "path": "crates/yichen-xingshi-bridge/src",
+      "forbidden_patterns": [
+        "yichen_resource\\.",
+        "yichen_resource::"
+      ]
+    },
+    {
+      "path": "apps/yichen-desktop-ui/src",
+      "forbidden_patterns": [
+        "\\bfetch\\s*\\(",
+        "\\bXMLHttpRequest\\b",
+        "\\bWebSocket\\s*\\("
+      ]
+    },
+    {
+      "path": "apps/yichen-desktop-ui/src/components",
+      "forbidden_patterns": [
+        "from\\s+[\"'][^\"']*/tools/(?:collection|text-editor|operation-feedback|system-file-picker)(?:/[^\"']*)?[\"']"
+      ]
+    }
+  ]
+}

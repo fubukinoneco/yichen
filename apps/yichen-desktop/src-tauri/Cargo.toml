@@ -1,0 +1,100 @@
+[package]
+name = "yichen-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+temporary-auth-bypass = ["yichen-resource/temporary-auth-bypass"]
+browser-service-real-e2e = ["yichen-webview-native/browser-profile-e2e"]
+f14-real-thread-diagnostics = ["yichen-platform-windows/f14-real-thread-diagnostics"]
+
+[dependencies]
+aes = "0.8"
+chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"] }
+base64 = "0.22"
+base64ct = { version = "=1.8.3", features = ["alloc"] }
+block-padding = "0.3"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+chrono = { version = "=0.4.45", default-features = true }
+chrono-tz = "0.10"
+csv = "=1.4.0"
+data-encoding = "=2.11.0"
+dom_query = { version = "=0.27.0", default-features = false }
+flate2 = "1"
+getrandom = "=0.4.3"
+hex = "0.4"
+libc = "0.2"
+md-5 = "0.10"
+netease-music = "=0.1.1"
+num-bigint = "0.4"
+percent-encoding = "2"
+png = "=0.18.1"
+postgres = "=0.19.14"
+qrcode = "0.14"
+rand = "0.8"
+reqwest = { version = "=0.12.24", default-features = false, features = ["deflate", "json", "rustls-tls"] }
+rsa = "0.9"
+rusqlite = { version = "=0.32.1", features = ["bundled"] }
+yichen-sqlite-native = { path = "../../../crates/yichen-sqlite-native" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+sha2 = "0.10"
+tauri = { version = "2.11.3", features = ["tray-icon", "unstable"] }
+tauri-plugin-autostart = "=2.5.1"
+tauri-plugin-dialog = "=2.7.1"
+tokio = { version = "1.52.3", features = ["sync", "time"] }
+yichen-contracts = { path = "../../../crates/yichen-contracts" }
+yichen-components = { path = "../../../crates/yichen-components" }
+yichen-component-realm = { path = "../../../crates/yichen-component-realm" }
+yichen-document-native = { path = "../../../crates/yichen-document-native" }
+yichen-file-native = { path = "../../../crates/yichen-file-native" }
+yichen-files = { path = "../../../crates/yichen-files" }
+yichen-file-worker = { path = "../../../crates/yichen-file-worker" }
+yichen-beichen-sidecar = { path = "../../../crates/yichen-beichen-sidecar" }
+yichen-identity = { path = "../../../crates/yichen-identity" }
+yichen-interconnect = { path = "../../../crates/yichen-interconnect" }
+yichen-instance-runtime = { path = "../../../crates/yichen-instance-runtime" }
+yichen-kernel = { path = "../../../crates/yichen-kernel" }
+yichen-journal = { path = "../../../crates/yichen-journal" }
+yichen-planning = { path = "../../../crates/yichen-planning" }
+yichen-jobs = { path = "../../../crates/yichen-jobs" }
+yichen-llm-toolbox = { path = "../../../crates/yichen-llm-toolbox" }
+yichen-local-files = { path = "../../../crates/yichen-local-files" }
+yichen-managed-sidecar = { path = "../../../crates/yichen-managed-sidecar" }
+yichen-mod-store = { path = "../../../crates/yichen-mod-store" }
+yichen-notebook = { path = "../../../crates/yichen-notebook" }
+yichen-platform-windows = { path = "../../../crates/yichen-platform-windows" }
+yichen-postgres-runtime = { path = "../../../crates/yichen-postgres-runtime" }
+yichen-runtime = { path = "../../../crates/yichen-runtime" }
+yichen-maintenance = { path = "../../yichen-maintenance" }
+yichen-resource = { path = "../../../crates/yichen-resource" }
+yichen-server = { path = "../../../crates/yichen-server" }
+yichen-standard-tools = { path = "../../../crates/yichen-standard-tools" }
+yichen-tool-executor = { path = "../../../crates/yichen-tool-executor" }
+yichen-tool-gateway = { path = "../../../crates/yichen-tool-gateway" }
+yichen-tool-registry = { path = "../../../crates/yichen-tool-registry" }
+yichen-transfer = { path = "../../../crates/yichen-transfer" }
+yichen-webview-native = { path = "../../../crates/yichen-webview-native" }
+yichen-xingshi-bridge = { path = "../../../crates/yichen-xingshi-bridge" }
+yichen-xingshi-runtime = { path = "../../../crates/yichen-xingshi-runtime" }
+yichen-ai-avatar-vrm-runtime = { package = "yichen-ai-avatar-renderer-probe", path = "../../../tools/ai-avatar-renderer-probe" }
+zeroize = "=1.9.0"
+zip = { version = "=4.6.1", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "=0.1.11"
+
+[dev-dependencies]
+tauri = { version = "2.11.3", features = ["test"] }
+yichen-components = { path = "../../../crates/yichen-components", features = ["legacy-test-fixtures"] }
+yichen-remote-client = { path = "../../yichen-remote-client/src-tauri", default-features = false, features = ["owned-consumer-fixture"] }
+
+[lints]
+workspace = true

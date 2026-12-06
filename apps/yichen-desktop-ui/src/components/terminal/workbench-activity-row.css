@@ -1,0 +1,6 @@
+.workbench-agents-compact { color: var(--color-text-primary); font-size: 13px; }
+.workbench-agents-compact p { margin: 4px 0 8px; color: var(--color-text-muted); font-size: 12px; }
+.workbench-agents-compact__row { display: grid; grid-template-columns: 15px minmax(0, 1fr) auto; align-items: center; gap: 7px; min-height: 38px; padding: 3px 0; }
+.workbench-agents-compact__row > svg { color: var(--color-accent-text); }
+.workbench-agents-compact__row strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.workbench-agents-compact__row small { display: block; color: var(--color-text-muted); font-size: 11px; }

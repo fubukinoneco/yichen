@@ -1,0 +1,18 @@
+{
+  "id": "lifecycle.general.v2",
+  "name": "生命周期／状态图",
+  "notationScope": "简化状态图；不支持完整并行区域、层次状态与执行语义。",
+  "semanticFields": {
+    "subject": "始终是哪一个对象？每个状态成立时什么条件保持为真？",
+    "transition": "初始/终止、触发/守卫/效果及回退？允许明确的自动完成转换。"
+  },
+  "dataContract": [
+    "states:[{id,label,type,sublabel?}]，至少2项；type仅start/active/waiting/decision/success/failure/neutral/external，分别表示初始/进行中/等待/判断/成功/失败/中性停放或结束/外部处理；没有end或stop类型",
+    "mainPath:[id]至少2项，列出从初始状态开始的主路径；每个相邻对需有transition，非主路径状态从已有状态分出，回到较早主路径状态表示回退；transitions:[{from,to,label?,note?,variant?}]。活动用“正在核查”等状态描述，勿偷换对象"
+  ],
+  "commonDataRule": "native图的schema_version/diagram_type/meta.title由能力补齐；可保留已填元数据。缺乏本分支所需语义就退出或澄清，不捏造。",
+  "sources": [
+    "https://www.omg.org/spec/UML/2.5.1/",
+    "https://www.omg.org/spec/UML/20161101/UML.xmi"
+  ]
+}

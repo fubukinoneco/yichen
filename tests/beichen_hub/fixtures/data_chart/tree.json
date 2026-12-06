@@ -1,0 +1,97 @@
+{
+  "id": "tree",
+  "type": "tree",
+  "branch": "tree.general.v2",
+  "title": "从生活问题走进哲学",
+  "note_id": "note-tree",
+  "note_version": 2,
+  "audience": "中学生课堂",
+  "question": "哲学是不是离生活很远？",
+  "prototype": "哲学可以从生活里的困惑开始：我怎么知道一条消息是真的？我应该怎样帮助朋友？支持判断的理由站得住吗？本课先用这些入口分组，方便开始讨论；同一个问题可能跨组，三个入口也不是哲学的全部。",
+  "purpose": "帮助学生定位一个可讨论的问题并看清分类范围",
+  "object": "本课日常哲学问题",
+  "angle": "按入门讨论入口形成的层级",
+  "source": "教学编写或模拟；非实测与史料",
+  "limits": "仅是本课地图，三个入口并不穷尽哲学。",
+  "data": {
+    "schema_version": 1,
+    "diagram_type": "tree",
+    "meta": {
+      "title": "从生活问题走进哲学",
+      "locale": "zh-CN",
+      "quality_profile": "showcase"
+    },
+    "layout": {
+      "direction": "down",
+      "nodeW": 150,
+      "nodeMaxW": 200,
+      "gapX": 30,
+      "gapY": 62
+    },
+    "nodes": [
+      {
+        "id": "root",
+        "label": "我们怎样认真思考"
+      },
+      {
+        "id": "know",
+        "label": "我怎么知道",
+        "parent": "root"
+      },
+      {
+        "id": "act",
+        "label": "我应该怎么做",
+        "parent": "root"
+      },
+      {
+        "id": "reason",
+        "label": "理由站得住吗",
+        "parent": "root"
+      },
+      {
+        "id": "news",
+        "label": "传言可信吗",
+        "parent": "know"
+      },
+      {
+        "id": "see",
+        "label": "眼见就一定真吗",
+        "parent": "know"
+      },
+      {
+        "id": "friend",
+        "label": "朋友要求都该答应吗",
+        "parent": "act"
+      },
+      {
+        "id": "fair",
+        "label": "怎样分配才公平",
+        "parent": "act"
+      },
+      {
+        "id": "counter",
+        "label": "有没有反例",
+        "parent": "reason"
+      },
+      {
+        "id": "premise",
+        "label": "前提可信吗",
+        "parent": "reason"
+      }
+    ],
+    "cards": [
+      {
+        "dot": "emerald",
+        "title": "一张入门问题地图",
+        "items": [
+          "这是本课的分组，不是哲学所有分支的完整分类。",
+          "现实问题会跨组；树图的单一父节点不能表达全部交叉关系。"
+        ]
+      }
+    ]
+  },
+  "semantics": {
+    "relation": "每个非根节点只有一个父节点，边表示本课堂定义的分类归属。",
+    "coverage": "示范选定范围的层级；不宣称哲学问题只有这些类别或全世界公认唯一分类。"
+  }
+}

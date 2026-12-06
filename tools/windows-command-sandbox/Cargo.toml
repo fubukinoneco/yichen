@@ -1,0 +1,43 @@
+[package]
+name = "yichen-command-sandbox"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.93"
+publish = false
+
+[workspace]
+resolver = "3"
+exclude = ["elevated", "target/mxc/src"]
+
+[features]
+# Shared path-pin source is also built by the independent elevated workspace.
+codex-elevated = []
+machine-backend = []
+
+[target.'cfg(windows)'.dependencies]
+appcontainer_common = { path = "target/mxc/src/backends/appcontainer/common" }
+learning_mode_windows = { path = "target/mxc/src/backends/learning_mode/windows" }
+wxc_common = { path = "target/mxc/src/core/wxc_common" }
+base64 = "=0.22.1"
+serde = { version = "=1.0.228", features = ["derive"] }
+serde_json = "=1.0.150"
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+tempfile = "=3.27.0"
+
+[profile.release]
+strip = "debuginfo"
+incremental = false
+
+[profile.dev]
+debug = 0
+incremental = false

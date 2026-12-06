@@ -1,0 +1,54 @@
+.plugin-component-projections {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.plugin-component-projections:not(:has(.plugin-component-desktop-slot > *)) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.plugin-component-desktop-slot:empty {
+  display: none;
+}
+
+.plugin-component-desktop-slot > .desktop-window[data-workbench-docked] {
+  position: relative;
+  inset: auto !important;
+  width: 100% !important;
+  height: min(75vh, 880px) !important;
+  min-height: 440px;
+  transform: none !important;
+  z-index: auto !important;
+}
+
+.plugin-component-surface {
+  height: min(75vh, 880px);
+  min-height: 440px;
+  min-width: 0;
+  overflow: auto;
+}
+
+.plugin-component-notices {
+  margin-block: 0 8px;
+  padding-inline-start: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.plugin-component-opening button {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+}
+
+@media (max-width: 1120px) {
+  .plugin-component-projections {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .plugin-component-desktop-slot > .desktop-window[data-workbench-docked],
+  .plugin-component-surface {
+    height: min(52vh, 560px) !important;
+    min-height: 320px;
+  }
+}
