@@ -1,4 +1,4 @@
-# 易辰 Harness（临时版）
+# 易辰 Harness（氖猫代写临时首页）
 
 <img src="assets/branding/yichen-app-icon-source.png" width="76" height="76" alt="YiChen Harness 标志">
 
