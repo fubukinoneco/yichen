@@ -524,6 +524,16 @@ test("private prepare waits for both native listeners before issuing any declara
   await f.runtime.dispose();
 });
 
+test("renderer private preparation cannot claim the native Task draft operation", async () => {
+  const f = await fixture();
+  const input = f.request();
+  (must(must(input.declaration.packages[0]).tools[0]) as { host_operation: string })
+    .host_operation = "llm.workbench.task_draft.v1";
+  await assert.rejects(f.runtime.forScope(scope()).prepare(input), /task_draft_grant_required/);
+  assert.equal(f.prepared.length, 0);
+  await f.runtime.dispose();
+});
+
 test("same scoped declaration is immutable and coalesces concurrent prepare without another borrow", async () => {
   const f = await fixture();
   const tool = f.runtime.forScope(scope());

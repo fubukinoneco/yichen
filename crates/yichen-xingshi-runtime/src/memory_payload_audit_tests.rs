@@ -6,6 +6,97 @@ fn unique_test_id() -> String {
         SystemTime::now().duration_since(UNIX_EPOCH).expect("clock").as_nanos()).as_bytes())
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "worker of stopped_knowledge_survives_native_data_only_materialization"]
+fn maintenance_cold_knowledge_owner() {
+    use std::io::Read;
+    use yichen_postgres_runtime::{BootstrapCredential, DatabaseTarget, MigrationSet,
+        PostgresClusterInitializer, PostgresProcessManager, PostgresRuntimeErrorKind, WorkspaceDatabaseKey};
+    const WORKSPACE: &str = "cold-knowledge-fixture";
+    const OLD: &str = "Original V6 content before upgrade";
+    const NEW: &str = "Changed V8 content preserved separately";
+
+    let root = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let boundary = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/yichen-maintenance")
+        .canonicalize().unwrap();
+    assert_eq!(root.parent(), Some(boundary.as_path()));
+    assert!(root.file_name().unwrap().to_str().unwrap().starts_with(".program-activation-"));
+    let phase = std::env::var("YICHEN_TEST_KNOWLEDGE_PHASE").unwrap();
+    let data = root.join(match phase.as_str() {
+        "seed-v6" | "upgrade-v8" | "reopen-v8" => "program/data",
+        "read-witness-v6" => "witness/data",
+        _ => panic!("unexpected owner phase"),
+    });
+    assert_eq!(data.canonicalize().unwrap(), data);
+    let cluster = data.join("postgres/cluster");
+    let runtime = PathBuf::from(std::env::var_os("YICHEN_POSTGRES_RUNTIME").unwrap());
+    let mut secret = String::new();
+    std::io::stdin().take(65).read_to_string(&mut secret).unwrap();
+    assert_eq!(secret.len(), 64);
+    let credential = BootstrapCredential::from_secret(secret).unwrap();
+    if phase == "seed-v6" {
+        fs::create_dir(data.join("postgres")).unwrap();
+        PostgresClusterInitializer::new(&runtime, &cluster).unwrap().initialize(&credential).unwrap();
+    }
+    assert_eq!(cluster.canonicalize().unwrap(), cluster);
+    assert_eq!(fs::read_to_string(cluster.join("PG_VERSION")).unwrap().trim(), "17");
+    assert!(!cluster.join("postmaster.pid").exists());
+    let mut manager = PostgresProcessManager::new(&runtime, &cluster, credential).unwrap();
+    manager.start().unwrap();
+    {
+        let catalog = manager.database_catalog().unwrap();
+        let key = WorkspaceDatabaseKey::new(sha256_bytes(WORKSPACE.as_bytes())[..32].to_owned()).unwrap();
+        let target = DatabaseTarget::workspace(&key);
+        let current = crate::xingshi_formal_migration_set().unwrap();
+        let prefix = |len: usize| MigrationSet::new(current.module().clone(),
+            current.migrations()[..len].to_vec()).unwrap();
+        let (v6, v8) = (prefix(6), prefix(8));
+        if phase == "seed-v6" {
+            catalog.ensure_workspace_database(&key).unwrap();
+            catalog.apply_migrations(&target, &yichen_jobs::job_migration_set().unwrap()).unwrap();
+            catalog.apply_migrations(&target, &v6).unwrap();
+            catalog.apply_migrations(&target, &crate::beichen_governance_migration_set().unwrap()).unwrap();
+            catalog.connect(&target).unwrap().execute(
+                "INSERT INTO yichen_xingshi.temporary_knowledge_records
+                (workspace_id,knowledge_id,content,tags_json,source_refs_json,recorded_at_unix_ms,
+                 write_lease_id,revision,created_at_unix_ms,updated_at_unix_ms)
+                VALUES ($1,'legacy',$2,'[\"legacy-tag\"]','[]',1,'lease',1,1,1)", &[&WORKSPACE, &OLD]).unwrap();
+        }
+        if phase != "reopen-v8" {
+            assert_eq!(catalog.migration_status(&target, &v6).unwrap().current_version, 6);
+            assert_eq!(catalog.migration_status(&target, &v8).unwrap().pending_versions, vec![7, 8]);
+            let row = catalog.connect(&target).unwrap().query_one(
+                "SELECT content, revision::bigint, tags_json->>0 FROM yichen_xingshi.temporary_knowledge_records
+                 WHERE workspace_id=$1 AND knowledge_id='legacy'", &[&WORKSPACE]).unwrap();
+            assert_eq!((row.get::<_, &str>(0), row.get::<_, i64>(1)), (OLD, 1));
+            assert_eq!(row.get::<_, &str>(2), "legacy-tag");
+        }
+        if phase == "upgrade-v8" {
+            assert_eq!(catalog.apply_migrations(&target, &v8).unwrap().applied_versions, vec![7, 8]);
+        }
+        if matches!(phase.as_str(), "upgrade-v8" | "reopen-v8") {
+            assert_eq!(catalog.migration_status(&target, &v8).unwrap().current_version, 8);
+            assert_eq!(catalog.migration_status(&target, &v6).unwrap_err().kind(),
+                PostgresRuntimeErrorKind::MigrationDatabaseAhead);
+            let store = crate::PostgresXingshiFormalStore::new(catalog.connect(&target).unwrap());
+            let query = serde_json::from_value(json!({"scope":"temporary", "id":"legacy"})).unwrap();
+            let read = || store.read_knowledge(WORKSPACE, &query).unwrap().record;
+            if phase == "upgrade-v8" {
+                assert_eq!(read().content.as_deref(), Some(OLD));
+                let request = serde_json::from_value(json!({"scope":"temporary",
+                    "target":{"id":"legacy","revision":1},"title":"Edited after the backup","content":NEW})).unwrap();
+                store.write_knowledge(WORKSPACE, "after-cold-snapshot", 2, request).unwrap();
+            }
+            let updated = read();
+            assert_eq!(updated.content.as_deref(), Some(NEW));
+            assert_eq!(updated.revision, 2);
+        }
+    }
+    manager.stop(yichen_runtime::StopReason::ApplicationShutdown).unwrap();
+    assert!(!cluster.join("postmaster.pid").exists());
+}
+
 struct PayloadFixtureDirectory {
     root: PathBuf,
     base: PathBuf,
@@ -13,7 +104,8 @@ struct PayloadFixtureDirectory {
 
 impl PayloadFixtureDirectory {
     fn new() -> Self {
-        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.tmp");
+        let base = std::env::var_os("YICHEN_ARTIFACT_OUTPUT").map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.tmp"));
         fs::create_dir_all(&base).expect("test directory base");
         let base = base.canonicalize().expect("canonical test base");
         let root = base.join(format!("memory-payload-{}", unique_test_id()));
@@ -69,14 +161,18 @@ fn legacy_inline_memory_restore_cannot_normalize_a_segment_placeholder() {
 }
 
 #[test]
-fn backup_memory_compatibility_is_exactly_v4_v5_or_v6() {
+fn backup_memory_compatibility_preserves_the_historical_inventories() {
     let old = backup_table_spec_fingerprint_for_memory_version_sha256(4).expect("v4 fingerprint");
     let v5 = backup_table_spec_fingerprint_for_memory_version_sha256(5).expect("v5 fingerprint");
-    let current = current_backup_table_spec_fingerprint_sha256().expect("v6 fingerprint");
-    assert_ne!(old, current);
-    assert_eq!(v5, current);
+    let v6 = backup_table_spec_fingerprint_for_memory_version_sha256(6).expect("v6 fingerprint");
+    let v7 = backup_table_spec_fingerprint_for_memory_version_sha256(7).expect("v7 fingerprint");
+    let current = current_backup_table_spec_fingerprint_sha256().expect("v8 fingerprint");
+    assert_ne!(old, v6);
+    assert_eq!(v5, v6);
+    assert_ne!(v6, v7);
+    assert_eq!(v7, current, "v8 adds fields, not backup table queries");
     assert!(backup_table_spec_fingerprint_for_memory_version_sha256(3).is_err());
-    assert!(backup_table_spec_fingerprint_for_memory_version_sha256(7).is_err());
+    assert!(backup_table_spec_fingerprint_for_memory_version_sha256(9).is_err());
     for table in ["formal_memory_records", "formal_memory_organizer_inputs"] {
         let spec = BACKUP_SPECS.iter().find(|spec| spec.table_name == table).expect("backup spec");
         assert!(spec.query.contains("_logical"));
@@ -128,7 +224,7 @@ fn calibration_historical_backup_fixture(
     workspace: &str,
     version: u32,
 ) -> (BackupRequest, String, XingshiBackupManifest) {
-    assert!(matches!(version, 4 | 5));
+    assert!(supported_backup_schema(version));
     let request = BackupRequest {
         backup_id: format!("xbackup_calibration_v{version}"),
         run_id: format!("calibration-export-v{version}"),
@@ -145,7 +241,7 @@ fn calibration_historical_backup_fixture(
     let schema_fingerprint = postgres_schema_fingerprint_for_memory_version_sha256(&mut transaction, version)
         .expect("actual pre-v6 schema fingerprint, never a fabricated hash");
     let mut tables = Vec::new();
-    for spec in current_backup_specs().expect("unchanged logical inventory") {
+    for spec in backup_specs_for_version(version).expect("historical logical inventory") {
         let query = match (version, spec.table_name) {
             (4, "formal_memory_records") => V4_INLINE_MEMORY_RECORD_BACKUP_QUERY,
             (4, "formal_memory_organizer_inputs") => V4_INLINE_MEMORY_INPUT_BACKUP_QUERY,
@@ -204,6 +300,395 @@ fn calibration_historical_backup_fixture(
     load_and_verify_backup(&directory, &request, "calibration-v6-test")
         .expect("historical artifact verifies before any v6 migration");
     (request, manifest_sha256, manifest)
+}
+
+#[test]
+#[ignore = "requires prepared PostgreSQL runtime; operates only on a synthetic cluster"]
+fn knowledge_extensions_v8_upgrade_query_internalize_and_restore() {
+    use crate::{KnowledgeInternalizeRequest, KnowledgeListRequest, KnowledgeReadRequest,
+        KnowledgeWriteRequest, PostgresXingshiFormalStore};
+    use yichen_postgres_runtime::{BackupKind, BootstrapCredential, DatabaseTarget,
+        MigrationApplyHook, MigrationSet, PostgresBackupService, PostgresClusterInitializer,
+        PostgresProcessManager, PostgresRuntimeErrorKind, WorkspaceDatabaseKey};
+
+    let directory = PayloadFixtureDirectory::new();
+    let runtime = PathBuf::from(std::env::var_os("YICHEN_POSTGRES_RUNTIME").expect("prepared runtime"));
+    let cluster = directory.root.join("cluster");
+    let secret = unique_test_id();
+    let credential = BootstrapCredential::from_secret(secret.clone()).expect("synthetic credential");
+    PostgresClusterInitializer::new(&runtime, &cluster).unwrap().initialize(&credential).unwrap();
+    let mut manager = PostgresProcessManager::new(&runtime, &cluster, credential).unwrap();
+    manager.start().expect("start the synthetic cluster");
+    let catalog = manager.database_catalog().unwrap();
+    let workspace = "knowledge-v8-fixture";
+    let migrations = crate::xingshi_formal_migration_set().unwrap();
+    let historical = |version| MigrationSet::new(migrations.module().clone(),
+        migrations.migrations()[..version].to_vec()).unwrap();
+    let v6 = historical(6);
+    let v7 = historical(7);
+    let targets = ["source", "v6-restore", "v7-restore", "v8-restore"].map(|name| {
+        let key = WorkspaceDatabaseKey::new(sha256_bytes(name.as_bytes())[..32].to_owned()).unwrap();
+        catalog.ensure_workspace_database(&key).unwrap();
+        let target = DatabaseTarget::workspace(&key);
+        catalog.apply_migrations(&target, &yichen_jobs::job_migration_set().unwrap()).unwrap();
+        target
+    });
+    catalog.apply_migrations(&targets[0], &v6).expect("immutable v1-v6 prefix");
+    let governance = crate::beichen_governance_migration_set().unwrap();
+    catalog.apply_migrations(&targets[0], &governance).expect("historical owner dependencies");
+    let mut source = catalog.connect(&targets[0]).unwrap();
+    source.execute("INSERT INTO yichen_xingshi.temporary_knowledge_records
+        (workspace_id,knowledge_id,content,tags_json,source_refs_json,recorded_at_unix_ms,
+         write_lease_id,revision,created_at_unix_ms,updated_at_unix_ms)
+        VALUES ($1,'source-v7','The only historical body marker','[\"old-tag\"]','[]',1,'lease',1,1,1)",
+        &[&workspace]).unwrap();
+    source.execute("INSERT INTO yichen_xingshi.formal_settings
+        (workspace_id,enabled,timezone_name,binding_profile_id,revision,created_at_unix_ms,updated_at_unix_ms)
+        VALUES ($1,TRUE,'UTC',$2,1,1,1)", &[&workspace, &crate::XINGSHI_FORMAL_BINDING_PROFILE_ID]).unwrap();
+    let backups = directory.root.join("snapshots");
+    let historic_v6 = calibration_historical_backup_fixture(&mut source, &backups, workspace, 6);
+    drop(source);
+    manager.stop(yichen_runtime::StopReason::ApplicationShutdown).expect("cleanly stop the v6 owner");
+    assert!(!cluster.join("postmaster.pid").exists(), "do not copy a running cluster");
+    let cold = directory.root.join("v6-cold-snapshot");
+    copy_stopped_knowledge_fixture(&cluster, &cold);
+
+    manager.start().expect("cold reopen of the v6 source owner");
+    let catalog = manager.database_catalog().unwrap();
+    let mut source = catalog.connect(&targets[0]).unwrap();
+    let preflight = || {
+        let service = PostgresBackupService::new(&catalog, &directory.root.join("migration-preflight"),
+            "0.2.3").expect("standard workspace PG preflight");
+        let dump = service.create_backup(&targets[0], BackupKind::MigrationPreflight).unwrap();
+        let check = service.validate_restore(&dump).expect("preflight pg_restore and ledger verification");
+        assert_eq!(check.backup_id, dump.manifest().backup_id);
+        assert!(check.temporary_database_removed && dump.manifest().dump_size_bytes > 0);
+        dump.manifest().backup_id.clone()
+    };
+    let before_v7 = preflight();
+    let fault = v7.clone().with_apply_hooks(vec![MigrationApplyHook::new(7, "SELECT 1;").unwrap()
+        .with_completion_sql("SELECT 1 / 0;").unwrap()]).unwrap();
+    assert_eq!(catalog.apply_migrations(&targets[0], &fault).unwrap_err().kind(),
+        PostgresRuntimeErrorKind::MigrationApplyFailed);
+    assert_eq!(catalog.migration_status(&targets[0], &migrations).unwrap().pending_versions, vec![7, 8]);
+    assert_eq!(historic_v6.2.postgres_schema_fingerprint_sha256,
+        postgres_schema_fingerprint_for_memory_version_sha256(&mut source, 6).unwrap());
+    let upgraded = catalog.apply_migrations(&targets[0], &v7).expect("nonempty v6 to v7");
+    assert_eq!((upgraded.previous_version, upgraded.current_version, upgraded.applied_versions), (6, 7, vec![7]));
+    let title = source.query_one("SELECT title FROM yichen_xingshi.temporary_knowledge_records
+        WHERE workspace_id=$1 AND knowledge_id='source-v7'", &[&workspace]).unwrap();
+    assert!(title.get::<_, Option<String>>(0).is_none(), "v7 does not invent a title for v6");
+    source.execute("UPDATE yichen_xingshi.temporary_knowledge_records SET title='Old temporary'
+        WHERE workspace_id=$1 AND knowledge_id='source-v7'", &[&workspace]).unwrap();
+    source.execute("INSERT INTO yichen_xingshi.formal_knowledge_records
+        (workspace_id,knowledge_id,title,content,tags_json,revision,created_at_unix_ms,updated_at_unix_ms)
+        VALUES ($1,'target-v7','Old formal','Original formal body','[]',1,1,1)", &[&workspace]).unwrap();
+    let historic = calibration_historical_backup_fixture(&mut source, &backups, workspace, 7);
+    let before_v8 = preflight();
+    let upgraded = catalog.apply_migrations(&targets[0], &migrations).expect("upgrade the real v7 catalog");
+    assert_eq!((upgraded.previous_version, upgraded.current_version, upgraded.applied_versions), (7, 8, vec![8]));
+    assert_eq!(catalog.migration_status(&targets[0], &v6).unwrap_err().kind(),
+        PostgresRuntimeErrorKind::MigrationDatabaseAhead, "the v6 owner cannot adopt v8 data");
+    assert_eq!(catalog.migration_status(&targets[0], &v7).unwrap_err().kind(),
+        PostgresRuntimeErrorKind::MigrationDatabaseAhead, "the v7 owner cannot adopt v8 data");
+    assert_eq!(historic.2.postgres_schema_fingerprint_sha256,
+        postgres_schema_fingerprint_for_memory_version_sha256(&mut source, 7).unwrap());
+    let store = PostgresXingshiFormalStore::new(catalog.connect(&targets[0]).unwrap());
+    let list = |scope, query: Option<&str>, limit, offset, full| {
+        let request: KnowledgeListRequest = serde_json::from_value(json!({"scope":scope,"query":query,
+            "limit":limit,"offset":offset})).unwrap();
+        serde_json::to_value(store.list_knowledge(workspace, &request, full).unwrap()).unwrap()
+    };
+    let read = |scope, id: &str| {
+        let request: KnowledgeReadRequest = serde_json::from_value(json!({"scope":scope,"id":id})).unwrap();
+        serde_json::to_value(store.read_knowledge(workspace, &request).unwrap()).unwrap()
+    };
+    let write = |key, now, payload| {
+        let request: KnowledgeWriteRequest = serde_json::from_value(payload).unwrap();
+        serde_json::to_value(store.write_knowledge(workspace, key, now, request).unwrap()).unwrap()
+    };
+    assert_eq!(read("temporary", "source-v7")["custom_fields"], json!({}));
+    assert_eq!(read("formal", "target-v7")["field_schema_snapshot"], json!([]));
+    let change_log = json!({"key":"change_log","label":"Change log","description":"", "kind":"text","count":null});
+    let legacy_log = json!({"key":"change_log","label":"An existing custom field","description":"", "kind":"tags","count":null});
+    let old_source = write("source-extension", 2, json!({"scope":"temporary", "target":{"id":"source-v7","revision":1},
+        "title":"Old temporary", "content":"The only historical body marker",
+        "custom_fields":{"keywords":["shared", "historic"], "retired_note":["first persistent note", "first persistent note"],
+            "change_log":[" Supplement archived details "]},
+        "field_schema_snapshot":[{"key":"keywords","label":"Historic keywords","description":"", "kind":"tags","count":25},
+            {"key":"retired_note","label":"Old note","description":"", "kind":"text","count":null}, change_log]}));
+    let old_source_ref = json!({"id":"source-v7","revision":old_source["record"]["revision"]});
+    assert_eq!(old_source["record"]["tags"], json!(["old-tag"]));
+    assert!(old_source["record"].get("custom_fields").is_none());
+    let source_history = "1970-01-01T00:00:00.002Z | Supplement archived details";
+    assert_eq!(read("temporary", "source-v7")["custom_fields"]["change_log"], json!([source_history]));
+    let noop = write("reason-only", 3, json!({"scope":"temporary", "target":old_source_ref,
+        "title":"Old temporary", "content":"The only historical body marker",
+        "custom_fields":{"change_log":["Not a real edit"]}, "field_schema_snapshot":[change_log]}));
+    assert_eq!(noop["disposition"], "unchanged");
+    assert_eq!(noop["record"]["revision"], old_source_ref["revision"]);
+    assert_eq!(read("temporary", "source-v7")["custom_fields"]["change_log"], json!([source_history]));
+    let second = write("second-source", 3, json!({"scope":"temporary", "title":"Different title",
+        "content":"A second body", "related_limit":1,
+        "custom_fields":{"keywords":["shared", "next"], "unknown_value":["Unique_Unknown_Value"],
+            "change_log":["First reason", "Second reason"]},
+        "field_schema_snapshot":[{"key":"keywords","label":"New keywords","description":"", "kind":"tags","count":null}, change_log]}));
+    assert_eq!(second["related"][0]["id"], "source-v7");
+    assert_eq!(second["related"][0]["shared_tags"], json!(["shared"]));
+    assert!(second["related"][0].get("custom_fields").is_none());
+    let second_ref = json!({"id":second["record"]["id"],"revision":second["record"]["revision"]});
+    let first_reason = "1970-01-01T00:00:00.003Z | First reason";
+    let second_reason = "1970-01-01T00:00:00.003Z | Second reason";
+    assert_eq!(read("temporary", second_ref["id"].as_str().unwrap())["custom_fields"]["change_log"],
+        json!([first_reason, second_reason]));
+    assert_eq!(list("temporary", Some("HISTORICAL BODY"), 10, 0, false)["total"], 1);
+    assert_eq!(list("temporary", Some("old-tag"), 10, 0, false)["total"], 1);
+    assert_eq!(list("temporary", Some("historic"), 1, 9, false)["total"], 1);
+    assert_eq!(list("temporary", Some("historic"), 1, 9, false)["records"], json!([]));
+    assert_eq!(list("temporary", Some("unique_unknown_value"), 10, 0, false)["total"], 1);
+    assert_eq!(list("temporary", Some("unique unknown value"), 10, 0, false)["total"], 0);
+    assert_eq!(list("temporary", Some("retired_note"), 10, 0, false)["total"], 0);
+    assert_eq!(list("temporary", None, 1, 0, true)["next_offset"], 1);
+    assert_eq!(list("temporary", None, 1, 1, true)["records"][0]["custom_fields"]["retired_note"],
+        json!(["first persistent note", "first persistent note"]));
+    let query: KnowledgeListRequest = serde_json::from_value(json!({"scope":"temporary"})).unwrap();
+    assert_eq!(store.list_knowledge("different-workspace", &query, true).unwrap().total, 0);
+
+    let internalize = |rev| {
+        let request: KnowledgeInternalizeRequest = serde_json::from_value(json!({
+            "sources":[old_source_ref, second_ref], "target":{"id":"target-v7","revision":rev},
+            "entry":{"title":"Combined formal", "content":"Combined body",
+                "custom_fields":{"formal_note":["explicit formal value"], "change_log":["Merge matched findings"]},
+                "field_schema_snapshot":[change_log]}, "related_limit":0
+        })).unwrap();
+        store.internalize_knowledge(workspace, "merge", 4, request)
+    };
+    assert_eq!(internalize(99).unwrap_err().kind(), XingshiFormalErrorKind::Conflict);
+    assert_eq!(list("pending", None, 10, 0, false)["total"], 2);
+    assert_eq!(read("formal", "target-v7")["content"], "Original formal body");
+    let result = internalize(1).expect("atomic formal update and both source marks");
+    assert_eq!(result.internalized.len(), 2);
+    assert_eq!(list("pending", None, 10, 0, false)["total"], 0);
+    let formal = read("formal", "target-v7");
+    let keywords = formal["custom_fields"]["keywords"].as_array().unwrap();
+    assert_eq!(keywords.len(), 3);
+    for expected in ["shared", "historic", "next"] {
+        assert!(keywords.contains(&json!(expected)));
+    }
+    let unknown = json!(["Unique_Unknown_Value"]);
+    assert_eq!(formal["custom_fields"]["unknown_value"], unknown);
+    assert_eq!(formal["custom_fields"]["retired_note"], json!(["first persistent note", "first persistent note"]));
+    assert_eq!(formal["custom_fields"]["formal_note"], json!(["explicit formal value"]));
+    let history = formal["custom_fields"]["change_log"].as_array().unwrap();
+    assert_eq!(history.len(), 4);
+    for entry in [source_history, first_reason, second_reason] {
+        assert!(history.contains(&json!(entry)), "source history keeps its original timestamp");
+    }
+    assert_eq!(history.last(), Some(&json!("1970-01-01T00:00:00.004Z | Merge matched findings")));
+    let expected_snapshot = formal["field_schema_snapshot"].clone();
+    write("old-client-edit", 5, json!({"scope":"formal", "target":{"id":"target-v7","revision":formal["revision"]},
+        "title":"Edited without extensions", "content":"Revised body"}));
+    let updated = read("formal", "target-v7");
+    assert_eq!(updated["custom_fields"], formal["custom_fields"], "omitting a retired field does not fabricate a reason");
+    assert_eq!(updated["field_schema_snapshot"], expected_snapshot);
+    assert_eq!(list("formal", Some("Unique_Unknown_Value"), 10, 0, false)["total"], 1);
+
+    let link_source = write("ordinary-log", 6, json!({"scope":"temporary", "title":"Another record",
+        "content":"Another source body", "custom_fields":{"change_log":["Ordinary value"]},
+        "field_schema_snapshot":[legacy_log], "related_limit":0}));
+    let link_id = link_source["record"]["id"].as_str().unwrap();
+    assert_eq!(read("temporary", link_id)["custom_fields"]["change_log"], json!(["Ordinary value"]));
+    let patched_link = write("replace-ordinary-log", 7, json!({"scope":"temporary", "title":"Another record",
+        "content":"Another source body", "custom_fields":{"change_log":["Raw ordinary replacement"]},
+        "field_schema_snapshot":[legacy_log], "related_limit":0,
+        "target":{"id":link_id,"revision":link_source["record"]["revision"]}}));
+    assert_eq!(read("temporary", link_id)["custom_fields"]["change_log"], json!(["Raw ordinary replacement"]));
+    let link: KnowledgeInternalizeRequest = serde_json::from_value(json!({
+        "sources":[{"id":link_id,"revision":patched_link["record"]["revision"]}],
+        "target":{"id":"target-v7","revision":updated["revision"]}, "related_limit":0,
+    })).unwrap();
+    store.internalize_knowledge(workspace, "associate", 8, link).expect("associate without fabricating an edit");
+    let associated = read("formal", "target-v7");
+    assert_eq!(associated["content"], updated["content"]);
+    let mut expected_history = history.clone();
+    expected_history.push(json!("Raw ordinary replacement"));
+    assert_eq!(associated["custom_fields"]["change_log"], json!(expected_history));
+    let changed_shape = write("shape-changed", 9, json!({"scope":"formal", "title":"Edited without extensions",
+        "content":"Revised body", "custom_fields":{"change_log":["Raw compatible archive value"]},
+        "field_schema_snapshot":[legacy_log], "related_limit":0,
+        "target":{"id":"target-v7","revision":associated["revision"]}}));
+    expected_history.push(json!("Raw compatible archive value"));
+    write("empty-history-patch", 10, json!({"scope":"formal", "title":"Edited without extensions",
+        "content":"Revised body", "custom_fields":{"change_log":[]}, "field_schema_snapshot":[change_log],
+        "target":{"id":"target-v7","revision":changed_shape["record"]["revision"]}}));
+    let updated = read("formal", "target-v7");
+    assert_eq!(updated["custom_fields"]["change_log"], json!(expected_history));
+    assert_eq!(updated["field_schema_snapshot"], expected_snapshot);
+
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let claim_backup = |suffix, period: &str, now| store.claim_period(crate::ClaimPeriodRequest {
+        run_id: format!("knowledge-v8-backup-run-{suffix}"), job_id: format!("knowledge-v8-backup-job-{suffix}"),
+        workspace_id: workspace.to_owned(), task_kind: crate::FormalTaskKind::MonthlyBackup,
+        period_key: period.to_owned(), trigger_kind: "manual".to_owned(), timezone_name: "UTC".to_owned(),
+        window_start_unix_ms: now, window_end_exclusive_unix_ms: now + 1,
+        graph_id: "knowledge-fixture-backup".to_owned(), graph_hash: "1".repeat(64), binding_version: 1,
+        prompt_bundle_hash: "2".repeat(64), output_contract_version: 1, route: json!({}),
+        source_selection: None, supersession_kind: None, supersedes_run_id: None,
+        source_fingerprint_sha256: None, now_unix_ms: now,
+    }).expect("claim the owner backup without a provider").run;
+    let run = claim_backup("genesis", "2026-10", now);
+    let backup = BackupRequest { backup_id: "xbackup_knowledge_v8".to_owned(),
+        run_id: run.run_id.clone(), workspace_id: workspace.to_owned(), period_key: run.period_key.clone(),
+        created_at_unix_ms: run.created_at_unix_ms };
+    let service = XingshiJsonlBackupService::new(catalog.connect(&targets[0]).unwrap(),
+        &backups, "calibration-v6-test").unwrap();
+    let queue = yichen_jobs::PostgresJobQueue::new(catalog.connect(&targets[0]).unwrap());
+    let fence = super::backup_audit_tests::claim_incremental_backup_step(
+        &store, &queue, &run, "knowledge-v8-backup-worker", now, 808,
+    );
+    let initial = service.create_incremental_backup_fenced(backup.clone(), &fence, now + 4)
+        .expect("production v8 first monthly backup");
+    assert_eq!(initial.disposition, IncrementalBackupCreateDisposition::BaselineAndAppended);
+    assert_eq!(initial.manifest.previous_segment_id, None);
+    assert_eq!(initial.manifest.change_count, 0);
+    let exported = initial.baseline_backup.expect("full recovery anchor");
+    assert_eq!(exported.manifest.postgres_migration_version, 8);
+    assert_eq!(exported.manifest.tables.iter().find(|t| t.table_name == FORMAL_KNOWLEDGE_TABLE)
+        .unwrap().logical_row_count, 1);
+    super::backup_audit_tests::finalize_incremental_backup_run(&store, &queue, &run, &fence, now + 6);
+    let current = (backup.clone(), exported.manifest_sha256.clone(), exported.manifest);
+    for (target, (backup, expected_manifest_sha256, manifest)) in targets[1..].iter().zip([historic_v6, historic, current]) {
+        catalog.apply_migrations(target, &migrations).expect("isolated current restore owner");
+        catalog.apply_migrations(target, &governance).expect("restore owner dependencies");
+        let service = XingshiJsonlBackupService::new(catalog.connect(target).unwrap(),
+            &backups, "calibration-v6-test").unwrap();
+        let receipt = service.restore_backup_offline(XingshiOfflineRestoreRequest {
+            restore_id: format!("restore-knowledge-v{}", manifest.postgres_migration_version), backup,
+            expected_manifest_sha256, offline_fence_id:"synthetic-offline".to_owned(),
+            mode:XingshiRestoreMode::RequireEmpty, restored_at_unix_ms:now + 1_000,
+        }).expect("real restore using historical and current catalogs");
+        assert_eq!(receipt.restored_row_counts["temporary_knowledge_records"],
+            if manifest.postgres_migration_version == 8 { 3 } else { 1 });
+        assert!(receipt.restored_row_error_counts.values().all(|count| *count == 0));
+        let mut inspect = catalog.connect(target).unwrap();
+        let old = inspect.query_one("SELECT title,content,tags_json FROM yichen_xingshi.temporary_knowledge_records
+            WHERE workspace_id=$1 AND knowledge_id='source-v7'", &[&workspace]).unwrap();
+        assert_eq!(old.get::<_, String>(1), "The only historical body marker");
+        assert_eq!(old.get::<_, Value>(2), json!(["old-tag"]));
+        if manifest.postgres_migration_version == 6 {
+            assert!(old.get::<_, Option<String>>(0).is_none());
+            assert_eq!(inspect.query_one("SELECT count(*) FROM yichen_xingshi.formal_knowledge_records
+                WHERE workspace_id=$1", &[&workspace]).unwrap().get::<_, i64>(0), 0);
+            continue;
+        }
+        assert_eq!(receipt.restored_row_counts[FORMAL_KNOWLEDGE_TABLE], 1);
+        let row = inspect.query_one("SELECT title,custom_fields_json,field_schema_snapshot_json
+            FROM yichen_xingshi.formal_knowledge_records WHERE workspace_id=$1 AND knowledge_id='target-v7'",
+            &[&workspace]).unwrap();
+        if manifest.postgres_migration_version == 7 {
+            assert_eq!(row.get::<_, &str>(0), "Old formal");
+            assert_eq!(row.get::<_, Value>(1), json!({}));
+            assert_eq!(row.get::<_, Value>(2), json!([]));
+        } else {
+            assert_eq!(row.get::<_, &str>(0), "Edited without extensions");
+            assert_eq!(row.get::<_, Value>(1), updated["custom_fields"]);
+            assert_eq!(row.get::<_, Value>(2), expected_snapshot);
+        }
+    }
+
+    write("next-month-edit", now + 20, json!({
+        "scope":"formal", "target":{"id":"target-v7","revision":updated["revision"]},
+        "title":"Title after clean anchor", "content":"Formal entry body after the first delta"
+    }));
+    let later = read("formal", "target-v7");
+    assert_eq!(later["custom_fields"], updated["custom_fields"]);
+    assert_eq!(later["field_schema_snapshot"], expected_snapshot);
+    let run = claim_backup("delta", "2026-11", now + 22);
+    let fence = super::backup_audit_tests::claim_incremental_backup_step(
+        &store, &queue, &run, "knowledge-v8-delta-worker", now + 22, 809,
+    );
+    let delta_request = BackupRequest {
+        backup_id: "xbackup_knowledge_v8_delta".to_owned(),
+        run_id: run.run_id.clone(), workspace_id: workspace.to_owned(),
+        period_key: run.period_key.clone(), created_at_unix_ms: run.created_at_unix_ms,
+    };
+    let delta = service.create_incremental_backup_fenced(delta_request.clone(), &fence, now + 26)
+        .expect("append one nonempty change segment to the matching anchor");
+    assert_eq!(delta.disposition, IncrementalBackupCreateDisposition::Appended);
+    assert_eq!(delta.manifest.previous_segment_id.as_deref(), Some(initial.segment_id.as_str()));
+    assert_eq!(delta.manifest.baseline_manifest_sha256, exported.manifest_sha256);
+    assert!(delta.manifest.change_count > 0 && delta.baseline_backup.is_none());
+    let retry = service.create_incremental_backup_fenced(delta_request, &fence, now + 27)
+        .expect("lost segment receipt recovered without moving the cursor again");
+    assert_eq!(retry.disposition, IncrementalBackupCreateDisposition::Existing);
+    assert_eq!(retry.manifest_sha256, delta.manifest_sha256);
+    assert_eq!(retry.segment_id, delta.segment_id);
+    super::backup_audit_tests::finalize_incremental_backup_run(&store, &queue, &run, &fence, now + 30);
+    drop(queue);
+    drop(service);
+    drop(store);
+    drop(source);
+    manager.stop(yichen_runtime::StopReason::ApplicationShutdown).expect("close all committed v8 data");
+    manager.start().expect("cold reopen of the upgraded owner");
+    let catalog = manager.database_catalog().unwrap();
+    let store = PostgresXingshiFormalStore::new(catalog.connect(&targets[0]).unwrap());
+    let request: KnowledgeReadRequest = serde_json::from_value(json!({"scope":"formal","id":"target-v7"})).unwrap();
+    assert_eq!(serde_json::to_value(store.read_knowledge(workspace, &request).unwrap()).unwrap(), later);
+    let restore = XingshiJsonlBackupService::new(catalog.connect(&targets[3]).unwrap(),
+        &backups, "calibration-v6-test").unwrap();
+    let restored = restore.restore_backup_offline(XingshiOfflineRestoreRequest {
+        restore_id: "restore-knowledge-v8-with-delta".to_owned(),
+        backup, expected_manifest_sha256: exported.manifest_sha256,
+        offline_fence_id: "synthetic-offline".to_owned(), mode: XingshiRestoreMode::ReplaceWorkspace,
+        restored_at_unix_ms: now + 2_000,
+    }).expect("restore the verified v8 baseline plus its actual new delta");
+    assert!(restored.restored_row_error_counts.values().all(|count| *count == 0));
+    let target_store = PostgresXingshiFormalStore::new(catalog.connect(&targets[3]).unwrap());
+    assert_eq!(serde_json::to_value(target_store.read_knowledge(workspace, &request).unwrap()).unwrap(), later);
+    drop(target_store);
+    drop(restore);
+    drop(store);
+    manager.stop(yichen_runtime::StopReason::ApplicationShutdown).unwrap();
+    let restored_cluster = directory.root.join("v6-cold-restored");
+    copy_stopped_knowledge_fixture(&cold, &restored_cluster);
+    let credential = BootstrapCredential::from_secret(secret).unwrap();
+    let mut restored = PostgresProcessManager::new(&runtime, &restored_cluster, credential).unwrap();
+    restored.start().expect("start an isolated copy of the stopped v6 files");
+    let catalog = restored.database_catalog().unwrap();
+    assert_eq!(catalog.migration_status(&targets[0], &v6).unwrap().current_version, 6);
+    let mut inspect = catalog.connect(&targets[0]).unwrap();
+    assert_eq!(inspect.query_one("SELECT content FROM yichen_xingshi.temporary_knowledge_records
+        WHERE workspace_id=$1 AND knowledge_id='source-v7'", &[&workspace]).unwrap().get::<_, String>(0),
+        "The only historical body marker");
+    assert!(inspect.query_one("SELECT to_regclass('yichen_xingshi.formal_knowledge_records') IS NULL", &[])
+        .unwrap().get::<_, bool>(0));
+    drop(inspect);
+    restored.stop(yichen_runtime::StopReason::ApplicationShutdown).unwrap();
+    println!("knowledge persistence: v6, v7, v8; validated PG preflights {before_v7}, {before_v8}; \
+        v6 physical restore, v6/v7/v8 logical readback, v8 process restart; \
+        clean v8 anchor {} and delta {} ({} changes)", initial.segment_id, delta.segment_id, delta.manifest.change_count);
+}
+
+fn copy_stopped_knowledge_fixture(source: &Path, destination: &Path) {
+    fs::create_dir(destination).expect("new isolated PG directory");
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let entry_path = entry.path();
+        let metadata = fs::symlink_metadata(&entry_path).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            assert_eq!(metadata.file_attributes() & 0x400, 0, "no reparse points in PG fixture");
+        }
+        assert!(!metadata.file_type().is_symlink(), "no links in PG fixture");
+        let target = destination.join(entry.file_name());
+        if metadata.is_dir() {
+            copy_stopped_knowledge_fixture(&entry_path, &target);
+        } else {
+            assert!(metadata.is_file(), "only ordinary PG files can be copied");
+            fs::copy(&entry_path, &target).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -284,14 +769,15 @@ fn calibration_v6_preserves_v4_v5_restore_and_rejects_unrelated_schema_drift() {
     let interrupted = MigrationSet::new(MigrationModuleId::new("yichen.xingshi.formal").expect("module"),
         interrupted_definitions).expect("synthetic pending-v6 failure set");
     assert!(catalog.apply_migrations(&targets[0], &interrupted).is_err());
-    assert_eq!(catalog.migration_status(&targets[0], &migrations).expect("failed v6 remains pending")
+    let v6_migrations = historical(6);
+    assert_eq!(catalog.migration_status(&targets[0], &v6_migrations).expect("failed v6 remains pending")
         .pending_versions, vec![6]);
     assert_eq!(v5.2.postgres_schema_fingerprint_sha256,
         postgres_schema_fingerprint_for_memory_version_sha256(&mut source, 5)
             .expect("failed migration atomically restored checks, index and ledger"));
     let upgrade = PostgresBackupService::new(&catalog, &directory.root.join("migration-preflight"), "calibration-v6-test")
         .expect("standard migration backup service")
-        .apply_migrations_with_backup(&targets[0], &migrations).expect("standard backup plus atomic v6");
+        .apply_migrations_with_backup(&targets[0], &v6_migrations).expect("standard backup plus atomic v6");
     upgrade.backup.validate_integrity().expect("verified saved migration-preflight backup");
     assert_eq!(upgrade.migration.previous_version, 5);
     assert_eq!(upgrade.migration.current_version, 6);
@@ -301,14 +787,15 @@ fn calibration_v6_preserves_v4_v5_restore_and_rejects_unrelated_schema_drift() {
         .expect("preserved real ledger").iter()
         .map(|row| (row.get::<_, i32>(0), row.get::<_, String>(1))).collect::<Vec<_>>();
     assert_eq!(historical_ledger, migrated_ledger);
+    catalog.apply_migrations(&targets[0], &migrations).expect("additive knowledge migration");
     for historical_snapshot in [&v4, &v5] {
         assert_eq!(historical_snapshot.2.postgres_schema_fingerprint_sha256,
             postgres_schema_fingerprint_for_memory_version_sha256(&mut source,
                 historical_snapshot.2.postgres_migration_version).expect("exact historical schema projection"));
     }
-    let current_fingerprint = postgres_schema_fingerprint_sha256(&mut source).expect("actual migrated v6 schema");
+    let current_fingerprint = postgres_schema_fingerprint_sha256(&mut source).expect("actual migrated schema");
     for target in &targets[1..] {
-        catalog.apply_migrations(target, &migrations).expect("fresh v1 through v6 installation");
+        catalog.apply_migrations(target, &migrations).expect("fresh installation");
         catalog.apply_migrations(target, &crate::beichen_governance_migration_set().expect("governance schema"))
             .expect("fresh governance schema after its formal prerequisites");
         let mut inspect = catalog.connect(target).expect("fresh inspection");
@@ -318,7 +805,7 @@ fn calibration_v6_preserves_v4_v5_restore_and_rejects_unrelated_schema_drift() {
             JOIN pg_namespace AS namespace ON namespace.oid=relation.relnamespace
             WHERE namespace.nspname='yichen_xingshi' AND relation.relkind IN ('r','p')
               AND NOT relation.relispartition", &[]).expect("physical table inventory").get(0);
-        assert_eq!(table_count, 60);
+        assert_eq!(table_count, 61);
     }
 
     for (target, (backup, expected_manifest_sha256, manifest)) in targets[1..].iter().zip([v4, v5]) {
@@ -352,7 +839,7 @@ fn calibration_v6_preserves_v4_v5_restore_and_rejects_unrelated_schema_drift() {
                 inspect.batch_execute(remove).expect("remove only the owned drift fixture");
             }
         }
-        let receipt = service.restore_backup_offline(request).expect("real historical snapshot restores into v6");
+        let receipt = service.restore_backup_offline(request).expect("real historical snapshot restores into current schema");
         assert_eq!(receipt.restored_row_counts["temporary_knowledge_records"], 1);
         assert_eq!(receipt.restored_row_counts["formal_memory_records"], 1);
         assert!(receipt.restored_row_error_counts.values().all(|count| *count == 0));
@@ -600,7 +1087,7 @@ fn segmented_memory_pg_round_trip_rejects_corruption_and_preserves_source_identi
     let metadata = load_restore_table_metadata(&mut restore, "formal_memory_records").expect("metadata");
     restore.execute("DELETE FROM yichen_xingshi.formal_memory_records WHERE workspace_id=$1 AND canonical_memory_id=$2",
         &[&workspace, old_id]).expect("replace only fixture row");
-    apply_restore_row(&mut restore, "formal_memory_records", &metadata, "snapshot", &old_row, true)
+    apply_restore_row(&mut restore, "formal_memory_records", &metadata, "snapshot", &old_row, true, 4)
         .expect("v4 inline restore atomically re-segments");
     restore.commit().expect("synthetic restore commit");
 
@@ -748,7 +1235,8 @@ fn segmented_memory_pg_round_trip_rejects_corruption_and_preserves_source_identi
         WHERE workspace_id=$1 AND canonical_memory_id=$2 AND payload_kind='record'
           AND payload_revision=$3 AND segment_index=1", &[&workspace, memory_id, &initial_revision_i64]).expect("missing old segment only in fixture");
     let metadata = load_restore_table_metadata(&mut replace_corrupt, "formal_memory_records").expect("restore metadata");
-    apply_restore_row(&mut replace_corrupt, "formal_memory_records", &metadata, "update", &full_restore, true)
+    apply_restore_row(&mut replace_corrupt, "formal_memory_records", &metadata, "update", &full_restore, true,
+        XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION)
         .expect("full verified intent restores an existing corrupted segmented row without preview upsert");
     assert!(replace_corrupt.query_one("SELECT yichen_xingshi.assert_current_formal_memory_payload($1,$2)",
         &[&workspace, memory_id]).expect("restored full closure").get::<_, bool>(0));

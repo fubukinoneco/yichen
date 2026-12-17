@@ -10,6 +10,7 @@ import {
   activeDesktopWindows,
   componentWindowFromBinding,
   createLayoutSnapshot,
+  designDesktopWindowInput,
   hasLocalFilesWindowLayoutCapacity,
   initialWindowManagerState,
   invalidPendingComponentProjections,
@@ -141,6 +142,51 @@ test("new windows are unlocked, per-window locks block ordinary geometry, and ed
   assert.equal(state.layoutStrategy, "overlap");
   assert.deepEqual(state.windows[0]?.rect, lockedRect);
   assert.equal(state.windows[0]?.locked, true);
+});
+
+test("the design window keeps its personal desktop layout, lock and restore rectangle", () => {
+  const input = designDesktopWindowInput();
+  const windowId = input.id;
+  let state = windowReducer(withViewport(), { type: "window.open", window: input });
+  state = windowReducer(state, { type: "layout.edit_started" });
+  const rect = { x: 36, y: 48, width: 800, height: 500 };
+  state = windowReducer(state, { type: "window.resize", windowId, rect });
+  state = windowReducer(state, { type: "layout.save_succeeded", revision: 1 });
+  assert.equal(state.windows[0]?.locked, true);
+  state = windowReducer(state, { type: "window.maximized_changed", windowId, maximized: true });
+  assert.deepEqual(state.windows[0]?.restoreRect, rect);
+  state = windowReducer(state, { type: "window.presentation_changed", windowId, presentation: "minimized" });
+  assert.equal(windowPresentation(state.windows[0]!), "minimized");
+
+  const snapshot = createLayoutSnapshot(state);
+  const originalDesktop = state.activeDesktopId;
+  state = windowReducer(initialWindowManagerState, { type: "layout.loaded", snapshot, personalWorkspaceId: "test.person" });
+  assert.equal(state.windows[0]?.desktopId, originalDesktop);
+  assert.equal(state.windows[0]?.locked, true);
+  state = windowReducer(state, { type: "desktop.created" });
+  assert.ok(activeDesktopWindows(state, true).every((window) => window.id !== windowId));
+  state = windowReducer(state, { type: "desktop.switched", desktopId: originalDesktop });
+  state = windowReducer(state, { type: "window.presentation_changed", windowId, presentation: "desktop" });
+  state = windowReducer(state, { type: "window.maximized_changed", windowId, maximized: false });
+  assert.deepEqual(activeDesktopWindows(state)[0]?.rect, rect);
+});
+
+test("the design projection refuses a forged target in remote layouts or a noncanonical window ID", () => {
+  const window = designDesktopWindowInput();
+  const personal = windowReducer(withViewport(), { type: "window.open", window });
+  const remoteId = "desktop.workspace_0011223344556677";
+  const snapshot = createLayoutSnapshot(personal);
+  const remote = windowReducer(withViewport(), {
+    type: "layout.loaded",
+    snapshot: { ...snapshot, desktop_id: remoteId },
+    personalWorkspaceId: "test.person",
+  });
+  assert.equal(remote.windows.length, 0);
+  assert.equal(windowReducer(remote, { type: "window.open", window }), remote);
+  assert.equal(createLayoutSnapshot(personal, remoteId).desktops[0]?.windows.length, 0);
+  const local = withViewport();
+  assert.equal(windowReducer(local, { type: "window.open", window: { ...window, id: "forged" } }), local);
+  assert.equal(openWindow(local, window.id), local);
 });
 
 test("layout editing starts in overlap mode and magnetic commit snaps", () => {

@@ -553,7 +553,7 @@ test("locator input is optional and the editor separates saving from restoring s
   assert.equal((busy.match(/disabled=""/g) ?? []).length, 3);
   assert.match(
     joinErrorMessage("workspace.target_locator_invalid"),
-    /https:\/\/.*端口/,
+    /同机测试.*清空.*邀请.*https:\/\/.*端口/,
   );
   assert.match(
     joinErrorMessage("workspace.connection_store_version_unsupported"),

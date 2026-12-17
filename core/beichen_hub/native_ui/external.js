@@ -12,8 +12,7 @@ async function loadExternalFrameworkV3() {
     <header class="settings-page-actions">${refreshToolbarMarkup()}</header>
     <section class="settings-group"><header class="settings-group-head"><h3>${escapeHtml(profile.display_name)}</h3></header>
       <div class="settings-group-body">
-        <div class="toggleGrid"><label class="toggleOption"><input id="frameworkJoinServers" type="checkbox" ${settings.join_connected_servers ? "checked" : ""}>让我的北辰加入已连接的服务器对话</label>
-        <label class="toggleOption"><input id="frameworkRequireTrigger" type="checkbox" ${settings.group_require_trigger ? "checked" : ""}>群聊仅在被 @ 或正则命中时回复</label>
+        <div class="toggleGrid"><label class="toggleOption"><input id="frameworkJoinServers" type="checkbox" ${settings.join_connected_servers ? "checked" : ""}>让本机北辰接收个人设备和已加入服务器的对话</label>
         <label class="toggleOption"><input id="frameworkMemeEnabled" type="checkbox" ${settings.meme_enabled !== false ? "checked" : ""}>可用表情包</label></div>
         <div class="settings-field-grid"><label class="settings-field"><span>群聊触发正则</span><textarea id="frameworkRegex" rows="6" maxlength="4111">${escapeHtml(settings.group_regex_triggers.join("\n"))}</textarea></label>
         <label class="settings-field" for="frameworkTtsReplyPolicy"><span>语音回复方式</span>
@@ -30,7 +29,6 @@ async function loadExternalFrameworkV3() {
     </section>
   </div>`;
   createRefreshController({ refresh: loadExternalFrameworkV3, hasDraft: () => dirty }).bind(app);
-  byId("frameworkRequireTrigger").onchange = () => { dirty = true; };
   byId("frameworkJoinServers").onchange = () => { dirty = true; };
   byId("frameworkMemeEnabled").onchange = () => { dirty = true; };
   byId("frameworkRegex").oninput = () => { dirty = true; };
@@ -44,7 +42,6 @@ async function loadExternalFrameworkV3() {
     try {
       const candidate = {
         expected_revision: settings.revision,
-        group_require_trigger: byId("frameworkRequireTrigger").checked,
         join_connected_servers: byId("frameworkJoinServers").checked,
         meme_enabled: byId("frameworkMemeEnabled").checked,
         group_regex_triggers: byId("frameworkRegex").value.split("\n").filter((value) => value.trim()),
@@ -58,7 +55,6 @@ async function loadExternalFrameworkV3() {
       const confirmed = await api("/api/framework/settings");
       if (!viewScope.isCurrent()) return;
       if (confirmed.revision !== saved.revision ||
-          confirmed.group_require_trigger !== candidate.group_require_trigger ||
           confirmed.join_connected_servers !== candidate.join_connected_servers ||
           confirmed.meme_enabled !== candidate.meme_enabled ||
           JSON.stringify(confirmed.group_regex_triggers) !== JSON.stringify(candidate.group_regex_triggers) ||

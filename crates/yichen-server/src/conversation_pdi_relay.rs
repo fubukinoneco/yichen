@@ -352,7 +352,7 @@ impl PostgresConversationStore {
             }
             let profile = tx.query_one("SELECT display_name,avatar_data_url FROM yichen_server.conversation_native_profiles
                 WHERE workspace_id=$1 AND actor_id=$2 FOR SHARE", &[&context.scope_id,actor]).map_err(|_| ServerConversationError::database())?;
-            let mut first = None;
+            let mut published = Vec::with_capacity(texts.len());
             let live_key=match &context.scope {
                 PdiRelayScopeV1::Personal {..} => personal_live_scope_key(&principal.host,&context.scope_id)?,
                 PdiRelayScopeV1::Server {..} => context.scope_id.clone(),
@@ -373,9 +373,11 @@ impl PostgresConversationStore {
                         &yichen_contracts::ConversationMediaPublicationV1::AiReply {publication_id:request.publication_id.clone(),delivery:request.delivery.clone()},&segments[index])?;
                 }
                 if is_live && let Some(body)=message.live_body(workspace,live_channel) {live.push((live_key.clone(),body));}
-                if first.is_none() { first=Some(message.message_id.clone()); }
+                published.push(message.message_id);
                 thread.latest_thread_sequence=message.thread_sequence;
             }
+            publication::record(tx, &self.crypto, &context.scope_id, &thread.thread_id, actor, &published)?;
+            let first = published.first().ok_or_else(ServerConversationError::invalid)?;
             let receipt = PdiRelayAiReceiptV3::Published {publication_id:request.publication_id.clone(),receipt_id:random_hex::<16>(&self.crypto)?,
                 source_workspace_id:principal.host.source_workspace_id.clone(),source_device_id:principal.host.device_id.clone(),
                 event_id:request.event_id.clone(),conversation_id:request.conversation_id.clone(),output_sha256:request.output_sha256.clone(),
@@ -384,7 +386,7 @@ impl PostgresConversationStore {
             tx.execute("INSERT INTO yichen_server.conversation_guest_ai_reply_receipts
                 (workspace_id,actor_id,publication_id,message_id,request_fingerprint,publication_receipt_json,relay_version)
                 VALUES($1,$2,$3,$4,$5,$6,3)", &[&context.scope_id,actor,&request.publication_id,
-                    &first.ok_or_else(ServerConversationError::invalid)?,&fingerprint,&receipt_json]).map_err(|_| ServerConversationError::database())?;
+                    first,&fingerprint,&receipt_json]).map_err(|_| ServerConversationError::database())?;
             Ok(receipt)
         })?;
         for (key,body) in live {crate::live_conversation::publish_committed_body(&key,body);}

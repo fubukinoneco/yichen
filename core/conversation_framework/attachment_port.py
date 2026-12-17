@@ -2,7 +2,6 @@
 
 from base64 import b64encode
 import hashlib
-import mimetypes
 import os
 from collections import OrderedDict
 from pathlib import Path
@@ -13,10 +12,11 @@ from uuid import uuid4
 
 from pydantic import Field
 
+from core.shared.chat_document_text import conversation_filename_mime
 from core.yichen_llm_workbench.sidecar_protocol import SidecarHostGatewayError
 from core.yichen_llm_workbench.v2.agent_runtime.contracts import ConversationRequest, InteractiveAttachmentSource, ObjectId
 
-from .attachments import ATTACHMENT_COPY_LIMIT, ConversationAttachments, SelectedFile
+from .attachments import PUBLIC_VIDEO_COPY_LIMIT, ConversationAttachments, SelectedFile
 from .contracts import FrameworkError
 from .wire import Digest
 from core.yichen_llm_workbench.v2.conversations.history import _open_events, _regular
@@ -46,7 +46,7 @@ class Preview(ConversationRequest):
 
 class VisualPreview(ConversationRequest):
     attachment_id: ObjectId
-    offset: int = Field(ge=0, lt=ATTACHMENT_COPY_LIMIT)
+    offset: int = Field(ge=0, lt=PUBLIC_VIDEO_COPY_LIMIT)
     expected_sha256: Digest | None = None
 
 
@@ -64,18 +64,6 @@ class List(ConversationRequest):
 OPERATIONS = {"conversation.framework.attachment." + name: model for name, model in
               {"select": Select, "add": Add, "remove": Remove, "preview": Preview, "list": List,
                "visual_preview": VisualPreview, "desktop": Desktop}.items()}
-
-
-def _model_image(media: str, header: bytes) -> bool:
-    if media == "image/png":
-        return header.startswith(b"\x89PNG\r\n\x1a\n")
-    if media == "image/jpeg":
-        return header.startswith(b"\xff\xd8\xff")
-    if media == "image/gif":
-        return header.startswith((b"GIF87a", b"GIF89a"))
-    if media == "image/webp":
-        return header.startswith(b"RIFF") and header[8:12] == b"WEBP"
-    return False
 
 
 class AttachmentPort:
@@ -167,7 +155,7 @@ class AttachmentPort:
             if record is None:
                 raise FrameworkError("attachment_unavailable")
             record = dict(record)
-        media = mimetypes.guess_type(record["name"])[0] or "application/octet-stream"
+        media = conversation_filename_mime(record["name"]) or "application/octet-stream"
         path = self.owner._record_path(scope.conversation_id, record)
         copied = record["kind"] == "copy"
         with _open_events(path) as stream:
@@ -175,10 +163,9 @@ class AttachmentPort:
             if (info.st_size != record["size"] or not copied
                     and (info.st_dev, info.st_ino) != (record["device"], record["inode"])):
                 raise FrameworkError("attachment_changed")
-            send_image = copied and media.startswith("image/") and _model_image(media, stream.read(12))
-        # Storage ownership and provider transport are independent. Keep documents
-        # and other non-vision inputs in the conversation's local file owner.
-        if not send_image:
+        # Describe the owned file, not its eventual recipient. The consuming
+        # operation decides whether any checked bytes should leave the host.
+        if not copied:
             return InteractiveAttachmentSource(attachment_id, record["name"], "reference", record["size"],
                                                media, None, str(path))
 

@@ -320,6 +320,17 @@ test("projection exposes no group management, guest relay controls or source pre
   assert.equal(fixture.calls.length, 0);
 });
 
+test("server session pages and receipts use the inner result; framework pages stay direct", async () => {
+  const list = { state: "open", cursor: null } as const;
+  const empty = { sessions: [], next_cursor: null };
+  const direct = remote(() => empty);
+  assert.deepEqual(await remoteConversationDirectory(direct.runtime, personal, "framework").list(list), empty);
+  await assert.rejects(remoteConversationDirectory(direct.runtime, server, "server").list(list),
+    (error: unknown) => error instanceof Error && "code" in error && error.code === "conversation.session_invalid_response");
+  const wrapped = remote(() => ({ result: empty }));
+  assert.deepEqual(await remoteConversationDirectory(wrapped.runtime, server, "server").list(list), empty);
+});
+
 test("trusted related-server sessions route only to their authenticated source with exact effects", async () => {
   const summary: ConversationSessionSummary = {
     session: { authority: "server", source_workspace_id: server, conversation_id: "b".repeat(32) },
@@ -330,8 +341,8 @@ test("trusted related-server sessions route only to their authenticated source w
   const fixture = remote((request) => {
     const action = request.arguments.action;
     return { result: { content_id: "server.conversation", action,
-      data: action === "conversation.session_list" ? { sessions: [summary], next_cursor: null }
-        : { session: summary, mutation_id: request.idempotency_key },
+      data: { result: action === "conversation.session_list" ? { sessions: [summary], next_cursor: null }
+        : { session: summary, mutation_id: request.idempotency_key } },
     } };
   });
   const { capability } = createPersonalDeviceProjectionPorts(fixture.runtime, personal, server);
@@ -343,7 +354,9 @@ test("trusted related-server sessions route only to their authenticated source w
     { kind: "rename", request: { mutation_id: "c".repeat(32), session: summary.session, expected_revision: 1, title: "Renamed" } },
     { kind: "close", request: { mutation_id: "d".repeat(32), session: summary.session, expected_revision: 2 } },
   ];
-  for (const operation of operations) await directory.mutate(operation);
+  for (const operation of operations) {
+    assert.deepEqual(await directory.mutate(operation), { session: summary, mutation_id: operation.request.mutation_id });
+  }
   assert.deepEqual(fixture.calls, [
     { workspace_id: personal, content_id: "system.personal_projection", action: "personal_projection.capability",
       effect: "read_only", arguments: { expected_server_workspace_id: server, content_id: "server.conversation", action: "conversation.session_list", arguments: list } },

@@ -1001,22 +1001,30 @@ mod tests {
             .expect("advance runtime revision");
     }
 
-    fn music_service() -> ComponentInstanceCommandService {
+    const CONTROL_COMPONENT_ID: &str = "yichen.sample_media";
+    const CONTROL_INSTANCE_ID: &str = "sample-media-instance-01";
+    const CONTROL_TOOL_ID: &str = "yichen.sample_media.content.control";
+
+    fn stable_control_service() -> ComponentInstanceCommandService {
         let runtime = InstanceRuntime::default();
         runtime
             .create_or_reuse(&InstanceCreateRequest {
                 contract_version: INSTANCE_RUNTIME_CONTRACT_VERSION,
                 owner_kind: InstanceOwnerKind::Component,
-                owner_id: "yichen.music_player".to_owned(),
-                instance_id: "music-instance-01".to_owned(),
+                owner_id: CONTROL_COMPONENT_ID.to_owned(),
+                instance_id: CONTROL_INSTANCE_ID.to_owned(),
                 person_id: "person-01".to_owned(),
                 workspace_id: "workspace-01".to_owned(),
             })
-            .expect("music runtime instance");
-        ComponentInstanceCommandService::new(runtime)
+            .expect("sample media runtime instance");
+        let mut service = ComponentInstanceCommandService::new(runtime);
+        // Exercise the declared-control branch without embedding a retired author.
+        Arc::make_mut(&mut service.control_revision_components)
+            .insert(CONTROL_COMPONENT_ID.to_owned());
+        service
     }
 
-    fn publish_music_status(
+    fn publish_media_status(
         service: &ComponentInstanceCommandService,
         expected_runtime_revision: u64,
         control_revision: i64,
@@ -1026,7 +1034,7 @@ mod tests {
             .runtime
             .publish_status(&InstanceStatusPublishRequest {
                 contract_version: INSTANCE_RUNTIME_CONTRACT_VERSION,
-                instance_id: "music-instance-01".to_owned(),
+                instance_id: CONTROL_INSTANCE_ID.to_owned(),
                 person_id: "person-01".to_owned(),
                 workspace_id: "workspace-01".to_owned(),
                 expected_revision: expected_runtime_revision,
@@ -1038,18 +1046,18 @@ mod tests {
                     selection_ref: None,
                     safe_fields: vec![
                         yichen_contracts::InstanceSafeField {
-                            key: "yichen.music_player.control_revision".to_owned(),
+                            key: format!("{CONTROL_COMPONENT_ID}.control_revision"),
                             value: InstanceSafeFieldValue::Integer(control_revision),
                         },
                         yichen_contracts::InstanceSafeField {
-                            key: "yichen.music_player.position_ms".to_owned(),
+                            key: format!("{CONTROL_COMPONENT_ID}.position_ms"),
                             value: InstanceSafeFieldValue::Integer(position_ms),
                         },
                     ],
-                    available_commands: vec!["yichen.music_player.content.control".to_owned()],
+                    available_commands: vec![CONTROL_TOOL_ID.to_owned()],
                 },
             })
-            .expect("publish music status");
+            .expect("publish sample media status");
     }
 
     #[test]
@@ -1397,25 +1405,20 @@ mod tests {
 
     #[test]
     fn music_control_revision_survives_telemetry_and_invalidates_on_source_or_destroy() {
-        let service = music_service();
-        publish_music_status(&service, 1, 1, 0);
+        let service = stable_control_service();
+        publish_media_status(&service, 1, 1, 0);
         let read_revision = service
-            .command_revision(
-                &service
-                    .runtime_entry("music-instance-01", "person-01", "workspace-01")
-                    .expect("read music status"),
-            )
-            .expect("stable control revision")
-            .current;
+            .control_revision(CONTROL_INSTANCE_ID, "person-01", "workspace-01")
+            .expect("stable control revision");
         assert_eq!(read_revision, 1);
 
-        publish_music_status(&service, 2, 1, 1_000);
-        publish_music_status(&service, 3, 1, 2_000);
+        publish_media_status(&service, 2, 1, 1_000);
+        publish_media_status(&service, 3, 1, 2_000);
         let queued_for_first_source = service
             .enqueue(
-                "yichen.music_player",
-                "yichen.music_player.content.control",
-                "music-instance-01",
+                CONTROL_COMPONENT_ID,
+                CONTROL_TOOL_ID,
+                CONTROL_INSTANCE_ID,
                 read_revision,
                 json!({"kind": "pause"}),
                 "person-01",
@@ -1423,12 +1426,12 @@ mod tests {
             )
             .expect("telemetry ticks do not invalidate a read control revision");
 
-        publish_music_status(&service, 4, 2, 0);
+        publish_media_status(&service, 4, 2, 0);
         assert_eq!(
             service.enqueue(
-                "yichen.music_player",
-                "yichen.music_player.content.control",
-                "music-instance-01",
+                CONTROL_COMPONENT_ID,
+                CONTROL_TOOL_ID,
+                CONTROL_INSTANCE_ID,
                 read_revision,
                 json!({"kind": "play"}),
                 "person-01",
@@ -1438,7 +1441,7 @@ mod tests {
         );
         let pull = ComponentInstanceCommandPullRequest {
             contract_version: COMPONENT_INSTANCE_COMMAND_CONTRACT_VERSION,
-            instance_id: "music-instance-01".to_owned(),
+            instance_id: CONTROL_INSTANCE_ID.to_owned(),
             limit: 8,
         };
         assert_eq!(
@@ -1456,9 +1459,9 @@ mod tests {
 
         service
             .enqueue(
-                "yichen.music_player",
-                "yichen.music_player.content.control",
-                "music-instance-01",
+                CONTROL_COMPONENT_ID,
+                CONTROL_TOOL_ID,
+                CONTROL_INSTANCE_ID,
                 2,
                 json!({"kind": "pause"}),
                 "person-01",
@@ -1469,20 +1472,20 @@ mod tests {
             .runtime
             .mark_pending_destroy(&InstanceRevisionRequest {
                 contract_version: INSTANCE_RUNTIME_CONTRACT_VERSION,
-                instance_id: "music-instance-01".to_owned(),
+                instance_id: CONTROL_INSTANCE_ID.to_owned(),
                 person_id: "person-01".to_owned(),
                 workspace_id: "workspace-01".to_owned(),
                 expected_revision: 5,
             })
             .expect("pending destroy");
         service
-            .clear_instance("music-instance-01")
+            .clear_instance(CONTROL_INSTANCE_ID)
             .expect("destroy clears broker queue");
         service
             .runtime
             .commit_destroy(&InstanceRevisionRequest {
                 contract_version: INSTANCE_RUNTIME_CONTRACT_VERSION,
-                instance_id: "music-instance-01".to_owned(),
+                instance_id: CONTROL_INSTANCE_ID.to_owned(),
                 person_id: "person-01".to_owned(),
                 workspace_id: "workspace-01".to_owned(),
                 expected_revision: 6,
@@ -1490,9 +1493,9 @@ mod tests {
             .expect("destroy instance");
         assert_eq!(
             service.enqueue(
-                "yichen.music_player",
-                "yichen.music_player.content.control",
-                "music-instance-01",
+                CONTROL_COMPONENT_ID,
+                CONTROL_TOOL_ID,
+                CONTROL_INSTANCE_ID,
                 2,
                 json!({"kind": "play"}),
                 "person-01",
@@ -1504,13 +1507,13 @@ mod tests {
 
     #[test]
     fn delivered_source_command_can_ack_its_own_control_revision_advance() {
-        let service = music_service();
-        publish_music_status(&service, 1, 1, 0);
+        let service = stable_control_service();
+        publish_media_status(&service, 1, 1, 0);
         let source_command = service
             .enqueue(
-                "yichen.music_player",
-                "yichen.music_player.content.control",
-                "music-instance-01",
+                CONTROL_COMPONENT_ID,
+                CONTROL_TOOL_ID,
+                CONTROL_INSTANCE_ID,
                 1,
                 json!({"kind": "open_source", "source": "resource://track-02"}),
                 "person-01",
@@ -1519,7 +1522,7 @@ mod tests {
             .expect("queue source command");
         let pull = ComponentInstanceCommandPullRequest {
             contract_version: COMPONENT_INSTANCE_COMMAND_CONTRACT_VERSION,
-            instance_id: "music-instance-01".to_owned(),
+            instance_id: CONTROL_INSTANCE_ID.to_owned(),
             limit: 8,
         };
         assert_eq!(
@@ -1532,25 +1535,26 @@ mod tests {
 
         // Applying the source command legitimately advances the stable control
         // revision before the component publishes status and acknowledges it.
-        publish_music_status(&service, 2, 2, 0);
+        publish_media_status(&service, 2, 2, 0);
         let ack = service
             .acknowledge(
                 &ComponentInstanceCommandAckRequest {
                     contract_version: COMPONENT_INSTANCE_COMMAND_CONTRACT_VERSION,
-                    instance_id: "music-instance-01".to_owned(),
-                    command_id: source_command.command_id,
+                    instance_id: CONTROL_INSTANCE_ID.to_owned(),
+                    command_id: source_command.command_id.clone(),
                 },
                 "person-01",
                 "workspace-01",
             )
             .expect("the delivered command owns its admission lease");
+        assert_eq!(ack.acknowledged_command_id, source_command.command_id);
         assert_eq!(ack.remaining, 0);
 
         let follow_up = service
             .enqueue(
-                "yichen.music_player",
-                "yichen.music_player.content.control",
-                "music-instance-01",
+                CONTROL_COMPONENT_ID,
+                CONTROL_TOOL_ID,
+                CONTROL_INSTANCE_ID,
                 2,
                 json!({"kind": "play"}),
                 "person-01",

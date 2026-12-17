@@ -21,6 +21,9 @@ use yichen_server::{
     ServerWorkspaceState, server_migration_set,
 };
 
+#[path = "fixtures/legacy_threads.rs"]
+mod legacy_threads;
+
 fn grant(key: u128) -> IdempotencyContext {
     IdempotencyContext::new(
         format!("{key:032x}"),
@@ -277,7 +280,10 @@ fn groups_preserve_legacy_history_and_enforce_membership_creator_and_local_host_
         catalog
             .apply_migrations(&target, &migrations)
             .expect("additive group upgrade");
-        assert_eq!(snapshot(&mut client, "conversation_threads"), old_threads);
+        legacy_threads::assert_session_upgrade(
+            &old_threads,
+            &snapshot(&mut client, "conversation_threads"),
+        );
         let mut expected_messages: serde_json::Value = serde_json::from_str(&old_messages).unwrap();
         for message in expected_messages.as_array_mut().unwrap() {
             let fields = message.as_object_mut().unwrap();

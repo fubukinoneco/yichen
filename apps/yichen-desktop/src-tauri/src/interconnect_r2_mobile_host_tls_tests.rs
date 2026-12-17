@@ -1,5 +1,15 @@
 use super::*;
-use yichen_contracts::{MobileDiagnosticDigestKind, MobileServerMemberOperation as Operation};
+use serde_json::json;
+use yichen_contracts::{
+    CONVERSATION_GUEST_AI_ACK_ACTION, CONVERSATION_GUEST_AI_PULL_ACTION,
+    CONVERSATION_GUEST_AI_REGISTER_ACTION, CONVERSATION_GUEST_MEDIA_CAPABILITIES_ACTION,
+    CONVERSATION_GUEST_MEDIA_PUBLISH_ACTION, CONVERSATION_GUEST_MEDIA_RECEIPT_ACTION,
+    CONVERSATION_GUEST_MEDIA_SOURCE_ACTION, ConversationContentV1,
+    ConversationGuestMediaCapabilitiesV1, ConversationGuestMediaSourceV1, MobileDiagnosticDigestKind,
+    MobileServerMemberOperation as Operation, ServerConversationGuestAiPullResult,
+    ServerConversationGuestAiRegisterResult, ServerConversationMessageSendResult,
+    mobile_server_guest_operation,
+};
 use yichen_interconnect::{ControlLane, RemoteControlKey, RemoteControlPool};
 use yichen_interconnect::client::{self, ClientError};
 
@@ -35,14 +45,152 @@ fn capability(pool: &RemoteControlPool, session: &RemoteAuthenticatedSession,
     pinned: &PinnedServerCertificate, addresses: &[String], operation: Operation,
     arguments: Value, mutation_id: Option<String>) -> Result<Value, ClientError> {
     let invocation = invocation(session, operation, arguments, mutation_id);
-    let request = client::capability_request(&invocation, session,
-        operation.spec().required_capability, ipc::unix_time_ms().unwrap())?;
+    invoke(pool, session, pinned, addresses, &invocation, operation.spec().required_capability)
+}
+
+fn invoke(pool: &RemoteControlPool, session: &RemoteAuthenticatedSession,
+    pinned: &PinnedServerCertificate, addresses: &[String], invocation: &WorkspaceRemoteCapabilityInvokeRequest,
+    required: &str) -> Result<Value, ClientError> {
+    let request = client::capability_request(invocation, session, required, ipc::unix_time_ms().unwrap())?;
     let value = pooled(pool, session, pinned, addresses, &request)?;
     let result: WorkspaceRemoteCapabilityInvokeResult = serde_json::from_value(value).unwrap();
     result.validate().unwrap();
     assert_eq!(result.content_id, invocation.content_id);
     assert_eq!(result.action, invocation.action);
     Ok(result.data)
+}
+
+fn exercise_mobile_guest_relay(pool: &RemoteControlPool, session: &RemoteAuthenticatedSession,
+    readonly: &RemoteAuthenticatedSession, pinned: &PinnedServerCertificate, addresses: &[String]) {
+    let call = |session: &RemoteAuthenticatedSession, action, arguments, idempotency_key| {
+        let spec = mobile_server_guest_operation(action).unwrap();
+        let request = WorkspaceRemoteCapabilityInvokeRequest {
+            workspace_id: session.workspace_id.clone(), content_id: spec.content_id.into(),
+            action: spec.action.into(), effect: spec.effect, arguments, idempotency_key,
+        };
+        invoke(pool, session, pinned, addresses, &request, spec.required_capability)
+    };
+    let probe = call(readonly, CONVERSATION_GUEST_MEDIA_CAPABILITIES_ACTION, json!({}), None).unwrap();
+    let caps: ConversationGuestMediaCapabilitiesV1 = serde_json::from_value(probe["capabilities"].clone()).unwrap();
+    caps.validate().unwrap();
+    let source = ipc::random_hex(16).unwrap();
+    let pull = json!({"source_workspace_id":source});
+    assert_eq!(call(session, CONVERSATION_GUEST_AI_PULL_ACTION, pull.clone(), None)
+        .unwrap_err().code(), "remote.capability_forbidden", "a Human session alone cannot pull guest events");
+
+    let enable_id = ipc::random_hex(16).unwrap();
+    let mut register = WorkspaceRemoteCapabilityInvokeRequest {
+        workspace_id: session.workspace_id.clone(), content_id: SERVER_CONVERSATION_CONTENT_ID.into(),
+        action: CONVERSATION_GUEST_AI_REGISTER_ACTION.into(), effect: RemoteRequestEffect::Mutation,
+        idempotency_key: Some(enable_id.clone()), arguments: json!({"mutation_id":enable_id,
+            "source_workspace_id":source,"display_name":"Round 2 Phone Beichen","avatar_data_url":null,"enabled":true}),
+    };
+    // The client-side read check is deliberately insufficient here; the real Host still requires write.
+    assert_eq!(invoke(pool, readonly, pinned, addresses, &register, "conversation.read")
+        .unwrap_err().code(), "remote.capability_forbidden");
+    let mut wrong_effect = register.clone();
+    wrong_effect.effect = RemoteRequestEffect::ReadOnly;
+    wrong_effect.idempotency_key = None;
+    assert_eq!(invoke(pool, readonly, pinned, addresses, &wrong_effect, "conversation.read")
+        .unwrap_err().code(), "remote.capability_effect_mismatch");
+
+    let enabled: ServerConversationGuestAiRegisterResult = serde_json::from_value(
+        invoke(pool, session, pinned, addresses, &register, "conversation.write").unwrap()).unwrap();
+    enabled.validate().unwrap();
+    assert!(enabled.actor.enabled);
+    assert_eq!(enabled.actor.source_workspace_id, source);
+    assert_eq!(Some(enabled.actor.owner_member_id.as_str()), session.member_id.as_deref());
+    let actor = enabled.actor.actor_id;
+    assert_ne!(Some(actor.as_str()), session.member_id.as_deref());
+
+    let send_id = ipc::random_hex(16).unwrap();
+    let sent = capability(pool, session, pinned, addresses, Operation::Send, json!({"mutation_id":send_id,
+        "target":{"kind":"direct_member","member_id":actor},"body_text":"Synthetic mobile relay question",
+        "reply_to_message_id":null}), Some(send_id)).unwrap();
+    let sent: ServerConversationMessageSendResult = serde_json::from_value(sent["result"].clone()).unwrap();
+    let incoming: ServerConversationGuestAiPullResult = serde_json::from_value(
+        call(session, CONVERSATION_GUEST_AI_PULL_ACTION, pull.clone(), None).unwrap()).unwrap();
+    incoming.validate().unwrap();
+    assert_eq!(incoming.actor_id, actor);
+    assert_eq!(incoming.watermark, enabled.watermark);
+    assert_eq!(incoming.deliveries.len(), 1);
+    assert_eq!(incoming.deliveries[0].message, sent.message);
+    let thread = &sent.message.thread_id;
+    let sequence = sent.message.workspace_event_sequence;
+    let source_request = json!({"version":1,"source_workspace_id":source,"actor_id":actor,
+        "conversation_id":thread,"message_id":sent.message.message_id,"workspace_event_sequence":sequence});
+    let event: ConversationGuestMediaSourceV1 = serde_json::from_value(
+        call(session, CONVERSATION_GUEST_MEDIA_SOURCE_ACTION, source_request.clone(), None).unwrap()).unwrap();
+    event.validate().unwrap();
+    assert_eq!(serde_json::to_value(&event.request).unwrap(), source_request);
+    assert_eq!(event.content.legacy_body(), sent.message.body_text);
+    let mut wrong_sequence = source_request;
+    wrong_sequence["workspace_event_sequence"] = json!(sequence + 1);
+    assert_eq!(call(session, CONVERSATION_GUEST_MEDIA_SOURCE_ACTION, wrong_sequence, None)
+        .unwrap_err().code(), "remote.capability_forbidden");
+
+    let body = "Synthetic mobile relay answer";
+    let content = ConversationContentV1::from_legacy_text(&ipc::random_hex(16).unwrap(), body);
+    let publication = "round2:phone-reply:1";
+    let rejected_id = ipc::random_hex(16).unwrap();
+    let mut publish = json!({"version":1,"mutation_id":rejected_id,"source_workspace_id":source,
+        "actor_id":actor,"conversation_id":thread,"publication_id":publication,"text":body,"content":content});
+    assert_eq!(call(session, CONVERSATION_GUEST_MEDIA_PUBLISH_ACTION, publish.clone(), Some(rejected_id))
+        .unwrap_err().code(), "remote.capability_forbidden", "pull does not authorize publishing before ACK");
+    let ack_id = ipc::random_hex(16).unwrap();
+    let ack = call(session, CONVERSATION_GUEST_AI_ACK_ACTION, json!({"mutation_id":ack_id,
+        "source_workspace_id":source,"actor_id":actor,"sequence":sequence}), Some(ack_id)).unwrap();
+    assert_eq!(ack, json!({"actor_id":actor,"watermark":sequence}));
+
+    let disable_id = ipc::random_hex(16).unwrap();
+    register.arguments["mutation_id"] = json!(disable_id);
+    register.arguments["enabled"] = json!(false);
+    register.idempotency_key = Some(disable_id);
+    let disabled = invoke(pool, session, pinned, addresses, &register, "conversation.write").unwrap();
+    assert_eq!(disabled["actor"]["actor_id"], actor);
+    assert_eq!(disabled["actor"]["enabled"], false);
+    assert_eq!(call(session, CONVERSATION_GUEST_AI_PULL_ACTION, pull, None)
+        .unwrap_err().code(), "remote.capability_forbidden");
+    let receipt = json!({"version":1,"source_workspace_id":source,"actor_id":actor,
+        "conversation_id":thread,"publication_id":publication,"content_sha256":content.fingerprint().unwrap()});
+    assert_eq!(call(readonly, CONVERSATION_GUEST_MEDIA_RECEIPT_ACTION, receipt.clone(), None).unwrap(),
+        json!({"receipt":null}));
+
+    let publish_id = ipc::random_hex(16).unwrap();
+    publish["mutation_id"] = json!(publish_id);
+    let posted = call(session, CONVERSATION_GUEST_MEDIA_PUBLISH_ACTION, publish, Some(publish_id)).unwrap();
+    assert_eq!(call(readonly, CONVERSATION_GUEST_MEDIA_RECEIPT_ACTION, receipt.clone(), None).unwrap(),
+        json!({"receipt":posted}));
+    let mut wrong_digest = receipt;
+    wrong_digest["content_sha256"] = json!("0".repeat(64));
+    assert_eq!(call(readonly, CONVERSATION_GUEST_MEDIA_RECEIPT_ACTION, wrong_digest, None)
+        .unwrap_err().code(), "remote.idempotency_conflict");
+    let history = capability(pool, readonly, pinned, addresses, Operation::Messages,
+        json!({"thread_id":thread,"limit":20}), None).unwrap();
+    let mut committed = history["message_page"]["messages"].as_array().unwrap().iter()
+        .filter(|message| message["message_id"] == posted["message_id"]);
+    let message = committed.next().unwrap();
+    assert_eq!(message["author_member_id"], actor);
+    assert_eq!(message["body_text"], body);
+    assert!(committed.next().is_none());
+
+    for (content_id, action, arguments) in [
+        (SERVER_CONVERSATION_CONTENT_ID, "conversation.group_manage_list", json!({})),
+        ("server.pixel_room", "pixel_room.world_read", json!({})),
+    ] {
+        let request = WorkspaceRemoteCapabilityInvokeRequest {workspace_id: session.workspace_id.clone(),
+            content_id: content_id.into(), action: action.into(), effect: RemoteRequestEffect::ReadOnly,
+            arguments, idempotency_key: None};
+        assert_eq!(invoke(pool, session, pinned, addresses, &request, "conversation.read")
+            .unwrap_err().code(), "remote.capability_forbidden", "{action}");
+    }
+    for action in ["conversation.guest_ai_publish", "conversation.guest_ai_status", "conversation.group_dissolve"] {
+        let request = WorkspaceRemoteCapabilityInvokeRequest {workspace_id: session.workspace_id.clone(),
+            content_id: SERVER_CONVERSATION_CONTENT_ID.into(), action: action.into(), effect: RemoteRequestEffect::Mutation,
+            arguments: json!({}), idempotency_key: Some(ipc::random_hex(16).unwrap())};
+        assert_eq!(invoke(pool, session, pinned, addresses, &request, "conversation.write")
+            .unwrap_err().code(), "remote.capability_forbidden", "{action}");
+    }
 }
 
 fn reauthenticate(host: &MutualServerHost, identity: &UnlockedFormalIdentity, device: &RegisteredDevice,
@@ -149,7 +297,7 @@ fn round2_mobile_host_real_tls_idle_receipt_and_permission_boundaries() {
     let group = WorkspaceRemoteCapabilityInvokeRequest { workspace_id: session.workspace_id.clone(),
         content_id: SERVER_CONVERSATION_CONTENT_ID.into(), action: "conversation.group_create".into(),
         effect: RemoteRequestEffect::Mutation, idempotency_key: Some(group_id.clone()),
-        arguments: serde_json::json!({"mutation_id":group_id,"title":"must not create","member_ids":[]}) };
+        arguments: serde_json::json!({"mutation_id":group_id,"display_name":"must not create","member_ids":[]}) };
     let group_request = client::capability_request(&group, session, "conversation.write", ipc::unix_time_ms().unwrap()).unwrap();
     assert_eq!(pooled(&pool, session, &pinned, addresses, &group_request).unwrap_err().code(), "remote.capability_forbidden");
 
@@ -194,6 +342,8 @@ fn round2_mobile_host_real_tls_idle_receipt_and_permission_boundaries() {
         .filter(|message| message["message_id"] == committed.message_id).count(), 1);
     assert_eq!(client::capability_request(&send, read_session, "conversation.write", ipc::unix_time_ms().unwrap()).unwrap_err(), "remote.capability_forbidden");
 
+    exercise_mobile_guest_relay(&pool, session, read_session, &pinned, addresses);
+
     let wrong_identity = yichen_interconnect::generate_tls_identity(&host.initialized.license.claims.server_id).unwrap();
     let wrong_pin = PinnedServerCertificate::new(host.initialized.license.claims.server_id.as_str(),
         wrong_identity.certificate_der().to_vec(), wrong_identity.fingerprint().clone()).unwrap();
@@ -208,6 +358,6 @@ fn round2_mobile_host_real_tls_idle_receipt_and_permission_boundaries() {
     drop(catalog);
     manager.stop(StopReason::ApplicationShutdown).unwrap();
     fs::remove_dir_all(root).unwrap();
-    println!("round2_mobile_host_tls idle_boundary_seconds=15 idle_wait_seconds=17 discarded_mutation_responses=1 mutation_dispatches=1 readonly_receipt=true mobile_group_denied=true missing_presence_denied=true bad_pin_denied=true idle_evidence_ms={} elapsed_ms={}",
+    println!("round2_mobile_host_tls idle_boundary_seconds=15 idle_wait_seconds=17 discarded_mutation_responses=1 lost_mutation_dispatches=1 readonly_receipt=true mobile_guest_relay=true mobile_group_denied=true missing_presence_denied=true bad_pin_denied=true idle_evidence_ms={} elapsed_ms={}",
         idle_elapsed.as_millis(), started.elapsed().as_millis());
 }

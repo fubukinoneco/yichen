@@ -25,11 +25,13 @@ import {
   type RoundState,
   recordValue,
   recordWithValue,
+  SESSION_CACHE_LIMIT_BYTES,
   sortRowEntries,
   type TemplateDefinition,
 } from "./model.js";
 import { buildBatchPrompt, buildSingleRowPrompt } from "./prompt-builder.js";
 import {
+  type BatchValidationResult,
   validateBatchResponse,
   validateSingleRowResponse,
 } from "./result-validator.js";
@@ -40,12 +42,19 @@ import {
   validateTemplateForSubmission,
 } from "./template-model.js";
 
-export const SESSION_CACHE_LIMIT_BYTES = 4 * 1024 * 1024;
+export { SESSION_CACHE_LIMIT_BYTES } from "./model.js";
+
 const SESSION_CACHE_METADATA_HEADROOM_BYTES = 4_096;
 const TRANSPORT_ATTEMPTS = 3;
 const TRANSPORT_RETRY_DELAY_MS = 500;
 const SESSION_CAPACITY_ERROR =
-  "本次生成超过安全容量，已结束并清空结果；请减少轮数或模板规模后重试。";
+  "生成结果超过会话可保存的容量。已接收结果仍保留；可减少轮数或模板规模后重试。";
+const TABLE_STRUCTURE_ERROR = "工作台交付的灵感表未通过结构校验。";
+const ROW_STRUCTURE_ERROR = "工作台交付的单行灵感未通过结构校验。";
+
+function isCapacityFailure(validation: BatchValidationResult): boolean {
+  return !validation.ok && validation.issues.every((item) => item.code === "result_too_large");
+}
 
 export interface ControllerOptions {
   template: TemplateDefinition;
@@ -180,6 +189,7 @@ export class InspirationGeneratorController {
     this.beforeCommitProjection = this.captureSnapshot();
     attempt.execution_ref = report.execution_ref;
     let reason: string | undefined;
+    let capacityRejected = false;
     if (report.terminal_disposition !== "completed" || session.stop_requested) {
       round.status = session.stop_requested ? "stopped" : "failed";
       attempt.status = report.terminal_disposition === "cancelled" || session.stop_requested ? "cancelled" : "failed";
@@ -193,7 +203,10 @@ export class InspirationGeneratorController {
         round.rows = checked.rows;
         attempt.status = "succeeded";
         round.status = "accepted";
-      } else reason = "工作台交付的灵感表无效或超出容量。";
+      } else {
+        capacityRejected = checked.ok || isCapacityFailure(checked);
+        reason = capacityRejected ? SESSION_CAPACITY_ERROR : TABLE_STRUCTURE_ERROR;
+      }
     } else {
       const original = round.rows.find((item) =>
         attempt.business_object_id === `row:${round.round_id}:${item.row_entry_id}:${item.candidate_revision}`);
@@ -201,16 +214,20 @@ export class InspirationGeneratorController {
         generationSessionId: session.generation_session_id, roundId: round.round_id, roundIndex: round.round_index,
         rowEntryId: original.row_entry_id, candidateRevision: original.candidate_revision }) : null;
       const row = checked?.ok ? checked.rows[0] : undefined;
-      if (original && row && this.canReplaceSingleRow(session, round, original, row)) {
+      const replacement = row && { ...row, ...(original?.rejected_history ? { rejected_history: original.rejected_history } : {}) };
+      if (original && replacement && this.canReplaceSingleRow(session, round, original, replacement)) {
         const index = round.rows.indexOf(original);
-        round.rows.splice(index, 1, { ...row, ...(original.rejected_history ? { rejected_history: original.rejected_history } : {}) });
+        round.rows.splice(index, 1, replacement);
         attempt.status = "succeeded";
         round.status = "accepted";
-      } else reason = "工作台交付的单行灵感无效或超出容量。";
+      } else {
+        capacityRejected = Boolean(row) || (checked !== null && isCapacityFailure(checked));
+        reason = capacityRejected ? SESSION_CAPACITY_ERROR : ROW_STRUCTURE_ERROR;
+      }
     }
     if (reason !== undefined && !session.stop_requested) {
-      attempt.status = "invalid";
-      round.status = "validation_failed";
+      attempt.status = capacityRejected ? "failed" : "invalid";
+      round.status = capacityRejected ? "failed" : "validation_failed";
       round.last_error = reason;
     }
     session.phase = session.stop_requested ? "stopped" : session.rounds.length === session.target_rounds &&
@@ -471,7 +488,7 @@ export class InspirationGeneratorController {
       (recordValue(round.candidate_revisions, rowEntryId) ??
         current.candidate_revision) + 1;
     const rejectedHistory =
-      current.status === "valid" && current.combined_text
+      current.status === "valid"
         ? [...(current.rejected_history ?? []), oldCandidate]
         : [...(current.rejected_history ?? [])];
     current.candidate_revision = reservedRevision;
@@ -816,13 +833,10 @@ export class InspirationGeneratorController {
           this.retainUnconfirmedDelivery(session, round, outcome.code);
           return;
         }
-        const interrupted = originalTaskAuthorityLost(outcome.code);
-        attempt.status = interrupted ? "interrupted" : "failed";
+        attempt.status = "interrupted";
         round.status = "failed";
-        round.last_error = interrupted ? "原工作台任务结果未确认。" :
-          `无法确认工作台任务结果（${outcome.code}），本次生成失败；已请求取消，可重新生成。`;
+        round.last_error = `工作台结果尚未确认（${outcome.code}），已保留原任务引用。`;
         session.last_error = round.last_error;
-        if (!interrupted) void this.cancelTaskBestEffort(task);
         return;
       }
       if (outcome.report.terminal_disposition !== "completed") {
@@ -860,13 +874,14 @@ export class InspirationGeneratorController {
         candidateRevisions,
       });
       if (!validation.ok) {
-        this.recordValidationOutcome(task.execution_ref, "invalid");
-        attempt.status = "invalid";
+        const capacityRejected = isCapacityFailure(validation);
+        this.recordValidationOutcome(task.execution_ref, capacityRejected ? "capacity_rejected" : "invalid");
+        attempt.status = capacityRejected ? "failed" : "invalid";
         attempt.validation_codes = validation.issues
           .map((item) => item.code)
           .slice(0, 12);
-        round.status = "validation_failed";
-        round.last_error = "工作台交付的灵感表未通过结构校验。";
+        round.status = capacityRejected ? "failed" : "validation_failed";
+        round.last_error = capacityRejected ? SESSION_CAPACITY_ERROR : TABLE_STRUCTURE_ERROR;
         await this.ackTerminalReport(
           outcome.report,
           "dropped",
@@ -1000,11 +1015,8 @@ export class InspirationGeneratorController {
           this.retainUnconfirmedDelivery(session, round, outcome.code);
           return { state: "unconfirmed" };
         }
-        const interrupted = originalTaskAuthorityLost(outcome.code);
-        attempt.status = interrupted ? "interrupted" : "failed";
-        session.last_error = interrupted ? "原工作台任务结果未确认。" :
-          `无法确认工作台任务结果（${outcome.code}），本次生成失败；已请求取消，可重新生成。`;
-        if (!interrupted) void this.cancelTaskBestEffort(task);
+        attempt.status = "interrupted";
+        session.last_error = `工作台结果尚未确认（${outcome.code}），已保留原任务引用。`;
         return { state: "failed", message: session.last_error };
       }
       if (session.stop_requested) {
@@ -1045,12 +1057,13 @@ export class InspirationGeneratorController {
         candidateRevision,
       });
       if (!validation.ok || !validation.rows[0]) {
-        this.recordValidationOutcome(task.execution_ref, "invalid");
-        attempt.status = "invalid";
+        const capacityRejected = isCapacityFailure(validation);
+        this.recordValidationOutcome(task.execution_ref, capacityRejected ? "capacity_rejected" : "invalid");
+        attempt.status = capacityRejected ? "failed" : "invalid";
         attempt.validation_codes = validation.ok
           ? []
           : validation.issues.map((item) => item.code).slice(0, 8);
-        const message = "工作台交付的单行灵感未通过结构校验。";
+        const message = capacityRejected ? SESSION_CAPACITY_ERROR : ROW_STRUCTURE_ERROR;
         await this.ackTerminalReport(outcome.report, "dropped", message);
         return { state: "failed", message };
       }
@@ -1177,9 +1190,7 @@ export class InspirationGeneratorController {
     if (session.phase === "completed_with_failures") {
       session.last_error ??=
         session.rounds.find((round) => round.last_error)?.last_error ??
-        "本次生成失败，已清空结果，可重新生成。";
-      session.rounds = [];
-      this.resetSessionAccounting(session);
+        "本次生成未全部完成，已接收结果仍保留。";
     }
     this.touch();
     this.emit();
@@ -1201,10 +1212,7 @@ export class InspirationGeneratorController {
   ): Promise<void> {
     if (!this.isCurrentOperation(session, epoch)) return;
     const task = this.activeTaskEpoch === epoch.epoch ? this.activeTask : null;
-    if (task) {
-      this.clearActiveTask(task, epoch);
-      void this.cancelTaskBestEffort(task);
-    }
+    if (task) this.clearActiveTask(task, epoch);
     for (const round of rounds) {
       round.status = "failed";
       round.last_error = message;
@@ -1320,7 +1328,12 @@ export class InspirationGeneratorController {
       this.accountedRoundSizes.get(round.round_id) ??
       this.serializedBytes(round);
     const projected = this.serializedBytes(projectedRound);
-    return currentBytes - previous + projected <= SESSION_CACHE_LIMIT_BYTES;
+    if (currentBytes - previous + projected <= SESSION_CACHE_LIMIT_BYTES) return true;
+    // Growth headroom is not a verdict on a concrete delivery near the native limit.
+    return this.serializedBytes({
+      ...session,
+      rounds: session.rounds.map((item) => item === round ? projectedRound : item),
+    }) <= SESSION_CACHE_LIMIT_BYTES;
   }
 
   private serializedBytes(value: unknown): number {

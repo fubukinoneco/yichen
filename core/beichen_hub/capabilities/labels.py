@@ -55,11 +55,18 @@ CAPABILITY_DISPLAY_NAMES = {
     "beichen.yichen.describe_tool": "读取易辰工具定义",
     "beichen.yichen.invoke_tool": "调用易辰工具",
     "beichen.yichen.get_task": "查询易辰任务",
+    "beichen.browser.public_read": "读取公开网页",
+    "beichen.web_media.discover": "查找公开图片与视频候选",
+    "beichen.web_media.download": "取件为当前对话的受管附件",
     "beichen.xingshi.get_cognition": "精读认知记录",
     "beichen.xingshi.query_business": "查询星识业务记录",
     "beichen.xingshi.get_business": "精读星识业务记录",
     "beichen.xingshi.audit_cognition": "审计认知修订历史",
     "beichen.xingshi.mutate_business": "修订星识业务记录",
+    "beichen.xingshi.knowledge.list": "查询知识条目",
+    "beichen.xingshi.knowledge.read": "读取知识正文",
+    "beichen.xingshi.knowledge.write": "写入知识条目",
+    "beichen.xingshi.knowledge.internalize": "内化临时知识",
     "beichen.xingshi.run_formal": "运行正式整理任务",
     "beichen.xingshi.restore_row": "从备份修复记录",
     "beichen.xingshi.backup_reference.list": "列出解密参考原本",
@@ -132,4 +139,8 @@ CAPABILITY_DISPLAY_NAMES = {
 
 
 def capability_display_name(definition: CapabilityDefinition) -> str:
+    if definition.capability_id.startswith("beichen.notes."):
+        from core.shared.note_skill_contract import NOTE_TOOL_NAMES
+
+        return NOTE_TOOL_NAMES.get(definition.capability_id.rsplit(".", 1)[-1], definition.llm_name)
     return CAPABILITY_DISPLAY_NAMES.get(definition.capability_id, definition.llm_name)

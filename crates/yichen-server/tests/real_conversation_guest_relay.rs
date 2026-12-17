@@ -23,6 +23,8 @@ static SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[path = "fixtures/guest_media_scenario.rs"]
 mod guest_media_scenario;
+#[path = "fixtures/guest_publication_parts_scenario.rs"]
+mod guest_publication_parts_scenario;
 
 fn key(value: u64) -> String {
     format!("{value:032x}")
@@ -164,6 +166,132 @@ fn publish(
             NOW + 86_400_000,
         )
         .unwrap()
+}
+
+fn named_group_exchange(
+    store: &PostgresConversationStore,
+    guest: &ServerConversationSessionRequest,
+    outsider: &ServerConversationSessionRequest,
+    source: &str,
+    host_actor: &str,
+    guest_actor: &str,
+) {
+    let workspace = &guest.workspace_id;
+    let mut member_ids = vec![host_actor.to_owned(), guest_actor.to_owned()];
+    member_ids.sort();
+    let create = ServerConversationGroupCreateRequest {
+        session: guest.clone(),
+        mutation_id: key(61),
+        display_name: "Harbor".into(),
+        member_ids,
+        created_at_unix_ms: NOW + 61,
+    };
+    let group = store
+        .create_group_idempotent(
+            &create,
+            &grant("group", &create.mutation_id, &create),
+            NOW + 86_400_000,
+        )
+        .unwrap()
+        .0;
+    assert_eq!(group.member_count, 3);
+    let thread = group.thread_id;
+    let question = send(
+        store,
+        guest,
+        ServerConversationMessageTarget::Group {
+            thread_id: thread.clone(),
+        },
+        "@Host Beichen report the tide",
+        62,
+    );
+    let incoming = store.framework_ingress_batch(workspace).unwrap();
+    let human = incoming.last().unwrap();
+    assert_eq!(human.message.message_id, question.message.message_id);
+    assert_eq!(human.author_kind, ServerConversationIngressAuthorKind::User);
+    assert!(human.group && !human.local_owner);
+    store
+        .acknowledge_framework_ingress(workspace, human.message.workspace_event_sequence)
+        .unwrap();
+
+    let post = || {
+        store
+            .publish_framework_reply(
+                workspace,
+                &thread,
+                "harbor-host",
+                "@Guest A AI please confirm",
+                NOW + 63,
+            )
+            .unwrap()
+    };
+    let host_id = post();
+    assert_eq!(post(), host_id);
+    let batch = pull(store, guest, source);
+    assert_eq!(batch.deliveries.len(), 2);
+    let first = &batch.deliveries[0];
+    assert!(first.local_owner && first.group);
+    assert_eq!(first.message.message_id, question.message.message_id);
+    let request = &batch.deliveries[1];
+    assert!(request.group && !request.local_owner);
+    assert_eq!(
+        request.author_kind,
+        ServerConversationIngressAuthorKind::Bot
+    );
+    assert_eq!(request.message.author_member_id, host_actor);
+    assert_eq!(request.message.message_id, host_id);
+    assert_eq!(request.message.thread_sequence, 2);
+    ack(
+        store,
+        guest,
+        source,
+        guest_actor,
+        request.message.workspace_event_sequence,
+        64,
+    );
+    let reply = publication(source, guest_actor, &thread, 65, "Confirmed");
+    let response = publish(store, guest, &reply).0;
+    assert_eq!(
+        publish(store, guest, &reply).1,
+        IdempotencyResultOrigin::Reused
+    );
+
+    let back = store.framework_ingress_batch(workspace).unwrap();
+    assert_eq!(back.len(), 1);
+    let answer = &back[0];
+    assert!(answer.group && !answer.local_owner);
+    assert_eq!(answer.author_kind, ServerConversationIngressAuthorKind::Bot);
+    assert_eq!(answer.message.author_member_id, guest_actor);
+    assert_eq!(answer.message.message_id, response.message_id);
+    assert_eq!(answer.message.thread_id, thread);
+    assert_eq!(answer.message.thread_sequence, 3);
+    assert_eq!(answer.message.body_text, "Confirmed");
+    store
+        .acknowledge_framework_ingress(workspace, answer.message.workspace_event_sequence)
+        .unwrap();
+    assert!(store.framework_ingress_batch(workspace).unwrap().is_empty());
+    assert!(pull(store, guest, source).deliveries.is_empty());
+    assert!(
+        pull(store, outsider, source)
+            .deliveries
+            .iter()
+            .all(|d| d.message.thread_id != thread)
+    );
+    let read = |session| {
+        store.messages(&ServerConversationMessagesRequest {
+            session,
+            thread_id: thread.clone(),
+            before_thread_sequence: None,
+            limit: 10,
+            now_unix_ms: NOW + 1000,
+        })
+    };
+    assert_eq!(read(guest.clone()).unwrap().messages.len(), 3);
+    assert!(read(outsider.clone()).is_err());
+    eprintln!(
+        "named-group {thread}: human={} host={host_id} guest={}",
+        human.message.message_id, response.message_id
+    );
 }
 
 #[test]
@@ -1544,6 +1672,8 @@ fn guest_ai_relay_auth_private_visibility_disable_and_replay_are_durable() {
                 .all(|delivery| delivery.message.message_id != hidden_ai_message)
         );
 
+        named_group_exchange(&restarted, a, b, &source, &host_actor.actor_id, &actor_a);
+
         // Large batches trim only returned rows; the next pull cannot lose tail messages.
         for id in 100..138 {
             send(
@@ -1656,6 +1786,10 @@ fn guest_ai_relay_auth_private_visibility_disable_and_replay_are_durable() {
         );
 
         guest_media_scenario::run(&restarted,&mut client,&owner,a,b,&source,&actor_a,&server_id);
+        guest_publication_parts_scenario::run(
+            &restarted, &connect(), &owner, a, b, &source, [&actor_a, &actor_b],
+            &stranger_private.thread.thread_id, &server_id,
+        );
 
         let foreign_member = ServerConversationSessionRequest {
             member_id: b.member_id.clone(),

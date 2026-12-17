@@ -35,7 +35,7 @@ from ...base import (
     tool_message_text,
 )
 from ...http_transport import HttpTransport, current_provider_cancellation_check, current_provider_request_budget
-from ...base import is_private_model_invocation
+from ...base import is_private_model_invocation, uses_assembled_chat_stream
 from ...chat_events import assembled_events, chat_provider_items
 from ...native_search import collect_search_sources, search_receipt
 from ..openai.adapter import OpenAIAdapter
@@ -85,7 +85,7 @@ class GLMAdapter(ProviderAdapter):
         if request.operation != Operation.CHAT:
             raise self._unsupported("GLM streaming is implemented for chat only")
         payload = self._chat_payload(request, stream=True)
-        if is_private_model_invocation():
+        if uses_assembled_chat_stream():
             yield from assembled_events(self, request, "/chat/completions", payload,
                                         lambda data: self._chat_result(data, request))
             return
@@ -490,7 +490,7 @@ class GLMAdapter(ProviderAdapter):
         return ProviderResult(artifacts=self._materialize([artifact], request))
 
     def _chat_payload(self, request: LLMRequest, *, stream: bool) -> dict[str, Any]:
-        if request.tools and stream and not is_private_model_invocation():
+        if request.tools and stream and not uses_assembled_chat_stream():
             raise self._unsupported("GLM streaming tool calls are not implemented")
         if request.tools and request.tool_choice.mode != ToolChoiceMode.AUTO:
             raise self._unsupported("GLM currently supports automatic tool choice only")

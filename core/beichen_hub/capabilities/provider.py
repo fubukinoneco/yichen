@@ -26,6 +26,7 @@ from ..contracts import (
     RunId,
     SessionContext,
     SourceContext,
+    ToolCallId,
     ToolExecutionRequest,
 )
 from .execution_evidence import (
@@ -84,6 +85,7 @@ class ToolExecutionContext:
     # Executor-owned, scoped to one already-authorized handler invocation.
     automatic_confirmation_approved: bool = False
     consume_confirmation_grant: Callable[[ToolExecutionRequest], bool] | None = None
+    confirmation_followup_call_id: ToolCallId | None = None
     runtime_generation: int = 0
     # Original M02 account owner, derived only from durable managed Run lineage.
     budget_owner_run_id: RunId | None = None
@@ -118,6 +120,9 @@ class ToolExecutionContext:
     # Executor-owned after one exact native approval; never model inputs.
     approved_host_command: HostCommandPlan | None = None
     assert_host_command_authorized: Callable[[], None] | None = None
+    # Native runner proof of the displayed scope and executor fence for one public read.
+    public_web_conversation_confirmed: bool = False
+    assert_public_web_authorized: Callable[[ToolExecutionRequest], int] | None = None
     # Local executor fence, never serialized or supplied by the model.
     _project_create_hold: Callable | None = None
 

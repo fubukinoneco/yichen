@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { act } from "react";
 import { InteractiveConversationProvider, InteractiveWorkbenchPage, InteractiveWorkbenchSidebar } from "../src/modules/conversation/interactive-workbench.js";
 import { interactiveConversationRuntime, type InteractiveSession } from "../src/platform/interactive-conversation-runtime.js";
-import type { InteractivePlugin, InteractivePluginMutation } from "../src/platform/interactive-plugin-runtime.js";
+import { OFFICIAL_CLI_PLUGIN_ID, type InteractivePlugin, type InteractivePluginMutation } from "../src/platform/interactive-plugin-runtime.js";
 import { DesktopRuntimeError } from "../src/platform/ipc-client.js";
 import { WorkbenchPluginSettings } from "../src/components/settings/llm-workbench/plugins.js";
 
@@ -23,6 +23,10 @@ const selected: InteractivePlugin = {
 const toolsOnly: InteractivePlugin = {
   ...selected, plugin_id: "fixture.tools-only", display_name: "仅工具包插件", package_digest: "f".repeat(64),
   has_page: false, skill_count: 0, mcp_count: 0, mcp_state: "not_declared",
+};
+const cliLauncher: InteractivePlugin = {
+  ...toolsOnly, plugin_id: OFFICIAL_CLI_PLUGIN_ID, display_name: "官方 CLI 智能体", package_digest: "a".repeat(64),
+  enabled: true, install_source: "built_in", tool_package_count: 0, tool_packages_state: "not_declared",
 };
 
 test("plugin sidebar is folded, import confirms a snapshot, and an unknown receipt reconciles only the original", async () => {
@@ -50,6 +54,7 @@ test("plugin sidebar is folded, import confirms a snapshot, and an unknown recei
   const componentOpens: string[] = [];
   const mutations: InteractivePluginMutation[] = [];
   const receipts: InteractivePluginMutation[] = [];
+  let externalCliOpens = 0;
   let loseWrite = true;
   let receiptStatus: "unknown" | "committed" = "unknown";
   const runtime: typeof interactiveConversationRuntime = {
@@ -65,7 +70,7 @@ test("plugin sidebar is folded, import confirms a snapshot, and an unknown recei
     plugins: {
       catalog: async () => {
         catalogReads += 1;
-        return { revision, can_manage: true, cleanup_pending: false, plugins: row === null ? [toolsOnly] : [row, toolsOnly] };
+        return { revision, can_manage: true, cleanup_pending: false, plugins: row === null ? [cliLauncher, toolsOnly] : [row, cliLauncher, toolsOnly] };
       },
       preview: async (request_id) => ({ request_id, status: "selected", preview_id: "e".repeat(32), revision, plugin: selected }),
       mutate: async (operation) => {
@@ -113,7 +118,7 @@ test("plugin sidebar is folded, import confirms a snapshot, and an unknown recei
   try {
     await act(async () => react.render(<InteractiveConversationProvider active workspaceId="workspace" runtime={runtime}>
       <InteractiveWorkbenchSidebar />
-      <InteractiveWorkbenchPage localAvailable />
+      <InteractiveWorkbenchPage localAvailable onOpenExternalCliSettings={() => { externalCliOpens += 1; }} />
     </InteractiveConversationProvider>));
     assert.equal(catalogReads, 0);
     await click(button(session.title));
@@ -123,9 +128,16 @@ test("plugin sidebar is folded, import confirms a snapshot, and an unknown recei
     assert.equal(manage.parentElement, toggle.parentElement);
     assert.equal(manage.textContent, "");
     await click(toggle);
-    assert.ok(doc.getElementById(toggle.getAttribute("aria-controls")!)?.textContent?.includes("暂无插件"));
+    const pages = doc.getElementById(toggle.getAttribute("aria-controls")!);
+    assert.ok(pages && pages.textContent?.includes("暂无可用的插件页面"));
+    assert.equal(pages.querySelector("button"), null, "the built-in CLI settings launcher is not a workbench page");
     await click(manage);
     assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    const cliSettings = button("打开星核熔炉外部cli介入设置");
+    assert.deepEqual([...cliSettings.closest("li")!.querySelectorAll("button,input")], [cliSettings]);
+    await click(cliSettings);
+    assert.equal(externalCliOpens, 1);
+    assert.equal(mutations.length, 0);
     const toolsEnable = doc.querySelector<HTMLInputElement>('input[aria-label="启用 仅工具包插件"]');
     assert.ok(toolsEnable?.disabled);
     assert.match(toolsEnable.closest("li")?.textContent ?? "", /工具包 1 · 不可执行.*没有执行此类插件工具包的宿主/su);
@@ -183,6 +195,11 @@ test("plugin sidebar is folded, import confirms a snapshot, and an unknown recei
     assert.equal(embedded.querySelector('[aria-label="打开 本机插件样例 页面"]'), null);
     assert.equal(button("导入插件", embedded).disabled, false);
     assert.equal(embedded.querySelector<HTMLInputElement>('input[aria-label="启用 仅工具包插件"]')?.disabled, true);
+    await click(button("导入插件", embedded));
+    assert.equal(embedded.querySelector('dialog[aria-label="导入插件"]'), null, "directory-only settings do not gain ZIP import");
+    const settingsConfirmation = embedded.querySelector<HTMLDialogElement>('dialog[aria-label="确认安装插件"]');
+    assert.ok(settingsConfirmation?.open);
+    await click(button("取消", settingsConfirmation));
     loseWrite = true;
     receiptStatus = "unknown";
     const enabled = embedded.querySelector<HTMLInputElement>('input[aria-label="启用 本机插件样例"]');

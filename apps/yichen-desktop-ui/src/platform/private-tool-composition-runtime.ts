@@ -761,6 +761,10 @@ export function createPrivateToolCompositionRuntime(
             max_result_bytes: tool.max_result_bytes,
           })),
         );
+        // The native owner may use the same Task port, but its draft callback
+        // is never declared, prepared or reconstructed by a renderer.
+        if (declared.some((binding) => binding.host_operation === "llm.workbench.task_draft.v1"))
+          return Promise.reject(fault("task_draft_grant_required"));
         const byKey = new Map<
           string,
           {

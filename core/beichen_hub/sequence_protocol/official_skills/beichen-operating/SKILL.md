@@ -2,7 +2,7 @@
 name: beichen-operating
 description: Locate official Beichen operating guidance about conversations, identity, channels, runtime, or the user's knowledge workspace.
 metadata:
-  version: "2.0.0"
+  version: "2.0.1"
   yichen-protocol: beichen.hub.operating_guide
   yichen-flow: flow.json
 ---

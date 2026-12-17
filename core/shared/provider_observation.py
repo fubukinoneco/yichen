@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import binascii
+import hashlib
 from asyncio import CancelledError
 import re
 from collections.abc import Iterator
@@ -23,6 +25,55 @@ _Ref = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:+-]{0
 _Counter = Annotated[int, Field(ge=0, le=(1 << 63) - 1)]
 _WireId = Annotated[str, StringConstraints(pattern=r"^model-wire:[a-f0-9]{32}$")]
 _SAFE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}")
+TOOL_IMAGE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
+MAX_TOOL_IMAGE_BYTES = 1_310_720
+MAX_TOOL_IMAGE_PROMPT_BYTES = 16_384
+
+
+def _has_exact_wire_image(payload, expected, *, native_ollama):
+    """Recognize actual protocol image blocks, never a caption or JSON text."""
+    if type(payload) is not dict:
+        return False
+    sha256, mime, size = expected
+    uri_prefix = f"data:{mime};base64,"
+    encoded_size = 4 * ((size + 2) // 3)
+
+    def matches(encoded):
+        if type(encoded) is not str or len(encoded) != encoded_size:
+            return False
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            return False
+        return len(data) == size and hashlib.sha256(data).hexdigest() == sha256
+
+    for field in ("messages", "input"):
+        rows = payload.get(field)
+        if type(rows) is not list:
+            continue
+        for row in rows:
+            if type(row) is not dict or row.get("role") != "user":
+                continue
+            # Ollama's native image block has no separate MIME field; exact
+            # bytes retain the MIME already validated at input admission.
+            if native_ollama and field == "messages" and type(row.get("images")) is list:
+                if any(matches(image) for image in row["images"]):
+                    return True
+            if type(parts := row.get("content")) is not list:
+                continue
+            for part in parts:
+                if type(part) is not dict:
+                    continue
+                image = part.get("image_url")
+                if field == "messages" and part.get("type") == "image_url" and type(image) is dict:
+                    uri = image.get("url")
+                elif field == "input" and part.get("type") == "input_image":
+                    uri = image
+                else:
+                    continue
+                if type(uri) is str and uri.startswith(uri_prefix) and matches(uri[len(uri_prefix):]):
+                    return True
+    return False
 
 
 class ModelRequestFact(BaseModel):
@@ -63,12 +114,37 @@ class ModelRequestCollector:
         self._terminal: ModelRequestCollection | None = None
         self._first_wire_ns: int | None = None
         self._last_wire_ns: int | None = None
+        self._expected_image: tuple[str, str, int] | None = None
+        self._image_sends: set[str] = set()
+
+    def expect_managed_image(self, *, sha256: str, media_type: str, size_bytes: int) -> None:
+        """Arm coverage before this owner's invocation; never persist image bytes."""
+        if (type(sha256) is not str or re.fullmatch(r"[a-f0-9]{64}", sha256) is None
+                or type(media_type) is not str or media_type not in TOOL_IMAGE_MEDIA_TYPES
+                or type(size_bytes) is not int or not 0 < size_bytes <= MAX_TOOL_IMAGE_BYTES):
+            raise ValueError("Invalid managed image observation")
+        with self._lock:
+            if self._expected_image is not None or self._requests or self._terminal is not None:
+                raise ValueError("Model image observation is immutable once armed")
+            self._expected_image = sha256, media_type, size_bytes
+
+    def confirmed_image_request_id(self) -> str | None:
+        with self._lock:
+            if self._partial or self._in_flight:
+                return None
+            matches = [request_id for request_id in self._image_sends if self._requests[request_id].outcome == "succeeded"]
+            return matches[0] if len(matches) == 1 else None
 
     def physical_span_ns(self) -> tuple[int, int] | None:
         with self._lock:
             if self._partial or self._in_flight or self._first_wire_ns is None or self._last_wire_ns is None:
                 return None
             return self._first_wire_ns, self._last_wire_ns
+
+    def request_ids(self) -> tuple[str, ...]:
+        """Read the bounded transport IDs seen so far without sealing collection."""
+        with self._lock:
+            return tuple(self._requests)
 
     def mark_partial(self) -> None:
         with self._lock:
@@ -102,7 +178,7 @@ class ModelRequestCollector:
                     complete=not (self._partial or self._in_flight))
             return self._terminal
 
-    def _begin(self, provider: str, channel: str, model: str) -> str | None:
+    def _begin(self, provider: str, channel: str, model: str, *, exact_image: bool = False) -> str | None:
         with self._lock:
             if self._terminal is not None:
                 return None
@@ -113,6 +189,8 @@ class ModelRequestCollector:
             self._requests[request_id] = ModelRequestFact(
                 request_id=request_id, provider=provider, channel_ref=channel, model_ref=model)
             self._in_flight.add(request_id)
+            if exact_image:
+                self._image_sends.add(request_id)
             if self._first_wire_ns is None:
                 self._first_wire_ns = monotonic_ns()
             return request_id
@@ -167,13 +245,16 @@ class ModelHttpExchange:
     An attempted header write proves a transport attempt, not provider receipt.
     """
 
-    def __init__(self, method: str, *, asynchronous: bool = False) -> None:
+    def __init__(self, method: str, *, asynchronous: bool = False, json_payload=None, native_ollama: bool = False) -> None:
         self._route = _ROUTE.get()
         self._method = method.encode("ascii", errors="ignore") if self._route is not None else b""
         self._send_seen = False
         self._request_id = None
         self._status = None
         self._usage = {}
+        expected = self._route[0]._expected_image if self._route is not None and method == "POST" else None
+        self._exact_image = (expected is not None and _has_exact_wire_image(json_payload, expected,
+                                                                           native_ollama=native_ollama))
         self.options = ({"extensions": {"trace": self._atrace if asynchronous else self._trace}}
                         if self._route is not None else {})
 
@@ -191,7 +272,7 @@ class ModelHttpExchange:
         self._status = None
         self._usage = {}
         self._send_seen = True
-        self._request_id = collector._begin(provider, channel, model)
+        self._request_id = collector._begin(provider, channel, model, exact_image=self._exact_image)
 
     def _trace(self, event, info) -> None:
         try:

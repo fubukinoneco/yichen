@@ -135,7 +135,7 @@ fn leaf_uses_changed_source(leaf: &PersistentLeaf, changed: &BTreeSet<&str>) -> 
 /// No root or old data path can be dropped or moved by this admission. A new
 /// authoritative leaf, a changed reader, and a changed dependency each need
 /// explicit evidence even when the storage version did not change.
-fn affected_items(before: &PersistentOwnerCatalog, after: &PersistentOwnerCatalog) -> Option<BTreeSet<String>> {
+pub(super) fn affected_items(before: &PersistentOwnerCatalog, after: &PersistentOwnerCatalog) -> Option<BTreeSet<String>> {
     if before.schema_version != after.schema_version || before.product != after.product
         || before.coverage_profile != after.coverage_profile { return None; }
     let old_sources: BTreeMap<_, _> = before.source_bindings.iter().map(|entry| (entry.source_id.as_str(), entry)).collect();

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from core.llm_core.approval_evidence import ReviewUserIntent
 from core.yichen_llm_workbench.v2.agent_runtime.contracts import HardDenialReason, InteractiveError
 
 PermissionMode = Literal["full", "auto_review", "user_approval", "custom"]
@@ -116,8 +117,13 @@ class ApprovalReview:
     preview: dict
     # Advisory fact from the owner. A reviewer cannot invent the grant.
     authorization: Literal["within_owner_ceiling", "covered"] = "within_owner_ceiling"
+    user_intent: ReviewUserIntent | None = field(default=None, repr=False)
+    model_explanation: str | None = field(default=None, repr=False)
+    observed_prior_effect: dict | None = field(default=None, repr=False)
+    verified_target_reference: dict | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
 class ApprovalReviewDecision:
     outcome: Literal["approve", "escalate_user"]
+    reason: str | None = field(default=None, repr=False)

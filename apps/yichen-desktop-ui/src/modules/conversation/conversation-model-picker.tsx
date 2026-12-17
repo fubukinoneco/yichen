@@ -6,6 +6,7 @@ export type ConversationModelOption = Readonly<{
   modelRef: string;
   displayName: string;
   channelName: string;
+  officialCli?: true;
   capacity?: InteractiveContextCapacity;
 }>;
 

@@ -50,6 +50,13 @@ pub(crate) struct RecoveryPointV2 {
     retirement_approval_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) builtin_model_move: Option<crate::builtin_models::ModelMove>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) local_023_to_024: Option<Local023To024Binding>,
+}
+
+#[cfg(windows)]
+impl RecoveryPointV2 {
+    pub(super) fn original_activation_json(&self) -> Option<&str> { self.original_activation_json.as_deref() }
 }
 
 pub(crate) const CANDIDATE_MANIFEST: &str = "candidate-manifest.json";
@@ -77,6 +84,16 @@ pub(super) fn validate_layout(journal: &MaintenanceJournal) -> MaintenanceResult
     }
     if let Some(movement) = &point.builtin_model_move {
         movement.validate(point.installation.volume)?;
+    }
+    if let Some(binding) = &point.local_023_to_024 {
+        if journal.previous_version != "0.2.3" || journal.candidate_version != "0.2.4"
+            || journal.p17_bootstrap.is_some() || point.builtin_model_move.is_some()
+            || binding.schema_version != 1 || binding.recovery_owner.volume != point.session.volume
+            || binding.recovery_owner.file_id == [0; 16] || binding.recovery_owner.created <= 0
+            || [&binding.old_data_members_dacl_sha256, &binding.live_data_root_dacl_sha256, &binding.helper_sha256]
+                .into_iter().any(|digest| !lower_hex(digest, 64)) {
+            return Err("maintenance.local_023_to_024_recovery_evidence_invalid".into());
+        }
     }
     Ok(())
 }
@@ -387,7 +404,7 @@ mod windows {
                 candidate.has_detached_builtin_models(), builtin_model_move.as_ref())?,
             retirement_approval_sha256: prior.map(|plan| plan.offer.confirmation_sha256.clone()),
             original_activation_json: original.map(|value| std::str::from_utf8(value).map(str::to_owned)).transpose().map_err(|_| UNPROVED)?,
-            builtin_model_move };
+            builtin_model_move, local_023_to_024: None };
         create_control(&session.join(CANDIDATE_MANIFEST), bytes)?;
         Ok(point)
     }

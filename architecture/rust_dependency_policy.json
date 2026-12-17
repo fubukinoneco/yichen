@@ -41,6 +41,11 @@
     },
     {
       "source": "yichen-desktop",
+      "package": "yichen-webview-native",
+      "feature_requests": { "browser-service-real-e2e": ["browser-profile-e2e"] }
+    },
+    {
+      "source": "yichen-desktop",
       "package": "yichen-ai-avatar-renderer-probe",
       "alias": "yichen-ai-avatar-vrm-runtime"
     },
@@ -61,6 +66,12 @@
       "source": "yichen-maintenance",
       "package": "yichen-file-native",
       "target": "cfg(windows)"
+    },
+    {
+      "source": "yichen-maintenance",
+      "package": "yichen-process-native",
+      "target": "cfg(windows)",
+      "features": ["atomic-owned-process"]
     },
     {
       "source": "yichen-remote-client",
@@ -286,6 +297,7 @@
       "yichen-platform-windows",
       "yichen-planning",
       "yichen-postgres-runtime",
+      "yichen-process-native",
       "yichen-resource",
       "yichen-runtime",
       "yichen-server",
@@ -342,14 +354,15 @@
       "yichen-file-native",
       "yichen-identity",
       "yichen-platform-credentials",
+      "yichen-process-native",
       "yichen-runtime",
       "yichen-sqlite-native",
       "yichen-webview-native"
     ],
     "yichen-managed-sidecar": [
       "yichen-contracts",
-      "yichen-runtime",
-      "yichen-webview-native"
+      "yichen-process-native",
+      "yichen-runtime"
     ],
     "yichen-mod-store": [
       "yichen-contracts",

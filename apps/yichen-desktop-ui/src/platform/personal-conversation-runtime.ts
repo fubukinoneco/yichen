@@ -12,6 +12,7 @@ import type {
 import { parsePersonalRoster } from "./workspace-roster-runtime.js";
 import { parsePersonalConversationLivePoll } from "./conversation-live-runtime.js";
 import type { ConversationDisplayCache, ConversationDisplayCacheEntry } from "./conversation-history-window.js";
+import { readConversationResponsePart, type ConversationResponsePart } from "./conversation-response-part.js";
 import {
   conversationFileLegacyBody,
   type ConversationFileAttachmentV1,
@@ -43,6 +44,8 @@ export function personalConversationError(
     return "当前身份已变化，请重新打开此工作区。";
   if (code === "conversation.personal.pending_version_unsupported")
     return "本机未决操作版本较新，当前版本无法读取。";
+  if (code === "conversation.personal.reply_unsupported")
+    return "此工作区尚不支持回复原消息，内容已保留。";
   if (code === "conversation.target_offline")
     return "对方北辰当前未在线，消息未发送；内容已保留。";
   if (code === "conversation.files_target_unsupported")
@@ -62,7 +65,13 @@ export type PersonalConversationAuthor = Readonly<{
   source_workspace_id: string;
   avatar_data_url: string | null;
 }>;
-export type PersonalConversationMessage = Readonly<{
+type PersonalConversationReply = Readonly<{ reply_to_message_id?: string }>;
+type PersonalConversationWrite = PersonalConversationReply & Readonly<{
+  conversation_id: string;
+  mutation_id: string;
+}>;
+
+export type PersonalConversationMessage = PersonalConversationReply & Partial<ConversationResponsePart> & Readonly<{
   message_id: string;
   mutation_id?: string;
   conversation_id: string;
@@ -91,6 +100,11 @@ export type PersonalConversationHistory = Readonly<{
   messages: readonly PersonalConversationMessage[];
   next_cursor: string | null;
 }>;
+export type PersonalConversationPresentationCapabilitiesV1 = Readonly<{
+  version: 1;
+  reply_to_message_id: true;
+  message_parts: true;
+}>;
 export type PersonalConversationProfile = Readonly<{
   actor_id: string;
   source_device_id: string;
@@ -108,9 +122,7 @@ export type PersonalConversationReceipt =
     }>
   | Readonly<{ status: "not_found"; mutation_id: string }>;
 export type PersonalConversationIntent = Readonly<{
-  request: Readonly<{
-    conversation_id: string;
-    mutation_id: string;
+  request: PersonalConversationWrite & Readonly<{
     body: string;
     author: PersonalConversationAuthor;
   }>;
@@ -228,15 +240,17 @@ export interface PersonalConversationRuntimePort {
   fileMetadata?(workspaceId: string, conversationId: string, messageIds: readonly string[]): Promise<ConversationFileMetadataPageV1>;
   filePending?(workspaceId: string): Promise<readonly PersonalConversationFileIntent[]>;
   fileReceipt?(workspaceId: string, mutationId: string, requestFingerprint: string): Promise<PersonalConversationFileReceipt>;
-  publishFiles?(workspaceId: string, intent: Readonly<{ conversation_id: string; mutation_id: string; text: string; files: readonly ConversationFileAttachmentV1[] }>): Promise<PersonalConversationFileReceipt>;
+  publishFiles?(workspaceId: string, intent: PersonalConversationWrite & Readonly<{ text: string; files: readonly ConversationFileAttachmentV1[] }>): Promise<PersonalConversationFileReceipt>;
   readDisplayCache?(workspaceId: string, conversationId: string): Promise<ConversationDisplayCache<PersonalConversationMessage>>;
   listDisplayCache?(workspaceId: string): Promise<readonly ConversationDisplayCacheEntry[]>;
   writeDisplayCache?(workspaceId: string, conversationId: string, expectedBinding: string, messages: readonly PersonalConversationMessage[], displayTitle: string, conversationKind: ConversationDisplayCacheEntry["conversation_kind"]): Promise<void>;
   contentCapabilities?(workspaceId: string): Promise<ConversationContentCapabilitiesV1 | null>;
   contentHistory?(workspaceId: string, conversationId: string, cursor?: string | null): Promise<PersonalConversationHistory>;
+  presentationCapabilities?(workspaceId: string): Promise<PersonalConversationPresentationCapabilitiesV1 | null>;
+  presentationHistory?(workspaceId: string, conversationId: string, cursor?: string | null): Promise<PersonalConversationHistory>;
   contentPending?(workspaceId: string): Promise<readonly PersonalConversationContentIntent[]>;
   contentReceipt?(workspaceId: string, mutationId: string, requestFingerprint: string): Promise<PersonalConversationContentReceipt>;
-  publishContent?(workspaceId: string, intent: Readonly<{conversation_id: string; mutation_id: string; content: ConversationContentV1}>): Promise<PersonalConversationContentReceipt>;
+  publishContent?(workspaceId: string, intent: PersonalConversationWrite & Readonly<{ content: ConversationContentV1 }>): Promise<PersonalConversationContentReceipt>;
   readonly connectionState?: RemoteWorkspaceConnectionState;
   livePoll?(
     workspaceId: string,
@@ -271,11 +285,7 @@ export interface PersonalConversationRuntimePort {
   ): Promise<PersonalConversationReceipt>;
   publish(
     workspaceId: string,
-    intent: Readonly<{
-      conversation_id: string;
-      mutation_id: string;
-      body: string;
-    }>,
+    intent: PersonalConversationWrite & Readonly<{ body: string }>,
   ): Promise<PersonalConversationReceipt>;
   participants(
     workspaceId: string,
@@ -336,6 +346,12 @@ function hex(value: unknown, length: number): string {
   if (result.length !== length || !/^[0-9a-f]+$/.test(result)) invalid();
   return result;
 }
+function replyField(value: unknown): PersonalConversationReply {
+  if (value === undefined || value === null) return {};
+  const reply_to_message_id = hex(value, 32);
+  if (/^0+$/.test(reply_to_message_id)) invalid();
+  return { reply_to_message_id };
+}
 function timestamp(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
     invalid();
@@ -365,8 +381,12 @@ function author(value: unknown): PersonalConversationAuthor {
 }
 function message(value: unknown): PersonalConversationMessage {
   const result = object(value);
+  const messageId = hex(result.message_id, 32);
+  const reply = replyField(result.reply_to_message_id);
+  if (messageId === reply.reply_to_message_id) invalid();
   return {
-    message_id: hex(result.message_id, 32),
+    message_id: messageId,
+    ...reply,
     ...(result.mutation_id === undefined
       ? {}
       : { mutation_id: text(result.mutation_id, 256) }),
@@ -378,6 +398,24 @@ function message(value: unknown): PersonalConversationMessage {
     created_at_ms: timestamp(result.created_at_ms),
     author: author(result.author),
   };
+}
+function presentationPart(message: PersonalConversationMessage, parts: unknown): ConversationResponsePart | undefined {
+  if (message.author.actor_kind !== "ai" || parts === null || typeof parts !== "object" || Array.isArray(parts) ||
+    !Object.hasOwn(parts, message.message_id)) return undefined;
+  return readConversationResponsePart((parts as Record<string, unknown>)[message.message_id]);
+}
+
+function contentHistoryPage(value: unknown, conversationId: string, presentation = false): PersonalConversationHistory {
+  const result = object(value);
+  if (result.version !== 1 || !Array.isArray(result.messages) || result.messages.length > 40) invalid();
+  const messages = result.messages.map((row) => {
+    const parsed = readConversationContentMessage(row, message, (entry) => entry.body);
+    if (parsed.conversation_id !== conversationId) invalid();
+    const part = presentation ? presentationPart(parsed, result.message_parts) : undefined;
+    return part === undefined ? parsed : { ...parsed, ...part };
+  });
+  if (new Set(messages.map((entry) => entry.message_id)).size !== messages.length) invalid();
+  return { messages, next_cursor: cursor(result.next_cursor) };
 }
 function receipt(
   value: unknown,
@@ -517,6 +555,7 @@ export function createPersonalConversationRuntime(
 ): PersonalConversationRuntimePort {
   const contexts = new Map<string, Promise<PersonalConversationContext>>();
   const contentDiscovery = new Map<string, Promise<ConversationContentCapabilitiesV1 | null>>();
+  const presentationDiscovery = new Map<string, Promise<PersonalConversationPresentationCapabilitiesV1 | null>>();
   const fileDiscovery = new Map<string, Promise<ConversationFilesCapabilitiesV1 | null>>();
   const rawInvoke = async (
     workspaceId: string,
@@ -654,6 +693,22 @@ export function createPersonalConversationRuntime(
     fileDiscovery.set(workspaceId, pending);
     return pending;
   };
+  const presentationCapabilities = (workspaceId: string): Promise<PersonalConversationPresentationCapabilitiesV1 | null> => {
+    const existing = presentationDiscovery.get(workspaceId);
+    if (existing !== undefined) return existing;
+    const pending = invoke(workspaceId, "pdi.presentation_capabilities_v1", {}).then((value) => {
+      const result = object(value);
+      if (result.version !== 1 || result.reply_to_message_id !== true || result.message_parts !== true) invalid();
+      return { version: 1, reply_to_message_id: true, message_parts: true } as const;
+    }).catch((cause) => {
+      if (cause instanceof DesktopRuntimeError && ["remote.unsupported_operation", "remote.capability_operation_unsupported",
+        "conversation.personal.operation_denied"].includes(cause.code)) return null;
+      presentationDiscovery.delete(workspaceId);
+      throw cause;
+    });
+    presentationDiscovery.set(workspaceId, pending);
+    return pending;
+  };
   return Object.freeze({
     ...(connectionState === undefined ? {} : { connectionState }),
     context,
@@ -665,6 +720,12 @@ export function createPersonalConversationRuntime(
     },
     contentCapabilities,
     fileCapabilities,
+    presentationCapabilities,
+    async presentationHistory(workspaceId: string, conversationId: string, before?: string | null) {
+      return contentHistoryPage(await invoke(workspaceId, "pdi.presentation_history_v1", {
+        conversation_id: conversationId, cursor: before ?? null, limit: 40,
+      }), conversationId, true);
+    },
     async fileMetadata(workspaceId: string, conversationId: string, messageIds: readonly string[]) {
       const result = await invoke(workspaceId, "pdi.file_metadata_v1", {
         conversation_id: conversationId, message_ids: messageIds,
@@ -686,12 +747,12 @@ export function createPersonalConversationRuntime(
       >("remote_human_display_cache_read", "remote_human.display_cache_read", {
         source_kind: "personal", workspace_id: workspaceId, conversation_id: conversationId,
       });
-      const messages = result.messages.map(message).map((entry, index) => ({
-        ...entry,
-        ...((result.messages[index] as PersonalConversationMessage).files === undefined ? {} : {
-          files: (result.messages[index] as PersonalConversationMessage).files!,
-        }),
-      }));
+      const messages = result.messages.map((raw) => {
+        const entry = message(raw);
+        const row = raw as PersonalConversationMessage;
+        return { ...entry, ...(entry.author.actor_kind === "ai" ? readConversationResponsePart(row) : undefined),
+          ...(row.files === undefined ? {} : { files: row.files }) };
+      });
       if (result.version !== 1 || messages.some((entry) => entry.conversation_id !== conversationId)) invalid();
       return { ...result, messages };
     },
@@ -716,7 +777,7 @@ export function createPersonalConversationRuntime(
         return {
           request: { version: 1, request: {
             conversation_id: hex(original.conversation_id, 32), mutation_id: hex(original.mutation_id, 32),
-            body: text(original.body, 4_000), author: nativeAuthor,
+            body: text(original.body, 4_000), author: nativeAuthor, ...replyField(original.reply_to_message_id),
           }, files: envelope.files as ConversationFileAttachmentV1[] },
           request_fingerprint: hex(entry.request_fingerprint, 64), created_at_ms: timestamp(entry.created_at_ms),
           ...(entry.created_with_binding === undefined ? {} : { created_with_binding: hex(entry.created_with_binding, 64) }),
@@ -728,21 +789,21 @@ export function createPersonalConversationRuntime(
         mutation_id: mutationId, request_fingerprint: requestFingerprint,
       }), mutationId, requestFingerprint);
     },
-    async publishFiles(workspaceId: string, intent: Readonly<{ conversation_id: string; mutation_id: string; text: string; files: readonly ConversationFileAttachmentV1[] }>) {
-      const result = fileReceipt(await invoke(workspaceId, "pdi.file_publish_v1", intent, intent.mutation_id), intent.mutation_id);
+    async publishFiles(workspaceId: string, intent: PersonalConversationWrite & Readonly<{ text: string; files: readonly ConversationFileAttachmentV1[] }>) {
+      const result = fileReceipt(await invoke(workspaceId, "pdi.file_publish_v1", {
+        conversation_id: intent.conversation_id, mutation_id: intent.mutation_id, text: intent.text, files: intent.files,
+        ...replyField(intent.reply_to_message_id),
+      }, intent.mutation_id), intent.mutation_id);
       if (result.status === "published" && (result.message.conversation_id !== intent.conversation_id ||
         result.message.body !== conversationFileLegacyBody(intent.text, intent.files) ||
+        result.message.reply_to_message_id !== intent.reply_to_message_id ||
         canonicalConversationJson(result.files) !== canonicalConversationJson(intent.files))) invalid();
       return result;
     },
     async contentHistory(workspaceId: string, conversationId: string, before?: string | null) {
-      const result = object(await invoke(workspaceId, "pdi.content_history_v1", {
+      return contentHistoryPage(await invoke(workspaceId, "pdi.content_history_v1", {
         conversation_id:conversationId,cursor:before ?? null,limit:40,
-      }));
-      if (result.version !== 1 || !Array.isArray(result.messages) || result.messages.length > 40) invalid();
-      const messages = result.messages.map((value) => readConversationContentMessage(value, message, (entry) => entry.body));
-      if (messages.some((entry) => entry.conversation_id !== conversationId)) invalid();
-      return {messages,next_cursor:cursor(result.next_cursor)};
+      }), conversationId);
     },
     async contentPending(workspaceId: string) {
       const captured = await context(workspaceId);
@@ -757,7 +818,8 @@ export function createPersonalConversationRuntime(
         const body=text(original.body,4_000);
         const content=readConversationContent(envelope.content,body);
         return {
-          request:{version:1,request:{conversation_id:hex(original.conversation_id,32),mutation_id:hex(original.mutation_id,32),body,author:nativeAuthor},content},
+          request:{version:1,request:{conversation_id:hex(original.conversation_id,32),mutation_id:hex(original.mutation_id,32),
+            body,author:nativeAuthor,...replyField(original.reply_to_message_id)},content},
           request_fingerprint:hex(entry.request_fingerprint,64),created_at_ms:timestamp(entry.created_at_ms),
           ...(entry.created_with_binding === undefined ? {} : {created_with_binding:hex(entry.created_with_binding,64)}),
         };
@@ -766,12 +828,13 @@ export function createPersonalConversationRuntime(
     async contentReceipt(workspaceId: string, mutationId: string, requestFingerprint: string) {
       return contentReceipt(await invoke(workspaceId,"pdi.content_receipt_v1",{mutation_id:mutationId,request_fingerprint:requestFingerprint}),mutationId,requestFingerprint);
     },
-    async publishContent(workspaceId: string, intent: Readonly<{conversation_id:string;mutation_id:string;content:ConversationContentV1}>) {
+    async publishContent(workspaceId: string, intent: PersonalConversationWrite & Readonly<{ content: ConversationContentV1 }>) {
       readConversationContent(intent.content);
       const result=contentReceipt(await invoke(workspaceId,"pdi.content_publish_v1",{
-        conversation_id:intent.conversation_id,mutation_id:intent.mutation_id,content:intent.content,
+        conversation_id:intent.conversation_id,mutation_id:intent.mutation_id,content:intent.content,...replyField(intent.reply_to_message_id),
       },intent.mutation_id),intent.mutation_id);
       if (result.status === "published" && (result.message.conversation_id !== intent.conversation_id ||
+        result.message.reply_to_message_id !== intent.reply_to_message_id ||
         canonicalConversationJson(result.message.content) !== canonicalConversationJson(intent.content))) invalid();
       return result;
     },
@@ -884,6 +947,7 @@ export function createPersonalConversationRuntime(
             mutation_id: hex(request.mutation_id, 32),
             body: text(request.body, 4_000),
             author: nativeAuthor,
+            ...replyField(request.reply_to_message_id),
           },
           created_at_ms: timestamp(entry.created_at_ms),
         };
@@ -897,13 +961,9 @@ export function createPersonalConversationRuntime(
     },
     async publish(
       workspaceId: string,
-      intent: Readonly<{
-        conversation_id: string;
-        mutation_id: string;
-        body: string;
-      }>,
+      intent: PersonalConversationWrite & Readonly<{ body: string }>,
     ) {
-      // Deliberately project only content and the original stable mutation ID.
+      // Deliberately omit browser-supplied authorship, including on retry.
       const result = receipt(
         await invoke(
           workspaceId,
@@ -912,6 +972,7 @@ export function createPersonalConversationRuntime(
             conversation_id: intent.conversation_id,
             mutation_id: intent.mutation_id,
             body: intent.body,
+            ...replyField(intent.reply_to_message_id),
           },
           intent.mutation_id,
         ),
@@ -920,7 +981,7 @@ export function createPersonalConversationRuntime(
       if (
         result.status === "published" &&
         (result.message.conversation_id !== intent.conversation_id ||
-          result.message.body !== intent.body)
+          result.message.body !== intent.body || result.message.reply_to_message_id !== intent.reply_to_message_id)
       )
         invalid();
       return result;
@@ -1141,6 +1202,7 @@ export async function reconcilePersonalContentPending(
       const result=await runtime.contentReceipt!(workspaceId,intent.request.request.mutation_id,intent.request_fingerprint);
       if (result.status === "published" &&
         result.message.conversation_id === intent.request.request.conversation_id &&
+        result.message.reply_to_message_id === intent.request.request.reply_to_message_id &&
         result.message.body === conversationContentLegacyBody(intent.request.content) &&
         canonicalConversationJson(result.message.content) === canonicalConversationJson(intent.request.content) &&
         personalAuthorsMatch(result.message.author,intent.request.request.author)) return {intent,published:result.message};
@@ -1166,6 +1228,7 @@ export async function reconcilePersonalFilePending(
     try {
       const result = await runtime.fileReceipt!(workspaceId, original.mutation_id, intent.request_fingerprint);
       if (result.status === "published" && result.message.conversation_id === original.conversation_id &&
+        result.message.reply_to_message_id === original.reply_to_message_id &&
         result.message.body === original.body && personalAuthorsMatch(result.message.author, original.author) &&
         canonicalConversationJson(result.files) === canonicalConversationJson(intent.request.files)) {
         return { intent, published: result.message };
@@ -1197,6 +1260,7 @@ export async function reconcilePersonalPending(
         if (
           result.status === "published" &&
           result.message.conversation_id === intent.request.conversation_id &&
+          result.message.reply_to_message_id === intent.request.reply_to_message_id &&
           result.message.body === intent.request.body &&
           personalAuthorsMatch(result.message.author, intent.request.author)
         ) {

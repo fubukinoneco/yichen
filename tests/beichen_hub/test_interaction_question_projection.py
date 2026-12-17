@@ -13,7 +13,8 @@ from core.beichen_hub.delivery import _framework_checkpoint_preparation
 @pytest.mark.parametrize("confirmation", [False, True])
 def test_formal_question_keeps_original_structured_data_and_projects_only_readable_question(confirmation):
     item = (ResponseConfirmationRequestItem(interaction_id="wait_" + "1" * 32, prompt="Which target?", subject="Edit approval") if confirmation
-            else ResponseInputRequestItem(interaction_id="wait_" + "2" * 32, prompt="Which target?", expected_format={"private": "not context"}))
+            else ResponseInputRequestItem(interaction_id="wait_" + "2" * 32, prompt="Which target?",
+                options=["First report", "I:/private/report.txt"], expected_format={"private": "not context"}))
     part = LegacyHubResponseAdapter._content_part(SimpleNamespace(response_id="question-response"), 0, item)
     original = part.model_dump(mode="json")
     frozen = deepcopy(original)
@@ -27,6 +28,8 @@ def test_formal_question_keeps_original_structured_data_and_projects_only_readab
         assert interaction_question_text(item) == "Edit approval\n\nWhich target?"
     else:
         assert interaction_question_text(item) == "Which target?"
+        assert original["data"]["options"] == item.options
+        assert "A=First report" in rendered and "B=[local-path omitted]" in rendered
     assert item.interaction_id not in rendered
     assert "expected_format" not in rendered and "not context" not in rendered
     assert original == frozen

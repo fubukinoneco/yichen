@@ -3,6 +3,7 @@ import test from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ExternalIndexV2Entry } from "../../../.tmp/yichen-contracts/index.js";
+import { ExternalPageControls, externalSourceIdentity, sourceLabel } from "../src/components/resources/external-index-view.js";
 import { externalUserContentForSave } from "../src/components/resources/external-resource-details.js";
 import {
   EXTERNAL_OVERVIEW_COLUMNS,
@@ -49,6 +50,25 @@ test("column selection preserves an explicit empty set and filters obsolete fiel
     parseResourceColumns('{"name":true}', EXTERNAL_OVERVIEW_COLUMNS),
     parseResourceColumns(null, EXTERNAL_OVERVIEW_COLUMNS),
   );
+});
+
+test("external overview distinguishes source identity from a local grouping and unknown provider", () => {
+  assert.deepEqual(externalSourceIdentity({ role: "package", remote_id: "local:group" }), { kind: "local" });
+  assert.deepEqual(externalSourceIdentity({ role: "item", remote_id: "" }), { kind: "missing" });
+  assert.deepEqual(externalSourceIdentity({ role: "item", remote_id: "song-17" }), { kind: "source", value: "song-17" });
+  assert.equal(sourceLabel({ module_id: "netmusic_music", remote_provider: null } as ExternalIndexV2Entry), "网络音乐 · 平台未记录");
+  assert.equal(sourceLabel({ module_id: "netmusic_music", remote_provider: "netease" } as ExternalIndexV2Entry), "网络音乐 · 网易云音乐");
+});
+
+test("external page read failure does not report zero results or disable the previous page", () => {
+  const html = renderToStaticMarkup(
+    <ExternalPageControls pageNumber={2} entryCount={0} totalCount={0} hasPrevious={true}
+      hasNext={false} loading={false} error="不可用" onPrevious={() => undefined} onNext={() => undefined} />,
+  );
+  assert.match(html, /第 2 页 · 未取得结果/);
+  assert.doesNotMatch(html, /本页 0 项|共 0 项/);
+  assert.doesNotMatch(html, /disabled=""[^>]*>上一页/);
+  assert.match(html, /disabled=""[^>]*>下一页/);
 });
 
 test("external save preserves inherited source values until the user explicitly edits", () => {

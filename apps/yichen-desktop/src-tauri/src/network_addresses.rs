@@ -1,6 +1,48 @@
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 
+use yichen_contracts::InterconnectListenScope;
+
+pub fn listen_address(scope: InterconnectListenScope, port: u16) -> SocketAddr {
+    let host = match scope {
+        InterconnectListenScope::AllInterfaces => Ipv4Addr::UNSPECIFIED,
+        InterconnectListenScope::LoopbackOnly => Ipv4Addr::LOCALHOST,
+    };
+    SocketAddr::from((host, port))
+}
+
+pub fn loopback_https_candidate(port: u16) -> String {
+    format!("https://127.0.0.1:{port}")
+}
+
+pub fn scoped_https_candidates(
+    scope: InterconnectListenScope,
+    port: u16,
+    supplied: &[String],
+) -> Vec<String> {
+    if scope.is_all_interfaces() {
+        if supplied.is_empty() {
+            local_https_candidates(port)
+        } else {
+            merge_https_candidates(port, supplied)
+        }
+    } else {
+        vec![loopback_https_candidate(port)]
+    }
+}
+
+pub fn https_candidates_match_scope(
+    addresses: &[String],
+    port: u16,
+    scope: InterconnectListenScope,
+) -> bool {
+    if scope.is_all_interfaces() {
+        https_candidates_use_port(addresses, port)
+    } else {
+        addresses == [loopback_https_candidate(port)]
+    }
+}
+
 pub fn local_https_candidates(port: u16) -> Vec<String> {
     local_candidates_from_addresses(
         port,
@@ -39,7 +81,7 @@ fn local_candidates_from_addresses(
         .into_iter()
         .map(|address| format!("https://{address}:{port}"))
         .collect::<BTreeSet<_>>();
-    addresses.insert(format!("https://127.0.0.1:{port}"));
+    addresses.insert(loopback_https_candidate(port));
     addresses.into_iter().collect()
 }
 
@@ -140,6 +182,24 @@ mod tests {
         SERVER_LICENSE_SCHEMA_VERSION, SERVER_REGISTRATION_PATH, ServerLicenseClaims,
         TRUSTED_DEVICE_INVITATION_SCHEMA_VERSION, TrustedDeviceInvitationClaims,
     };
+
+    #[test]
+    fn loopback_scope_binds_only_ipv4_loopback_and_never_uses_supplied_lan_candidates() {
+        use std::net::TcpListener;
+
+        let scope = InterconnectListenScope::LoopbackOnly;
+        let personal = TcpListener::bind(listen_address(scope, 0)).unwrap();
+        let server = TcpListener::bind(listen_address(scope, 0)).unwrap();
+        for listener in [personal, server] {
+            let bound = listener.local_addr().unwrap();
+            let port = bound.port();
+            assert_eq!(bound.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+            let external = vec![format!("https://192.168.1.8:{port}")];
+            assert_eq!(scoped_https_candidates(scope, port, &external), [format!("https://{bound}")]);
+            assert!(!https_candidates_match_scope(&external, port, scope));
+        }
+        assert_eq!(listen_address(InterconnectListenScope::AllInterfaces, 28450), SocketAddr::from((Ipv4Addr::UNSPECIFIED, 28450)));
+    }
 
     #[test]
     fn lan_adapters_are_advertised_even_when_default_route_uses_another_interface() {

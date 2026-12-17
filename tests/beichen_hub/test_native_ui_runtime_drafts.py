@@ -124,6 +124,15 @@ def native_page(browser):
                 route.fulfill(json=response)
         elif parsed.path == "/api/llm/channels":
             route.fulfill(json={"channels": []})
+        elif parsed.path == "/api/search/channels" and request.method == "GET":
+            route.fulfill(json={
+                "schema_version": "2.0", "revision": 0,
+                "primary": {"beichen": "local_no_api", "workbench": "local_no_api"},
+                "channels": [
+                    {"channel_id": "local_no_api", "enabled": True, "default_limit": 5,
+                     "request_timeout_seconds": 15, "credential_present": False, "availability": "available"},
+                ],
+            })
         elif parsed.path == "/api/settings":
             route.fulfill(json={"roles": {}, "role_routes": {}})
         else:
@@ -138,7 +147,7 @@ def native_page(browser):
         for key, value in {"PATH": urlsplit(frame.url).path, "EMBEDDED": "true", "ASSISTANT_NAME_JSON": '"Fixture"', "ASSISTANT_AVATAR_ATTR_JSON": '""'}.items():
             shared = shared.replace("{{" + key + "}}", value)
         frame.add_script_tag(content=shared)
-        for name in ("settings-primitives.js", "navigation.js", "bridges.js", "pagination.js", "model-connection.js", "model-local-speech.js", "model.js", "persona.js", "persona-runtime.js"):
+        for name in ("settings-primitives.js", "navigation.js", "bridges.js", "pagination.js", "memes.js", "model-connection.js", "model-local-speech.js", "model-channel-editor.js", "model.js", "search-channels.js", "persona.js", "persona-runtime.js"):
             frame.add_script_tag(content=(UI / name).read_text(encoding="utf-8"))
         button = "saveConversationDebug" if view == "persona-runtime" else "savePrimaryModel"
 

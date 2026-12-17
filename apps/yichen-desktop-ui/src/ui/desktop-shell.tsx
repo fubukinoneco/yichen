@@ -38,6 +38,7 @@ import {
   PanelsTopLeft,
   Pencil,
   Plus,
+  Presentation,
   Save,
   ServerCog,
   Settings,
@@ -148,6 +149,7 @@ import {
 } from "../components/profile/index.js";
 import { ResourceLogicSidebar } from "../components/resources/resource-logic-tree.js";
 import { ResourceManagerView } from "../components/resources/resource-manager-view.js";
+import { resourceContentIndexRuntime } from "../platform/resource-content-index-runtime.js";
 import { ServerAuthorizationPanel } from "../components/server/server-authorization-panel.js";
 import { ServerControlView } from "../components/server/server-control-view.js";
 import { WorkspaceMemberList } from "../components/server/workspace-member-list.js";
@@ -161,7 +163,7 @@ import {
   type ComponentCatalogViewState,
   useComponentCatalog,
 } from "../components/use-component-catalog.js";
-import { WorkspaceConnectionStatus } from "../components/workspaces/workspace-connection-status.js";
+import { type PendingWorkspace, WorkspaceConnectionStatus } from "../components/workspaces/workspace-connection-status.js";
 import { WorkspaceManagementView } from "../components/workspaces/workspace-management-view.js";
 import { runtimeModeLabel } from "../core/runtime-mode-view.js";
 import { effectAttributes } from "../design/effects.js";
@@ -236,11 +238,13 @@ import {
   activeDesktopWindows,
   conversationDesktopWindowInput,
   createLayoutSnapshot,
+  designDesktopWindowInput,
   type DesktopMutationAction,
   type DesktopWindowRecord,
   hasLocalFilesWindowLayoutCapacity,
   type InvalidPendingComponentProjection,
   invalidPendingComponentProjections,
+  isDesignDesktopWindow,
   isWindowPresentationBlockedByLock,
   MAX_DESKTOP_LAYOUT_WINDOWS,
   MAX_WORKSPACE_DESKTOPS,
@@ -291,7 +295,7 @@ function minimizedWindowIcon(window: DesktopWindowRecord): Icon {
     case "server_forum":
       return MessageSquareText;
     case "fixed_module":
-      return House;
+      return isDesignDesktopWindow(window) ? Presentation : House;
     case "workspace_summary":
       return Monitor;
   }
@@ -632,6 +636,7 @@ export function DesktopShell({
   activeTool,
   modeBusy,
   workspaceBusy,
+  pendingWorkspace,
   autostartBusy,
   closePreferenceBusy,
   closePreferenceError,
@@ -667,7 +672,7 @@ export function DesktopShell({
   onCloseSubpage,
 }: Readonly<{
   auth: IdentityAuthStatus;
-  startupStatus?: ReactNode;
+  startupStatus?: (openModelSettings: (() => void) | null) => ReactNode;
   modeStatus: RuntimeModeStatus;
   autostart: DesktopAutostartStatus | null;
   closePreference: DesktopClosePreference | null;
@@ -679,6 +684,7 @@ export function DesktopShell({
   activeTool: SystemToolTarget;
   modeBusy: boolean;
   workspaceBusy: boolean;
+  pendingWorkspace?: PendingWorkspace | null;
   autostartBusy: boolean;
   closePreferenceBusy: boolean;
   closePreferenceError: string | null;
@@ -1077,6 +1083,12 @@ export function DesktopShell({
   const settingsSurface = expandedWindow !== undefined || activeSubpage !== null && !workbenchOpen ? null
     : settingsPopupSurface(workspacePage.workspace_id, workbenchOpen ? null : windowManager.activeDesktopId);
   const settings = settingsPopupPresentation(settingsPopup, settingsSurface);
+  const [externalCliEntrySurface, setExternalCliEntrySurface] = useState<string | null>(null);
+  const externalCliEntryScope = JSON.stringify([settingsSurface, auth.person_id]);
+  useEffect(() => {
+    if (settingsPopup.openSurface === null || externalCliEntrySurface !== externalCliEntryScope)
+      setExternalCliEntrySurface(null);
+  }, [settingsPopup.openSurface, externalCliEntryScope, externalCliEntrySurface]);
   const settingsOpen = settings !== null;
   const modalBlockingLayerOpen =
     externalBlockingLayerOpen ||
@@ -1091,7 +1103,6 @@ export function DesktopShell({
     contextMenu !== null ||
     browserMenu !== null ||
     componentMenu !== null;
-  const nativeSurfaceBlocked = nativeSurfaceOverlayBlocked || workbenchOpen;
   const blockingLayerOpen =
     modalBlockingLayerOpen ||
     (activeSubpage !== null && !workbenchOpen) ||
@@ -1100,6 +1111,23 @@ export function DesktopShell({
   const localWorkbenchAvailable = auth.phase === "authenticated" && auth.person_id != null &&
     workspacePage.kind === "local_personal" && workspacePage.workspace_id === auth.personal_workspace_id;
   const workbenchOwnerId = localWorkbenchAvailable ? auth.person_id ?? null : null;
+  const designAvailable = localWorkbenchAvailable && modeStatus.capability_policy.desktop_workspace &&
+    windowManager.perDesktopHostWindow;
+  const designWindow = designAvailable
+    ? activeDesktopWindows(windowManager, true).find(isDesignDesktopWindow) : undefined;
+  const designPresentation = designWindow === undefined ? null : windowPresentation(designWindow);
+  const designAppFullscreen = designWindow?.maximized === true && designPresentation === "desktop" &&
+    designWindow.id === windowManager.activeWindowId && activeSubpage === null && expandedWindow === undefined;
+  const [designDisplayFullscreen, setDesignDisplayFullscreen] = useState(false);
+  useLayoutEffect(() => {
+    const sync = () => setDesignDisplayFullscreen(
+      document.fullscreenElement?.matches(".desktop-window[data-design-window]") ?? false,
+    );
+    sync();
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+  const nativeSurfaceBlocked = nativeSurfaceOverlayBlocked || workbenchOpen || designAppFullscreen || designDisplayFullscreen;
   const desktopViewportReady = useDesktopHostGeometry({
     manager: windowManager,
     dispatch: dispatchWindow,
@@ -1132,7 +1160,8 @@ export function DesktopShell({
     activeSystemTool: activeTool,
     windowManager: {
       ...windowManager,
-      windows: windowManager.windows.filter((window) => window.kind !== "ai_conversation"),
+      windows: windowManager.windows.filter((window) =>
+        window.kind !== "ai_conversation" && !isDesignDesktopWindow(window)),
     },
     activeWorkspace: { workspaceId: workspacePage.workspace_id, displayName: workspacePage.display_name },
   });
@@ -1145,7 +1174,7 @@ export function DesktopShell({
     contextIncludesWorkspace(currentPageActivity) ? workspacePage : null,
     currentPageActivity.surfaceKind === "full_page" || currentPageActivity.scope === "settings"
       ? null
-      : visibleDesktopWindows.map((window) => window.title),
+      : visibleDesktopWindows.filter((window) => !isDesignDesktopWindow(window)).map((window) => window.title),
   );
   const contextualTargetId = settingsActivityContext?.surfaceId ?? expandedWindow?.id ?? activeSubpage ?? null;
   const contextualAiVisible =
@@ -2259,6 +2288,7 @@ export function DesktopShell({
     windowId: string,
     presentation: WindowPresentation,
   ): Promise<void> {
+    const requested = latestWindowManager.current;
     return enqueueLifecycleOperation(async () => {
       const manager = latestWindowManager.current;
       const target = manager.windows.find(
@@ -2266,7 +2296,8 @@ export function DesktopShell({
           window.desktopId === manager.activeDesktopId &&
           window.id === windowId,
       );
-      if (target === undefined) return;
+      if (target === undefined || (isDesignDesktopWindow(target) &&
+        (manager.activeDesktopId !== requested.activeDesktopId || manager.layoutEpoch !== requested.layoutEpoch))) return;
       if (isLocalFilesWindow(target) && latestFileWindowSessions.current !== fileWindowSessions) return;
       if (presentation !== "desktop" && target.kind === "fixed_module" && target.contextRef === "system.notebook" && target.moduleInstance !== undefined) {
         try { await prepareNotebookProjectionHandoff(target.moduleInstance.instanceId); }
@@ -3523,10 +3554,17 @@ export function DesktopShell({
   }
 
   function requestWindowOpen(
-    window: Extract<WindowAction, { type: "window.open" }>["window"],
+    window: Exclude<
+      Extract<WindowAction, { type: "window.open" }>["window"],
+      { kind: "component_view" }
+    >,
   ): void {
-    void windowLifecycleOperations.run(async () => {
+    const requested = latestWindowManager.current;
+    void windowLifecycleOperations.runIndependentOpen(() => {
       const manager = latestWindowManager.current;
+      if (manager.layoutEpoch !== requested.layoutEpoch ||
+        (isDesignDesktopWindow(window) && (!manager.perDesktopHostWindow ||
+          manager.activeDesktopId !== requested.activeDesktopId || manager.layoutMode === "editing"))) return;
       const action: WindowAction = { type: "window.open", window };
       const next = windowReducer(manager, action);
       if (next === manager) return;
@@ -3801,6 +3839,24 @@ export function DesktopShell({
     requestWindowOpen(conversationDesktopWindowInput());
   }
 
+  function toggleDesignWindow() {
+    const manager = latestWindowManager.current;
+    if (!designAvailable || !manager.perDesktopHostWindow || workspaceBusy || logoutBusy || manager.layoutMode === "editing") return;
+    const existing = activeDesktopWindows(manager, true).find(isDesignDesktopWindow);
+    if (existing === undefined || windowPresentation(existing) === "closed") {
+      if (existing === undefined && (createLayoutSnapshot(manager).desktops.find(
+        (desktop) => desktop.desktop_id === manager.activeDesktopId,
+      )?.windows.length ?? 0) >= MAX_DESKTOP_LAYOUT_WINDOWS) {
+        publishNotification({ source: "桌面视窗", message: "当前桌面的视窗数量已达上限。", level: "warning" });
+        return;
+      }
+      requestWindowOpen(designDesktopWindowInput());
+      return;
+    }
+    const minimize = windowPresentation(existing) === "desktop" && manager.activeWindowId === existing.id;
+    void requestWindowPresentation(existing.id, minimize ? "minimized" : "desktop");
+  }
+
   async function confirmMultimediaEnd() {
     const confirmation = multimediaEnd;
     if (!confirmation || multimediaEndInFlight.current) return;
@@ -3906,7 +3962,7 @@ export function DesktopShell({
     return false;
   }
 
-  const workspaceFeedbackId = workspaceBusy || errors.workspace !== undefined
+  const workspaceFeedbackId = workspaceBusy || pendingWorkspace || errors.workspace !== undefined
     ? "desktop-workspace-feedback"
     : undefined;
 
@@ -3924,6 +3980,7 @@ export function DesktopShell({
       className="desktop-system"
       data-next-content-page={workbenchOpen}
       data-subpage-open={blockingLayerOpen}
+      data-design-app-fullscreen={designAppFullscreen}
       data-native-surface-blocked={nativeSurfaceBlocked}
       data-workbench-native-surface-blocked={nativeSurfaceOverlayBlocked}
       data-ui-scale={windowManager.uiScale}
@@ -3993,7 +4050,7 @@ export function DesktopShell({
           <section className="system-sidebar" aria-label="当前功能栏">
             {workspaceFeedbackId === undefined ? null : (
               <div className="desktop-workspace-feedback" id={workspaceFeedbackId}>
-                <WorkspaceConnectionStatus connecting={workspaceBusy} />
+                <WorkspaceConnectionStatus connecting={workspaceBusy} pending={pendingWorkspace} />
                 {errors.workspace === undefined ? null : (
                   <p className="workspace-switch-error" role="alert">{errors.workspace}</p>
                 )}
@@ -4074,6 +4131,10 @@ export function DesktopShell({
             onSelectWorkspace={onSelectWorkspace}
             onManageWorkspaces={() => onOpenSubpage("workspaces")}
             onOpenWorkbench={() => workbenchOpen ? onCloseSubpage() : onOpenSubpage("ai")}
+            designWindow={designAvailable && !workbenchOpen ? {
+              visible: designPresentation === "desktop", minimized: designPresentation === "minimized",
+              toggle: toggleDesignWindow,
+            } : undefined}
           >
             <div className="desktop-status-primary">
               <DesktopTaskPager kind="desktops" label="桌面列表">
@@ -4130,6 +4191,7 @@ export function DesktopShell({
             <div className="desktop-layout-actions">
               <DesktopTaskPager kind="background" label="后台视窗">
                   {minimizedDesktopWindows.map((window) => {
+                    if (isDesignDesktopWindow(window) && !designAvailable) return null;
                     const WindowIcon = minimizedWindowIcon(window);
                     return (
                       <button
@@ -4318,7 +4380,9 @@ export function DesktopShell({
                 onRequestWindowPresentation={requestWindowPresentation}
                 aiConversation={aiConversation}
                 aiActivityContext={desktopAiActivityContext}
-                aiSurfaceActive={!blockingLayerOpen && !workbenchOpen}
+                aiSurfaceActive={!blockingLayerOpen && !workbenchOpen && !designAppFullscreen && !designDisplayFullscreen}
+                designSurfaceActive={!blockingLayerOpen && !workbenchOpen && !nativeSurfaceOverlayBlocked &&
+                  !workspaceBusy && !logoutBusy}
                 suspendedWindowId={expandedWindow?.id ?? null}
                 previewWindowId={previewedMinimizedWindowId}
                 pixelRoomPresentation={pixelRoomPresentation}
@@ -4326,7 +4390,15 @@ export function DesktopShell({
             ) : null}
           </div>
         </main>
-        {startupStatus}
+        {startupStatus?.(
+          localWorkbenchAvailable && settingsSurface !== null && settingsPopup.openSurface === null &&
+          !blockingLayerOpen && !layoutBusy && !workspaceBusy && !logoutBusy
+            ? () => {
+                dispatchSettings({ type: "open", surface: settingsSurface });
+                dispatchSettings({ type: "select", surface: settingsSurface, section: "llm" });
+              }
+            : null,
+        )}
       </div>
       {workbenchOpen ? (
         <div className="workbench-presentation" inert={settingsOpen} aria-hidden={settingsOpen}>
@@ -4336,6 +4408,14 @@ export function DesktopShell({
             displayName={auth.display_name ?? ""}
             localAvailable={localWorkbenchAvailable}
             presentationOwnerId={workbenchOwnerId}
+            onOpenExternalCliSettings={localWorkbenchAvailable && aiEnabled && settingsSurface !== null &&
+              settingsPopup.openSurface === null && !modalBlockingLayerOpen && !layoutBusy && !workspaceBusy && !logoutBusy
+              ? () => {
+                  setExternalCliEntrySurface(externalCliEntryScope);
+                  dispatchSettings({ type: "open", surface: settingsSurface });
+                  dispatchSettings({ type: "select", surface: settingsSurface, section: "beichen" });
+                }
+              : undefined}
           />
         </div>
       ) : expandedWindow !== undefined ? (
@@ -4426,6 +4506,7 @@ export function DesktopShell({
         >
           <FullToolSurface
             auth={auth}
+            {...(localWorkbenchAvailable ? { onOpenProjectWorkbench: () => onOpenSubpage("ai") } : {})}
             onOpenTransfers={() => onOpenSubpage("downloads")}
             onOpenLocalFileMedia={openLocalFileMedia}
             onOpenStandardTasks={() => {
@@ -4451,6 +4532,7 @@ export function DesktopShell({
             onChangeMode={onChangeMode}
             onLogout={onLogout}
             onSelectWorkspace={onSelectWorkspace}
+            pendingWorkspace={pendingWorkspace}
             onWorkspaceDirectoryChanged={onWorkspaceDirectoryChanged}
             onRefreshWorkspaceProjection={onRefreshWorkspaceProjection}
             onOpenComponent={openCatalogItem}
@@ -4480,6 +4562,7 @@ export function DesktopShell({
           surface={workbenchOpen ? "workbench" : "desktop"}
           size={settings.size}
           section={settingsSection}
+          initialBeichenEntry={externalCliEntrySurface === externalCliEntryScope ? "external-cli" : undefined}
           personId={auth.person_id ?? null}
           assistantName={aiConversation.state.assistantName}
           personalWorkspaceId={auth.personal_workspace_id ?? null}
@@ -4499,9 +4582,9 @@ export function DesktopShell({
           onLoadBeichenFrontend={onLoadBeichenFrontend}
           {...(onBeginUpgrade === undefined ? {} : { onBeginUpgrade })}
           onRefreshAiAppearance={aiConversation.onRefreshAppearance}
-          onClose={() => dispatchSettings({ type: "close", surface: settingsSurface })}
+          onClose={() => { setExternalCliEntrySurface(null); dispatchSettings({ type: "close", surface: settingsSurface }); }}
           onResize={(size) => dispatchSettings({ type: "resize", surface: settingsSurface, size })}
-          onSelectSection={(section) => dispatchSettings({ type: "select", surface: settingsSurface, section })}
+          onSelectSection={(section) => { setExternalCliEntrySurface(null); dispatchSettings({ type: "select", surface: settingsSurface, section }); }}
         />
       )}
       {contextualAiActivityContext === null ? null : (
@@ -5386,6 +5469,7 @@ function ModuleSidebarSurface({
 
 function FullToolSurface({
   auth,
+  onOpenProjectWorkbench,
   onOpenTransfers,
   onOpenLocalFileMedia,
   onOpenStandardTasks,
@@ -5403,6 +5487,7 @@ function FullToolSurface({
   onChangeMode,
   onLogout,
   onSelectWorkspace,
+  pendingWorkspace,
   onWorkspaceDirectoryChanged,
   onRefreshWorkspaceProjection,
   onOpenComponent,
@@ -5420,6 +5505,7 @@ function FullToolSurface({
   onRefreshForumProjection,
 }: Readonly<{
   auth: IdentityAuthStatus;
+  onOpenProjectWorkbench?: () => void;
   modeStatus: RuntimeModeStatus;
   modeBusy: boolean;
   onOpenTransfers: () => void;
@@ -5449,6 +5535,7 @@ function FullToolSurface({
     workspaceId: string,
     forceReload?: boolean,
   ) => Promise<void>;
+  pendingWorkspace?: PendingWorkspace | null | undefined;
   onWorkspaceDirectoryChanged: (workspaces: WorkspaceListResult) => void;
   onRefreshWorkspaceProjection: (workspaceId: string) => Promise<void>;
   onOpenComponent: (
@@ -5739,6 +5826,7 @@ function FullToolSurface({
         }
         onDirectoryChanged={onWorkspaceDirectoryChanged}
         onSelectWorkspace={onSelectWorkspace}
+        pendingWorkspace={pendingWorkspace}
         runtime={serverRuntimes.workspaceInterconnect}
       />
     );
@@ -5761,7 +5849,8 @@ function FullToolSurface({
         {workspacePage.kind === "local_personal" ? (
           <><ComponentActivationSettings onChanged={onRefreshComponentCatalog} refreshVersion={componentRefreshVersion} />
             {auth.phase === "authenticated" && auth.person_id && auth.personal_workspace_id === workspacePage.workspace_id ?
-              <ComponentProjectManagement key={`${auth.person_id}:${auth.personal_workspace_id}`} onCatalogChanged={async () => {
+              <ComponentProjectManagement key={`${auth.person_id}:${auth.personal_workspace_id}`} workspaceId={workspacePage.workspace_id}
+                {...(onOpenProjectWorkbench === undefined ? {} : { onOpenWorkbench: onOpenProjectWorkbench })} onCatalogChanged={async () => {
                 setComponentRefreshVersion((value) => value + 1);
                 await onRefreshWorkspaceProjection(workspacePage.workspace_id);
               }} /> : null}</>
@@ -5780,9 +5869,10 @@ function FullToolSurface({
   ) {
     return (
       <ResourceManagerView
-        key={`resource-manager:${resourceManagerLaunch.requestId}`}
+        key={`resource-manager:${auth.person_id}:${auth.personal_workspace_id}:${resourceManagerLaunch.requestId}`}
         workspaceId={auth.personal_workspace_id}
         ownerId={auth.person_id ?? null}
+        contentIndex={resourceContentIndexRuntime}
         initialPage={resourceManagerLaunch.page}
         initialIndexTarget={resourceManagerLaunch.indexTarget}
         onOpenComponent={onOpenCatalogComponent}

@@ -3,20 +3,23 @@ from __future__ import annotations
 import hashlib
 import json
 from concurrent.futures import Future
+from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event, Thread
+from threading import Event, RLock, Thread
 from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
-from core.beichen_hub.furnace_private import CHECK_OPERATION, PREFIX, FurnaceError, FurnacePrivateOwner
+from core.beichen_hub.furnace_private import CHECK_OPERATION, PREFIX, FurnaceError, FurnacePrivateOwner, _require_review
 from core.beichen_hub.llm_gateway import LLMCoreGateway
 from core.beichen_hub.runtime_config import HubRuntimeConfig
 from core.conversation_framework import owner as conversation_owner
 from core.conversation_framework.contracts import ApprovalReview, ApprovalReviewDecision, ToolCapability
 from core.conversation_framework.native_host import NATIVE_INVOKE, NativeConversationHost
+from core.llm_core.approval_evidence import MAX_REVIEW_USER_BYTES, bounded_review_user_intent
+from core.llm_core.bundled_local_channel import COMPACT_REVIEW_MODEL_INSTRUCTIONS, INTENT_REVIEW_MODEL_INSTRUCTIONS
 from core.llm_core.contracts import ErrorInfo
 from core.llm_core.remote_call.base import ProviderError
 from core.llm_core.runtime import LLMCoreRuntime
@@ -25,6 +28,8 @@ from core.yichen_llm_workbench.ocr_tasks import WorkbenchOcrTaskManager
 from core.yichen_llm_workbench.sidecar_protocol import SidecarHostGatewayError
 from core.yichen_llm_workbench.v2 import approval_review
 from core.yichen_llm_workbench.v2.approval_review import ApprovalReviewUnavailable, _decode_decision
+from core.yichen_llm_workbench.v2.agent_runtime.contracts import InteractiveReviewInputs
+from core.yichen_llm_workbench.v2.agent_runtime.runtime import InteractiveAgentRuntime
 from core.yichen_llm_workbench.v2.agent_runtime.timeline import timing_facts
 from core.yichen_llm_workbench.v2.contracts import canonical_sha256
 from core.yichen_llm_workbench.v2.production_host import prepare_workbench_v2_production_host
@@ -77,6 +82,97 @@ def test_review_decision_is_exact_no_tool_or_duplicate_fields():
             with pytest.raises(ApprovalReviewUnavailable) as error:
                 _decode_decision(review, {"data": result}, compact=compact)
             assert error.value.reason == cause
+
+
+def test_review_decision_carries_only_a_bounded_public_reason():
+    review = ApprovalReview("a" * 32, "subject", "project", "session", "tool", "guide", "b" * 64, "c" * 64, {})
+    decision = {"decision": "deny", "reason": "  The proposed effect is outside the requested scope.  "}
+    response = lambda body: {"data": {"text": json.dumps(body)}}
+    expected = ApprovalReviewDecision("escalate_user", "The proposed effect is outside the requested scope.")
+    assert _decode_decision(review, response(decision), compact=True) == expected
+    assert _decode_decision(review, response({**approval_review._proof(review), **decision})) == expected
+    for invalid in (None, [], "", "x" * 513, "line\x00break", "\ud800"):
+        with pytest.raises(ApprovalReviewUnavailable) as error:
+            _decode_decision(review, response({**decision, "reason": invalid}), compact=True)
+        assert error.value.reason == "invalid_fields"
+    with pytest.raises(ApprovalReviewUnavailable):
+        _decode_decision(review, response({**decision, "analysis": "not a public reason"}), compact=True)
+
+
+def test_review_intent_filters_delegated_other_owner_and_stale_sources():
+    actor, direct, steer, delegated, child, other, revoked = (object() for _ in range(7))
+
+    def context(**fields):
+        return SimpleNamespace(**{"actor": actor, "history_id": "this-dialogue", "agent_uid": "agent", "agent_owner_epoch": 2,
+            "child": None, "control_subject": None, "control_current": None, "effect_current": None, "append_start": None,
+            **fields})
+
+    primary = context()
+    revoked_context = context()
+
+    def bound(sender, right):
+        assert right == "send"
+        if sender is revoked_context:
+            raise conversation_owner.FrameworkError("actor_denied")
+
+    host = SimpleNamespace(_direct_user_context=conversation_owner.ConversationFramework._direct_user_context,
+        _issued={direct: primary, steer: context(), delegated: context(append_start=lambda: None), child: context(child=object()),
+                 other: context(agent_owner_epoch=1), revoked: revoked_context}, _bound_scope=bound)
+    evidence = InteractiveReviewInputs("turn", "epoch", ((direct, "Read only."), (steer, "Only inspect file A."),
+        (delegated, "Model forwarded a request."), (child, "Child proposed a grant."),
+        (other, "Stale owner approval."), (revoked, "Old user binding.")), True)
+    read = conversation_owner.ConversationFramework._review_user_intent
+    intent = read(host, primary, evidence, "turn", "epoch")
+    assert intent.messages == ("Read only.", "Only inspect file A.") and not intent.complete
+    assert read(host, host._issued[delegated], evidence, "turn", "epoch") is None
+    assert read(host, primary, evidence, "turn", "wrong-epoch") is None
+    long = "x" * MAX_REVIEW_USER_BYTES + "Do not write the file."
+    bounded = bounded_review_user_intent((long, "retain this entire update"), complete=True)
+    assert bounded.messages == ("retain this entire update",) and not bounded.complete
+
+
+def test_review_inputs_share_admitted_user_messages_but_not_question_answers_or_waiting_steers():
+    binding, queued_author = object(), object()
+    original = "\u53ea\u8bfb\u53d6\u8fd9\u4efd\u6587\u6863\uff0c\u4e0d\u4fee\u6539"
+    turn = SimpleNamespace(changed=RLock(), turn_id="turn", turn_epoch="epoch", binding=binding,
+        receipt={"action": "queue", "text": original}, review_user_updates=((queued_author, "Only inspect the first page."),),
+        review_user_updates_omitted=False, steers=["Not yet included in a provider request."])
+    inputs = InteractiveAgentRuntime._review_inputs(turn)
+    assert inputs.messages == ((binding, original), (queued_author, "Only inspect the first page."))
+    turn.receipt["question_reply"] = {"question_id": "response-to-question"}
+    assert InteractiveAgentRuntime._review_inputs(turn).messages == ((queued_author, "Only inspect the first page."),)
+
+
+def test_furnace_pins_exact_private_reviewer_evidence_and_rejects_spoofed_sources():
+    proof = {"approval_id": "a" * 32, "permission_revision": "b" * 64, "action_sha256": "c" * 64}
+    data = {**proof, "tool": "read_fixture", "preview": {"target": "notes.txt"}, "owner_authorization": "covered",
+            "model_explanation": "Read the notes.",
+            "user_intent": {"source": "direct_workbench_user", "messages": ["Only read these notes."], "complete": True}}
+
+    def inputs(payload, instructions=INTENT_REVIEW_MODEL_INSTRUCTIONS):
+        return {"messages": [{"role": role, "content": [{"type": "text", "text": text}]} for role, text in
+                              (("system", instructions), ("user", json.dumps(payload)))]}
+
+    def bind_evidence(payload):
+        return {**proof, "review_input_sha256": hashlib.sha256(json.dumps(payload).encode("utf-8")).hexdigest()}
+
+    def authorize(payload, *, bound=None, bundled=False, instructions=INTENT_REVIEW_MODEL_INSTRUCTIONS):
+        return _require_review(inputs(payload, instructions),
+            {"provider_options": {}, **({"response_format": "json_object"} if bundled else {})},
+            bind_evidence(payload) if bound is None else bound, False, [], {}, bundled=bundled)
+
+    assert authorize(data) is None and authorize(data, bundled=True) is None
+    forged = deepcopy(data)
+    forged["user_intent"]["messages"] = ["An unbound replacement claims user authorization."]
+    with pytest.raises(FurnaceError, match="authority_revoked"):
+        authorize(forged, bound=bind_evidence(data))
+    forged["user_intent"]["source"] = "agent_message"
+    with pytest.raises(FurnaceError, match="authority_revoked"):
+        authorize(forged)
+    with pytest.raises(FurnaceError, match="authority_revoked"):
+        authorize({**data, "conversation": "arbitrary whole history"})
+    with pytest.raises(FurnaceError, match="authority_revoked"):
+        authorize(data, instructions=COMPACT_REVIEW_MODEL_INSTRUCTIONS)
 
 
 @pytest.mark.parametrize("framework_deadline, until", [(None, 160.25), (123.75, 120.75), (300.5, 160.25)])
@@ -172,6 +268,9 @@ def test_native_dedicated_review_uses_one_real_provider_effect_and_no_task(tmp_p
     slow_chart, late_chart = "table", "text_custom"
     delayed_reviews = {name: (Event(), Event()) for name in (slow_chart, late_chart)}
     chart_name = "wb_" + hashlib.sha256(DATA_CHART_DESCRIPTOR_REF.encode()).hexdigest()[:32]
+    only_user = "Check only the guide for read-only information; don't claim a chart was created."
+    proposer_reason = "Check which chart input is needed before making any change."
+    reviewer_reason = "The model's proposal and target require the user's confirmation."
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -195,9 +294,13 @@ def test_native_dedicated_review_uses_one_real_provider_effect_and_no_task(tmp_p
                 assert len(wire["messages"]) == 2 and "untrusted data" in wire["messages"][0]["content"]
                 review = json.loads(last["content"])
                 assert review["tool"] == DATA_CHART_DESCRIPTOR_REF
-                assert set(review) == {"approval_id", "action_sha256", "permission_revision", "preview", "tool", "owner_authorization"}
+                assert set(review) == {"approval_id", "action_sha256", "permission_revision", "preview", "tool",
+                                       "owner_authorization", "user_intent", "model_explanation"}
                 assert review["owner_authorization"] == "within_owner_ceiling"
                 case = review["preview"]["chart_type"]
+                assert review["user_intent"] == {"source": "direct_workbench_user", "complete": True,
+                                                  "messages": [only_user if case == "ordinary-deny" else case]}
+                assert review["model_explanation"] == (proposer_reason if case == "ordinary-deny" else None)
                 if case == "supplier-error" or (recover_after_two.is_set() and sum(
                         review["approval_id"] in row["messages"][-1]["content"] for row in wires if row["model"] == "review-only") < 3):
                     self.send_error(400, "private supplier body")
@@ -212,6 +315,8 @@ def test_native_dedicated_review_uses_one_real_provider_effect_and_no_task(tmp_p
                 if review["preview"]["chart_type"] == "wrong-proof":
                     decision = {"approval_id": review["approval_id"], "action_sha256": review["action_sha256"],
                                 "permission_revision": "d" * 64}
+                if case == "ordinary-deny":
+                    decision["reason"] = reviewer_reason
                 message = {"content": json.dumps({**decision, "decision":
                     "deny" if review["preview"]["chart_type"] == "ordinary-deny" else "approve"})}
             elif last["role"] == "tool":
@@ -219,8 +324,10 @@ def test_native_dedicated_review_uses_one_real_provider_effect_and_no_task(tmp_p
             else:
                 assert wire["model"] == "conversation-main"
                 assert chart_name in {item["function"]["name"] for item in wire["tools"]}
-                message = {"content": "", "tool_calls": [{"id": "guide_call", "type": "function", "function": {
-                    "name": chart_name, "arguments": json.dumps({"action": "read_guide", "chart_type": last["content"]}),
+                case = "ordinary-deny" if last["content"] == only_user else last["content"]
+                message = {"content": proposer_reason if case == "ordinary-deny" else "",
+                           "tool_calls": [{"id": "guide_call", "type": "function", "function": {
+                    "name": chart_name, "arguments": json.dumps({"action": "read_guide", "chart_type": case}),
                 }}]}
                 reason = "tool_calls"
             usage = {"prompt_tokens": 38, "completion_tokens": 9, "total_tokens": 47}
@@ -303,7 +410,8 @@ def test_native_dedicated_review_uses_one_real_provider_effect_and_no_task(tmp_p
             assert ("review_deadline_ns" in body) == review_bind
             if review_bind:
                 proof = body["review_proof"]
-                assert proof.keys() == {"approval_id", "action_sha256", "permission_revision"}
+                assert proof.keys() == {"approval_id", "action_sha256", "permission_revision", "review_input_sha256"}
+                assert len(proof["review_input_sha256"]) == 64
                 assert proof["approval_id"] == binding["scope"]["id"]
                 assert type(body["review_deadline_ns"]) is int
                 review_binds.append(proof["approval_id"])
@@ -369,7 +477,8 @@ def test_native_dedicated_review_uses_one_real_provider_effect_and_no_task(tmp_p
         return native("conversation.framework.approval.resolve", **scope, decision=decision,
                       **{key: event[key] for key in ("approval_id", "action_sha256", "permission_revision")})
 
-    def escalated(scope, reason, *, initial=True, decoder_reason=None, failure_reasons=(), after_sequence=0, http=None):
+    def escalated(scope, reason, *, initial=True, decoder_reason=None, failure_reasons=(), after_sequence=0, http=None,
+                  public_review_reason=None):
         events = until(scope, lambda item: item["kind"] == "approval.requested" and item["payload"].get("reason_code") == reason,
                        after_sequence=after_sequence)
         requests = [item["payload"] for item in events if item["kind"] == "approval.requested"]
@@ -392,6 +501,7 @@ def test_native_dedicated_review_uses_one_real_provider_effect_and_no_task(tmp_p
             assert current == {**first, "mode": "user_approval", "reason_code": reason, "timing": current["timing"],
                 "expires_at_unix_ms": current["expires_at_unix_ms"],
                 **({"review_decoder_reason": decoder_reason} if decoder_reason else {}),
+                **({"reviewer_reason": public_review_reason} if public_review_reason else {}),
                 **({key: current[key] for key in ("review_http_status", "review_provider_code")} if http else {}),
                 **({"review_failure_reason": failure_reason} if failure_reason else {})}
         else:
@@ -467,11 +577,13 @@ def test_native_dedicated_review_uses_one_real_provider_effect_and_no_task(tmp_p
         assert "tool_denied" in wires[-1]["messages"][-1]["content"]
 
         cursor = rejected[-1]["sequence"]
-        scope, _, _ = turn("ordinary-deny", scope)
-        pending = escalated(scope, "review_escalated", after_sequence=cursor)
+        scope, _, _ = turn(only_user, scope)
+        pending = escalated(scope, "review_escalated", after_sequence=cursor, public_review_reason=reviewer_reason)
         assert pending["turn_id"] != wrong["turn_id"] and pending["approval_id"] != wrong["approval_id"]
+        assert pending["preview"]["model_explanation"] == proposer_reason
         assert resolve(scope, pending, "approve")["status"] == "approved"
         assert states(completed(scope, after_sequence=cursor), "approval.resolved", "status") == ["approved", "consumed"]
+        assert json.loads(wires[-1]["messages"][-1]["content"])["reviewer_reason"] == reviewer_reason
 
         scope, _, _ = turn("must-be-human")
         events = until(scope, lambda item: item["kind"] == "approval.requested")

@@ -7,9 +7,10 @@ import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from core.llm_core import ChatMessage, ContentPart, EventType as LLMEventType, LLMRoute
+from core.llm_core.chat_image_policy import admitted_chat_images
 from core.llm_core.runtime import CoreExecution
 
 from ..capabilities import (
@@ -17,6 +18,7 @@ from ..capabilities import (
     GovernanceCallerBinding,
     ToolExecutionContext,
 )
+from ..capabilities.approval_followup import approved_followup_hashes
 from ..capabilities.disclosure_repository import CapabilityDisclosureRepository
 from ..capabilities.execution_evidence import (
     ToolExecutionCallerBinding,
@@ -28,6 +30,9 @@ from ..capture_evidence import (
     BROWSER_CAPTURE_MAX_BYTES,
     trusted_desktop_capture_scope as _trusted_desktop_capture_scope,
 )
+from ..connectors.native import native_expression_reply_supported
+from ..conversation_expression import apply_shared_reply_choice, join_native_expression_body, shared_expression_reply_supported
+from ..vision_observer import is_vision_observer_event
 from ..contracts import (
     ActorKind,
     AgentPendingConfirmation,
@@ -73,9 +78,11 @@ from ..contracts import (
     new_invocation_id,
     utc_now,
 )
+from ..contracts.agent import AgentApprovedToolFollowup
 from ..errors import (
     HUB_AGENT_ACTIVE_TIME_EXCEEDED,
     HUB_AGENT_CONFIRMATION_EXPIRED,
+    HUB_AGENT_CONFIRMATION_APPROVED_FOLLOWUP,
     HUB_AGENT_CONFIRMATION_REJECTED,
     HUB_AGENT_CONTEXT_LIMIT_EXCEEDED,
     HUB_AGENT_MODEL_BUDGET_EXCEEDED,
@@ -92,6 +99,7 @@ from ..errors import (
     HUB_LLM_INVOCATION_TIMEOUT,
     HUB_LLM_RUN_CANCELLED,
     HUB_RESPONSE_EMISSION_CONFLICT,
+    HUB_SCHEDULE_AUTHORITY_CONFIRMATION_REQUIRED,
     HubRuntimeError,
 )
 from ..llm_gateway import LLMCoreGateway
@@ -111,8 +119,17 @@ from ..processor import (
     RunSafeBoundaryRequested,
 )
 from ..prompting import PromptManager, work_mode_scope_key
+from ..prompting.content_adapter import project_history_documents
 from ..prompting.manager import CONVERSATION_CADENCE_SOURCE
 from ..prompting.model_media import project_chat_media
+from ..public_media import (
+    PUBLIC_MEDIA_DISCOVER, PUBLIC_MEDIA_DOWNLOAD, PUBLIC_MEDIA_DOWNLOAD_CONFIRMATION,
+    PUBLIC_MEDIA_DOWNLOAD_SUBJECT, public_media_download_prompt, public_media_target,
+)
+from ..public_web import (
+    PUBLIC_WEB_CAPABILITY, PUBLIC_WEB_CONVERSATION_CONFIRMATION, PUBLIC_WEB_CONVERSATION_SUBJECT,
+    PUBLIC_WEB_EXACT_CONFIRMATION, canonical_public_web_url, public_web_approval_prompt,
+)
 from ..response_projector import (
     has_internal_final_message,
     limit_meme_output,
@@ -152,13 +169,17 @@ from .tool_loop_guard import observe_tool_batch, repeated_tool_call_ids
 from ..responsibility.contracts import BudgetDimension, BudgetOwnerKind, BudgetReservation, EvidenceReference
 from ..contracts.managed_child import ManagedChildModelReceipt, ManagedChildRunEvidence
 from ..contracts.agent import AgentReadBudget, AgentToolLoopGuard
+from ..contracts.capability import visible_computer_use_target
+
+if TYPE_CHECKING:
+    from ..conversation_context import ConversationContext
 
 
 REQUEST_INPUT_CAPABILITY_ID = "beichen.request_input"
 
 
 def _tool_confirmation_prompt(
-    session: AgentSession, call: ToolCallItem, event: InboundEvent,
+    session: AgentSession, call: ToolCallItem, event: InboundEvent, *, subject: str,
 ) -> str:
     # Reuse only public speech from the exact provider invocation. Reasoning and
     # earlier conversation turns must not become an authorization explanation.
@@ -179,8 +200,8 @@ def _tool_confirmation_prompt(
         for part in getattr(event.payload, "content", ())
     )
     if any("\u3400" <= character <= "\u9fff" for character in current_text):
-        return "这一步需要你确认后才能执行。是否继续？"
-    return "This step needs your confirmation before it can run. Continue?"
+        return f"接下来这一步是：{subject}。需要你确认后才能执行，是否继续？"
+    return f"The next action is: {subject}. It needs your confirmation before it can run. Continue?"
 
 
 _TRUNCATED_PROVIDER_FINISH_REASONS = frozenset(
@@ -378,12 +399,15 @@ class AgentRunner:
         browser_capture_upload_root: Path | None = None,
         browser_capture_model_max_bytes: int = BROWSER_CAPTURE_MAX_BYTES,
         managed_skill_observer=None,
+        conversation_context: ConversationContext | None = None,
+        history_attachment_reader=None,
     ) -> None:
         if config is not None and config_dir is not None:
             raise ValueError("config and config_dir cannot both be provided")
         self.config = config or AgentConfigStore(config_dir).load()
         self._prompt_manager = prompt_manager
         self._gateway = gateway
+        self._history_attachment_reader = history_attachment_reader
         self._capability_executor = capability_executor
         self._recorder = recorder
         self._thought_recorder = thought_recorder
@@ -419,6 +443,7 @@ class AgentRunner:
         self._browser_capture_upload_root = browser_capture_upload_root
         self._browser_capture_model_max_bytes = browser_capture_model_max_bytes
         self._managed_skill_observer = managed_skill_observer
+        self._conversation_context = conversation_context
 
     def bind_formal_terminal_provider(
         self, provider: Callable[[RunContext], ResponseFormalTaskTerminalItem | None],
@@ -430,6 +455,8 @@ class AgentRunner:
         return self._sessions
 
     def _supports_interaction_response(self, root_event: InboundEvent) -> bool:
+        if is_vision_observer_event(root_event):
+            return False
         try:
             return self._interaction_response_supported(root_event) is True
         except Exception:
@@ -447,6 +474,10 @@ class AgentRunner:
         restored_result: dict[str, Any] | None = None
         try:
             session = lease.session
+            # An active turn may need several model steps. A later process
+            # entry must not recover a document grant from the stored root.
+            include_root_document_material = session.model_invocation_count == 0 and session.pending is None
+            current_interaction_input = None
             if session.tool_loop_guard.stopped:
                 context.raise_if_cancelled()
                 return self._tool_loop_stalled()
@@ -570,6 +601,7 @@ class AgentRunner:
                         self._sessions.delete(lease)
                     return directive
             elif session.pending is not None and restored_result is None:
+                input_pending = isinstance(session.pending, AgentPendingInput)
                 session, directive = self._resume_pending(
                     context,
                     lease,
@@ -591,6 +623,8 @@ class AgentRunner:
                         return directive
                     self._sessions.delete(lease)
                     return directive
+                if input_pending and session.pending is None:
+                    current_interaction_input = session.transcript[-1]
             elif context.trigger_event.event_type.value == "interaction_response":
                 return self._protocol_failure(
                     context,
@@ -693,7 +727,9 @@ class AgentRunner:
                         directive = self._publish_terminal_response(context, pending_terminal)
                         self._sessions.delete(lease)
                         return directive
-                    session = self._prune_browser_capture_messages(context, lease, session)
+                    session = self._prune_browser_capture_messages(
+                        context, lease, session, current_interaction_input=current_interaction_input,
+                    )
                     session = self._compact_session_transcript(lease, session)
                     limit = self._check_limits(
                         session, active_started,
@@ -702,6 +738,21 @@ class AgentRunner:
                     if limit is not None:
                         self._sessions.delete(lease)
                         return limit
+
+                    if (
+                        self._conversation_context is not None
+                        and session.model_invocation_count == 0
+                        and session.handoff_source_run_id is None
+                        and not session.prior_history
+                        and context.root_event.event_id == context.trigger_event.event_id
+                        and not context.is_auxiliary_attention()
+                        and context.managed_child_binding is None
+                    ):
+                        prior = self._conversation_context.messages(
+                            context.root_event, context.model_visible_information,
+                        )
+                        if prior:
+                            session = session.model_copy(update={"prior_history": prior})
 
                     invocation_id = new_invocation_id()
                     primary_route, frozen_model_binding = (
@@ -727,6 +778,9 @@ class AgentRunner:
                         prior_messages=session.prior_history,
                         continuation_messages=session.transcript,
                         current_information=context.model_visible_information,
+                        resumed_root_information=context.resumed_root_information,
+                        include_root_document_material=include_root_document_material,
+                        current_interaction_input=current_interaction_input,
                         model_binding=frozen_model_binding,
                         auxiliary_attention=context.is_auxiliary_attention(),
                         safe_boundary_checkpoint=session.safe_boundary_checkpoint,
@@ -753,6 +807,7 @@ class AgentRunner:
                             else None
                         ),
                         handoff_receipt_ids=session.handoff_disclosure_receipt_ids,
+                        pending_tool_result_deliveries=session.pending_tool_result_deliveries,
                         **({"lifecycle_budget_status": lifecycle_status} if lifecycle_status is not None else {}),
                     )
                     input_budget_tokens = (
@@ -1133,6 +1188,11 @@ class AgentRunner:
                         session,
                         "The model output reached its token limit before a complete result.",
                         invocation_id=invocation_id,
+                    )
+                if (not invocation.terminal_event.artifacts and context.managed_child_binding is None
+                        and not context.is_auxiliary_attention() and not _formal_input_is_isolated(context)):
+                    output = apply_shared_reply_choice(
+                        output, context.root_event, context.trigger_event, run_id=context.run_state.run_id,
                     )
                 self._recorder.record_model_output(
                     root_event=context.root_event, run_id=context.run_state.run_id,
@@ -1677,7 +1737,8 @@ class AgentRunner:
         messages = request.input.messages
         if messages is not None:
             original = messages
-            messages = project_chat_media(messages, run=context, route=primary_route)
+            messages = project_chat_media(messages, run=context, route=primary_route,
+                                          history_attachment_reader=self._history_attachment_reader)
             pinned = pin_local_document_model_images(
                 messages,
                 capture_scope=_trusted_desktop_capture_scope(
@@ -1689,6 +1750,7 @@ class AgentRunner:
             )
             if pinned is not original:
                 request = request.model_copy(update={"input": request.input.model_copy(update={"messages": pinned})})
+            request = admitted_chat_images(request)
         token = self._begin_model_status(
             "primary_chat",
             primary_route.channel_id,
@@ -1716,6 +1778,9 @@ class AgentRunner:
                     invocation_id=invocation_id,
                     cancellation_check=context.is_cancelled,
                     **({"execution": execution} if execution is not None else {}),
+                    **({"_allow_native_text": True} if isinstance(self._gateway, LLMCoreGateway)
+                       and native_expression_reply_supported(context.root_event, target=context.trigger_event.reply_target)
+                       else {}),
                 )
         except HubRuntimeError as exc:
             self._finish_model_status(token, succeeded=False, error_code=exc.code)
@@ -1961,6 +2026,21 @@ class AgentRunner:
                     budget_segment,
                 )
             tool_budget_reservation = budget_outcome.reservation
+        grant = self._approved_followup_grant(context, session, pending_batch)
+        followup = session.approved_tool_followup if grant is not None else None
+
+        def consume_followup(request: ToolExecutionRequest) -> bool:
+            nonlocal session
+            if (grant is None or session.approved_tool_followup is None
+                    or grant.expires_at is None or utc_now() >= grant.expires_at
+                    or request.run_id != grant.run_id or request.tool_call_id != grant.tool_call_id
+                    or request.capability_id != grant.capability_id or request.arguments_hash != grant.arguments_hash
+                    or request.catalog_generation != grant.catalog_generation or request.catalog_hash != grant.catalog_hash):
+                return False
+            # Burn the authorization durably before the effect owner is entered.
+            session = self._save(lease, session.model_copy(update={"approved_tool_followup": None}))
+            return True
+
         try:
             tool_context = ToolExecutionContext(
                 run_id=context.run_state.run_id,
@@ -1977,6 +2057,9 @@ class AgentRunner:
                 cancellation_check=context.is_cancelled,
                 logical_work_thread=context.logical_work_thread,
                 effect_gate=context.begin_effect,
+                confirmation_grant=grant,
+                consume_confirmation_grant=consume_followup if grant else None,
+                confirmation_followup_call_id=followup.original_tool_call_id if followup else None,
                 runtime_generation=context.generation,
                 budget_owner_run_id=context.budget_owner_run_id,
                 model_generation=pending_batch.provider_model_generation,
@@ -2237,6 +2320,7 @@ class AgentRunner:
                 requested_by_invocation_id=invocation_id,
                 prompt=str(output_payload["prompt"]),
                 expected_format=output_payload.get("expected_format"),
+                options=output_payload.get("options") or [],
                 metadata={
                     "tool_call_id": call.tool_call_id,
                     "provider_call_id": call.provider_call_id,
@@ -2347,7 +2431,15 @@ class AgentRunner:
         context: RunContext,
         assembly: PromptAssembly,
     ) -> tuple[HubResponseKind, list[HubResponseItem]]:
+        if native_expression_reply_supported(context.root_event, target=context.trigger_event.reply_target):
+            output = join_native_expression_body(output)
+        shared_expression = (
+            output.next_action == ModelNextAction.FINAL
+            and shared_expression_reply_supported(context.root_event, context.trigger_event, run_id=context.run_state.run_id)
+        )
         if self._meme_library is None:
+            if shared_expression:
+                output = join_native_expression_body(output, shared=True)
             return project_model_output_items(
                 output, publish_progress_candidates=self.config.publish_progress_candidates,
             )
@@ -2358,6 +2450,7 @@ class AgentRunner:
             producer_context=context,
             profile=assembly.snapshot.meme_profile,
             publish_progress_candidates=self.config.publish_progress_candidates,
+            join_final_text_fragments=shared_expression,
         )
 
     def _publish_terminal_response(
@@ -2456,6 +2549,8 @@ class AgentRunner:
                     tool_results_to_messages(
                         [pending.tool_call],
                         [pending.tool_result],
+                        native_media_refs=native_expression_reply_supported(
+                            context.root_event, target=context.trigger_event.reply_target),
                     )
                 )
                 pending_deliveries.append(
@@ -2513,6 +2608,8 @@ class AgentRunner:
                 session.model_copy(update={"pending": None}),
                 pending.calls,
                 batch.results,
+                interaction_message=(self._interaction_projection_message(context, pending.invocation_id)
+                                     if payload.decision_feedback is not None else None),
             )
             return session, None
 
@@ -2549,6 +2646,8 @@ class AgentRunner:
                 session.model_copy(update={"pending": None}),
                 pending.calls,
                 batch.results,
+                interaction_message=(self._interaction_projection_message(context, pending.invocation_id)
+                                     if payload.decision_feedback is not None else None),
             )
             return session, None
 
@@ -2563,6 +2662,67 @@ class AgentRunner:
                 HUB_AGENT_PROTOCOL_INVALID,
                 "The confirmation target did not resolve to a capability.",
             )
+        public_web_conversation = (
+            target_result.capability_id in {PUBLIC_WEB_CAPABILITY, PUBLIC_MEDIA_DISCOVER}
+            and target_result.error_code == PUBLIC_WEB_CONVERSATION_CONFIRMATION
+        )
+        if public_web_conversation:
+            read_target = public_media_target if target_result.capability_id == PUBLIC_MEDIA_DISCOVER else canonical_public_web_url
+            url = read_target(target_call.arguments.get("url"))
+            if (url is None or pending.interaction.subject != PUBLIC_WEB_CONVERSATION_SUBJECT
+                    or pending.interaction.prompt != public_web_approval_prompt(url, conversation=True)):
+                raise HubRuntimeError(HUB_AGENT_CONFIRMATION_EXPIRED,
+                    "The displayed public web scope did not match the approved prompt.")
+        if target_result.capability_id == PUBLIC_MEDIA_DOWNLOAD:
+            url = public_media_target(target_call.arguments.get("url"))
+            if (url is None or target_result.error_code != PUBLIC_MEDIA_DOWNLOAD_CONFIRMATION
+                    or pending.interaction.subject != PUBLIC_MEDIA_DOWNLOAD_SUBJECT
+                    or pending.interaction.prompt != public_media_download_prompt(url)):
+                raise HubRuntimeError(HUB_AGENT_CONFIRMATION_EXPIRED,
+                    "The displayed material import did not match the exact approval prompt.")
+        if payload.decision_feedback is not None:
+            candidate = None
+            permitted = approved_followup_hashes(target_result.capability_id, target_call.arguments,
+                                                 exact_host_plan=host_plan is not None)
+            if permitted and pending.interaction.expires_at is not None and utc_now() < pending.interaction.expires_at:
+                candidate = AgentApprovedToolFollowup(
+                    response_event_id=context.trigger_event.event_id,
+                    interaction_id=pending.interaction.interaction_id,
+                    original_tool_call_id=target_call.tool_call_id,
+                    capability_id=target_result.capability_id,
+                    llm_name=target_call.tool_name,
+                    arguments_hashes=permitted,
+                    catalog_generation=pending.catalog.generation,
+                    catalog_hash=pending.catalog.catalog_hash,
+                    work_mode_id=pending.work_mode.definition.mode_id,
+                    control_mode=pending.catalog.control_mode,
+                    runtime_generation=context.generation,
+                    run_revision=pending.run_revision,
+                    expires_at=pending.interaction.expires_at,
+                    host_command_plan_sha256=host_plan.digest if host_plan is not None else None,
+                )
+            guidance = (
+                "To act, propose the same tool on its own with unchanged arguments. " if len(permitted) == 1 else
+                "To act, propose the note default tool on its own with the same expected_revision; "
+                "only the format may change (docx/ycnote). " if permitted else
+                "This owner requires an independently approved exact plan; do not silently dispatch the old plan. "
+            )
+            batch = self._capability_executor.resolve_confirmation_without_execution(
+                pending.initial_results,
+                confirmation_index=pending.confirmation_index,
+                code=HUB_AGENT_CONFIRMATION_APPROVED_FOLLOWUP,
+                message="The user approved and added instructions. No effect has started. "
+                        "Read the approval instructions before acting. " + guidance
+                        + "A materially different operation still needs its usual authorization.",
+                root_event=context.root_event,
+            )
+            session = self._append_tool_results(
+                context, lease,
+                session.model_copy(update={"pending": None, "approved_tool_followup": candidate}),
+                pending.calls, batch.results,
+                interaction_message=self._interaction_projection_message(context, pending.invocation_id),
+            )
+            return session, None
         grant = ConfirmationGrant(
             run_id=context.run_state.run_id,
             interaction_id=pending.interaction.interaction_id,
@@ -2628,6 +2788,7 @@ class AgentRunner:
             trigger_event=context.trigger_event,
             caller_binding=self._model_caller_binding(context, invocation_id),
             governance_caller_binding=_governance_caller_binding(context),
+            public_web_conversation_confirmed=public_web_conversation,
             # The one-shot confirmation grant still authorizes execution; D3
             # only restores this provider invocation's frozen target projection.
             invocation_grants=self._invocation_grants(
@@ -2732,6 +2893,41 @@ class AgentRunner:
         )
         return session, None
 
+    @staticmethod
+    def _approved_followup_grant(
+        context: RunContext, session: AgentSession, batch: AgentPendingToolBatch,
+    ) -> ConfirmationGrant | None:
+        binding = session.approved_tool_followup
+        if binding is None or len(batch.calls) != 1 or context.is_cancelled():
+            return None
+        trigger = context.trigger_event
+        payload = trigger.payload
+        catalog = batch.catalog
+        call = batch.calls[0]
+        arguments_hash = canonical_json_hash(call.arguments)
+        if (session.run_id != context.run_state.run_id or trigger.event_id != binding.response_event_id
+                or not isinstance(payload, InteractionResponsePayload)
+                or payload.run_id != session.run_id or payload.interaction_id != binding.interaction_id
+                or payload.interaction_kind != InteractionKind.CONFIRMATION
+                or payload.decision != InteractionDecision.ACCEPTED or payload.decision_feedback is None
+                or context.generation != binding.runtime_generation or utc_now() >= binding.expires_at
+                or call.tool_call_id == binding.original_tool_call_id or call.tool_name != binding.llm_name
+                or arguments_hash not in binding.arguments_hashes
+                or catalog.generation != binding.catalog_generation or catalog.catalog_hash != binding.catalog_hash
+                or catalog.control_mode != binding.control_mode or catalog.work_mode_id != binding.work_mode_id
+                or not any(item.capability_id == binding.capability_id and item.llm_name == call.tool_name
+                           for item in catalog.capabilities)):
+            return None
+        return ConfirmationGrant(
+            run_id=session.run_id, interaction_id=binding.interaction_id,
+            tool_call_id=call.tool_call_id, capability_id=binding.capability_id,
+            arguments_hash=arguments_hash, catalog_generation=binding.catalog_generation,
+            catalog_hash=binding.catalog_hash, work_mode_id=binding.work_mode_id,
+            control_mode=binding.control_mode, session_id=context.root_event.session.session_id,
+            run_revision=binding.run_revision, host_command_plan_sha256=binding.host_command_plan_sha256,
+            expires_at=binding.expires_at,
+        )
+
     def _interaction_projection_message(
         self,
         context: RunContext,
@@ -2782,14 +2978,14 @@ class AgentRunner:
             or new_invocation_id()
         )
         continuation = discard_unexecuted_tail_calls(session.transcript)
-        prior_history = [*session.prior_history]
+        prior_history = [project_history_documents(message) for message in session.prior_history]
         prior_history.append(
             self._current_projection_message(
                 context,
                 invocation_id=invocation_id,
             )
         )
-        prior_history.extend(continuation)
+        prior_history.extend(project_history_documents(message) for message in continuation)
         checkpoint = self._safe_boundary_checkpoint(
             context,
             session,
@@ -2983,12 +3179,14 @@ class AgentRunner:
                 source_event=context.trigger_event,
                 run_id=context.run_state.run_id,
                 invocation_id=invocation_id,
+                include_document_material=False,
             )
         if self._allow_legacy_unprojected_input:
             return self._prompt_manager.to_model_user_message(
                 context.trigger_event,
                 run_id=context.run_state.run_id,
                 invocation_id=invocation_id,
+                include_document_material=False,
             )
         raise HubRuntimeError(
             HUB_AGENT_PROTOCOL_INVALID,
@@ -3076,6 +3274,7 @@ class AgentRunner:
                 requested_by_invocation_id=output.invocation_id,
                 prompt=request.prompt,
                 expected_format=request.expected_format,
+                options=request.options,
                 metadata=request.metadata,
             )
             state: Any = AgentPendingInput(
@@ -3132,12 +3331,35 @@ class AgentRunner:
         result = batch.results[confirmation_index]
         subject = result.confirmation_subject or result.capability_id or call.tool_name
         host_plan = pending_host_command_plan(result)
+        registration_preview = None
+        if result.error_code == HUB_SCHEDULE_AUTHORITY_CONFIRMATION_REQUIRED:
+            registration_preview = result.confirmation_subject
+            if not registration_preview:
+                raise HubRuntimeError(HUB_AGENT_PROTOCOL_INVALID, "The exact schedule registration preview is missing.")
+            subject = "登记北辰自由计划权限"
+        if result.capability_id in {PUBLIC_WEB_CAPABILITY, PUBLIC_MEDIA_DISCOVER} and result.error_code in {
+            PUBLIC_WEB_CONVERSATION_CONFIRMATION, PUBLIC_WEB_EXACT_CONFIRMATION,
+        }:
+            read_target = public_media_target if result.capability_id == PUBLIC_MEDIA_DISCOVER else canonical_public_web_url
+            url = read_target(call.arguments.get("url"))
+            if url is None:
+                raise HubRuntimeError(HUB_AGENT_PROTOCOL_INVALID, "The canonical public web target is missing.")
+            conversation = result.error_code == PUBLIC_WEB_CONVERSATION_CONFIRMATION
+            subject = PUBLIC_WEB_CONVERSATION_SUBJECT if conversation else "读取公开网页正文"
+            registration_preview = public_web_approval_prompt(url, conversation=conversation)
+        if result.capability_id == PUBLIC_MEDIA_DOWNLOAD and result.error_code == PUBLIC_MEDIA_DOWNLOAD_CONFIRMATION:
+            url = public_media_target(call.arguments.get("url"))
+            if url is None:
+                raise HubRuntimeError(HUB_AGENT_PROTOCOL_INVALID, "The exact public media target is missing.")
+            subject = PUBLIC_MEDIA_DOWNLOAD_SUBJECT
+            registration_preview = public_media_download_prompt(url)
         interaction = PendingInteraction(
             **self._interaction_expiry(),
             kind=InteractionKind.CONFIRMATION,
             requested_by_invocation_id=result.invocation_id,
             prompt=(host_command_prompt(host_plan) if host_plan is not None
-                    else _tool_confirmation_prompt(session, call, context.root_event)),
+                    else registration_preview
+                    or _tool_confirmation_prompt(session, call, context.root_event, subject=subject)),
             subject=subject,
             metadata={
                 "tool_call_id": call.tool_call_id,
@@ -3306,19 +3528,23 @@ class AgentRunner:
         return None
 
     def _prune_browser_capture_messages(
-        self, context: RunContext, lease: AgentSessionLease, session: AgentSession,
+        self, context: RunContext, lease: AgentSessionLease, session: AgentSession, *,
+        current_interaction_input: ChatMessage | None = None,
     ) -> AgentSession:
         # Both prompt freeze and later compaction consume this saved history.
-        # A one-shot screenshot must not follow a prior run into a handoff.
-        prior = fresh_browser_capture_model_messages(session.prior_history, capture_scope=None)
-        transcript = fresh_browser_capture_model_messages(
+        # Retire previous-turn documents without changing the screenshot owners.
+        prior = [project_history_documents(message) for message in
+                 fresh_browser_capture_model_messages(session.prior_history, capture_scope=None)]
+        fresh_transcript = fresh_browser_capture_model_messages(
             session.transcript,
             capture_scope=_trusted_desktop_capture_scope(
                 context.root_event.source.metadata.get("beichen_trusted_host_scope")
             ),
             local_document_run=(str(session.run_id), context.generation) if isinstance(context, RunContext) else None,
         )
-        if len(prior) == len(session.prior_history) and len(transcript) == len(session.transcript):
+        transcript = [message if message is current_interaction_input else project_history_documents(message)
+                      for message in fresh_transcript]
+        if prior == session.prior_history and transcript == session.transcript:
             return session
         return self._save(lease, session.model_copy(update={
             "prior_history": prior, "transcript": transcript,
@@ -3333,8 +3559,10 @@ class AgentRunner:
         results: list[ToolExecutionResult],
         *,
         count_failures: bool = False,
+        interaction_message: ChatMessage | None = None,
     ) -> AgentSession:
-        messages = tool_results_to_messages(calls, results)
+        messages = tool_results_to_messages(calls, results, native_media_refs=native_expression_reply_supported(
+            context.root_event, target=context.trigger_event.reply_target))
         pending_deliveries = [
             *session.pending_tool_result_deliveries,
             *[
@@ -3347,6 +3575,11 @@ class AgentRunner:
         )
         if capture_scope is not None:
             owner_id, workspace_id, desktop_worker_generation = capture_scope
+            # A batch containing multiple visible CU calls did not let the model
+            # judge fresh evidence between them. Do not hand it any action frame.
+            ambiguous_cu_batch = sum(
+                visible_computer_use_target(call.tool_name, call.arguments) is not None for call in calls
+            ) > 1
             messages.extend(
                 page_capture_model_messages(
                     results,
@@ -3356,10 +3589,13 @@ class AgentRunner:
                     browser_upload_root=self._browser_capture_upload_root,
                     browser_model_max_bytes=self._browser_capture_model_max_bytes,
                     local_document_run=(str(session.run_id), context.generation) if isinstance(context, RunContext) else None,
+                    allow_computer_use_action=not ambiguous_cu_batch,
                 )
             )
-        if continuation := tool_error_continuation_message(results):
+        if continuation := tool_error_continuation_message(results, calls=calls):
             messages.append(continuation)
+        if interaction_message is not None:
+            messages.append(interaction_message)
         update: dict[str, Any] = {
             "transcript": [*session.transcript, *messages],
             "pending_tool_result_deliveries": pending_deliveries,
@@ -3450,8 +3686,20 @@ class AgentRunner:
     def _failure_count(
         session: AgentSession, results: list[ToolExecutionResult]
     ) -> int:
-        all_failed = bool(results) and all(
-            result.status != ToolExecutionStatus.SUCCEEDED for result in results
+        # A typed search failure is correction feedback, not a stalled task.
+        # Other failures, including tool authorization and uncertain execution, still count.
+        counted = [
+            result for result in results
+            if not (
+                result.capability_id == "xsy.network.search"
+                and result.status == ToolExecutionStatus.FAILED
+                and (result.error_code or "").startswith("hub.search.")
+            )
+        ]
+        if results and not counted:
+            return session.consecutive_failed_tool_batches
+        all_failed = bool(counted) and all(
+            result.status != ToolExecutionStatus.SUCCEEDED for result in counted
         )
         return session.consecutive_failed_tool_batches + 1 if all_failed else 0
 

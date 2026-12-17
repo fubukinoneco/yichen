@@ -6,6 +6,7 @@ export type ResourceColumnDefinition<Id extends string = string> = Readonly<{
   id: Id;
   label: string;
   defaultVisible: boolean;
+  legacyIds?: readonly string[];
 }>;
 
 export function parseResourceColumns<Id extends string>(
@@ -20,7 +21,11 @@ export function parseResourceColumns<Id extends string>(
         parsed.every((id) => typeof id === "string")
       ) {
         return columns
-          .filter((column) => parsed.includes(column.id))
+          .filter(
+            (column) =>
+              parsed.includes(column.id) ||
+              column.legacyIds?.some((id) => parsed.includes(id)),
+          )
           .map((column) => column.id);
       }
     } catch {

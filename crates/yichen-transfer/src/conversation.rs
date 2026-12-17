@@ -1133,16 +1133,7 @@ impl ConversationAttachmentStore {
         validate_person_id(person_id)?;self.purge_expired(now)?;
         let file=snapshot.file_ref();
         if file.byte_length==0 || file.byte_length>yichen_contracts::CONVERSATION_FILE_MAX_BYTES {return Err(TransferError::new(TransferErrorKind::InvalidRequest));}
-        let mut bytes=Vec::with_capacity(file.byte_length as usize);
-        let mut offset=0;
-        while offset<file.byte_length {let length=(file.byte_length-offset).min(1_048_576) as u32;
-            bytes.extend(snapshot.read(offset,length).map_err(|_|TransferError::new(TransferErrorKind::StorageIntegrity))?);offset+=u64::from(length);}
-        if crate::integrity::sha256(&bytes)!=file.sha256 {return Err(TransferError::new(TransferErrorKind::StorageIntegrity));}
-        if file.mime_type.starts_with("image/") {
-            let image=super::conversation_media::describe_conversation_media_bytes(&file.file_id,&bytes)
-                .map_err(|_|TransferError::new(TransferErrorKind::InvalidRequest))?;
-            if image.mime_type!=file.mime_type {return Err(TransferError::new(TransferErrorKind::InvalidRequest));}
-        } else if !audio_preview_magic(&file.mime_type,&bytes) {return Err(TransferError::new(TransferErrorKind::InvalidRequest));}
+        validate_file_preview(&snapshot)?;
         let mut state=self.state.lock().map_err(|_|TransferError::new(TransferErrorKind::StorageUnavailable))?;
         if state.previews.values().filter(|preview|preview.person_id==person_id).count()>=MAX_ACTIVE_PREVIEWS_PER_PERSON {return Err(TransferError::new(TransferErrorKind::ControlUnavailable));}
         let preview_id=random_id("preview")?;
@@ -1513,6 +1504,58 @@ impl ConversationAttachmentStore {
     }
 }
 
+fn validate_file_preview(
+    snapshot: &super::conversation_media::VerifiedConversationFileSnapshot,
+) -> Result<(), TransferError> {
+    use sha2::{Digest, Sha256};
+    let file = snapshot.file_ref();
+    let video = matches!(file.mime_type.as_str(), "video/mp4" | "video/webm");
+    // Video is played from the original snapshot via range requests. Keep only
+    // the header, but verify the digest of the whole file before issuing a lease.
+    let keep = if video { 4096 } else { file.byte_length as usize };
+    let mut bytes = Vec::with_capacity(keep);
+    let mut digest = Sha256::new();
+    let mut offset = 0;
+    while offset < file.byte_length {
+        let length = (file.byte_length - offset).min(1_048_576) as u32;
+        let chunk = snapshot.read(offset, length)
+            .map_err(|_| TransferError::new(TransferErrorKind::StorageIntegrity))?;
+        digest.update(&chunk);
+        bytes.extend_from_slice(&chunk[..chunk.len().min(keep - bytes.len())]);
+        offset += u64::from(length);
+    }
+    if crate::integrity::hex(&digest.finalize()) != file.sha256 {
+        return Err(TransferError::new(TransferErrorKind::StorageIntegrity));
+    }
+    let supported = if file.mime_type.starts_with("image/") {
+        super::conversation_media::describe_conversation_media_bytes(&file.file_id, &bytes)
+            .is_ok_and(|image| image.mime_type == file.mime_type)
+    } else if video {
+        video_preview_magic(&file.mime_type, &bytes)
+    } else {
+        audio_preview_magic(&file.mime_type, &bytes)
+    };
+    if supported { Ok(()) } else { Err(TransferError::new(TransferErrorKind::InvalidRequest)) }
+}
+
+// A bounded subset of the WHATWG MP4/WebM signatures. The existing player,
+// not a filename or this header check, decides codec support.
+fn video_preview_magic(mime: &str, header: &[u8]) -> bool {
+    match mime {
+        "video/mp4" if header.len() >= 16 && &header[4..8] == b"ftyp" => {
+            let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+            (16..=header.len()).contains(&size) && size % 4 == 0
+                && (header[8..12].starts_with(b"mp4")
+                    || header[16..size].chunks_exact(4).any(|brand| brand.starts_with(b"mp4")))
+        }
+        "video/webm" if header.starts_with(b"\x1a\x45\xdf\xa3") => {
+            // EBML alone is also Matroska. Require the WebM DocType in the header.
+            header[4..header.len().min(44)].windows(7).any(|tag| tag == b"\x42\x82\x84webm")
+        }
+        _ => false,
+    }
+}
+
 // Container sniffing is an admission filter, not a new audio decoder. Actual
 // playback remains in the existing WebView2 player and voice-ownership owner.
 fn audio_preview_magic(mime:&str,bytes:&[u8])->bool {
@@ -1655,6 +1698,10 @@ fn media_kind_and_mime(name: &str) -> (BeichenConversationMediaKind, Option<Stri
         "pdf" => (BeichenConversationMediaKind::File, "application/pdf"),
         "json" => (BeichenConversationMediaKind::File, "application/json"),
         "csv" => (BeichenConversationMediaKind::File, "text/csv"),
+        "tsv" => (
+            BeichenConversationMediaKind::File,
+            "text/tab-separated-values",
+        ),
         "zip" => (BeichenConversationMediaKind::File, "application/zip"),
         _ => (
             BeichenConversationMediaKind::File,
@@ -2281,6 +2328,30 @@ mod tests {
         let wire = serde_json::to_value(payload).unwrap();
         assert_eq!(wire[0]["source_kind"], "native_borrowed_file");
         assert!(wire[0].get("local_path").is_none() && wire[1]["local_path"].is_string());
+        let cached_signature = wire[1]["native_note_signature"].as_str().unwrap();
+        let note_range = |store: &ConversationAttachmentStore, scope, id: &BeichenConversationAttachment,
+                          offset, length, signature| {
+            store.read_local_note_range(scope, &id.attachment_id, &id.transfer_id, id.size_bytes,
+                offset, length, signature, NOW)
+        };
+        assert_eq!(note_range(&store, &authority, copy, copy.size_bytes - 1, 1, Some(cached_signature)).unwrap(), [0]);
+        assert!(note_range(&store, &authority, copy, 0, 1, None).is_err());
+        assert!(note_range(&store, &authority, copy, 0, 1, Some("wrong snapshot")).is_err());
+        assert!(note_range(&store, &other, copy, 0, 1, Some(cached_signature)).is_err());
+        assert_eq!(note_range(&store, &authority, borrowed, 0, 17, None).unwrap(), b"approved original");
+        assert!(note_range(&store, &other, borrowed, 0, 1, None).is_err());
+        assert!(note_range(&store, &authority, borrowed, 0, 1024 * 1024 + 1, None).is_err());
+        assert!(note_range(&store, &authority, borrowed, borrowed.size_bytes, 1, None).is_err());
+        assert!(note_range(&store, &authority, borrowed, borrowed.size_bytes - 1, 0, None).is_err());
+        assert!(note_range(&store, &authority, borrowed, borrowed.size_bytes, 0, None).unwrap().is_empty());
+        let mut unrelated = borrowed.clone();
+        unrelated.transfer_id = copy.transfer_id.clone();
+        assert!(note_range(&store, &authority, &unrelated, 0, 1, None).is_err());
+        let working_copy = Path::new(wire[1]["local_path"].as_str().unwrap());
+        let renamed_copy = working_copy.with_extension("displaced");
+        fs::rename(working_copy, &renamed_copy).unwrap();
+        fs::File::create(working_copy).unwrap().set_len(copy.size_bytes).unwrap();
+        assert!(note_range(&store, &authority, copy, 0, 1, Some(cached_signature)).is_err());
         assert!(store.materialize_for_sidecar(&person, std::slice::from_ref(borrowed), NOW).is_err());
         assert!(store.describe_local_borrowed_attachment(&other, &borrowed.attachment_id).is_err());
         let (path, _) = store.describe_local_borrowed_attachment(&authority, &borrowed.attachment_id).unwrap();
@@ -2291,10 +2362,14 @@ mod tests {
         let read = store.read_local_borrowed_text(&authority, &path, 1, 1, 1_024).unwrap().unwrap();
         assert_eq!(read["content"], "approved original\n");
         assert_eq!(read["next_start_line"], 2);
+        assert_eq!(store.read_local_note_range(&authority, &borrowed.attachment_id, &borrowed.transfer_id,
+            borrowed.size_bytes, 18, 11, None, NOW).unwrap(), b"second line");
         let moved = root.0.join("external-moved.txt");
         fs::rename(&original, &moved).unwrap();
         fs::File::create(&original).unwrap().set_len(LOCAL_CONVERSATION_COPY_LIMIT_BYTES + 1).unwrap();
         assert!(store.describe_local_borrowed_attachment(&authority, &borrowed.attachment_id).is_err());
+        assert!(store.read_local_note_range(&authority, &borrowed.attachment_id, &borrowed.transfer_id,
+            borrowed.size_bytes, borrowed.size_bytes, 0, None, NOW).is_err());
         assert!(store.discard_local_borrowed_attachment(&person, "principal", "workspace", &borrowed.attachment_id).unwrap());
         assert!(original.is_file() && moved.is_file());
         assert!(store.read_local_borrowed_text(&authority, &path, 1, 1, 1_024).unwrap().is_none());
@@ -2501,7 +2576,7 @@ mod tests {
         for (name, bytes) in [
             ("first.txt", b"first".as_slice()),
             ("second.txt", b"second".as_slice()),
-            ("third.txt", b"third".as_slice()),
+            ("third.tsv", b"third".as_slice()),
         ] {
             let path = root.0.join(name);
             fs::write(&path, bytes).expect("source file");
@@ -2533,17 +2608,21 @@ mod tests {
                 .iter()
                 .map(|attachment| attachment.display_name.as_str())
                 .collect::<Vec<_>>(),
-            ["third.txt", "first.txt", "second.txt"]
+            ["third.tsv", "first.txt", "second.txt"]
         );
         let payloads = store
             .materialize_for_sidecar(&person_id(), &staged, NOW)
             .expect("ordered materialization");
         assert_eq!(
+            payloads[0].mime_type.as_deref(),
+            Some("text/tab-separated-values")
+        );
+        assert_eq!(
             payloads
                 .iter()
                 .map(|payload| payload.display_name.as_str())
                 .collect::<Vec<_>>(),
-            ["third.txt", "first.txt", "second.txt"]
+            ["third.tsv", "first.txt", "second.txt"]
         );
         assert_eq!(
             payloads

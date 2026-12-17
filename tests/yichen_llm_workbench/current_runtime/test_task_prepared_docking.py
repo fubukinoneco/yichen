@@ -7,7 +7,8 @@ from core.yichen_llm_workbench.sidecar_protocol import SidecarHostGatewayError
 
 from core.yichen_llm_workbench.v2.measurements import MeasuredBudgetVector
 from core.yichen_llm_workbench.v2.task_runtime_admission import root_admission_identity
-from core.yichen_llm_workbench.v2.task_tool_transport import NativeTaskToolLoan
+from core.yichen_llm_workbench.v2.task_runtime_attachments import NATIVE_TASK_DRAFT_OPERATION
+from core.yichen_llm_workbench.v2.task_tool_transport import NativeTaskToolLoan, PRIVATE_TOOL_REJECTED_BEFORE_ADOPTION
 from tests.yichen_llm_workbench.v2.test_managed_runtime import _package_result
 from tests.yichen_llm_workbench.v2.test_sidecar_runtime import _call, _request, _Responder
 from tests.yichen_llm_workbench.v2.test_task_tool_prepare import declaration
@@ -47,6 +48,73 @@ class PreparedNativePeer:
             "cumulative_usage": MeasuredBudgetVector.known_zero(tool_cost_units=1, artifact_bytes=len(data))})
         self.result = {"state": "completed", "response": result.model_dump(mode="json"), "attachments": []}
         return self.result
+
+
+def native_draft_declaration():
+    draft = declaration()
+    draft["packages"][0]["tools"][0]["host_operation"] = NATIVE_TASK_DRAFT_OPERATION
+    return draft
+
+
+def test_beichen_ordinary_and_native_draft_share_task_route_but_not_grants(tmp_path, monkeypatch):
+    descriptor_ref = None
+    ordinary_model_requests = []
+
+    def respond(request):
+        state = task_state(request)
+        tools = {tool["descriptor_ref"] for tool in state["tools"]}
+        if state["goal"] == "Ordinary delegated task":
+            ordinary_model_requests.append(tools)
+            assert descriptor_ref not in tools
+        elif not state["history"]:
+            assert descriptor_ref in tools
+            return proposal_response({"kind": "progress", "proposal": {"summary": "Write the Task draft",
+                "tool_call": {"descriptor_ref": descriptor_ref, "arguments": {"value": "isolated Task draft"}}}})
+        return response("Original Beichen task completed.")
+
+    scope = {"person_id": "person-a", "workspace_id": "workspace-a", "instance_id": "beichen-primary"}
+    target = tmp_path / "caller-owned-beichen-draft.txt"
+    with current_kernel_fixture(tmp_path / "kernel", monkeypatch, respond, sidecar_facade=True) as fixture:
+        runtime = fixture.sidecar
+        prepare = "beichen.llm_workbench.private_tools.prepare"
+        operation = "beichen.llm_workbench.task.submit"
+        assert _call(runtime, prepare, {"caller_scope": scope, "declaration": declaration()}).failure
+        assert _call(runtime, prepare, {"caller_scope": {**scope, "instance_id": "other"},
+            "declaration": native_draft_declaration()}).failure
+        prepared = _call(runtime, prepare, {"caller_scope": scope, "declaration": native_draft_declaration()})
+        assert prepared.failure is None, prepared.failure
+        loan = NativeTaskToolLoan.model_validate_json(json.dumps({"loan_id": "native-beichen-draft",
+            "declaration_sha256": prepared.completed["declaration_sha256"], "packages": prepared.completed["packages"]}))
+        descriptor_ref = loan.packages[0].profiles[0].descriptor_ref
+        peer = PreparedNativePeer(loan, target)
+        runtime._host_gateway = peer
+        caller = runtime._component_origin_authority.beichen_grant(scope)
+        task = {**submit(caller, key="native-beichen-draft").model_dump(mode="json"),
+            "external_task_ref": "beichen-task:native-beichen-draft"}
+        value = loan.model_dump(mode="json")
+        assert "image_delivery_bindings" not in value
+        for wrong in ({"caller_scope": {**scope, "workspace_id": "other"}, "task": task, "tool_loan": value},
+                      {"caller_scope": scope, "task": {**task, "external_task_ref": None}, "tool_loan": value},
+                      {"caller_scope": scope, "task": task, "tool_loan": {**value, "declaration_sha256": "f" * 64}}):
+            assert _call(runtime, operation, wrong).failure[0] == PRIVATE_TOOL_REJECTED_BEFORE_ADOPTION
+        nested = _call(runtime, operation, {"caller_scope": scope, "task": {**task, "tool_loan": value}})
+        assert nested.failure and not peer.calls and not fixture.kernel.coordinator.sessions()
+
+        ordinary = {**task, "caller_idempotency_key": "ordinary-beichen", "external_task_ref": "beichen-task:ordinary",
+            "goal": "Ordinary delegated task"}
+        plain = _call(runtime, operation, {"caller_scope": scope, "task": ordinary})
+        assert plain.failure is None and plain.completed["admitted"]
+        admitted = _call(runtime, operation, {"caller_scope": scope, "task": task, "tool_loan": value})
+        assert admitted.failure is None and admitted.completed["admitted"]
+        assert set(admitted.completed) == set(plain.completed)
+        for session in fixture.kernel.coordinator.sessions():
+            assert session.done.wait(15)
+            session.future.result(timeout=5)
+            assert session.terminal_disposition.value == "completed", session.summary
+        assert ordinary_model_requests and target.read_text(encoding="utf-8") == "isolated Task draft"
+        assert len(peer.executions) == 1
+        assert all(item["payload"]["root"]["external_task_ref"] == task["external_task_ref"] for item in peer.calls)
+        assert runtime._private_tool_loans._released[loan.loan_id] == (caller, admitted.completed["execution_ref"])
 
 
 def test_prepared_component_uses_the_original_sidecar_task_and_releases_only_an_unused_duplicate(

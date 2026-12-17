@@ -1,9 +1,7 @@
 import {
   AppWindow,
   Camera,
-  Eye,
   Monitor,
-  MousePointer2,
   Play,
   RefreshCw,
   Save,
@@ -11,7 +9,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { effectAttributes } from "../../design/effects.js";
 import { publishNotification } from "../../notifications/notification-center.js";
 import {
@@ -19,11 +17,17 @@ import {
   type VisionControlCaptureTarget,
   type VisionControlTargetCatalog,
 } from "../../platform/beichen-runtime.js";
-import { VISION_CONTROL_TOOL_TARGET } from "./prompt-contract.js";
+import {
+  clearVisionInputStatus,
+  readInitialVisionInputStatus,
+  readVisionInputStatus,
+  subscribeVisionInputStatus,
+  updateVisionInputAuthorization,
+  visionInputScope,
+} from "./input-authorization.js";
 import {
   loadVisionControlSettings,
   saveVisionControlSettings,
-  type VisionControlMode,
   type VisionControlSettings,
   visionControlStorageKey,
 } from "./settings.js";
@@ -63,10 +67,31 @@ function selectedVisionTargetId(
     : settings.captureDisplayId;
 }
 
+async function applyVisionObservation(settings: VisionControlSettings, targetId: string) {
+  await beichenRuntime.applyVisionSession(
+    settings.captureObject,
+    targetId,
+    settings.conversationResolution,
+  );
+  clearVisionInputStatus();
+}
+
+async function stopVisionObservation() {
+  await beichenRuntime.stopVisionSession();
+  clearVisionInputStatus();
+}
+
 async function failClosedVisionActivation(
   settings: VisionControlSettings,
 ): Promise<void> {
-  await beichenRuntime.stopVisionSession().catch(() => undefined);
+  await stopVisionObservation().catch(() => {
+    publishNotification({
+      source: "视觉模块",
+      message: "无法确认视觉会话已停止",
+      level: "warning",
+      durationMs: 5_000,
+    });
+  });
   try {
     saveVisionControlSettings({
       ...settings,
@@ -76,8 +101,7 @@ async function failClosedVisionActivation(
     });
     emitChanged();
   } catch {
-    // The native authorization has already been revoked. A later read also
-    // rejects persisted activation without the current runtime marker.
+    // A later read rejects persisted activation without the runtime marker.
   }
 }
 
@@ -91,9 +115,73 @@ function visionControlExitMessage(
     return "视觉会话已结束，请重新开启视觉模块。";
   }
   if (reason === "runtime_scope_changed") {
-    return "运行环境已变更，请重新开启视觉模块。";
+    return "视觉会话需要重新开启，请重新选择捕捉目标。";
   }
   return null;
+}
+
+function VisionComputerUsePermission({
+  settings,
+  transitioning,
+}: Readonly<{ settings: VisionControlSettings; transitioning: boolean }>) {
+  const labelId = useId();
+  const descriptionId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const { session, pending, uncertain } = useSyncExternalStore(
+    subscribeVisionInputStatus,
+    readVisionInputStatus,
+    readInitialVisionInputStatus,
+  );
+  const scope = settings.enabled && session?.target_kind === settings.captureObject &&
+    session.target_id === selectedVisionTargetId(settings) &&
+    session.resolution === settings.conversationResolution ? visionInputScope(session) : null;
+  const authorized = scope !== null && session?.input_authorized === true;
+  const grantSupported = scope !== null && session?.input_grant_supported === true;
+  const inputReady = scope !== null && session?.input_supported === true;
+  const statusUncertain = settings.enabled && uncertain;
+  useEffect(() => {
+    if (input.current) input.current.indeterminate = statusUncertain;
+  }, [statusUncertain]);
+
+  let description = "当前无法安全授权操作，仍可观察。";
+  if (!settings.enabled) description = "尚未选择运行中的捕捉目标。";
+  else if (pending && scope) description = "正在确认授权状态…";
+  else if (statusUncertain) description = "未能确认当前授权状态。";
+  else if (authorized && !inputReady) description = "此目标已批准，电脑操作尚未就绪。";
+  else if (authorized && session?.input_active) description = "北辰正在操作此目标。";
+  else if (authorized) description = session?.input_stop_reason
+    ? "操作已停止，授权尚未撤回。"
+    : "已授权，尚未开始操作。";
+  else if (grantSupported) description = inputReady ? "未授权。" : "未授权，电脑操作尚未就绪。";
+
+  const update = async (value: boolean) => {
+    if (!scope || transitioning) return;
+    if (await updateVisionInputAuthorization(scope, value) === "unchanged") {
+      publishNotification({
+        source: "视觉模块",
+        message: "Computer Use 授权状态未变更",
+        level: "warning",
+        durationMs: 5_000,
+      });
+    }
+  };
+  return (
+    <label className="vision-control-permission">
+      <span>
+        <span id={labelId}>允许北辰通过 Computer Use 操作此目标</span>
+        <small id={descriptionId} role="status">{description}</small>
+      </span>
+      <input
+        type="checkbox"
+        ref={input}
+        checked={authorized}
+        disabled={transitioning || pending || (!authorized && (!grantSupported || statusUncertain))}
+        onChange={(event) => void update(event.currentTarget.checked)}
+        aria-labelledby={labelId}
+        aria-describedby={descriptionId}
+      />
+    </label>
+  );
 }
 
 export function VisionControlSidebar({
@@ -102,7 +190,6 @@ export function VisionControlSidebar({
   const settings = useVisionSettings();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [transitioning, setTransitioning] = useState(false);
-  void VISION_CONTROL_TOOL_TARGET;
 
   const confirmStart = async (
     patch: Partial<VisionControlSettings>,
@@ -117,12 +204,7 @@ export function VisionControlSidebar({
     if (targetId === null) return false;
     setTransitioning(true);
     try {
-      await beichenRuntime.applyVisionSession(
-        next.captureObject,
-        targetId,
-        next.modeName,
-        next.conversationResolution,
-      );
+      await applyVisionObservation(next, targetId);
       saveVisionControlSettings(next);
       emitChanged();
       return true;
@@ -143,7 +225,7 @@ export function VisionControlSidebar({
   const stop = async () => {
     setTransitioning(true);
     try {
-      await beichenRuntime.stopVisionSession();
+      await stopVisionObservation();
       saveVisionControlSettings({
         ...settings,
         enabled: false,
@@ -169,9 +251,7 @@ export function VisionControlSidebar({
     try {
       const targetId = selectedVisionTargetId(next);
       if (next.enabled && patch.conversationResolution !== undefined && targetId) {
-        await beichenRuntime.applyVisionSession(
-          next.captureObject, targetId, next.modeName, next.conversationResolution,
-        );
+        await applyVisionObservation(next, targetId);
       }
       saveVisionControlSettings(next);
       emitChanged();
@@ -192,7 +272,7 @@ export function VisionControlSidebar({
         <Camera size={20} aria-hidden={true} />
         <div>
           <h1>视觉模块</h1>
-          <p>桌面画面与可选控制</p>
+          <p>桌面画面</p>
         </div>
       </header>
       <dl className="vision-control-summary">
@@ -203,24 +283,14 @@ export function VisionControlSidebar({
           </dd>
         </div>
         {settings.enabled ? (
-          <>
-            <div>
-              <dt>运行模式</dt>
-              <dd>
-                {settings.modeName === "full_control"
-                  ? "控制模式"
-                  : "纯视觉模式"}
-              </dd>
-            </div>
-            <div>
-              <dt>捕捉目标</dt>
-              <dd>
-                {settings.captureObject === "window"
-                  ? (settings.captureWindowTitle ?? "应用窗口")
-                  : (settings.captureDisplayTitle ?? "显示器")}
-              </dd>
-            </div>
-          </>
+          <div>
+            <dt>捕捉目标</dt>
+            <dd>
+              {settings.captureObject === "window"
+                ? (settings.captureWindowTitle ?? "应用窗口")
+                : (settings.captureDisplayTitle ?? "显示器")}
+            </dd>
+          </div>
         ) : null}
       </dl>
       {visionControlExitMessage(settings.lastExitReason) ? (
@@ -228,6 +298,7 @@ export function VisionControlSidebar({
           {visionControlExitMessage(settings.lastExitReason)}
         </p>
       ) : null}
+      <VisionComputerUsePermission settings={settings} transitioning={transitioning} />
       <div className="vision-control-sidebar-actions">
         <button
           className="sidebar-primary-command"
@@ -382,12 +453,7 @@ export function VisionControlPage() {
     if (targetId === null) return false;
     setTransitioning(true);
     try {
-      await beichenRuntime.applyVisionSession(
-        next.captureObject,
-        targetId,
-        next.modeName,
-        next.conversationResolution,
-      );
+      await applyVisionObservation(next, targetId);
       saveVisionControlSettings(next);
       emitChanged();
       return true;
@@ -410,7 +476,6 @@ export function VisionControlPage() {
     const next = {
       ...editing,
       enabled: settings.enabled,
-      modeName: settings.modeName,
       captureObject: settings.captureObject,
       captureDisplayId: settings.captureDisplayId,
       captureDisplayTitle: settings.captureDisplayTitle,
@@ -421,9 +486,7 @@ export function VisionControlPage() {
     try {
       const targetId = selectedVisionTargetId(next);
       if (next.enabled && targetId && next.conversationResolution !== settings.conversationResolution) {
-        await beichenRuntime.applyVisionSession(
-          next.captureObject, targetId, next.modeName, next.conversationResolution,
-        );
+        await applyVisionObservation(next, targetId);
       }
       saveVisionControlSettings(next);
       emitChanged();
@@ -438,7 +501,7 @@ export function VisionControlPage() {
   const stop = async () => {
     setTransitioning(true);
     try {
-      await beichenRuntime.stopVisionSession();
+      await stopVisionObservation();
       saveVisionControlSettings({
         ...settings,
         enabled: false,
@@ -465,7 +528,7 @@ export function VisionControlPage() {
       <header className="component-catalog-heading">
         <div>
           <h1 id="vision-control-title">视觉模块</h1>
-          <p>视觉捕捉、主动轮询与控制模式</p>
+          <p>视觉捕捉与主动轮询</p>
         </div>
         <span
           data-state={settings.enabled ? "enabled" : "disabled"}
@@ -479,21 +542,6 @@ export function VisionControlPage() {
           <h2>运行状态</h2>
           <div className="system-setting-row">
             <span>
-              <strong>运行模式</strong>
-              <small>
-                {settings.enabled
-                  ? settings.modeName === "full_control"
-                    ? "控制模式"
-                    : "纯视觉模式"
-                  : "开启时选择"}
-              </small>
-            </span>
-            <span className="vision-control-inline-state">
-              {settings.enabled ? "运行中" : "已停用"}
-            </span>
-          </div>
-          <div className="system-setting-row">
-            <span>
               <strong>捕捉目标</strong>
               <small>
                 {settings.enabled
@@ -504,6 +552,7 @@ export function VisionControlPage() {
               </small>
             </span>
           </div>
+          <VisionComputerUsePermission settings={settings} transitioning={saving || transitioning} />
           {visionControlExitMessage(settings.lastExitReason) ? (
             <p className="vision-control-target-warning" role="status">
               {visionControlExitMessage(settings.lastExitReason)}
@@ -738,7 +787,6 @@ function VisionCaptureTargetDialog({
   onConfirm: (patch: Partial<VisionControlSettings>) => Promise<boolean>;
   onCancel: () => void;
 }>) {
-  const [mode, setMode] = useState<VisionControlMode | null>(null);
   const [captureObject, setCaptureObject] = useState<
     "display" | "window" | null
   >(null);
@@ -792,7 +840,6 @@ function VisionCaptureTargetDialog({
 
   const confirm = async () => {
     if (
-      mode === null ||
       captureObject === null ||
       selectedTargetId === null ||
       confirming
@@ -808,7 +855,6 @@ function VisionCaptureTargetDialog({
         selectedTargetId,
       );
       const accepted = await onConfirm({
-        modeName: mode,
         captureObject,
         captureDisplayId: captureObject === "display" ? captureDisplayId : null,
         captureDisplayTitle:
@@ -857,43 +903,6 @@ function VisionCaptureTargetDialog({
         <fieldset className="vision-control-dialog-step">
           <legend>
             <span>1</span>
-            运行模式
-          </legend>
-          <div className="vision-control-choice-grid">
-            <label data-selected={mode === "vision_only"}>
-              <input
-                type="radio"
-                name="vision-mode"
-                checked={mode === "vision_only"}
-                onChange={() => setMode("vision_only")}
-              />
-              <Eye size={18} aria-hidden={true} />
-              <span>
-                <strong>纯视觉模式</strong>
-                <small>捕捉画面，不开放键鼠。</small>
-              </span>
-            </label>
-            <label data-selected={mode === "full_control"}>
-              <input
-                type="radio"
-                name="vision-mode"
-                checked={mode === "full_control"}
-                onChange={() => setMode("full_control")}
-              />
-              <MousePointer2 size={18} aria-hidden={true} />
-              <span>
-                <strong>控制模式</strong>
-                <small>在所选画面范围内开放键鼠。</small>
-              </span>
-            </label>
-          </div>
-        </fieldset>
-        <fieldset
-          className="vision-control-dialog-step"
-          disabled={mode === null}
-        >
-          <legend>
-            <span>2</span>
             捕捉范围
           </legend>
           <div className="vision-control-choice-grid">
@@ -938,7 +947,7 @@ function VisionCaptureTargetDialog({
           disabled={captureObject === null}
         >
           <legend>
-            <span>3</span>
+            <span>2</span>
             捕捉目标
           </legend>
           <div className="vision-control-dialog-refresh-row">
@@ -996,11 +1005,6 @@ function VisionCaptureTargetDialog({
               </select>
             </label>
           ) : null}
-          {mode === "full_control" && captureObject === "window" ? (
-            <p className="vision-control-dialog-note">
-              控制模式不会自动聚焦窗口；操作前需由用户保持所选窗口在前台。
-            </p>
-          ) : null}
         </fieldset>
         {error ? (
           <p className="vision-control-dialog-error" role="alert">
@@ -1020,7 +1024,6 @@ function VisionCaptureTargetDialog({
             className="surface-command"
             onClick={() => void confirm()}
             disabled={
-              mode === null ||
               captureObject === null ||
               selectedTargetId === null ||
               loading ||

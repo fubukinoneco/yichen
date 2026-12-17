@@ -4,6 +4,7 @@ import type { InteractiveTimingSegment } from "../../platform/interactive-timing
 import { usageStepKey, type InteractiveUsage } from "../../platform/interactive-usage.js";
 import type { InteractiveInspectorProjection } from "./interactive-inspector-projection.js";
 import { interactiveTimelineRounds } from "./interactive-timeline-data.js";
+import { interactiveToolLabel } from "./interactive-tool-label.js";
 import { interactiveToolKey, interactiveTurnKey, isInteractiveTurnActive } from "./interactive-transcript.js";
 import { interactiveAgentToolRef as agentTool } from "./interactive-agents.js";
 
@@ -33,8 +34,8 @@ function segmentLabel(segment: InteractiveTimingSegment, usage: InteractiveUsage
   return labels[segment.kind][0];
 }
 
-function phaseOf(segment: InteractiveTimingSegment, usage: InteractiveUsage | undefined, tool: string | undefined) {
-  if (segment.kind === "tool" && tool === agentTool) return "agent";
+function phaseOf(segment: InteractiveTimingSegment, usage: InteractiveUsage | undefined, toolRef: string | undefined) {
+  if (segment.kind === "tool" && toolRef === agentTool) return "agent";
   if (segment.kind === "model" && (segment.approval_id !== undefined || usage?.kind === "approval_review")) return "approval_model";
   if (segment.kind === "model" && usage?.kind === "compaction") return "compaction";
   return segment.kind;
@@ -66,7 +67,7 @@ export function InteractiveTimeline({ projection, onToolOpened }: Readonly<{
   const active = entries?.find((segment) => segment.segment_id === focused);
   const links = projection?.toolNames;
   const activeToolKey = active?.tool_effect_id === undefined ? null : interactiveToolKey(active, active.tool_effect_id);
-  const activeTool = activeToolKey === null ? undefined : links?.get(activeToolKey);
+  const activeToolRef = activeToolKey === null ? undefined : links?.get(activeToolKey);
   const activeUsage = active?.model_step_id === undefined ? undefined :
     projection?.usage.get(interactiveTurnKey(active) + "/" + active.model_step_id);
 
@@ -102,15 +103,15 @@ export function InteractiveTimeline({ projection, onToolOpened }: Readonly<{
     {projection.coverage === "partial" ? <p role="status">会话记录未读完，仅显示已知时间段。</p>
       : projection.inspectorIncomplete ? <p role="status">部分历史信息缺失，仅显示已记录内容。</p> : null}
     {active === undefined ? null : <section className="interactive-timeline__detail" aria-label="时间段详情">
-      <h3>{activeTool === agentTool ? "智能体协调" : segmentLabel(active, activeUsage)}</h3>
+      <h3>{activeToolRef === agentTool ? "智能体协调" : segmentLabel(active, activeUsage)}</h3>
       <dl>
         <dt>轮次</dt><dd>第 {round.number} 轮</dd>
-        {activeTool === undefined ? null : <><dt>工具</dt><dd>{activeTool}</dd></>}
+        {activeToolRef === undefined ? null : <><dt>工具</dt><dd>{interactiveToolLabel(activeToolRef)}</dd></>}
         <dt>开始</dt><dd>{stamp(active.start_unix_ms)}</dd>
         <dt>耗时</dt><dd>{timeText(active.duration_ms)}</dd>
         <dt>结果</dt><dd>{segmentStatus(active, projection)}</dd>
       </dl>
-      {activeToolKey === null || activeTool === undefined || activeTool === agentTool ? null : <button type="button" className="interactive-session__control"
+      {activeToolKey === null || activeToolRef === undefined || activeToolRef === agentTool ? null : <button type="button" className="interactive-session__control"
         onClick={() => { if (projection.openRecord(activeToolKey)) onToolOpened(); }}>
         <ExternalLink size={14} aria-hidden="true" />查看工具记录
       </button>}
@@ -122,16 +123,16 @@ export function InteractiveTimeline({ projection, onToolOpened }: Readonly<{
       {groups.size > 1 ? <h3>时钟记录 {index + 1}</h3> : null}
       <ol className="interactive-timeline__axis">
         {group.map((segment) => {
-          const tool = segment.tool_effect_id === undefined ? undefined : links?.get(interactiveToolKey(segment, segment.tool_effect_id));
+          const toolRef = segment.tool_effect_id === undefined ? undefined : links?.get(interactiveToolKey(segment, segment.tool_effect_id));
           const usage = segment.model_step_id === undefined ? undefined : projection.usage.get(interactiveTurnKey(segment) + "/" + segment.model_step_id);
-          const phase = phaseOf(segment, usage, tool);
+          const phase = phaseOf(segment, usage, toolRef);
           const Icon = phase === "agent" ? Bot : labels[segment.kind][1];
           const label = phase === "agent" ? "智能体协调" : segmentLabel(segment, usage);
           const origin = origins.get(epoch);
           return <li key={segment.segment_id}><button type="button" className="interactive-timeline__item"
             data-kind={phase} aria-pressed={segment.segment_id === focused} onClick={() => setFocused(segment.segment_id)}>
             <Icon className="interactive-timeline__marker" size={14} aria-hidden="true" />
-            <span>{label}{tool === undefined || phase === "agent" ? null : <small>{tool}</small>}
+            <span>{label}{toolRef === undefined || phase === "agent" ? null : <small>{interactiveToolLabel(toolRef)}</small>}
               {segment.start_offset_ms === null || origin === undefined ? null :
                 <small data-time-offset="true" title="距本轮同一时钟的最早记录">+{timeText(segment.start_offset_ms - origin)}</small>}</span>
             <span className="interactive-timeline__state">{segment.duration_ms === null ? segmentStatus(segment, projection) : timeText(segment.duration_ms)}</span>

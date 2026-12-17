@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_bridge;
+mod anonymous_web_transport;
 mod agent_control_tools;
 mod ai_avatar_control;
 mod ai_avatar_model_library;
@@ -9,6 +10,7 @@ mod auth;
 mod baidu_baike_credentials;
 mod beichen;
 mod beichen_activity;
+mod beichen_computer_use;
 mod beichen_conversation_inbox;
 mod beichen_conversation_queue;
 mod beichen_conversation_sessions;
@@ -18,6 +20,7 @@ mod beichen_provider_closure_app_fixture;
 mod beichen_recovery;
 mod beichen_settings;
 mod beichen_sovits_import;
+mod beichen_visible_text;
 mod beichen_workbench_delivery;
 mod beichen_workbench_delivery_diagnostics;
 mod browser;
@@ -30,6 +33,7 @@ mod conversation_attachment_ingress;
 mod conversation_desktop_targets;
 mod private_composer;
 mod conversation_workbench;
+mod conversation_project_pages;
 mod workbench_settings_commands;
 mod cognition_chain_diagnostics;
 mod component_activation;
@@ -49,12 +53,14 @@ mod component_package_install;
 mod component_source_snapshot;
 mod component_tools;
 mod component_user_data;
+mod computer_use_preview;
 mod conversation_sticker_commands;
 mod conversation_sticker_library;
 mod desktop_instance;
 mod desktop_startup_progress;
 mod diagnostics;
 mod document_io_native;
+mod note_import;
 mod external_cover_cache;
 mod external_platform;
 mod file_picker;
@@ -64,6 +70,7 @@ mod frontend_smoke;
 mod governance_commands;
 mod governance_credentials;
 mod hourly_weather;
+mod identity_export;
 mod inspiration_owner;
 mod interconnect_commands;
 mod interconnect_debug;
@@ -111,6 +118,7 @@ mod postgres;
 mod private_tool_host;
 mod private_tool_measurements;
 mod private_tool_runtime;
+mod conversation_html;
 mod private_tool_worker_assets;
 mod remote_capability_adapter;
 mod remote_capability_commands;
@@ -122,7 +130,9 @@ mod remote_human_display_cache;
 mod resource;
 mod resource_control_plane;
 mod resource_database_query_runtime;
+mod resource_index_commands;
 mod resource_index_executor;
+mod resource_index_sources;
 mod resource_manager;
 mod resource_mutation;
 mod resource_parsing;
@@ -158,6 +168,7 @@ mod terminal;
 mod version_maintenance;
 mod dependencies;
 mod desktop_update;
+mod vision_poll;
 mod vision_utility;
 mod visual_assets;
 mod voice_wake;
@@ -469,6 +480,7 @@ struct BeichenConversationScreenCaptureStagePayload {
     target_kind: String,
     #[serde(default)]
     target_id: Option<String>,
+    poll: Option<vision_poll::VisionPollStageBinding>,
 }
 
 const VISION_CONTROL_CACHE_CAPTURE_COMMAND: &str = "beichen.vision_control_cache_capture";
@@ -2405,8 +2417,7 @@ async fn capability_prompt_preview(
     tauri::async_runtime::spawn_blocking(move || {
         let identity = app.state::<DesktopIdentityState>();
         let registry = app.state::<DesktopCapabilityRegistryState>();
-        let beichen = app.state::<DesktopBeichenState>();
-        capability_registry::prompt_preview(&identity, &registry, &beichen, request)
+        capability_registry::prompt_preview(&identity, &registry, request)
     })
     .await
     .map_err(|_| "capability.registry_worker_unavailable")?
@@ -3575,6 +3586,7 @@ fn runtime_mode_change(
                 recover_beichen_conversation_ingress(&app, person_id);
             }
             if !data.status.capability_policy.personal_browser {
+                conversation_project_pages::invalidate_identity(&app);
                 let mut cleanup_error = app
                     .state::<browser_service::BrowserServiceHost>()
                     .invalidate(&app)
@@ -3703,12 +3715,12 @@ async fn windows_firewall_status(
         let identity = app.state::<DesktopIdentityState>();
         let firewall = app.state::<DesktopWindowsFirewallState>();
         let network = app.state::<DesktopInterconnectNetworkState>();
-        network.with_ports(|configured| {
+        network.with_stable_listen_settings(|configured| {
             let ports = windows_firewall::DesktopInterconnectFirewallPorts::new(
-                configured.personal_device_port,
-                configured.circle_server_port,
+                configured.ports.personal_device_port,
+                configured.ports.circle_server_port,
             )?;
-            windows_firewall::status(&identity, &firewall, ports, request)
+            windows_firewall::status(&identity, &firewall, ports, configured.scope, request)
         })
     })
     .await
@@ -3724,12 +3736,12 @@ async fn windows_firewall_set_service_enabled(
         let identity = app.state::<DesktopIdentityState>();
         let firewall = app.state::<DesktopWindowsFirewallState>();
         let network = app.state::<DesktopInterconnectNetworkState>();
-        network.with_ports(|configured| {
+        network.with_stable_listen_settings(|configured| {
             let ports = windows_firewall::DesktopInterconnectFirewallPorts::new(
-                configured.personal_device_port,
-                configured.circle_server_port,
+                configured.ports.personal_device_port,
+                configured.ports.circle_server_port,
             )?;
-            windows_firewall::set_service_enabled(&identity, &firewall, ports, request)
+            windows_firewall::set_service_enabled(&identity, &firewall, ports, configured.scope, request)
         })
     })
     .await
@@ -3907,7 +3919,10 @@ async fn server_control_account_password_reset(
         let postgres = app.state::<DesktopPostgresState>();
         let health = app.state::<DesktopServerHealthState>();
         interconnect_commands::server_account_password_reset(
-            server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+            server_control_context(
+                &identity, &mode, &runtime, &components, &postgres, &health,
+                &app.state::<DesktopInterconnectNetworkState>(),
+            ),
             request,
         )
     })
@@ -3928,7 +3943,10 @@ async fn server_control_set_listener_capacity(
         let postgres = app.state::<DesktopPostgresState>();
         let health = app.state::<DesktopServerHealthState>();
         interconnect_commands::server_listener_capacity_set(
-            server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+            server_control_context(
+                &identity, &mode, &runtime, &components, &postgres, &health,
+                &app.state::<DesktopInterconnectNetworkState>(),
+            ),
             request,
         )
     })
@@ -4064,14 +4082,21 @@ async fn workspace_activate(
 }
 
 #[tauri::command]
-fn workspace_interconnect_forget(
-    identity: State<'_, DesktopIdentityState>,
-    mode: State<'_, DesktopModeState>,
-    runtime: State<'_, DesktopInterconnectState>,
-    workspaces: State<'_, DesktopWorkspaceState>,
+async fn workspace_interconnect_forget(
+    app: AppHandle,
     request: CommandEnvelope<WorkspaceForgetRequest>,
 ) -> Result<CommandResponseEnvelope<WorkspaceInterconnectSnapshot>, &'static str> {
-    interconnect_commands::workspace_forget(&identity, &mode, &runtime, &workspaces, request)
+    tauri::async_runtime::spawn_blocking(move || {
+        interconnect_commands::workspace_forget(
+            &app.state::<DesktopIdentityState>(),
+            &app.state::<DesktopModeState>(),
+            &app.state::<DesktopInterconnectState>(),
+            &app.state::<DesktopWorkspaceState>(),
+            request,
+        )
+    })
+    .await
+    .map_err(|_| "workspace.interconnect_worker_unavailable")?
 }
 
 #[tauri::command]
@@ -4157,6 +4182,7 @@ async fn server_control_set_profile(
                 &app.state::<DesktopComponentState>(),
                 &app.state::<DesktopPostgresState>(),
                 &app.state::<DesktopServerHealthState>(),
+                &app.state::<DesktopInterconnectNetworkState>(),
             ),
             &app.state::<DesktopInterconnectNetworkState>(),
             request,
@@ -4285,6 +4311,7 @@ fn server_control_context<'a>(
     components: &'a DesktopComponentState,
     postgres: &'a DesktopPostgresState,
     health: &'a DesktopServerHealthState,
+    network: &'a DesktopInterconnectNetworkState,
 ) -> interconnect_commands::ServerControlContext<'a> {
     interconnect_commands::ServerControlContext {
         identity,
@@ -4293,6 +4320,7 @@ fn server_control_context<'a>(
         components,
         postgres,
         health,
+        network,
     }
 }
 
@@ -4337,7 +4365,10 @@ async fn server_control_snapshot(
         let postgres = app.state::<DesktopPostgresState>();
         let health = app.state::<DesktopServerHealthState>();
         interconnect_commands::server_snapshot(
-            server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+            server_control_context(
+                &identity, &mode, &runtime, &components, &postgres, &health,
+                &app.state::<DesktopInterconnectNetworkState>(),
+            ),
             request,
         )
     })
@@ -4358,7 +4389,10 @@ async fn server_control_health_refresh(
         let postgres = app.state::<DesktopPostgresState>();
         let health = app.state::<DesktopServerHealthState>();
         interconnect_commands::server_health_refresh(
-            server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+            server_control_context(
+                &identity, &mode, &runtime, &components, &postgres, &health,
+                &app.state::<DesktopInterconnectNetworkState>(),
+            ),
             request,
         )
     })
@@ -4381,7 +4415,7 @@ async fn server_control_repair(
         let firewall = app.state::<DesktopWindowsFirewallState>();
         let health = app.state::<DesktopServerHealthState>();
         interconnect_commands::server_repair(
-            server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+            server_control_context(&identity, &mode, &runtime, &components, &postgres, &health, &network),
             &network,
             &firewall,
             request,
@@ -4456,10 +4490,11 @@ fn server_control_review_application(
     components: State<'_, DesktopComponentState>,
     postgres: State<'_, DesktopPostgresState>,
     health: State<'_, DesktopServerHealthState>,
+    network: State<'_, DesktopInterconnectNetworkState>,
     request: CommandEnvelope<ServerApplicationReviewRequest>,
 ) -> Result<CommandResponseEnvelope<ServerControlSnapshot>, &'static str> {
     interconnect_commands::server_application_review(
-        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health, &network),
         request,
     )
 }
@@ -4474,10 +4509,11 @@ fn server_control_set_registration_policy(
     components: State<'_, DesktopComponentState>,
     postgres: State<'_, DesktopPostgresState>,
     health: State<'_, DesktopServerHealthState>,
+    network: State<'_, DesktopInterconnectNetworkState>,
     request: CommandEnvelope<ServerRegistrationPolicySetRequest>,
 ) -> Result<CommandResponseEnvelope<ServerControlSnapshot>, &'static str> {
     interconnect_commands::server_registration_policy_set(
-        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health, &network),
         request,
     )
 }
@@ -4492,10 +4528,11 @@ fn server_control_set_roles(
     components: State<'_, DesktopComponentState>,
     postgres: State<'_, DesktopPostgresState>,
     health: State<'_, DesktopServerHealthState>,
+    network: State<'_, DesktopInterconnectNetworkState>,
     request: CommandEnvelope<ServerRolesSetRequest>,
 ) -> Result<CommandResponseEnvelope<ServerControlSnapshot>, &'static str> {
     interconnect_commands::server_roles_set(
-        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health, &network),
         request,
     )
 }
@@ -4510,10 +4547,11 @@ fn server_control_set_member_role(
     components: State<'_, DesktopComponentState>,
     postgres: State<'_, DesktopPostgresState>,
     health: State<'_, DesktopServerHealthState>,
+    network: State<'_, DesktopInterconnectNetworkState>,
     request: CommandEnvelope<ServerMemberRoleSetRequest>,
 ) -> Result<CommandResponseEnvelope<ServerControlSnapshot>, &'static str> {
     interconnect_commands::server_member_role_set(
-        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health, &network),
         request,
     )
 }
@@ -4528,10 +4566,11 @@ fn server_control_set_member_status(
     components: State<'_, DesktopComponentState>,
     postgres: State<'_, DesktopPostgresState>,
     health: State<'_, DesktopServerHealthState>,
+    network: State<'_, DesktopInterconnectNetworkState>,
     request: CommandEnvelope<ServerMemberStatusSetRequest>,
 ) -> Result<CommandResponseEnvelope<ServerControlSnapshot>, &'static str> {
     interconnect_commands::server_member_status_set(
-        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health, &network),
         request,
     )
 }
@@ -4549,7 +4588,10 @@ async fn server_control_set_member_profile(
         let postgres = app.state::<DesktopPostgresState>();
         let health = app.state::<DesktopServerHealthState>();
         interconnect_commands::server_member_profile_set(
-            server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+            server_control_context(
+                &identity, &mode, &runtime, &components, &postgres, &health,
+                &app.state::<DesktopInterconnectNetworkState>(),
+            ),
             request,
         )
     })
@@ -4567,10 +4609,11 @@ fn server_control_revoke_member_device(
     components: State<'_, DesktopComponentState>,
     postgres: State<'_, DesktopPostgresState>,
     health: State<'_, DesktopServerHealthState>,
+    network: State<'_, DesktopInterconnectNetworkState>,
     request: CommandEnvelope<ServerMemberDeviceRevokeRequest>,
 ) -> Result<CommandResponseEnvelope<ServerControlSnapshot>, &'static str> {
     interconnect_commands::server_member_device_revoke(
-        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health, &network),
         request,
     )
 }
@@ -4585,10 +4628,11 @@ fn server_control_set_content_availability(
     components: State<'_, DesktopComponentState>,
     postgres: State<'_, DesktopPostgresState>,
     health: State<'_, DesktopServerHealthState>,
+    network: State<'_, DesktopInterconnectNetworkState>,
     request: CommandEnvelope<ServerContentAvailabilitySetRequest>,
 ) -> Result<CommandResponseEnvelope<ServerControlSnapshot>, &'static str> {
     interconnect_commands::server_content_availability_set(
-        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health, &network),
         request,
     )
 }
@@ -4607,7 +4651,7 @@ async fn server_control_set_listener_enabled(
         let postgres = app.state::<DesktopPostgresState>();
         let health = app.state::<DesktopServerHealthState>();
         interconnect_commands::server_listener_enabled_set(
-            server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+            server_control_context(&identity, &mode, &runtime, &components, &postgres, &health, &network),
             &network,
             request,
         )
@@ -4643,10 +4687,11 @@ fn server_control_join_password_set(
     components: State<'_, DesktopComponentState>,
     postgres: State<'_, DesktopPostgresState>,
     health: State<'_, DesktopServerHealthState>,
+    network: State<'_, DesktopInterconnectNetworkState>,
     request: CommandEnvelope<ServerJoinPasswordSetRequest>,
 ) -> Result<CommandResponseEnvelope<ServerControlSnapshot>, &'static str> {
     interconnect_commands::server_join_password_set(
-        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health, &network),
         request,
     )
 }
@@ -4661,10 +4706,11 @@ fn server_control_disable_join_password(
     components: State<'_, DesktopComponentState>,
     postgres: State<'_, DesktopPostgresState>,
     health: State<'_, DesktopServerHealthState>,
+    network: State<'_, DesktopInterconnectNetworkState>,
     request: CommandEnvelope<ServerJoinPasswordDisableRequest>,
 ) -> Result<CommandResponseEnvelope<ServerControlSnapshot>, &'static str> {
     interconnect_commands::server_join_password_disable(
-        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health),
+        server_control_context(&identity, &mode, &runtime, &components, &postgres, &health, &network),
         request,
     )
 }
@@ -4692,13 +4738,19 @@ fn workspace_switch(
 }
 
 #[tauri::command]
-fn workspace_page(
-    identity: State<'_, DesktopIdentityState>,
-    components: State<'_, DesktopComponentState>,
-    workspaces: State<'_, DesktopWorkspaceState>,
+async fn workspace_page(
+    app: AppHandle,
     request: CommandEnvelope<WorkspacePageRequest>,
 ) -> Result<CommandResponseEnvelope<WorkspacePageDeclaration>, &'static str> {
-    workspace_page::handle_page(&identity, &components, &workspaces, request)
+    // The personal catalog can refresh installed components from the database.
+    tauri::async_runtime::spawn_blocking(move || {
+        let identity = app.state::<DesktopIdentityState>();
+        let components = app.state::<DesktopComponentState>();
+        let workspaces = app.state::<DesktopWorkspaceState>();
+        workspace_page::handle_page(&identity, &components, &workspaces, request)
+    })
+    .await
+    .map_err(|_| "workspace.interconnect_worker_unavailable")?
 }
 
 #[tauri::command]
@@ -5370,7 +5422,8 @@ fn beichen_conversation_file_prepare(
 #[tauri::command]
 fn beichen_conversation_file_download(
     app: AppHandle,
-    request: CommandEnvelope<yichen_contracts::NativeConversationFileDownloadRequestV1>,
+    caller: tauri::Webview,
+    request: CommandEnvelope<interconnect_runtime::conversation_files_native::DesktopConversationFileDownloadRequest>,
 ) -> Result<
     CommandResponseEnvelope<yichen_contracts::NativeConversationFileDownloadResultV1>,
     &'static str,
@@ -5380,7 +5433,9 @@ fn beichen_conversation_file_download(
         request,
         interconnect_runtime::conversation_files_native::DOWNLOAD_COMMAND,
         |scope, payload| {
-            interconnect_runtime::conversation_files_native::download(&app, scope, &payload)
+            interconnect_runtime::conversation_files_native::download_from_desktop(
+                &app, scope, payload, ipc_caller::is_main_renderer(&caller),
+            )
         },
     )
 }
@@ -5652,6 +5707,7 @@ fn beichen_vision_control_target_validate(
 
 #[tauri::command]
 fn beichen_conversation_screen_capture_stage(
+    webview: tauri::Webview,
     identity: State<'_, DesktopIdentityState>,
     beichen: State<'_, DesktopBeichenState>,
     vision_control: State<'_, agent_bridge::DesktopVisionControlState>,
@@ -5664,6 +5720,13 @@ fn beichen_conversation_screen_capture_stage(
     if request.command != BEICHEN_CONVERSATION_SCREEN_CAPTURE_STAGE_COMMAND {
         return Err("desktop.invalid_command_name");
     }
+    let poll = request.payload.poll.as_ref();
+    if let Some(poll) = poll {
+        if !ipc_caller::is_main_renderer(&webview) {
+            return Err("vision_control.native_panel_required");
+        }
+        vision_poll::validate_request_id(&poll.request_id)?;
+    }
     if !matches!(
         request.payload.resolution.as_str(),
         "720p" | "1080p" | "2k" | "4k"
@@ -5675,27 +5738,29 @@ fn beichen_conversation_screen_capture_stage(
         request.payload.target_id.as_deref(),
         false,
     )?;
-    let (person_id, workspace_id) = identity
-        .authenticated_component_context()?
+    let scope = identity.authenticated_interconnect_scope()?
         .ok_or("identity.authentication_required")?;
+    let person_id = &scope.native.owner_person_id;
+    let workspace_id = &scope.native.personal_workspace_id;
     let response_trace = request
         .trace
         .child(ipc::random_hex(8)?)
         .map_err(|_| "desktop.trace_unavailable")?;
-    let _profile = beichen.try_normal_profile_read(&person_id)?;
+    let _profile = beichen.try_normal_profile_read(person_id)?;
     let _operation = vision_control.try_operation()?;
-    let session = vision_control.authorized_session(&person_id, &workspace_id)?;
-    if !session.matches_capture_request(
+    let session = vision_control.authorized_session(person_id, workspace_id)?;
+    if !session.matches_scope(&scope) || poll.is_some_and(|binding| binding.observation_id != session.session_id)
+        || !session.matches_capture_request(
         &request.payload.resolution,
         &request.payload.target_kind,
         request.payload.target_id.as_deref(),
-    ) || session.generation != agent_bridge::vision_runtime_generation(&beichen, &person_id)?
+    ) || session.generation != agent_bridge::vision_runtime_generation(&beichen, person_id)?
     {
         return Err("vision_control.session_ended");
     }
     let capture = vision_utility::capture_conversation_png(
         &beichen,
-        &person_id,
+        person_id,
         &request.payload.resolution,
         &request.payload.target_kind,
         request.payload.target_id.as_deref(),
@@ -5718,26 +5783,30 @@ fn beichen_conversation_screen_capture_stage(
             CaptureError::PngUnavailable => "beichen.conversation_screen_capture_failed",
         }
     })?;
-    if session.generation != agent_bridge::vision_runtime_generation(&beichen, &person_id)?
+    if session.generation != agent_bridge::vision_runtime_generation(&beichen, person_id)?
         || !vision_control.session_is_current(&session)
     {
         return Err("vision_control.session_ended");
     }
-    let snapshot = agent_bridge::DesktopVisionControlState::validate_capture(
+    agent_bridge::DesktopVisionControlState::validate_capture(
         &session,
         &capture.metadata_json,
         &capture.png_bytes,
     )?;
-    if !vision_control.session_is_current(&session)
-        || identity.authenticated_component_context()?.as_ref()
-            != Some(&(person_id.clone(), workspace_id.clone()))
-    {
+    identity.check_interconnect_scope(&scope)?;
+    if !vision_control.session_is_current(&session) {
         return Err("vision_control.session_ended");
     }
+    let now = ipc::unix_time_ms()?;
     let attachment = attachments
-        .stage_image_png(&person_id, &capture.png_bytes, ipc::unix_time_ms()?)
+        .stage_image_png(person_id, &capture.png_bytes, now)
         .map_err(map_conversation_transfer_error)?;
-    vision_control.record_snapshot(&session, snapshot, Some(&attachment.attachment_id))?;
+    if let Err(code) = vision_control.record_staged_capture(
+        &session, &attachment.attachment_id, poll.map(|binding| binding.request_id.as_str()),
+    ) {
+        let _ = attachments.discard(person_id, &attachment.attachment_id, now);
+        return Err(code);
+    }
     CommandResponseEnvelope::succeeded(
         response_trace,
         request.command_id,
@@ -6376,6 +6445,7 @@ struct BeichenConversationWorkerInput {
     host_command_operator: bool,
     cancellation: std::sync::Arc<std::sync::atomic::AtomicBool>,
     repair_mode: bool,
+    vision_poll: Option<vision_poll::VisionPollRunBinding>,
 }
 
 fn sidecar_conversation_interaction(
@@ -6407,6 +6477,13 @@ fn sidecar_conversation_interaction(
             .get("subject")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned),
+        options: payload
+            .get("options")
+            .map(|value| {
+                serde_json::from_value(value.clone())
+                    .map_err(|_| "beichen.interaction_payload_invalid")
+            })
+            .transpose()?,
         expected_format: payload
             .get("expected_format")
             .filter(|value| !value.is_null())
@@ -6423,6 +6500,30 @@ fn sidecar_conversation_interaction(
         .validate()
         .map_err(|_| "beichen.interaction_payload_invalid")?;
     Ok(interaction)
+}
+
+#[cfg(test)]
+#[test]
+fn sidecar_conversation_interaction_projects_only_typed_input_options() {
+    let mut payload = serde_json::json!({
+        "kind": "input_request", "run_id": "run-1", "interaction_id": "input-1",
+        "prompt": "请选择交付格式", "options": ["保留原格式", "Markdown"]
+    });
+    assert_eq!(
+        sidecar_conversation_interaction(&payload)
+            .unwrap()
+            .options
+            .unwrap(),
+        vec!["保留原格式".to_owned(), "Markdown".to_owned()]
+    );
+    payload["options"] = serde_json::json!(["保留原格式", 2]);
+    assert!(sidecar_conversation_interaction(&payload).is_err());
+    payload["subject"] = serde_json::json!("原操作");
+    payload["kind"] = serde_json::json!("confirmation_request");
+    payload["options"] = serde_json::json!(["替换操作"]);
+    assert!(sidecar_conversation_interaction(&payload).is_err());
+    payload.as_object_mut().unwrap().remove("options");
+    assert!(sidecar_conversation_interaction(&payload).is_ok());
 }
 
 fn local_beichen_attachment_gateway(
@@ -6447,6 +6548,7 @@ fn local_beichen_attachment_gateway(
         identity.check_interconnect_scope(&native).map_err(|_| DENIED)?;
         let store = app.state::<ConversationAttachmentStore>();
         let values = request.payload.as_object().ok_or(DENIED)?;
+        let number = |key| values.get(key).and_then(serde_json::Value::as_u64).ok_or(DENIED);
         let result = match request.operation.as_str() {
             "beichen.local_attachment.describe" if values.len() == 1 => {
                 let id = values.get("attachment_id").and_then(serde_json::Value::as_str).ok_or(DENIED)?;
@@ -6455,10 +6557,23 @@ fn local_beichen_attachment_gateway(
             }
             "beichen.local_attachment.read_text" if values.len() == 4 => {
                 let path = values.get("path").and_then(serde_json::Value::as_str).ok_or(DENIED)?;
-                let number = |key| values.get(key).and_then(serde_json::Value::as_u64).ok_or(DENIED);
                 let read = store.read_local_borrowed_text(&scope, path, number("start_line")?,
                     number("max_lines")?, number("max_bytes")?).map_err(|_| DENIED)?;
                 serde_json::json!({"read": read})
+            }
+            "beichen.local_attachment.read_note_range" if values.len() == 5 || values.len() == 6 => {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                let id = values.get("attachment_id").and_then(serde_json::Value::as_str).ok_or(DENIED)?;
+                let transfer_id = values.get("transfer_id").and_then(serde_json::Value::as_str).ok_or(DENIED)?;
+                let size = number("size_bytes")?;
+                let offset = number("offset")?;
+                let length = u32::try_from(number("length")?).map_err(|_| DENIED)?;
+                let signature = if values.len() == 6 {
+                    Some(values.get("cached_signature").and_then(serde_json::Value::as_str).ok_or(DENIED)?)
+                } else { None };
+                let bytes = store.read_local_note_range(&scope, id, transfer_id, size, offset, length, signature, ipc::unix_time_ms()?)
+                    .map_err(|_| DENIED)?;
+                serde_json::json!({"attachment_id": id, "offset": offset, "bytes_base64": STANDARD.encode(bytes)})
             }
             _ => return Err(DENIED),
         };
@@ -6478,6 +6593,7 @@ fn spawn_beichen_conversation_worker(app: AppHandle, input: BeichenConversationW
         host_command_operator,
         cancellation,
         repair_mode,
+        vision_poll,
     } = input;
     std::thread::spawn(move || {
         let state = app.state::<DesktopBeichenState>();
@@ -6502,7 +6618,11 @@ fn spawn_beichen_conversation_worker(app: AppHandle, input: BeichenConversationW
                 && payload.get("native_principal_id").and_then(serde_json::Value::as_str) == Some(scope.native.native_principal_id.as_str())
         }).cloned();
         let staged_response_ids = std::cell::RefCell::new(std::collections::HashSet::<String>::new());
-        let attachment_gateway = if repair_mode { None } else { local_beichen_attachment_gateway(&app, &request_id, &payload) };
+        let attachment_gateway = if repair_mode || vision_poll.is_some() {
+            None
+        } else {
+            local_beichen_attachment_gateway(&app, &request_id, &payload)
+        };
         let result = state.run_conversation_with_local_attachments(
             BeichenConversationRunInput {
                 request_id: request_id.clone(),
@@ -6514,6 +6634,7 @@ fn spawn_beichen_conversation_worker(app: AppHandle, input: BeichenConversationW
             attachment_gateway,
             native_browser_identity.map(|scope| (app.clone(), scope)),
             host_command_operator,
+            vision_poll.as_ref().map(|binding| (app.clone(), binding.clone())),
             || {
                 let mut sequence = event_sequence.get();
                 let update = BeichenConversationUpdate {
@@ -6528,6 +6649,11 @@ fn spawn_beichen_conversation_worker(app: AppHandle, input: BeichenConversationW
                     progress: None,
                     interaction: None,
                 };
+                if host_command_operator && !repair_mode && vision_poll.is_none() && response_identity.is_some() {
+                    // The renderer may miss the admission event while closed.
+                    // Its exact approval/resume is retired on durable replay too.
+                    delivery_updates.borrow_mut().push(update.clone());
+                }
                 let _ = emit_beichen_update(&app, &trace, &mut sequence, update);
                 event_sequence.set(sequence);
             },
@@ -6747,6 +6873,19 @@ fn spawn_beichen_conversation_worker(app: AppHandle, input: BeichenConversationW
                 let _ = emit_beichen_update(&app, &trace, &mut sequence, update);
                 event_sequence.set(sequence);
             },
+            |snapshot| {
+                let Some(owner) = &response_identity else { return; };
+                if repair_mode || vision_poll.is_some() || !host_command_operator
+                    || ensure_personal_beichen_available(&app.state::<DesktopModeState>()).is_err()
+                {
+                    return;
+                }
+                let Some(watches) = app.try_state::<beichen_visible_text::VisibleTextWatches>() else { return; };
+                let _ = app.state::<DesktopIdentityState>().with_current_interconnect_scope(owner, |_| {
+                    watches.publish(&owner.epoch, &worker_session_id, snapshot);
+                    Ok(())
+                });
+            },
             |result| {
                 let (kind, code, interaction) =
                     if let Some(code) = attachment_error.borrow().as_ref() {
@@ -6903,6 +7042,9 @@ fn spawn_beichen_conversation_worker(app: AppHandle, input: BeichenConversationW
             },
         );
         drop(result);
+        if let Some(binding) = vision_poll {
+            binding.retire_snapshot(&app);
+        }
     });
 }
 
@@ -7120,6 +7262,7 @@ fn recover_beichen_repair_conversation_ingress(
                 host_command_operator: false,
                 cancellation,
                 repair_mode: record.repair_mode,
+                vision_poll: None,
             },
         );
     }
@@ -7160,7 +7303,7 @@ fn beichen_conversation_send(
 ) -> Result<CommandResponseEnvelope<BeichenConversationAccepted>, &'static str> {
     accept_beichen_conversation(
         app, identity, mode, beichen, workspaces, attachments, inbox,
-        webview.label() == "main", request,
+        ipc_caller::is_main_renderer(&webview), request,
     )
 }
 
@@ -7387,6 +7530,7 @@ fn accept_beichen_conversation(
             host_command_operator: host_command_operator && !repair_mode,
             cancellation,
             repair_mode,
+            vision_poll: None,
         },
     );
     CommandResponseEnvelope::succeeded(
@@ -8842,6 +8986,9 @@ pub(crate) fn schedule_desktop_exit(app: AppHandle) {
         let started = std::time::Instant::now();
         let resource_manager = app.state::<DesktopResourceManagerState>().inner().clone();
         resource_manager.request_index_worker_shutdown();
+        if let Some(index) = app.try_state::<resource_index_commands::DesktopResourceIndexState>() {
+            index.shutdown();
+        }
         app.state::<xingshi_formal::DesktopXingshiFormalState>()
             .shutdown();
         app.state::<DesktopBeichenState>()
@@ -9071,9 +9218,10 @@ mod authenticated_runtime_warmup_state_tests {
                 None
             );
             assert!(!progress.claim_workbench_loading(generation, "person-a", true));
-            assert!(!progress.observe_workbench_phase(generation, Some(yichen_runtime::ProcessPhase::Running)));
-            progress.record_workbench_activation(generation);
-            assert!(progress.observe_workbench_phase(generation, Some(yichen_runtime::ProcessPhase::Running)));
+            let ready = crate::desktop_startup_progress::WorkbenchStartupObservation::Ready;
+            assert!(!progress.observe_workbench(generation, "person-a", "manager-a", ready));
+            assert!(progress.record_workbench_activation(generation, "person-a", "manager-a".to_owned()));
+            assert!(progress.observe_workbench(generation, "person-a", "manager-a", ready));
             assert_eq!(status()[&StartupStage::Workbench], StartupStatus::Ready);
         }
     }
@@ -9554,15 +9702,29 @@ fn observe_workbench_startup(
     workbench: &DesktopLlmWorkbenchState,
 ) {
     let coordinator = app.state::<DesktopAuthenticatedRuntimeWarmupState>();
-    if !coordinator.is_current(generation)
-        || !coordinator.startup_progress.should_observe_workbench(generation, person_id)
-    {
+    if !coordinator.is_current(generation) {
         return;
     }
-    let phase = workbench.published_startup_phase(person_id);
-    if coordinator.is_current(generation)
-        && coordinator.startup_progress.observe_workbench_phase(generation, phase)
-    {
+    let Some(manager_instance_ref) = coordinator.startup_progress.workbench_observation_manager(generation, person_id) else {
+        return;
+    };
+    let identity = app.state::<DesktopIdentityState>();
+    let Ok(Some(scope)) = identity.try_authenticated_interconnect_scope() else {
+        return;
+    };
+    if scope.native.owner_person_id != person_id {
+        return;
+    }
+    let Some(observation) = workbench.published_startup_observation(person_id, &manager_instance_ref) else {
+        return;
+    };
+    let changed = identity.with_current_interconnect_scope(&scope, |_| {
+        Ok(coordinator.is_current(generation)
+            && coordinator.startup_progress.observe_workbench(
+                generation, person_id, &manager_instance_ref, observation,
+            ))
+    });
+    if changed == Ok(true) {
         let _ = app.emit_to("main", desktop_startup_progress::CHANGED_EVENT, ());
     }
 }
@@ -9613,6 +9775,17 @@ fn schedule_authenticated_runtime_warmup_for_person(app: &AppHandle, person_id: 
             &runtime_scope,
         ) {
             eprintln!("YICHEN-POSTGRES-WARMUP-FAILED:{code}");
+        } else if runtime_app.state::<DesktopModeState>().personal_beichen_available() == Ok(true) {
+            let database_app = runtime_app.clone();
+            let database_scope = runtime_scope.clone();
+            let _resource_worker = tauri::async_runtime::spawn_blocking(move || {
+                if database_app.state::<DesktopAuthenticatedRuntimeWarmupState>().is_current(generation)
+                    && let Some(database) = database_app.try_state::<resource_index_commands::DesktopResourceIndexState>()
+                    && let Err(code) = database.warm_owner(&database_app, &database_scope)
+                {
+                    eprintln!("YICHEN-RESOURCE-DATABASE-WORKER-WARMUP-FAILED:{code}");
+                }
+            });
         }
         for stage in [StartupStage::Postgres, StartupStage::ServerListener, StartupStage::WorkspaceServices] {
             // Stages skipped by the original dependency or scope check did not run.
@@ -9770,19 +9943,29 @@ fn warm_authenticated_llm_workbench(
         return Ok(());
     }
     let workbench = app.state::<DesktopLlmWorkbenchState>();
-    workbench.activate_person(person_id)?;
+    let activation = workbench.activate_person_for_startup(person_id);
     if shared_worker_is_current() {
-        // Staged activation can return once the core is up, before the manager reaches Running.
-        coordinator.startup_progress.record_workbench_activation(generation);
-        observe_workbench_startup(&app, generation, person_id, &workbench);
-        if let Err(code) =
-            auto_refresh_authenticated_capability_registry(&app, generation, person_id, &workbench)
-        {
-            eprintln!("YICHEN-CAPABILITY-REGISTRY-AUTO-REFRESH-FAILED:{code}");
+        if let Ok(activation) = &activation {
+            // An initial error can leave this manager authorized to retry; neither
+            // that nor staged core startup is proof of runtime readiness.
+            let tracked = app.state::<DesktopIdentityState>().with_current_interconnect_scope(&scope, |_| {
+                Ok(coordinator.is_current(generation)
+                    && coordinator.startup_progress.record_workbench_activation(
+                        generation, person_id, activation.manager_instance_ref.clone(),
+                    ))
+            });
+            if tracked == Ok(true) {
+                observe_workbench_startup(&app, generation, person_id, &workbench);
+                if let Some(code) = activation.retry_error {
+                    eprintln!("YICHEN-LLM-WORKBENCH-WARMUP-RETRYING:{code}");
+                } else {
+                    if let Err(code) = auto_refresh_authenticated_capability_registry(&app, generation, person_id, &workbench) {
+                        eprintln!("YICHEN-CAPABILITY-REGISTRY-AUTO-REFRESH-FAILED:{code}");
+                    }
+                    let _ = app.state::<DesktopResourceManagerState>().wake_index_worker();
+                }
+            }
         }
-        let _ = app
-            .state::<DesktopResourceManagerState>()
-            .wake_index_worker();
     } else {
         record_authenticated_startup(&app, generation, StartupStage::Workbench, StartupStatus::Unavailable);
     }
@@ -9791,7 +9974,7 @@ fn warm_authenticated_llm_workbench(
     {
         let _ = workbench.deactivate(yichen_runtime::StopReason::UserRequest);
     }
-    Ok(())
+    activation.map(|_| ())
 }
 
 fn auto_refresh_authenticated_capability_registry(
@@ -9971,7 +10154,7 @@ fn freeze_authenticated_resource_runtime(
     }
     let now_unix_ms = ipc::unix_time_ms()?;
     store
-        .freeze_foreign_session_index_work(
+        .freeze_foreign_session_structure_index_work(
             expected_person_id,
             &manager.runtime_session_id(),
             now_unix_ms,
@@ -10282,43 +10465,6 @@ fn consume_resource_index_worker_pass(
     // catalog, activity, and control commands remain responsive while a worker
     // owns a long transaction or waits on an external model.
     let store = std::sync::Arc::new(store.worker_lane());
-    if resource_manager::LOCAL_INDEX_STAGE2_ENABLED {
-        let _ = resource_manager::schedule_stage2_resumable_pumps(
-            manager,
-            store.clone(),
-            workbench.runtime_bridge(),
-            &person_id,
-        );
-    }
-    if resource_manager::LOCAL_INDEX_LATER_STAGES_ENABLED {
-        let workspace_id = match app
-            .state::<DesktopIdentityState>()
-            .authenticated_workspace_id()
-        {
-            Ok(Some(workspace_id)) => workspace_id,
-            Ok(None) => return ResourceIndexWorkerPass::Idle,
-            Err(_) => return ResourceIndexWorkerPass::Error,
-        };
-        let sidecar_runtime_root = workbench.runtime_root();
-        let material_worker_exe = sidecar_runtime_root.join("llm-workbench-sidecar.exe");
-        let material_ocr_runtime_root = sidecar_runtime_root
-            .parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| sidecar_runtime_root.clone())
-            .join("ocr-runtime");
-        let material_input_root = manager.stage3_material_input_root();
-        let _ = resource_stage3_knowledge_runtime::schedule_stage3_knowledge_resumable_pump(
-            app.clone(),
-            manager.clone(),
-            store.clone(),
-            workbench.runtime_bridge(),
-            person_id.clone(),
-            workspace_id,
-            material_worker_exe,
-            material_ocr_runtime_root,
-            material_input_root,
-        );
-    }
     let (Ok(trace_id), Ok(span_id)) = (ipc::random_hex(16), ipc::random_hex(8)) else {
         return ResourceIndexWorkerPass::Error;
     };
@@ -10378,35 +10524,55 @@ fn consume_resource_cancel_worker_pass(
         Ok(None) => return ResourceIndexWorkerPass::Idle,
         Err(_) => return ResourceIndexWorkerPass::Error,
     };
+    let manager = app.state::<DesktopResourceManagerState>();
+    let runtime_session_id = manager.runtime_session_id();
     let store = match ensure_authenticated_resource_store(app, &person_id) {
         Ok(store) => store,
         Err(_) => return ResourceIndexWorkerPass::Error,
     };
     let bridge = workbench.runtime_bridge();
-    let stage1 = match app.state::<DesktopResourceManagerState>().stage1_direct_runtime(
-        &person_id, store.clone(), bridge.clone(),
-    ) {
+    let stage1 = match manager.stage1_direct_runtime(&person_id, &runtime_session_id, &store, bridge.clone()) {
         Ok(runtime) => runtime,
         Err(_) => return ResourceIndexWorkerPass::Error,
     };
-    let store = store.control_lane();
-    match resource_workbench_cancel_runtime::process_resource_workbench_cancel_outbox_once(
-        &store,
+    let cleanup_store = std::sync::Arc::new(store.worker_lane());
+    let stage2 = resource_manager::schedule_stage2_cancel_cleanup_pumps(
+        &manager,
+        cleanup_store.clone(),
+        bridge.clone(),
+        &person_id,
+    );
+    let outbox = resource_workbench_cancel_runtime::process_resource_workbench_cancel_outbox_once(
+        &store.control_lane(),
         &bridge,
         &stage1,
         &app.state::<DesktopIdentityState>(),
         &person_id,
         worker_id,
-    ) {
-        Ok(0) => ResourceIndexWorkerPass::Idle,
-        Ok(_) => ResourceIndexWorkerPass::Outcome(
+    );
+    let database = match app.state::<DesktopIdentityState>().authenticated_workspace_id() {
+        Ok(Some(workspace_id)) => {
+            resource_stage3_knowledge_runtime::consume_stage3_knowledge_cancellation_once(
+                &manager,
+                &cleanup_store,
+                &person_id,
+                &workspace_id,
+                worker_id,
+            )
+        }
+        Ok(None) => Ok(false),
+        Err(_) => Err("resource.index_session_interrupted"),
+    };
+    match (outbox, database, stage2) {
+        (Ok(0), Ok(false), Ok(())) => ResourceIndexWorkerPass::Idle,
+        (Ok(_), Ok(_), Ok(())) => ResourceIndexWorkerPass::Outcome(
             resource_index_executor::ResourceIndexConsumerOutcome::Deferred,
         ),
-        Err(_) => ResourceIndexWorkerPass::Error,
+        _ => ResourceIndexWorkerPass::Error,
     }
 }
 
-fn maintain_stage1_outer_watchdog_pass(
+fn consume_retired_index_cancellation_pass(
     app: &AppHandle,
     manager: &DesktopResourceManagerState,
     worker_id: &str,
@@ -10433,12 +10599,16 @@ fn maintain_stage1_outer_watchdog_pass(
         Err(_) => return ResourceIndexWorkerPass::Error,
     };
     let store = std::sync::Arc::new(store.worker_lane());
-    match resource_index_executor::maintain_stage1_outer_watchdog_once(
-        &store, &workbench, &app.state::<DesktopIdentityState>(), manager, &person_id, worker_id,
+    match resource_index_executor::consume_retired_index_cancellation_once(
+        &store,
+        &workbench,
+        manager,
+        &person_id,
+        worker_id,
     ) {
         Ok(outcome) => ResourceIndexWorkerPass::Outcome(outcome),
         Err(error) => {
-            resource_index_executor::resource_index_debug("stage1_watchdog", error);
+            resource_index_executor::resource_index_debug("retired_index_cancellation", error);
             ResourceIndexWorkerPass::Error
         }
     }
@@ -10563,7 +10733,7 @@ fn run_resource_cancel_worker(
     }
 }
 
-fn run_stage1_outer_watchdog(
+fn run_retired_index_cancel_worker(
     app: &AppHandle,
     manager: &DesktopResourceManagerState,
     worker_id: &str,
@@ -10576,7 +10746,7 @@ fn run_stage1_outer_watchdog(
         let now = std::time::Instant::now();
         if now >= next_scan_at {
             if matches!(
-                maintain_stage1_outer_watchdog_pass(app, manager, worker_id),
+                consume_retired_index_cancellation_pass(app, manager, worker_id),
                 ResourceIndexWorkerPass::Shutdown
             ) {
                 break;
@@ -10602,8 +10772,8 @@ fn spawn_resource_index_worker_pool(
                 .map_err(|_| "resource.index_worker_identity_unavailable")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let watchdog_worker_id = ipc::random_hex(16)
-        .map(|random| format!("resource-stage1-watchdog-{random}"))
+    let retired_cancel_worker_id = ipc::random_hex(16)
+        .map(|random| format!("resource-retired-index-cancel-{random}"))
         .map_err(|_| "resource.index_worker_identity_unavailable")?;
     let cancel_worker_id = ipc::random_hex(16)
         .map(|random| format!("resource-cancel-worker-{random}"))
@@ -10630,15 +10800,15 @@ fn spawn_resource_index_worker_pool(
                         }
                     }
                 }
-                let watchdog_app = app.clone();
-                let watchdog_manager = coordinator_manager.clone();
-                let watchdog = std::thread::Builder::new()
-                    .name("yichen-resource-stage1-watchdog".to_owned())
+                let retired_cancel_app = app.clone();
+                let retired_cancel_manager = coordinator_manager.clone();
+                let retired_cancel_worker = std::thread::Builder::new()
+                    .name("yichen-resource-retired-index-cancel".to_owned())
                     .spawn_scoped(scope, move || {
-                        run_stage1_outer_watchdog(
-                            &watchdog_app,
-                            &watchdog_manager,
-                            &watchdog_worker_id,
+                        run_retired_index_cancel_worker(
+                            &retired_cancel_app,
+                            &retired_cancel_manager,
+                            &retired_cancel_worker_id,
                         );
                     });
                 let cancel_app = app.clone();
@@ -10650,7 +10820,7 @@ fn spawn_resource_index_worker_pool(
                     });
                 let started = workers.len();
                 let startup = if started == RESOURCE_INDEX_WORKER_POOL_SIZE
-                    && watchdog.is_ok()
+                    && retired_cancel_worker.is_ok()
                     && cancel_worker.is_ok()
                 {
                     Ok(started)
@@ -10661,8 +10831,8 @@ fn spawn_resource_index_worker_pool(
                 for worker in workers {
                     let _ = worker.join();
                 }
-                if let Ok(watchdog) = watchdog {
-                    let _ = watchdog.join();
+                if let Ok(worker) = retired_cancel_worker {
+                    let _ = worker.join();
                 }
                 if let Ok(cancel_worker) = cancel_worker {
                     let _ = cancel_worker.join();
@@ -10852,6 +11022,9 @@ fn clear_identity_scoped_runtime_state(
     let beichen = app.state::<DesktopBeichenState>();
     let vision_control = app.state::<agent_bridge::DesktopVisionControlState>();
     let mut first_error = capability_registry::clear_person_projection(&beichen).err();
+    if let Some(index) = app.try_state::<resource_index_commands::DesktopResourceIndexState>() {
+        index.reset_owner();
+    }
     if let Err(code) = app
         .state::<xingshi_repair::DesktopRepairState>()
         .clear_pending()
@@ -10915,6 +11088,7 @@ fn clear_identity_scoped_runtime_state(
             first_error.get_or_insert("llm.workbench.state_unavailable");
         }
     }
+    conversation_project_pages::invalidate_identity(app);
     if let Some(person_id) = person_id {
         if let Err(code) = component_local_runtime::retire_person(app, person_id) {
             first_error.get_or_insert(code);
@@ -11377,7 +11551,17 @@ fn main() {
                 None,
             );
         });
-    interconnect_debug::initialize(&data_root.directory(DataDirectory::Logs));
+    let local_test_instance_identifier = requested_local_test_instance_identifier();
+    interconnect_debug::initialize(
+        &data_root.directory(DataDirectory::Logs),
+        local_test_instance_identifier
+            .as_ref()
+            .ok()
+            .and_then(|identifier| identifier.as_deref())
+            .is_some_and(|identifier| {
+                interconnect_debug::verified_conversation_test_scope(identifier, &startup, &data_root)
+            }),
+    );
     let component_state = DesktopComponentState::new_persistent(
         data_root.directory(DataDirectory::Identities),
         diagnostics_state.clone(),
@@ -11760,10 +11944,15 @@ fn main() {
     let interconnect_state = DesktopInterconnectState::default();
     let server_health_state = DesktopServerHealthState::default();
     let windows_firewall_state = interconnect_network_state
-        .with_ports(|configured| {
+        .with_listen_settings(|configured| {
+            if !configured.scope.is_all_interfaces()
+                || interconnect_network_state.reject_pending_scope_change().is_err()
+            {
+                return DesktopWindowsFirewallState::new();
+            }
             let ports = windows_firewall::DesktopInterconnectFirewallPorts::new(
-                configured.personal_device_port,
-                configured.circle_server_port,
+                configured.ports.personal_device_port,
+                configured.ports.circle_server_port,
             )?;
             DesktopWindowsFirewallState::new_initialized(ports)
         })
@@ -11777,7 +11966,7 @@ fn main() {
     let system_resource_sampler = WindowsSystemResourceSampler::default();
     let mut tauri_context = tauri::generate_context!();
     webview2_runtime.configure(tauri_context.config_mut());
-    if let Some(identifier) = requested_local_test_instance_identifier().unwrap_or_else(|code| {
+    if let Some(identifier) = local_test_instance_identifier.unwrap_or_else(|code| {
         eprintln!("YICHEN-LOCAL-TEST-INSTANCE-IDENTIFIER-INVALID:{code}");
         exit_startup_failure(
             startup_diagnostics::StartupFailureCode::LocalTestInstanceIdentifierInvalid,
@@ -11830,10 +12019,12 @@ fn main() {
         .manage(hourly_weather_state)
         .manage(external_platform_state)
         .manage(beichen_conversation_inbox_state)
+        .manage(beichen_visible_text::VisibleTextWatches::default())
         .manage(beichen_state)
         .manage(ai_avatar_control_state)
         .manage(llm_workbench_state)
         .manage(document_io_state)
+        .manage(note_import::ImportState::default())
         .manage(capability_registry_state)
         .manage(postgres_state)
         .manage(local_files_state)
@@ -11871,10 +12062,14 @@ fn main() {
         .manage(conversation_attachment_ingress::ConversationAttachmentIngress::default())
         .manage(conversation_sticker_state)
         .manage(page_capture_state)
+        .manage(computer_use_preview::DesktopComputerUsePreviewState::default())
         .manage(vision_control_state)
+        .manage(vision_poll::DesktopVisionPollAdmissions::default())
         .manage(voice_wake::VoiceWakeState::default())
         .manage(resource_manager_state)
         .manage(resource_stage3_classification_state)
+        .manage(resource_index_commands::DesktopResourceIndexState::default())
+        .manage(resource_manager::content_workbench::DesktopResourceContentState::default())
         .manage(resource_mutation::DesktopResourceMutationPlanState::default())
         .manage(version_maintenance::DesktopMaintenanceState::default())
         .manage(desktop_update::DesktopUpdateState::default())
@@ -11902,9 +12097,9 @@ fn main() {
                 .find(|window| window.label == "main")
                 .ok_or("desktop.main_window_configuration_missing")?
                 .clone();
-            // Preserve the configured window while protecting only packaged private-tool scripts.
             let main_window = tauri::WebviewWindowBuilder::from_config(app, &main_window_config)?
                 .on_web_resource_request(move |request, response| {
+                    conversation_html::apply_worker_policy(&request, response);
                     private_tool_worker_assets::protect_private_tool_worker_response(
                         &request,
                         response,
@@ -12340,8 +12535,15 @@ fn main() {
             identity_import,
             identity_login,
             identity_confirm_backup,
+            identity_export::identity_export_credential,
             identity_logout,
             document_io_native::document_io_export_pdf_pages,
+            computer_use_preview::computer_use_preview_list,
+            computer_use_preview::computer_use_preview_read,
+            note_import::notebook_import_pick,
+            note_import::notebook_import_photo,
+            note_import::notebook_import_save,
+            note_import::notebook_import_cancel,
             system_file_picker_register,
             system_file_picker_save_file,
             system_file_picker_save_resource_file,
@@ -12441,6 +12643,8 @@ fn main() {
             resource_preview,
             resource_open_local_location,
             resource_manager::resource_manager_catalog_load,
+            resource_index_commands::resource_manager_index_command,
+            resource_manager::content_workbench::resource_manager_content_command,
             resource_manager::resource_manager_local_item_icon_preview,
             resource_manager::resource_manager_logic_load,
             resource_manager::resource_manager_logic_folder_catalog_load,
@@ -12867,12 +13071,16 @@ fn main() {
             conversation_sticker_commands::conversation_sticker_stage,
             conversation_sticker_commands::conversation_sticker_preview_open,
             beichen_conversation_screen_capture_stage,
+            vision_poll::beichen_vision_control_poll_send,
+            vision_poll::beichen_vision_control_poll_admission,
             beichen_vision_control_cache_capture,
             beichen_vision_control_targets_list,
             beichen_vision_control_target_validate,
             agent_bridge::beichen_vision_session_apply,
             agent_bridge::beichen_vision_session_status,
             agent_bridge::beichen_vision_session_stop,
+            agent_bridge::beichen_vision_session_set_input_authorized,
+            agent_bridge::beichen_vision_session_exit_input,
             beichen_conversation_voice_stage,
             voice_wake::speech_wake_probe,
             voice_wake::speech_wake_start,
@@ -12896,10 +13104,14 @@ fn main() {
             beichen_conversation_attachment_preview_release,
             beichen_conversation_send,
             beichen_conversation_cancel,
+            beichen_visible_text::beichen_visible_text_subscribe,
+            beichen_visible_text::beichen_visible_text_read,
+            beichen_visible_text::beichen_visible_text_unsubscribe,
             beichen_conversation_terminal_pull_ipc => "beichen_conversation_terminal_pull",
             beichen_conversation_terminal_ack,
             beichen_conversation_history_list,
             beichen_conversation_history_messages,
+            browser_service::public_read::beichen_conversation_citations,
             beichen_conversation_sessions::beichen_conversation_session_list,
             beichen_conversation_sessions::beichen_conversation_session_create,
             beichen_conversation_sessions::beichen_conversation_session_rename,
@@ -12939,6 +13151,20 @@ fn main() {
             conversation_workbench::conversation_framework_project_plugin_release,
             conversation_workbench::conversation_framework_project_plugin_delete,
             conversation_workbench::conversation_framework_project_plugin_receipt,
+            conversation_workbench::conversation_framework_project_plugin_skill_limit_get,
+            conversation_workbench::conversation_framework_project_plugin_skill_limit_set,
+            conversation_workbench::conversation_framework_project_plugin_skill_add,
+            conversation_workbench::conversation_framework_project_plugin_skill_remove,
+            conversation_workbench::conversation_framework_project_plugin_skill_receipt,
+            conversation_workbench::conversation_framework_project_plugin_pages_list,
+            conversation_workbench::conversation_framework_project_plugin_pages_preview,
+            conversation_workbench::conversation_framework_project_plugin_pages_commit,
+            conversation_workbench::conversation_framework_project_plugin_pages_reorder,
+            conversation_workbench::conversation_framework_project_plugin_pages_remove,
+            conversation_project_pages::conversation_project_page_open,
+            conversation_project_pages::conversation_project_page_layout,
+            conversation_project_pages::conversation_project_page_close,
+            conversation_project_pages::conversation_project_page_focus,
             conversation_workbench::conversation_framework_project_plugin_archive_preview_export,
             conversation_workbench::conversation_framework_project_plugin_archive_export,
             conversation_workbench::conversation_framework_project_plugin_archive_preview_import,
@@ -12951,7 +13177,24 @@ fn main() {
             conversation_workbench::conversation_framework_schedule_set_enabled,
             conversation_workbench::conversation_framework_schedule_remove,
             conversation_workbench::conversation_framework_session_list,
+            conversation_workbench::conversation_framework_session_link_copy,
+            conversation_workbench::conversation_framework_session_link_resolve,
             conversation_workbench::conversation_framework_session_sidebar,
+            conversation_workbench::conversation_framework_session_history_read,
+            conversation_workbench::conversation_framework_citations_list,
+            conversation_workbench::conversation_framework_design_list,
+            conversation_workbench::conversation_framework_design_create,
+            conversation_workbench::conversation_framework_design_view,
+            conversation_workbench::conversation_framework_design_select,
+            conversation_workbench::conversation_framework_design_session,
+            conversation_workbench::conversation_framework_design_sessions_list,
+            conversation_workbench::conversation_framework_design_sessions_create,
+            conversation_workbench::conversation_framework_design_settings_get,
+            conversation_workbench::conversation_framework_design_settings_save,
+            conversation_workbench::conversation_framework_design_materials_list,
+            conversation_workbench::conversation_framework_design_materials_select,
+            conversation_workbench::conversation_framework_design_materials_remove,
+            conversation_workbench::conversation_framework_design_materials_read,
             conversation_workbench::conversation_framework_session_create,
             conversation_workbench::conversation_framework_session_branch,
             conversation_workbench::conversation_framework_session_rename,
@@ -13007,6 +13250,7 @@ fn main() {
             conversation_workbench::conversation_framework_engineering_backup_export,
             conversation_workbench::conversation_framework_engineering_originals_list,
             conversation_workbench::conversation_framework_engineering_original_reveal,
+            conversation_workbench::conversation_framework_engineering_original_open,
             conversation_workbench::conversation_framework_engineering_command_status,
             conversation_workbench::llm_interactive_model_options,
             conversation_workbench::llm_interactive_turn_start,
@@ -13107,6 +13351,8 @@ fn clear_component_event_target(target: &std::sync::Mutex<Option<AppHandle>>) {
     drop(app);
 }
 
+const LOCAL_TEST_INSTANCE_IDENTIFIER_PREFIX: &str = "io.yichen.desktop.localtest.";
+
 fn requested_local_test_instance_identifier() -> Result<Option<String>, &'static str> {
     let Some(identifier) = std::env::var_os("YICHEN_LOCAL_TEST_INSTANCE_IDENTIFIER") else {
         return Ok(None);
@@ -13114,8 +13360,7 @@ fn requested_local_test_instance_identifier() -> Result<Option<String>, &'static
     let identifier = identifier
         .into_string()
         .map_err(|_| "identifier_not_utf8")?;
-    const PREFIX: &str = "io.yichen.desktop.localtest.";
-    let Some(suffix) = identifier.strip_prefix(PREFIX) else {
+    let Some(suffix) = identifier.strip_prefix(LOCAL_TEST_INSTANCE_IDENTIFIER_PREFIX) else {
         return Err("identifier_prefix_invalid");
     };
     if suffix.len() != 16

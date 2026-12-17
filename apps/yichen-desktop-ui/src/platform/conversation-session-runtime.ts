@@ -42,7 +42,15 @@ export function remoteConversationDirectory(runtime: WorkspaceCapabilityRuntimeP
       ...(mutationId === undefined ? {} : { idempotency_key: mutationId }),
     });
     if (result.content_id !== contentId || result.action !== action) throw new DesktopRuntimeError("conversation.session_invalid_response", "");
-    return result.data;
+    // Server sessions wrap both pages and mutation receipts in { result }.
+    // A personal projection unwraps only the outer capability, not this payload.
+    if (kind === "framework") return result.data;
+    const data = result.data;
+    if (typeof data !== "object" || data === null || !("result" in data)
+        || typeof data.result !== "object" || data.result === null || Array.isArray(data.result)) {
+      throw new DesktopRuntimeError("conversation.session_invalid_response", "");
+    }
+    return data.result;
   };
   return {
     list: async (request) => await invoke("list", request) as ConversationSessionPage,

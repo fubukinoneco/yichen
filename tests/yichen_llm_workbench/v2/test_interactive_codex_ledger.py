@@ -10,7 +10,7 @@ from uuid import uuid4
 import pytest
 import httpx
 
-from core.yichen_llm_workbench.v2.agent_runtime.ledger import item_id, usage_fact
+from core.yichen_llm_workbench.v2.agent_runtime.ledger import item_id, usage_fact, valid_ledger_event
 from core.yichen_llm_workbench.v2.agent_runtime.provider_items import ChatStream, InteractiveWireOptions, InvalidStream, ResponsesStream
 from core.yichen_llm_workbench.v2.agent_runtime.queue import queue_event
 from core.yichen_llm_workbench.v2.agent_runtime.timeline import PhysicalTiming, timing_facts, valid_timing_segment, valid_timing_update
@@ -87,6 +87,21 @@ def test_usage_does_not_treat_boolean_absence_or_subfields_as_billable_total():
     assert missing["status"] == "unreported" and missing["output_tokens"] is None
     unknown = usage_fact("c" * 32, kind="model", usage=None, unknown=True, timings=None)
     assert unknown["status"] == "unknown" and unknown["total_tokens"] is None
+
+
+@pytest.mark.parametrize(("elapsed", "first", "expected"), [
+    (10, 0, 0), (10, 10, 10), (10, 11, None), (10, True, None),
+    (10, -1, None), (10, 1.5, None), (None, 5, None), (2**53, 5, None),
+])
+def test_usage_preserves_only_measured_first_event_within_same_request(elapsed, first, expected):
+    fact = usage_fact(uuid4().hex, kind="model", usage=None, unknown=False,
+        timings={"elapsed_ms": elapsed, "first_token_ms": first, "decode_ms": 8})
+    assert fact["first_token_ms"] == expected
+    assert fact["decode_ms"] == (8 if elapsed == 10 else None)
+    assert fact["status"] == "unreported"
+    event = {"turn_id": uuid4().hex, "turn_epoch": uuid4().hex, **fact}
+    assert valid_ledger_event("model.usage", event)
+    assert valid_ledger_event("model.usage", {**event, "first_token_ms": None})
 
 
 def test_stream_requires_complete_terminal_and_exact_item_identity():
@@ -299,14 +314,17 @@ def test_reopen_queue_recovers_record_only_and_keeps_receipt_actor_bound(tmp_pat
         assert old == {"revision": 0, "paused": False, "entries": []}
         binding.append_event(uuid4().hex, "queue.state", queue_event(old, [entry], paused=False,
             record=entry, receipt=receipt, receipt_subject=actor.subject_id))
+        assert binding.read_queue()["entries"][0]["text"] == text
     finally:
         owner.close()
 
     with_owner = ConversationFramework(root, resolve_actor=lambda: actor, model_options=lambda: ())
     try:
         page = with_owner.read_events(**scope)
-        assert page["queue"]["paused"] and page["queue"]["revision"] == 2
-        assert len(page["queue"]["entries"][0]["text"]) == 256
+        assert page["queue"] == {"revision": 2, "paused": False, "entries": []}
+        queued, cleared = [event["payload"] for event in page["events"] if event["kind"] == "queue.state"]
+        assert queued["revision"] == 1 and queued["entries"][0]["text"] == text[:256]
+        assert cleared["revision"] == 2 and cleared["entries"] == [] and not cleared["paused"]
         assert "_receipt" not in json.dumps(page) and "_owner" not in json.dumps(page)
         assert not any(event["kind"] == "turn.state" for event in page["events"])
         opened, closed = _segments(page["events"])
@@ -315,7 +333,7 @@ def test_reopen_queue_recovers_record_only_and_keeps_receipt_actor_bound(tmp_pat
         assert closed["segment_id"] == opened["segment_id"] and closed["start_offset_ms"] == opened["start_offset_ms"]
         assert with_owner.read_events(**scope)["events"] == page["events"]  # A second read never synthesizes facts.
         rebound = with_owner.issue_binding(**scope)
-        assert rebound.read_queue()["entries"][0]["text"] == text
+        assert rebound.read_queue() == page["queue"]
         assert rebound.lookup_queue_receipt(request_id) == receipt
         actor = FrameworkActor(subject_id="different-admin", workspace_id="fixture", core_admin=True)
         assert with_owner.issue_binding(**scope).lookup_queue_receipt(request_id) is None
@@ -471,7 +489,8 @@ def test_real_responses_sse_live_then_typed_durable_usage(tmp_path, monkeypatch,
         assert usage["turn_id"] == turn["turn_id"] and usage["total_tokens"] == 102
         assert usage["input_tokens"] == 89 and usage["output_tokens"] == 13
         assert usage["cached_input_tokens"] == 18 and usage["reasoning_output_tokens"] == 5
-        assert usage["first_token_ms"] is None and usage["decode_ms"] is None
+        assert 0 <= usage["first_token_ms"] <= usage["elapsed_ms"]
+        assert usage["decode_ms"] is None
         opened, closed = _segments(events)
         assert opened == in_flight and closed["segment_id"] == opened["segment_id"]
         assert closed["model_step_id"] == usage["step_id"] and closed["outcome"] == "succeeded"
@@ -741,8 +760,9 @@ def test_manual_and_pressure_compaction_use_the_same_real_attempt_and_keep_sourc
 
 
 def test_native_project_engineering_uses_existing_gateway_and_real_file(tmp_path, monkeypatch):
-    from core.conversation_framework.native_host import NATIVE_CALLBACK, NATIVE_INVOKE, NATIVE_ROUTE
+    from core.conversation_framework.native_host import NATIVE_CALLBACK, NATIVE_DIALOG_ROUTE, NATIVE_INVOKE
     from core.conversation_framework.engineering_tools import ENGINEERING_TOOLS, is_engineering_tool_ref
+    from core.shared.sequence_skill_wire import SKILL_OPERATION, SKILL_ROUTE
     from core.shared.workbench_control_wire import SEQUENCE_CONTROL_ACCESS
     from core.yichen_llm_workbench.sidecar_protocol import SidecarHostGatewayError
     from core.yichen_llm_workbench.v2.browser_service_transport import (
@@ -797,6 +817,9 @@ def test_native_project_engineering_uses_existing_gateway_and_real_file(tmp_path
                 "workspace_id": "fixture", "identity_epoch": "fixture-session"}
 
     def gateway(*, parent_request_id, operation, payload, timeout_seconds):
+        if (parent_request_id, operation) == (SKILL_ROUTE, SKILL_OPERATION):
+            assert payload == {"kind": "offer", "scope": {**identity, **scope, "owner_epoch": row["owner_epoch"]}}
+            return {"state": "available", "offers": []}
         if (parent_request_id, operation) == (SEQUENCE_HOST_ROUTE, SEQUENCE_HOST_OPERATION):
             assert payload["kind"] == "discover"
             return {"state": "unavailable"}
@@ -816,8 +839,9 @@ def test_native_project_engineering_uses_existing_gateway_and_real_file(tmp_path
             assert payload.keys() == {"kind", "conversation_scope", "observation"}
             assert payload["observation"]["package_id"] == "workbench.engineering"
             return {"state": "observed"}
-        assert (parent_request_id, operation) == (NATIVE_ROUTE, NATIVE_CALLBACK)
-        assert payload["action"] == "directory.select" and timeout_seconds <= 90
+        assert (parent_request_id, operation) == (NATIVE_DIALOG_ROUTE, NATIVE_CALLBACK)
+        assert payload == {**identity, "action": "directory.select", "payload": {}}
+        assert 0 < timeout_seconds <= 90
         return {"path": str(directory)}
 
     monkeypatch.setattr(runtime._host_gateway, "request", gateway)

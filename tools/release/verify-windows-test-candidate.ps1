@@ -7,6 +7,7 @@ param(
     [ValidateSet("test", "official", "internal")]
     [string]$PackageProfile = "test",
     [string]$ReleaseVersion,
+    [string]$ProgramArchiveRoot,
     [ValidateSet('1', '2')][string]$DependencyCatalogSchemaVersion = $(if ($PackageProfile -eq 'internal') { '2' } else { '1' })
 )
 
@@ -804,7 +805,7 @@ if ($executableExitCode -ne 0) {
 
 $global:LASTEXITCODE = 0
 & (Join-Path $projectRoot "tools\verify\smoke-desktop-launch.ps1") -ExecutablePath $candidateExecutable -ValidateFrontend -StartupTimeoutSeconds 60 `
-    -IsolateSealedProgram:($manifest.schema_version -eq 2)
+    -IsolateSealedProgram:($manifest.schema_version -eq 2) -ProgramArchiveRoot $ProgramArchiveRoot
 $desktopSmokeExitCode = $global:LASTEXITCODE
 if ($desktopSmokeExitCode -ne 0) {
     throw "Windows test candidate desktop launch smoke failed with exit code $desktopSmokeExitCode"

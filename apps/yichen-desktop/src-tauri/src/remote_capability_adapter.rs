@@ -1,13 +1,17 @@
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use crate::interconnect_runtime::server_content_profile::ServerContentProfile;
 use yichen_contracts::{
+    CONVERSATION_GUEST_AI_ACK_ACTION, CONVERSATION_GUEST_AI_PULL_ACTION,
+    CONVERSATION_GUEST_AI_REGISTER_ACTION, mobile_server_guest_operation,
     ComponentServiceMode, IdempotencyContext, IdempotencyResultOrigin, RemoteRequestEffect,
-    ServerContentKind, ServerConversationDirectoryRequest, ServerConversationGuestAiAckRequest,
+    ServerContentKind, ServerConversationContentMessagePageV1, ServerConversationDirectoryRequest,
+    ServerConversationGuestAiAckRequest,
     ServerConversationGuestAiDirectoryRequest, ServerConversationGuestAiPublishRequest,
     ServerConversationGuestAiPullRequest, ServerConversationGuestAiRegisterRequest,
-    ServerConversationGuestAiStatusRequest, ServerConversationMessageSendRequest,
+    ServerConversationGuestAiStatusRequest, ServerConversationMessage, ServerConversationMessagePage,
+    ServerConversationMessageSendRequest,
     ServerConversationMessageTarget, ServerConversationMessagesRequest,
     ServerConversationPresenceDraft, ServerConversationPresenceUpdateRequest,
     ServerConversationReadRequest, ServerConversationSessionRequest,
@@ -46,10 +50,7 @@ pub const CONVERSATION_GROUP_DISSOLVE_ACTION: &str = "conversation.group_dissolv
 pub const CONVERSATION_THREAD_MEMBERS_ACTION: &str = "conversation.thread_members";
 pub const CONVERSATION_GROUP_MANAGE_LIST_ACTION: &str = "conversation.group_manage_list";
 pub const CONVERSATION_GROUP_MANAGE_DISSOLVE_ACTION: &str = "conversation.group_manage_dissolve";
-pub const CONVERSATION_GUEST_AI_REGISTER_ACTION: &str = "conversation.guest_ai_register";
 pub const CONVERSATION_GUEST_AI_DIRECTORY_ACTION: &str = "conversation.guest_ai_directory";
-pub const CONVERSATION_GUEST_AI_PULL_ACTION: &str = "conversation.guest_ai_pull";
-pub const CONVERSATION_GUEST_AI_ACK_ACTION: &str = "conversation.guest_ai_ack";
 pub const CONVERSATION_GUEST_AI_PUBLISH_ACTION: &str = "conversation.guest_ai_publish";
 pub const CONVERSATION_GUEST_AI_STATUS_ACTION: &str = "conversation.guest_ai_status";
 
@@ -882,10 +883,13 @@ impl RemoteCapabilityAdapterRegistry {
                 } else {
                     json!({"framework_state_error": "remote.capability_operation_unsupported"})
                 };
-                (
-                    bounded_framework_conversation_message_data(request, page, observed)?,
-                    None,
-                )
+                let result = bounded_framework_conversation_message_result(
+                    request,
+                    FrameworkMessagePage::Legacy(page),
+                    observed,
+                )?;
+                validate_explicit_server_result(session, request, &result)?;
+                return Ok((result, None));
             }
             (
                 SERVER_CONVERSATION_CONTENT_ID,
@@ -1977,71 +1981,145 @@ fn bounded_thread_get_data(
     }
 }
 
-#[cfg(test)]
-fn bounded_conversation_message_data(
-    request: &WorkspaceRemoteCapabilityInvokeRequest,
-    page: yichen_contracts::ServerConversationMessagePage,
-) -> Result<serde_json::Value, &'static str> {
-    bounded_framework_conversation_message_data(request, page, json!({}))
+enum FrameworkMessagePage {
+    Legacy(ServerConversationMessagePage),
+    ContentV1(ServerConversationContentMessagePageV1, yichen_server::ConversationMessageParts),
 }
 
-fn bounded_framework_conversation_message_data(
+fn observed_framework_message_parts<'a>(
+    messages: impl Iterator<Item = &'a ServerConversationMessage>,
+    observed: &Value,
+) -> Map<String, Value> {
+    let Some(parts) = observed.get("message_parts").and_then(Value::as_object) else {
+        return Map::new();
+    };
+    messages
+        .filter(|message| message.author_role_id == "framework")
+        .filter_map(|message| {
+            let part = parts.get(&message.message_id)?.as_object()?;
+            let ordinal = part.get("response_ordinal")?.as_u64()?;
+            let count = part.get("response_segment_count")?.as_u64()?;
+            if part.get("response_id")?.as_str()?.is_empty()
+                || ordinal >= count
+                || part.get("response_delivery_status").is_some_and(|status| {
+                    !matches!(
+                        status.as_str(),
+                        Some("delivered" | "failed" | "publication_uncertain")
+                    )
+                })
+                || part
+                    .get("response_error_code")
+                    .is_some_and(|code| !code.is_null() && !code.is_string())
+            {
+                return None;
+            }
+            let metadata = [
+                "response_id",
+                "response_ordinal",
+                "response_segment_count",
+                "response_delivery_status",
+                "response_error_code",
+            ]
+            .into_iter()
+            .filter_map(|key| part.get(key).map(|value| (key.to_owned(), value.clone())))
+            .collect();
+            Some((message.message_id.clone(), Value::Object(metadata)))
+        })
+        .collect()
+}
+
+fn bounded_framework_conversation_message_result(
     request: &WorkspaceRemoteCapabilityInvokeRequest,
-    mut page: yichen_contracts::ServerConversationMessagePage,
-    observed: serde_json::Value,
-) -> Result<serde_json::Value, &'static str> {
-    let store_has_more = page.next_before_thread_sequence.is_some();
-    let mut trimmed_for_budget = false;
-    loop {
-        page.next_before_thread_sequence = (store_has_more || trimmed_for_budget)
-            .then(|| page.messages.first().map(|message| message.thread_sequence))
-            .flatten();
-        let mut data = json!({"message_page": page.clone()});
-        if let Some(runs) = observed.get("framework_runs") {
-            data["framework_runs"] = runs.clone();
+    page: FrameworkMessagePage,
+    mut observed: Value,
+) -> Result<WorkspaceRemoteCapabilityInvokeResult, &'static str> {
+    let content_v1 = matches!(&page, FrameworkMessagePage::ContentV1(..));
+    let (page_key, page, mut parts) = match page {
+        FrameworkMessagePage::Legacy(page) => {
+            let parts = observed_framework_message_parts(page.messages.iter(), &observed);
+            ("message_page", serde_json::to_value(page), parts)
         }
-        if let Some(cursor) = observed.get("runs_next_cursor") {
-            data["runs_next_cursor"] = cursor.clone();
-        }
-        if let Some(ids) = observed.get("run_request_ids") {
-            data["run_request_ids"] = ids.clone();
-        }
-        if let Some(error) = observed.get("framework_state_error") {
-            data["framework_state_error"] = error.clone();
-        }
-        if let Some(messages) = data["message_page"]["messages"].as_array_mut() {
-            for message in messages {
-                if let Some(parts) = message
-                    .get("message_id")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|id| {
-                        observed
-                            .get("message_parts")
-                            .and_then(|parts| parts.get(id))
-                    })
+        FrameworkMessagePage::ContentV1(page, mut committed) => {
+            let mut parts = observed_framework_message_parts(
+                page.messages.iter().map(|row| &row.message),
+                &observed,
+            );
+            // A sidecar can know only the first id of a multi-row publication.
+            // The original transaction is authoritative, including for a device Bot.
+            for row in &page.messages {
+                let message = &row.message;
+                if matches!(message.author_role_id.as_str(), "framework" | "guest_framework")
+                    && let Some(part) = committed.remove(&message.message_id)
+                    && part.is_valid()
                 {
-                    if let (Some(fields), Some(parts)) =
-                        (message.as_object_mut(), parts.as_object())
-                    {
-                        fields.extend(parts.clone());
-                    }
+                    parts.insert(message.message_id.clone(), json!(part));
                 }
             }
+            ("content_message_page", serde_json::to_value(page), parts)
         }
-        let candidate = WorkspaceRemoteCapabilityInvokeResult {
-            content_id: request.content_id.clone(),
-            action: request.action.clone(),
-            data: data.clone(),
-        };
-        if page.validate().is_ok() && candidate.validate().is_ok() {
-            return Ok(data);
+    };
+    let invalid = "remote.capability_response_invalid";
+    let mut page = page.map_err(|_| invalid)?;
+    let mut data = Map::new();
+    if let Some(fields) = observed.as_object_mut() {
+        for key in [
+            "framework_runs",
+            "runs_next_cursor",
+            "run_request_ids",
+            "framework_state_error",
+        ] {
+            if let Some(value) = fields.remove(key) {
+                data.insert(key.to_owned(), value);
+            }
         }
-        if page.messages.len() <= 1 {
-            return Err("remote.capability_response_invalid");
-        }
-        page.messages.remove(0);
-        trimmed_for_budget = true;
     }
+    // Legacy clients still read inline metadata; the strict V1 page is not extended.
+    if content_v1 {
+        if !parts.is_empty() {
+            data.insert("message_parts".into(), Value::Object(parts));
+        }
+    } else if !parts.is_empty() {
+        for message in page["messages"].as_array_mut().ok_or(invalid)? {
+            let fields = message.as_object_mut().ok_or(invalid)?;
+            if let Some(Value::Object(metadata)) = fields
+                .get("message_id")
+                .and_then(Value::as_str)
+                .and_then(|id| parts.remove(id))
+            {
+                fields.extend(metadata);
+            }
+        }
+    }
+    data.insert(page_key.into(), page);
+    let mut result = WorkspaceRemoteCapabilityInvokeResult {
+        content_id: request.content_id.clone(),
+        action: request.action.clone(),
+        data: Value::Object(data),
+    };
+    while result.validate().is_err() {
+        let page = &mut result.data[page_key];
+        let messages = page["messages"].as_array_mut().ok_or(invalid)?;
+        if messages.len() <= 1 {
+            return Err(invalid);
+        }
+        let removed = messages.remove(0);
+        let first = if content_v1 {
+            &messages[0]["message"]
+        } else {
+            &messages[0]
+        };
+        let next = first["thread_sequence"].as_u64().ok_or(invalid)?;
+        page["next_before_thread_sequence"] = json!(next);
+        let fields = result.data.as_object_mut().ok_or(invalid)?;
+        if let Some(parts) = fields.get_mut("message_parts").and_then(Value::as_object_mut) {
+            let id = removed["message"]["message_id"].as_str().ok_or(invalid)?;
+            parts.remove(id);
+            if parts.is_empty() {
+                fields.remove("message_parts");
+            }
+        }
+    }
+    Ok(result)
 }
 
 fn bounded_conversation_roster_data(
@@ -2163,7 +2241,7 @@ pub fn remote_required_capability(
 ) -> Result<&'static str, &'static str> {
     if let Some(spec)=yichen_contracts::mobile_conversation_content_operation(&request.action)
         .or_else(||yichen_contracts::mobile_conversation_file_operation(&request.action))
-        .or_else(||yichen_contracts::windows_conversation_guest_media_operation(&request.action))
+        .or_else(||mobile_server_guest_operation(&request.action))
         &&spec.content_id==request.content_id {
         require_effect(request.effect,spec.effect)?;return Ok(spec.required_capability);
     }
@@ -2200,14 +2278,8 @@ pub fn remote_required_capability(
         ) => Ok("workspace.read"),
         (
             SERVER_CONVERSATION_CONTENT_ID,
-            CONVERSATION_GUEST_AI_PULL_ACTION,
-        ) => Ok("conversation.read"),
-        (
-            SERVER_CONVERSATION_CONTENT_ID,
             CONVERSATION_GROUP_CREATE_ACTION
             | CONVERSATION_GROUP_DISSOLVE_ACTION
-            | CONVERSATION_GUEST_AI_REGISTER_ACTION
-            | CONVERSATION_GUEST_AI_ACK_ACTION
             | CONVERSATION_GUEST_AI_PUBLISH_ACTION,
         ) => Ok("conversation.write"),
         (SERVER_CONVERSATION_CONTENT_ID, CONVERSATION_GUEST_AI_STATUS_ACTION) => {
@@ -2279,15 +2351,11 @@ fn authorize_guest_ai_origin(
     origin: ConversationExecutionOrigin,
 ) -> Result<(), &'static str> {
     if origin == ConversationExecutionOrigin::LocalHost
-        && (yichen_contracts::windows_conversation_guest_media_operation(action).is_some()
-        || matches!(
-            action,
-            CONVERSATION_GUEST_AI_REGISTER_ACTION
-                | CONVERSATION_GUEST_AI_PULL_ACTION
-                | CONVERSATION_GUEST_AI_ACK_ACTION
-                | CONVERSATION_GUEST_AI_PUBLISH_ACTION
-                | CONVERSATION_GUEST_AI_STATUS_ACTION
-        ))
+        && (mobile_server_guest_operation(action).is_some()
+            || matches!(
+                action,
+                CONVERSATION_GUEST_AI_PUBLISH_ACTION | CONVERSATION_GUEST_AI_STATUS_ACTION
+            ))
     {
         return Err("remote.capability_forbidden");
     }
@@ -2533,9 +2601,10 @@ mod tests {
 
     use super::*;
     use yichen_contracts::{
-        ServerConversationMessage, ServerConversationMessagePage, ServerForumContentState,
-        ServerForumPost, ServerForumResourceQuote, ServerForumResourceScope,
-        ServerForumThreadSummary, ServerRoleKind, ServerSessionState,
+        CONVERSATION_CONTENT_MESSAGES_ACTION, ConversationContentV1,
+        ServerConversationContentMessageV1, ServerForumContentState, ServerForumPost,
+        ServerForumResourceQuote, ServerForumResourceScope, ServerForumThreadSummary,
+        ServerRoleKind, ServerSessionState, WORKSPACE_REMOTE_CAPABILITY_MAX_RESULT_BYTES,
         WORKSPACE_PAGE_SCHEMA_VERSION, WorkspaceChannelDeclaration, WorkspaceComponentSlot,
         WorkspaceFixedModuleDeclaration, WorkspaceFixedModuleKind,
     };
@@ -2849,8 +2918,8 @@ mod tests {
             }
         }
         for action in [CONVERSATION_GROUP_CREATE_ACTION, CONVERSATION_GROUP_DISSOLVE_ACTION,
-            CONVERSATION_GROUP_MANAGE_DISSOLVE_ACTION, CONVERSATION_GUEST_AI_REGISTER_ACTION,
-            CONVERSATION_GUEST_AI_PULL_ACTION, "workspace.raw"] {
+            CONVERSATION_GROUP_MANAGE_LIST_ACTION, CONVERSATION_GROUP_MANAGE_DISSOLVE_ACTION,
+            CONVERSATION_GUEST_AI_PUBLISH_ACTION, CONVERSATION_GUEST_AI_STATUS_ACTION, "workspace.raw"] {
             assert!(!mobile.permits_capability(SERVER_CONVERSATION_CONTENT_ID, action));
         }
         assert!(!mobile.permits_resource(SERVER_PIXEL_ROOM_CONTENT_ID,
@@ -2910,6 +2979,21 @@ mod tests {
             )),
             Ok("pixel_room.presence")
         );
+        for action in [
+            CONVERSATION_GUEST_AI_REGISTER_ACTION,
+            CONVERSATION_GUEST_AI_PULL_ACTION,
+            CONVERSATION_GUEST_AI_ACK_ACTION,
+        ] {
+            let spec = mobile_server_guest_operation(action).unwrap();
+            let mut invocation = conversation_request(spec.action, spec.effect);
+            assert!(ServerContentProfile::Mobile.permits_capability(&invocation.content_id, spec.action));
+            invocation.effect = match invocation.effect {
+                RemoteRequestEffect::ReadOnly => RemoteRequestEffect::Mutation,
+                RemoteRequestEffect::Mutation => RemoteRequestEffect::ReadOnly,
+            };
+            assert_eq!(remote_required_capability(&invocation), Err("remote.capability_effect_mismatch"));
+            assert!(!ServerContentProfile::Mobile.permits_capability(SERVER_PIXEL_ROOM_CONTENT_ID, spec.action));
+        }
         let value = json!({"source_workspace_id":"1".repeat(32)});
         serde_json::from_value::<ServerConversationGuestAiPullRequest>(value.clone())
             .unwrap()
@@ -3394,10 +3478,11 @@ mod tests {
             CONVERSATION_MESSAGES_LIST_ACTION,
             RemoteRequestEffect::ReadOnly,
         );
-        let data = bounded_conversation_message_data(&request, page)
-            .expect("history should trim at message boundaries");
+        let result = bounded_framework_conversation_message_result(
+            &request, FrameworkMessagePage::Legacy(page), json!({}),
+        ).expect("history should trim at message boundaries");
         let trimmed: ServerConversationMessagePage =
-            serde_json::from_value(data["message_page"].clone()).expect("trimmed page");
+            serde_json::from_value(result.data["message_page"].clone()).expect("trimmed page");
         trimmed.validate().expect("trimmed page contract");
         assert!(trimmed.messages.len() < 50);
         assert_eq!(
@@ -3414,6 +3499,276 @@ mod tests {
                 .map(|message| message.thread_sequence),
             Some(50)
         );
+    }
+
+    fn history_message(sequence: u64, role: &str, body_text: &str) -> ServerConversationMessage {
+        ServerConversationMessage {
+            message_id: format!("{sequence:032x}"),
+            thread_id: "4".repeat(32),
+            author_member_id: "5".repeat(32),
+            author_display_name: "Actor".into(),
+            author_role_id: role.into(),
+            author_role_label: "Actor".into(),
+            author_role_kind: ServerRoleKind::Member,
+            reply_to_message_id: None,
+            body_text: body_text.into(),
+            thread_sequence: sequence,
+            workspace_event_sequence: sequence,
+            created_at_unix_ms: sequence,
+        }
+    }
+
+    fn content_history_page(
+        messages: impl IntoIterator<Item = ServerConversationMessage>,
+    ) -> ServerConversationContentMessagePageV1 {
+        ServerConversationContentMessagePageV1 {
+            version: 1,
+            thread_id: "4".repeat(32),
+            messages: messages.into_iter().map(|message| ServerConversationContentMessageV1 {
+                content: ConversationContentV1::from_legacy_text(&message.message_id, &message.body_text),
+                message,
+            }).collect(),
+            next_before_thread_sequence: None,
+        }
+    }
+
+    fn content_history_result(
+        page: ServerConversationContentMessagePageV1,
+        arguments: Value,
+        framework: Option<&FrameworkOperation>,
+    ) -> WorkspaceRemoteCapabilityInvokeResult {
+        let mut request = conversation_request(CONVERSATION_CONTENT_MESSAGES_ACTION, RemoteRequestEffect::ReadOnly);
+        request.arguments = arguments;
+        let args = serde_json::from_value(request.arguments.clone()).expect("valid list arguments");
+        content_adapter::content_messages_result(&request, args, &session(), page, Default::default(), framework)
+            .expect("content history response")
+    }
+
+    fn observed_run() -> Value {
+        json!({
+            "run_id": "run", "request_id": "request", "run_handle": "scoped-handle",
+            "status": "running", "phase": null, "revision": 1, "terminal": false,
+            "interaction": null, "error_code": null, "delivery_status": "pending",
+            "progress": {"kind":"status", "text":"", "status":"progress", "phase":"status"},
+        })
+    }
+
+    #[test]
+    fn committed_publication_parts_override_first_only_and_are_scoped_to_the_visible_ai_rows() {
+        let page = content_history_page([
+            history_message(1, "framework", "first"),
+            history_message(2, "guest_framework", "guest"),
+            history_message(3, "member", "not a publication"),
+        ]);
+        let ids: Vec<_> = page.messages.iter().map(|m| m.message.message_id.clone()).collect();
+        let committed: yichen_server::ConversationMessageParts = ids.iter().cloned()
+            .chain(std::iter::once("f".repeat(32)))
+            .enumerate().map(|(i,id)| (id,yichen_server::ConversationMessagePart {
+                response_id: format!("{:032x}", i + 1), response_ordinal: 0,
+                response_segment_count: 2, response_delivery_status: "delivered".into(),
+            })).collect();
+        let request = conversation_request(CONVERSATION_CONTENT_MESSAGES_ACTION, RemoteRequestEffect::ReadOnly);
+        let result = bounded_framework_conversation_message_result(
+            &request, FrameworkMessagePage::ContentV1(page, committed),
+            json!({"message_parts":{(ids[0].clone()):{
+                "response_id":"from-sidecar","response_ordinal":0,"response_segment_count":1
+            }}}),
+        ).expect("parts overlay");
+        let parts = &result.data["message_parts"];
+        assert_eq!(parts.as_object().unwrap().len(), 2);
+        assert_eq!(parts[&ids[0]]["response_segment_count"], 2);
+        assert_eq!(parts[&ids[1]]["response_id"], format!("{:032x}", 2));
+    }
+
+    #[test]
+    fn conversation_delivery_parts_v1_are_scoped_and_keep_the_strict_page() {
+        let mut page = content_history_page([
+            history_message(1, "framework", "first"),
+            history_message(2, "framework", "second"),
+            history_message(3, "member", "a reply"),
+            history_message(4, "framework", "malformed observation"),
+        ]);
+        let image = &mut page.messages[0];
+        image.content = serde_json::from_value(json!({
+            "version": 1, "parts": [
+                {"kind":"text", "part_id":"opening", "text":"first"},
+                {"kind":"attachment", "part_id":"image", "attachment":{
+                    "media_ref":{
+                        "version":1, "media_id":"a".repeat(32), "sha256":"b".repeat(64),
+                        "byte_length":100, "mime_type":"image/png", "width":10, "height":10, "animated":false,
+                    },
+                    "display_name":"image.png", "metadata":{},
+                }},
+            ],
+        })).expect("typed image message");
+        image.message.body_text = image.content.legacy_body();
+        image.validate().expect("image and summary agree");
+        let ids = page.messages.iter().map(|row| row.message.message_id.clone()).collect::<Vec<_>>();
+        page.messages[1].message.reply_to_message_id = Some(ids[0].clone());
+        let unknown = json!({
+            "response_id":"split", "response_ordinal":0, "response_segment_count":2,
+            "response_delivery_status":"publication_uncertain",
+            "response_error_code":"framework.history_write_failed",
+        });
+        let mut second = unknown.clone();
+        second["response_ordinal"] = json!(1);
+        let mut untrusted = unknown.clone();
+        untrusted["content"] = json!({"private":"not part of the projection"});
+        untrusted["body_text"] = json!("not the original summary");
+        untrusted["message_id"] = json!("9".repeat(32));
+        let mut malformed = unknown.clone();
+        malformed["response_error_code"] = json!({"private":"not a scalar error code"});
+        let run = observed_run();
+        let observed = json!({
+            "framework_runs": [run], "runs_next_cursor":9, "run_request_ids":["request"],
+            "unrelated_observation": {"private":true},
+            "message_parts":{
+                (ids[0].clone()):untrusted, (ids[1].clone()):second,
+                (ids[2].clone()):unknown, (ids[3].clone()):malformed, ("a".repeat(32)):unknown,
+            },
+        });
+        let expected_parts = json!({(ids[0].clone()):unknown, (ids[1].clone()):second});
+        let thread = page.thread_id.clone();
+        let framework: FrameworkOperation = Arc::new(move |action, payload| {
+            assert_eq!(action, "framework.runs.observe");
+            assert_eq!(payload["workspace_id"], session().workspace_id());
+            assert_eq!(payload["account_id"], session().member_id());
+            assert_eq!(payload["conversation_id"], thread);
+            assert_eq!(payload["transport"], "server");
+            assert_eq!(payload["include_runs"], true);
+            assert_eq!(payload["message_ids"], json!(ids));
+            assert_eq!(payload["request_ids"], json!(ids));
+            Ok(observed.clone())
+        });
+        let data = content_history_result(
+            page.clone(), json!({"thread_id":page.thread_id}), Some(&framework),
+        ).data;
+        assert_eq!(data["message_parts"], expected_parts);
+        assert!(data.get("message_page").is_none());
+        assert!(data.get("unrelated_observation").is_none());
+        assert_eq!(data["framework_runs"], json!([run]));
+        assert_eq!(data["runs_next_cursor"], 9);
+        assert_eq!(data["run_request_ids"], json!(["request"]));
+        assert_eq!(data["content_message_page"], serde_json::to_value(&page).unwrap());
+        let parsed: ServerConversationContentMessagePageV1 =
+            serde_json::from_value(data["content_message_page"].clone()).expect("strict V1 DTO");
+        assert_eq!(parsed, page);
+    }
+
+    #[test]
+    fn conversation_delivery_parts_v1_trim_with_budget_and_cursor() {
+        let body = "\u{9577}".repeat(4_000);
+        let page = content_history_page((1..=6).map(|sequence| history_message(sequence, "framework", &body)));
+        for row in &page.messages {
+            row.validate().expect("legal long content message");
+        }
+        let mut observed = json!({"framework_runs":[observed_run()]});
+        let mut without_parts = observed.clone();
+        without_parts["content_message_page"] = serde_json::to_value(&page).unwrap();
+        let bytes = serde_json::to_vec(&without_parts).unwrap().len();
+        let padding = WORKSPACE_REMOTE_CAPABILITY_MAX_RESULT_BYTES.checked_sub(bytes).unwrap();
+        // The same untrimmed page would fit exactly without the delivery observations.
+        observed["framework_runs"][0]["progress"]["text"] = json!("x".repeat(padding));
+        let parts = page.messages.iter().enumerate().map(|(ordinal, row)| {
+            (row.message.message_id.clone(), json!({
+                "response_id":"split", "response_ordinal":ordinal, "response_segment_count":6,
+            }))
+        }).collect::<Map<String, Value>>();
+        let with_observed_parts = |parts: Map<String, Value>| {
+            let mut observed = observed.clone();
+            observed["message_parts"] = Value::Object(parts);
+            let framework: FrameworkOperation = Arc::new(move |_, _| Ok(observed.clone()));
+            content_history_result(
+                page.clone(), json!({"thread_id":page.thread_id}), Some(&framework),
+            ).data
+        };
+        let data = with_observed_parts(parts.clone());
+        let trimmed: ServerConversationContentMessagePageV1 =
+            serde_json::from_value(data["content_message_page"].clone()).expect("trimmed V1 page");
+        assert_eq!(&trimmed.messages[..], &page.messages[1..]);
+        assert_eq!(trimmed.next_before_thread_sequence, Some(2));
+        let retained = data["message_parts"].as_object().expect("parts for retained rows");
+        assert_eq!(retained.len(), trimmed.messages.len());
+        assert!(!retained.contains_key(&page.messages[0].message.message_id));
+        for row in &trimmed.messages {
+            assert_eq!(
+                retained[&row.message.message_id]["response_ordinal"],
+                row.message.thread_sequence - 1,
+            );
+        }
+        let dropped_id = &page.messages[0].message.message_id;
+        let only_dropped = parts.into_iter().filter(|(id, _)| id == dropped_id).collect();
+        let absent = with_observed_parts(only_dropped);
+        assert!(absent.get("message_parts").is_none());
+        assert_eq!(absent["content_message_page"], data["content_message_page"]);
+    }
+
+    #[test]
+    fn conversation_delivery_parts_v1_are_optional_and_absent_in_runs_only() {
+        let mut page = content_history_page([history_message(5, "framework", "saved text")]);
+        page.next_before_thread_sequence = Some(5);
+        let older: FrameworkOperation = Arc::new(|_, payload| {
+            assert_eq!(payload["include_runs"], false);
+            Ok(json!({}))
+        });
+        let data = content_history_result(
+            page.clone(), json!({"thread_id":page.thread_id, "before_thread_sequence":6}), Some(&older),
+        ).data;
+        assert!(data.get("message_parts").is_none());
+        assert_eq!(data["content_message_page"], serde_json::to_value(&page).unwrap());
+
+        let id = page.messages[0].message.message_id.clone();
+        let runs_only: FrameworkOperation = Arc::new(move |_, payload| {
+            assert_eq!(payload["message_ids"], json!([]));
+            assert_eq!(payload["request_ids"], json!(["request"]));
+            assert_eq!(payload["run_cursor"], 8);
+            Ok(json!({
+                "framework_runs":[observed_run()], "runs_next_cursor":7, "run_request_ids":["request"],
+                "message_parts":{(id.clone()):{
+                    "response_id":"off-page", "response_ordinal":0, "response_segment_count":1,
+                }},
+            }))
+        });
+        let data = content_history_result(
+            page, json!({"thread_id":"4".repeat(32), "run_cursor":8, "run_request_ids":["request"]}),
+            Some(&runs_only),
+        ).data;
+        assert!(data.get("message_parts").is_none());
+        assert_eq!(data["content_message_page"]["messages"], json!([]));
+        assert!(data["content_message_page"]["next_before_thread_sequence"].is_null());
+        assert_eq!(data["framework_runs"], json!([observed_run()]));
+        assert_eq!(data["runs_next_cursor"], 7);
+        assert_eq!(data["run_request_ids"], json!(["request"]));
+    }
+
+    #[test]
+    fn conversation_delivery_parts_legacy_remain_inline() {
+        let framework = history_message(1, "framework", "framework text");
+        let member = history_message(2, "member", "member text");
+        let page = ServerConversationMessagePage {
+            thread_id: framework.thread_id.clone(),
+            messages: vec![framework.clone(), member.clone()],
+            next_before_thread_sequence: Some(1),
+        };
+        let part = json!({
+            "response_id":"reply", "response_ordinal":0, "response_segment_count":1,
+            "response_delivery_status":"delivered", "response_error_code":null,
+            "body_text":"should not replace the body",
+        });
+        let request = conversation_request(CONVERSATION_MESSAGES_LIST_ACTION, RemoteRequestEffect::ReadOnly);
+        let data = bounded_framework_conversation_message_result(
+            &request, FrameworkMessagePage::Legacy(page),
+            json!({"message_parts":{(framework.message_id):part, (member.message_id.clone()):part}}),
+        ).expect("legacy history response").data;
+        assert!(data.get("message_parts").is_none());
+        assert!(data.get("content_message_page").is_none());
+        assert_eq!(data["message_page"]["next_before_thread_sequence"], 1);
+        let rows = &data["message_page"]["messages"];
+        assert_eq!(rows[0]["body_text"], framework.body_text);
+        assert_eq!(rows[0]["response_id"], "reply");
+        assert_eq!(rows[0]["response_delivery_status"], "delivered");
+        assert_eq!(rows[0].get("response_error_code"), Some(&Value::Null));
+        assert_eq!(rows[1], serde_json::to_value(member).unwrap());
     }
 
     #[test]

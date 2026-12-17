@@ -7,7 +7,7 @@ import pytest
 from core.beichen_hub.contracts import HubRunStatus, ResponseDeliveryStatus, ResponseTextItem
 from core.beichen_hub.framework_channel import FrameworkChannelService, _response_parts
 from core.beichen_hub.framework_content import content_bundle, legacy_body
-from .test_framework_channel import channel, message, wait_for, settle_parts
+from .test_framework_channel import channel, configure_output, message, wait_for, settle_parts
 from .test_framework_content import image, publish_media
 
 OPERATION = "framework.guest_media.message.submit"
@@ -88,24 +88,61 @@ def test_user_body_and_duplicate_new_operation_cannot_rewrite_an_old_run_route(c
     assert len(service.claim("a" * 32)["deliveries"][0]["segments"]) == 1
 
 
-def test_native_guest_media_reuses_checkpoint_and_never_replays_an_unknown_frontier(channel, tmp_path):
+@pytest.mark.parametrize("new_batch", [False, True])
+def test_native_guest_media_reuses_checkpoint_and_never_replays_an_unknown_frontier(channel, tmp_path, new_batch):
     service, processor, _ = channel
     publish_media(processor, [ResponseTextItem(text="x" * 140000), image()])
     result = submit(service)
-    first = service.claim("a" * 32)["deliveries"][0]
+    selector = {"workspace_id": "a" * 32, "guest_publication_parts_v1": True}
+    first = (service.handle("framework.responses.claim", selector) if new_batch
+             else service.claim("a" * 32))["deliveries"][0]
     assert len(first["segments"]) == 32
+    count = first["segments"][0]["segment_count"]
+    assert first.get("guest_publication_segment_count") == (count if new_batch else None)
+    assert first["segments"][0]["publication_id"] == f"{first['response_id']}:part:0"
     assert settle_parts(service, first)["status"] == "pending"
     stored = service.application.runtime.inspect_run_responses(result["run_id"])[0]
     assert stored.prepared_delivery["framework_next_ordinal"] == 32
+    assert stored.prepared_delivery.get("guest_publication_parts_v1") == (True if new_batch else None)
     reopened = FrameworkChannelService(service.application, data_root=tmp_path, submit_connector_event=None)
-    second = reopened.claim("a" * 32)["deliveries"][0]
+    if new_batch:
+        assert reopened.claim("a" * 32) == {"deliveries": []}, "an old sender cannot receive the new suffix"
+    second = reopened.handle("framework.responses.claim", selector)["deliveries"][0]
     assert second["segments"][0]["ordinal"] == 32
+    assert second["segments"][0]["publication_id"] == f"{first['response_id']}:part:32"
+    assert second.get("guest_publication_segment_count") == (count if new_batch else None)
     assert settle_parts(reopened, second, status="publication_uncertain", prefix=1)["status"] == "publication_uncertain"
     stored = service.application.runtime.inspect_run_responses(result["run_id"])[0]
     assert stored.status == ResponseDeliveryStatus.PUBLICATION_UNCERTAIN
     assert stored.prepared_delivery["framework_next_ordinal"] == 32
     assert len(reopened.history.framework_response_parts(second["response_id"])) == 33
-    assert reopened.claim("a" * 32) == {"deliveries": []}
+    assert reopened.handle("framework.responses.claim", selector) == {"deliveries": []}
+
+
+def test_new_guest_text_uses_v1_bounds_without_changing_local_receipt_identity(channel):
+    service, processor, _ = channel
+    text = "\U0001f642" * 6001 + "tail"
+    configure_output(processor, text)
+    result = submit(service)
+    [delivery] = service.claim("a" * 32, guest_publication_parts_v1=True)["deliveries"]
+    parts = delivery["segments"]
+    assert delivery["guest_publication_segment_count"] == len(parts) == 4
+    assert "".join(part["text"] for part in parts) == text
+    assert all(len(part["text"].encode("utf-16-le")) // 2 <= 4000 for part in parts)
+    assert all(part["publication_id"] == f"{delivery['response_id']}:part:{index}"
+               for index, part in enumerate(parts))
+    assert settle_parts(service, delivery)["status"] == "delivered"
+    assert service.application.runtime.inspect_run_responses(result["run_id"])[0].status == ResponseDeliveryStatus.DELIVERED
+
+
+def test_new_guest_claim_leaves_single_publication_id_opaque(channel):
+    service, _, _ = channel
+    submit(service)
+    [delivery] = service.claim("a" * 32, guest_publication_parts_v1=True)["deliveries"]
+    [part] = delivery["segments"]
+    assert part["publication_id"] == delivery["response_id"]
+    assert "guest_publication_segment_count" not in delivery
+    assert settle_parts(service, delivery)["status"] == "delivered"
 
 
 def test_each_guest_media_group_fits_the_unchanged_remote_json_budget_including_escaping():

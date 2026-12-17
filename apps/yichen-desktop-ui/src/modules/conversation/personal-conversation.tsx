@@ -1,13 +1,12 @@
 import {
   Bot,
-  ArrowDown,
   ChevronLeft,
   History,
   LoaderCircle,
-  MessageSquareText,
   Mic,
   Paperclip,
   ImagePlus,
+  Quote,
   RefreshCw,
   RotateCw,
   Search,
@@ -20,11 +19,13 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { createCompletionDrivenPoller } from "../../platform/completion-driven-poller.js";
+import { DesktopRuntimeError } from "../../platform/ipc-client.js";
 import {
   createPersonalConversationRuntime,
   mergePersonalMessages,
@@ -62,10 +63,19 @@ import { clipboardImageFromPaste } from "../../platform/conversation-attachment-
 import { canonicalConversationJson, composeHumanConversationContent } from "../../platform/conversation-content.js";
 import {
   conversationThreadAuthority,
+  type ConversationReplyTarget,
   useConversationComposer,
 } from "./conversation-authority.js";
-import { ConversationMessageContent, ConversationFileDrafts, ConversationImageDrafts } from "./conversation-message-content.js";
+import { ConversationMarkdownTools, useConversationMarkdownInput } from "./conversation-markdown-input.js";
+import { ConversationMessageContent, ConversationMessageCopy, ConversationFileDrafts, ConversationImageDrafts } from "./conversation-message-content.js";
+import { ConversationReplyContext, ConversationReplyDraft } from "./conversation-reply.js";
+import { ConversationMessageAuthor } from "./conversation-message-author.js";
+import { ConversationMessageViewport, useConversationMessageScroll } from "./conversation-message-viewport.js";
+import { frameworkOutputKey, needsEarlierFrameworkOutput, presentFrameworkOutputs } from "./framework-conversation-state.js";
+import { FrameworkOutputDeliveryNotice } from "./framework-output-delivery-notice.js";
+import { ConversationContactAction, ConversationContactActions } from "./conversation-contact-actions.js";
 import { useConversationContactsResize } from "./conversation-contacts-resize.js";
+import { ConversationSidebarHeader, ConversationSidebarLink, type ConversationSidebarParent } from "./conversation-sidebar.js";
 import { ConversationStickerPicker } from "./conversation-sticker-picker.js";
 import type { ConversationStickerStage } from "../../platform/conversation-sticker-runtime.js";
 import {
@@ -82,7 +92,7 @@ import type {
 import type { ConversationVisibleObserver } from "./visible-conversation.js";
 import "./personal-conversation.css";
 import type { ConversationSessionSummary } from "../../platform/conversation-session-runtime.js";
-import { WorkspaceMemberList } from "../../components/server/workspace-member-list.js";
+import { useWorkspaceRoster, WorkspaceMemberList } from "../../components/server/workspace-member-list.js";
 import type { WorkspaceRosterRuntime } from "../../platform/workspace-roster-runtime.js";
 import type { RenderEmbeddedConversationSessions } from "./unified-conversation.js";
 
@@ -91,8 +101,23 @@ type NativeConversationEntry = Readonly<{
   avatar?: string | null | undefined;
   onRefreshAiAppearance?: (() => Promise<void> | void) | undefined;
   projection?: Extract<ConversationProjectionTarget, { kind: "native" }> | undefined;
-  render: (active: boolean) => ReactNode;
+  hasSidebar?: boolean | undefined;
+  render: (active: boolean, parent?: ConversationSidebarParent) => ReactNode;
 }>;
+
+function personalOutputSourceKey(message: PersonalConversationMessage): string {
+  return JSON.stringify([message.conversation_id, personalParticipantKey(message.author)]);
+}
+
+function personalReplyTarget(message: PersonalConversationMessage): ConversationReplyTarget {
+  return { message_id: message.message_id, author_display_name: message.author.display_name, body_text: message.body };
+}
+
+function personalSendError(cause: unknown, replying: boolean): string {
+  return replying && cause instanceof DesktopRuntimeError && cause.code === "workspace.not_found"
+    ? "无法在当前会话核验引用，消息未发送；内容已保留。"
+    : personalConversationError(cause);
+}
 
 export function localRelatedConversation(
   workspaceId: string,
@@ -122,6 +147,7 @@ export function PersonalConversationWorkspace({
   onProjectionTarget,
   hideAiContacts = false,
   renderBeichenSessions,
+  sidebarParent,
 }: Readonly<{
   active: boolean;
   workspaceId: string;
@@ -132,11 +158,12 @@ export function PersonalConversationWorkspace({
   nativeConversation?: NativeConversationEntry | undefined;
   rosterRuntime?: WorkspaceRosterRuntime | undefined;
   localHost?: boolean | undefined;
-  privateConversation: (active: boolean) => ReactNode;
+  privateConversation: (active: boolean, parent: ConversationSidebarParent) => ReactNode;
   onVisibleMessages?: ConversationVisibleObserver | undefined;
   onProjectionTarget?: ConversationProjectionObserver | undefined;
   hideAiContacts?: boolean | undefined;
   renderBeichenSessions?: RenderEmbeddedConversationSessions | undefined;
+  sidebarParent?: ConversationSidebarParent | undefined;
 }>) {
   const runtime = useMemo(
     () => suppliedRuntime ?? createPersonalConversationRuntime(),
@@ -158,6 +185,7 @@ export function PersonalConversationWorkspace({
       onProjectionTarget={onProjectionTarget}
       hideAiContacts={hideAiContacts}
       renderBeichenSessions={renderBeichenSessions}
+      sidebarParent={sidebarParent}
     />
   );
 }
@@ -208,6 +236,7 @@ export function PersonalConversationSurface({
   managedSession,
   hideAiContacts = false,
   renderBeichenSessions,
+  sidebarParent,
 }: Readonly<{
   active?: boolean;
   workspaceId: string;
@@ -215,7 +244,7 @@ export function PersonalConversationSurface({
   runtime: PersonalConversationRuntimePort;
   presentation?: "split" | "contacts" | undefined;
   nativeConversation?: NativeConversationEntry | undefined;
-  relatedConversation?: ((active: boolean) => ReactNode) | undefined;
+  relatedConversation?: ((active: boolean, parent: ConversationSidebarParent) => ReactNode) | undefined;
   rosterRuntime?: WorkspaceRosterRuntime | undefined;
   localHost?: boolean | undefined;
   onVisibleMessages?: ConversationVisibleObserver | undefined;
@@ -223,17 +252,21 @@ export function PersonalConversationSurface({
   managedSession?: ConversationSessionSummary | undefined;
   hideAiContacts?: boolean | undefined;
   renderBeichenSessions?: RenderEmbeddedConversationSessions | undefined;
+  sidebarParent?: ConversationSidebarParent | undefined;
 }>) {
   const managedId = managedSession?.session.conversation_id;
   const managedActorId = managedSession?.target.kind === "actor" ? managedSession.target.actor_id : undefined;
-  const contactsLayout = useConversationContactsResize(active && presentation === "split" && managedId === undefined);
   const [view, setView] = useState<"native" | "shared" | "related" | "sessions">(
-    nativeConversation === undefined ? "shared" : "native",
+    nativeConversation === undefined || nativeConversation.hasSidebar ? "shared" : "native",
   );
+  const contactsLayout = useConversationContactsResize(active && managedId === undefined, presentation);
+  const { mobilePane, showPane } = contactsLayout;
   const [sessionActorId, setSessionActorId] = useState<string | null>(null);
   const [showMembers, setShowMembers] = useState(false);
   const hasNativeConversation = nativeConversation !== undefined;
   const hasRelatedConversation = relatedConversation !== undefined;
+  const useSourceSidebar = view === "sessions" || (view === "related" && hasRelatedConversation) ||
+    (view === "native" && nativeConversation?.hasSidebar === true);
   useEffect(() => {
     if (
       (view === "native" && !hasNativeConversation) ||
@@ -273,12 +306,17 @@ export function PersonalConversationSurface({
   const [browsingEarlier, setBrowsingEarlier] = useState(false);
   const browsingEarlierRef = useRef(false);
   const [mediaSupport, setMediaSupport] = useState<"unknown" | "supported" | "unsupported">("unknown");
+  const [presentationSource, setPresentationSource] = useState<Readonly<{
+    runtime: PersonalConversationRuntimePort;
+    workspaceId: string;
+    conversationId: string;
+    bindingFence: string;
+  }> | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [query, setQuery] = useState("");
-  const [mobilePane, setMobilePane] = useState<"contacts" | "chat">("contacts");
   const bodyActive =
-    active && (presentation !== "contacts" || mobilePane === "chat");
+    active && (managedId !== undefined || !contactsLayout.singlePane || mobilePane === "chat");
   const bodyActiveRef = useRef(bodyActive);
   bodyActiveRef.current = bodyActive;
   const [error, setError] = useState<string | null>(null);
@@ -289,17 +327,13 @@ export function PersonalConversationSurface({
   viewRef.current = view;
   const historyGeneration = useRef(0);
   const historyAnchors = useRef(new Map<string, string | null>());
+  const durableOutputPrefixes = useRef(new Set<string>());
   const cacheBindings = useRef(new Map<string, string>());
   const cachedMessages = useRef(new Map<string, readonly PersonalConversationMessage[]>());
   const cacheWriteFlights = useRef(new Map<string, Promise<void>>());
   const cacheDescriptions = useRef(new Map<string, Pick<ConversationDisplayCacheEntry, "display_title" | "conversation_kind">>());
   const pendingFlight = useRef<Promise<void> | null>(null);
   const refreshFlight = useRef<{ generation: number; promise: Promise<void> } | null>(null);
-  const messagesElement = useRef<HTMLDivElement>(null);
-  const olderAnchor = useRef<Readonly<{ top: number; height: number }> | null>(
-    null,
-  );
-  const followingLatest = useRef(true);
   const profilesRef = useRef(profiles);
   profilesRef.current = profiles;
   selectedRef.current = selectedId;
@@ -308,6 +342,14 @@ export function PersonalConversationSurface({
     workspaceId,
     `personal:${selectedId ?? "none"}`,
   );
+  const replyScope = useRef({ authority: composer.authority, bindingFence, view });
+  useLayoutEffect(() => {
+    const previous = replyScope.current;
+    if (previous.authority !== composer.authority || previous.bindingFence !== bindingFence || previous.view !== view) {
+      previous.authority.setReplyingTo((current) => current?.binding_fence === previous.bindingFence ? null : current);
+      replyScope.current = { authority: composer.authority, bindingFence, view };
+    }
+  }, [composer.authority, bindingFence, view]);
   const selectedContact =
     directory?.contacts.find((entry) => managedId === undefined ? entry.conversation_id === selectedId : entry.actor_id === managedActorId) ??
     null;
@@ -334,6 +376,26 @@ export function PersonalConversationSurface({
       "未确认会话");
   const knownConversation =
     sourceReady && (isPublic || selectedContact !== null || selectedGroup !== null);
+  const canReply = bodyActive && view === "shared" && !readOnly && knownConversation && self !== null &&
+    presentationSource?.runtime === runtime && presentationSource.workspaceId === workspaceId &&
+    presentationSource.conversationId === selectedId && presentationSource.bindingFence === bindingFence;
+  const replyingTo = composer.replyingTo?.binding_fence === bindingFence ? composer.replyingTo : null;
+  const visibleRows = useMemo(() => messages.filter((entry) => entry.conversation_id === selectedId), [messages, selectedId]);
+  const rowsById = useMemo(() => new Map(visibleRows.map((entry) => [entry.message_id, entry])), [visibleRows]);
+  const presentedMessages = useMemo(() => presentFrameworkOutputs(visibleRows, (entry) => entry.body,
+    (entry) => entry.author.actor_kind === "ai", personalOutputSourceKey), [visibleRows]);
+  const messageScroll = useConversationMessageScroll(
+    bodyActive && view === "shared" && selectedId !== null ? JSON.stringify([workspaceId, bindingFence, selectedId]) : null,
+    visibleRows,
+    browsingEarlier,
+  );
+  const { anchorPrepend, followLatest } = messageScroll;
+  const markdownInput = useConversationMarkdownInput({
+    scopeKey: JSON.stringify([workspaceId, bindingFence, selectedId]),
+    draft: composer.draft,
+    setDraft: composer.setDraft,
+    disabled: !bodyActive || readOnly || composer.sending || self === null || !knownConversation,
+  });
 
   useEffect(() => {
     if (localHost || runtime.listDisplayCache === undefined) return;
@@ -366,7 +428,13 @@ export function PersonalConversationSurface({
           // A cache failure cannot substitute another source or stop a source read.
         }
       }
-      const capabilities = await runtime.contentCapabilities?.(workspaceId) ?? null;
+      const [capabilities, presentation] = await Promise.all([
+        runtime.contentCapabilities?.(workspaceId) ?? null,
+        runtime.presentationCapabilities?.(workspaceId).catch(() => null) ?? null,
+      ]);
+      const presentationBinding = presentation?.version === 1 && presentation.reply_to_message_id === true &&
+        presentation.message_parts === true && runtime.presentationHistory !== undefined
+        ? (await runtime.context(workspaceId)).binding_fence : null;
       let files: ConversationFilesCapabilitiesV1 | null = null;
       try {
         files = await runtime.fileCapabilities?.(workspaceId) ?? null;
@@ -375,9 +443,14 @@ export function PersonalConversationSurface({
         // File descriptions are optional; the successfully authenticated body stays readable.
       }
       const readPage = async (before: string | null) => {
-        const page = capabilities !== null && runtime.contentHistory !== undefined
-          ? await runtime.contentHistory(workspaceId, conversationId, before)
-          : await runtime.history(workspaceId, conversationId, before);
+        const page = await (presentationBinding !== null
+          ? runtime.presentationHistory!(workspaceId, conversationId, before)
+          : capabilities !== null && runtime.contentHistory !== undefined
+            ? runtime.contentHistory(workspaceId, conversationId, before)
+            : runtime.history(workspaceId, conversationId, before)).catch((cause) => {
+          if (isCurrent()) setPresentationSource(null);
+          throw cause;
+        });
         let metadata: ConversationFileMetadataPageV1 | null = null;
         if (files !== null && runtime.fileMetadata !== undefined && page.messages.length > 0) {
           try {
@@ -396,16 +469,18 @@ export function PersonalConversationSurface({
         PersonalConversationMessage,
         PersonalConversationHistory & Readonly<{ nextCursor: string | null }>,
         string
-      >(historyAnchors.current.get(conversationId) ?? null, readPage, (entry) => entry.message_id, isCurrent);
+      >(historyAnchors.current.get(conversationId) ?? null, readPage, (entry) => entry.message_id, isCurrent,
+        (items) => needsEarlierFrameworkOutput(items, durableOutputPrefixes.current, personalOutputSourceKey));
       if (history === null || !isCurrent()) return;
       setMediaSupport(capabilities === null ? "unsupported" : "supported");
-      if (cursor !== null && messagesElement.current !== null) {
-        olderAnchor.current = {
-          top: messagesElement.current.scrollTop,
-          height: messagesElement.current.scrollHeight,
-        };
+      setPresentationSource(presentationBinding === null ? null : { runtime, workspaceId, conversationId, bindingFence: presentationBinding });
+      for (const entry of history.messages) {
+        if (entry.response_ordinal !== 0) continue;
+        const key = frameworkOutputKey(entry, personalOutputSourceKey);
+        if (key !== undefined) durableOutputPrefixes.current.add(key);
       }
       if (cursor !== null) {
+        anchorPrepend();
         browsingEarlierRef.current = true;
         setBrowsingEarlier(true);
       }
@@ -431,7 +506,7 @@ export function PersonalConversationSurface({
         }
       }
     },
-    [runtime, workspaceId, localHost],
+    [anchorPrepend, runtime, workspaceId, localHost],
   );
 
   const reconcile = useCallback((): Promise<void> => {
@@ -454,20 +529,23 @@ export function PersonalConversationSurface({
             `personal:${message.conversation_id}`,
           );
           const snapshot = authority.snapshot();
-          if (!snapshot.sending && message.files !== undefined && snapshot.files.length > 0 &&
+          const replyId = message.reply_to_message_id ?? null;
+          if (snapshot.sending || (snapshot.replyingTo?.message_id ?? null) !== replyId) continue;
+          if (message.files !== undefined && snapshot.files.length > 0 &&
             conversationFileLegacyBody(snapshot.draft.trim(), snapshot.files) === message.body &&
             canonicalConversationJson(snapshot.files) === canonicalConversationJson(message.files)) {
             authority.beginSend();
-            authority.finishSend(true, snapshot.draft.trim(), null, undefined, snapshot.files);
-          } else if (!snapshot.sending && snapshot.draft.trim() === message.body) {
+            authority.finishSend(true, snapshot.draft.trim(), replyId, undefined, snapshot.files);
+          } else if (message.files === undefined && message.content === undefined && snapshot.files.length === 0 &&
+            snapshot.attachments.length === 0 && snapshot.draft.trim() === message.body) {
             authority.beginSend();
-            authority.finishSend(true, message.body, null);
-          } else if (!snapshot.sending && message.content !== undefined && snapshot.attachments.length > 0) {
+            authority.finishSend(true, message.body, replyId);
+          } else if (message.content !== undefined && snapshot.attachments.length > 0) {
             try {
               const submitted=composeHumanConversationContent(snapshot.draft.trim(),snapshot.attachments);
               if (canonicalConversationJson(submitted) === canonicalConversationJson(message.content)) {
                 authority.beginSend();
-                authority.finishSend(true,snapshot.draft.trim(),null,snapshot.attachments);
+                authority.finishSend(true,snapshot.draft.trim(),replyId,snapshot.attachments);
               }
             } catch {
               // A newer draft does not belong to the acknowledged original intent.
@@ -585,13 +663,13 @@ export function PersonalConversationSurface({
   useEffect(() => {
     if (!bodyActive || view !== "shared" || selectedId === null) return;
     historyGeneration.current += 1;
+    durableOutputPrefixes.current.clear();
+    setPresentationSource(null);
     cachedMessages.current.clear();
     cacheBindings.current.clear();
     setMessageWindow({ messages: [], olderCursor: null, needsPageBoundary: false });
     browsingEarlierRef.current = false;
     setBrowsingEarlier(false);
-    followingLatest.current = true;
-    olderAnchor.current = null;
     setLoading(true);
     void loadHistory(selectedId, null, true)
       .catch((cause) => {
@@ -629,20 +707,6 @@ export function PersonalConversationSurface({
 
   const nativeWorkspaceId = nativeConversation?.projection?.workspaceId;
   const nativeConversationId = nativeConversation?.projection?.conversationId;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Canonical thread/message changes drive scroll anchoring; mutable DOM measurements are held in refs.
-  useEffect(() => {
-    const element = messagesElement.current;
-    if (element === null) return;
-    if (olderAnchor.current !== null) {
-      element.scrollTop =
-        olderAnchor.current.top +
-        element.scrollHeight -
-        olderAnchor.current.height;
-      olderAnchor.current = null;
-    } else if (followingLatest.current)
-      element.scrollTop = element.scrollHeight;
-  }, [selectedId, messages.length]);
-
   useEffect(() => {
     if (view === "related" || view === "sessions" || (view === "native" && nativeConversationId === undefined)) return;
     onVisibleMessages?.(null);
@@ -683,6 +747,7 @@ export function PersonalConversationSurface({
     const body = composer.draft.trim();
     const sentAttachments=composer.attachments;
     const sentFiles = composer.files;
+    const replyId = replyingTo?.message_id;
     if (sentFiles.length > 0 && selectedContact?.actor_kind === "ai") {
       setError("当前北辰私聊暂不支持普通附件，内容已保留。");
       return;
@@ -690,6 +755,7 @@ export function PersonalConversationSurface({
     if (
       readOnly || selectedId === null ||
       !knownConversation ||
+      (replyId !== undefined && !canReply) ||
       (body.length === 0 && sentAttachments.length === 0 && sentFiles.length === 0) ||
       self === null
     )
@@ -704,16 +770,18 @@ export function PersonalConversationSurface({
       if (sentFiles.length > 0 && (runtime.publishFiles === undefined || fileSupport !== "supported" || content !== null))
         throw new Error("当前会话暂不能发送这些附件。");
       if (content !== null && (mediaSupport !== "supported" || runtime.publishContent === undefined)) throw new Error("Conversation media is unavailable");
+      const reply = replyId === undefined ? {} : { reply_to_message_id: replyId };
+      const leaseTarget = replyId === undefined ? [workspaceId, conversationId] : [workspaceId, conversationId, replyId];
       const mutationId = lease.keyFor(sentFiles.length > 0
-        ? canonicalConversationJson([workspaceId, conversationId, body, sentFiles])
+        ? canonicalConversationJson([...leaseTarget, body, sentFiles])
         : content === null
-        ? JSON.stringify([workspaceId, conversationId, body])
-        : canonicalConversationJson([workspaceId,conversationId,content]));
+        ? JSON.stringify([...leaseTarget, body])
+        : canonicalConversationJson([...leaseTarget,content]));
       const result = sentFiles.length > 0
-        ? await runtime.publishFiles!(workspaceId, { conversation_id: conversationId, mutation_id: mutationId, text: body, files: sentFiles })
+        ? await runtime.publishFiles!(workspaceId, { conversation_id: conversationId, mutation_id: mutationId, text: body, files: sentFiles, ...reply })
         : content === null
-        ? await runtime.publish(workspaceId, {conversation_id:conversationId,mutation_id:mutationId,body})
-        : await runtime.publishContent!(workspaceId,{conversation_id:conversationId,mutation_id:mutationId,content});
+        ? await runtime.publish(workspaceId, {conversation_id:conversationId,mutation_id:mutationId,body,...reply})
+        : await runtime.publishContent!(workspaceId,{conversation_id:conversationId,mutation_id:mutationId,content,...reply});
       accepted = result.status === "published";
       if (
         mounted.current &&
@@ -727,6 +795,7 @@ export function PersonalConversationSurface({
           setBrowsingEarlier(false);
           historyAnchors.current.delete(conversationId);
         }
+        followLatest();
         setMessageWindow((current) =>
           mergePersonalMessageWindow(wasBrowsingEarlier
             ? { messages: [], olderCursor: null, needsPageBoundary: true } : current, [result.message], conversationId),
@@ -734,10 +803,10 @@ export function PersonalConversationSurface({
         setError(null);
       }
     } catch (cause) {
-      if (mounted.current && ticket === generation.current)
-        setError(personalConversationError(cause));
+      if (mounted.current && ticket === generation.current && selectedRef.current === conversationId)
+        setError(personalSendError(cause, replyId !== undefined));
     } finally {
-      composer.authority.finishSend(accepted, body, null, sentAttachments, sentFiles);
+      composer.authority.finishSend(accepted, body, replyId ?? null, sentAttachments, sentFiles);
       if (mounted.current && ticket === generation.current)
         void reconcile().catch((cause) =>
           setError(personalConversationError(cause)),
@@ -767,6 +836,7 @@ export function PersonalConversationSurface({
           setBrowsingEarlier(false);
           historyAnchors.current.delete(conversationId);
         }
+        followLatest();
         setMessageWindow((current) => mergePersonalMessageWindow(wasBrowsingEarlier
           ? { messages: [], olderCursor: null, needsPageBoundary: true } : current, [result.message], conversationId));
         setError(null);
@@ -784,6 +854,7 @@ export function PersonalConversationSurface({
   };
 
   const retry = async (intent: PersonalConversationIntent) => {
+    if (intent.request.reply_to_message_id !== undefined && !canReply) return;
     const authority = conversationThreadAuthority(
       runtime,
       workspaceId,
@@ -811,10 +882,14 @@ export function PersonalConversationSurface({
         setError(null);
       }
     } catch (cause) {
-      if (mounted.current && ticket === generation.current)
-        setError(personalConversationError(cause));
+      if (mounted.current && ticket === generation.current && selectedRef.current === intent.request.conversation_id)
+        setError(personalSendError(cause, intent.request.reply_to_message_id !== undefined));
     } finally {
-      authority.finishSend(accepted, intent.request.body, null);
+      const snapshot = authority.snapshot();
+      const replyId = intent.request.reply_to_message_id ?? null;
+      if ((snapshot.replyingTo?.message_id ?? null) === replyId && snapshot.attachments.length === 0 && snapshot.files.length === 0)
+        authority.finishSend(accepted, intent.request.body, replyId);
+      else authority.finishMutation(accepted);
       if (mounted.current && ticket === generation.current)
         void reconcile().catch((cause) =>
           setError(personalConversationError(cause)),
@@ -824,17 +899,20 @@ export function PersonalConversationSurface({
   const retryContent = async (intent: PersonalConversationContentIntent) => {
     if (runtime.publishContent === undefined) return;
     const original=intent.request.request;
+    if (original.reply_to_message_id !== undefined && !canReply) return;
     const authority=conversationThreadAuthority(runtime,workspaceId,`personal:${original.conversation_id}`);
     if (authority.beginSend() === null) return;
     const ticket=generation.current;
     let accepted=false;
     try {
-      const result=await runtime.publishContent(workspaceId,{conversation_id:original.conversation_id,mutation_id:original.mutation_id,content:intent.request.content});
+      const result=await runtime.publishContent(workspaceId,{conversation_id:original.conversation_id,mutation_id:original.mutation_id,
+        content:intent.request.content,...(original.reply_to_message_id === undefined ? {} : { reply_to_message_id: original.reply_to_message_id })});
       accepted=result.status === "published";
       if (mounted.current && ticket === generation.current && result.status === "published" && selectedRef.current === original.conversation_id)
         setMessageWindow((current) => mergePersonalMessageWindow(current,[result.message],original.conversation_id));
     } catch (cause) {
-      if (mounted.current && ticket === generation.current) setError(personalConversationError(cause));
+      if (mounted.current && ticket === generation.current && selectedRef.current === original.conversation_id)
+        setError(personalSendError(cause, original.reply_to_message_id !== undefined));
     } finally {
       authority.finishMutation(accepted);
       if (mounted.current && ticket === generation.current) void reconcile().catch((cause) => setError(personalConversationError(cause)));
@@ -844,7 +922,7 @@ export function PersonalConversationSurface({
   const select = (conversationId: string) => {
     setView("shared");
     setSelectedId(conversationId);
-    setMobilePane("chat");
+    showPane("chat");
   };
   const selectContact = (contact: PersonalConversationContact) => {
     if (contact.actor_kind !== "ai" || renderBeichenSessions === undefined) {
@@ -853,29 +931,55 @@ export function PersonalConversationSurface({
     }
     setSessionActorId(contact.actor_id);
     setView("sessions");
-    setMobilePane("chat");
+    showPane("chat");
   };
   const localRelated =
     nativeConversation === undefined
       ? undefined
       : localRelatedConversation(workspaceId, self, directory?.contacts ?? []);
+  const search = query.trim().toLocaleLowerCase();
   const showNative =
     nativeConversation !== undefined &&
     `${nativeConversation.label} 本机`
       .toLocaleLowerCase()
-      .includes(query.trim().toLocaleLowerCase());
+      .includes(search);
+  const showPublic = directory !== null && "工作区公屏 同源工作区".includes(search);
   const contacts = (directory?.contacts ?? []).filter(
     (entry) =>
       !hideAiContacts && entry !== localRelated &&
-      `${entry.display_name} ${entry.source_device_id} ${entry.source_workspace_id}`
+      `${profiles.get(profileKey(entry))?.display_name ?? entry.display_name} ${entry.display_name} ${entry.source_device_id} ${entry.source_workspace_id}`
         .toLocaleLowerCase()
-        .includes(query.trim().toLocaleLowerCase()),
+        .includes(search),
   );
+  const roster = useWorkspaceRoster(
+    rosterRuntime,
+    { kind: "personal", workspaceId, localHost },
+    active && !useSourceSidebar && !showMembers && contacts.length > 0 && managedId === undefined &&
+      (!contactsLayout.singlePane || mobilePane === "contacts"),
+  );
+  // A connected device may not have enabled its assistant. Never match by name.
+  const contactDevices = useMemo(() => {
+    const labels = new Map<string, string>();
+    for (const row of roster?.rows ?? []) {
+      const actor = row.personalActor;
+      if (!actor) continue;
+      const status = !actor.accepting ? "未接收" : row.state === "disconnected" ? "离线" : "";
+      labels.set(profileKey(actor), status ? `${status} · ${row.label}` : row.label);
+    }
+    return labels;
+  }, [roster]);
   const visibleGroups = groups.filter((entry) =>
     entry.display_name
       .toLocaleLowerCase()
-      .includes(query.trim().toLocaleLowerCase()),
+      .includes(search),
   );
+  const visibleCached = cachedConversations.filter((entry) =>
+    (!hideAiContacts || entry.conversation_kind !== "direct") &&
+    entry.conversation_id !== directory?.public_conversation_id &&
+    !directory?.contacts.some((contact) => contact.conversation_id === entry.conversation_id) &&
+    !groups.some((group) => group.conversation_id === entry.conversation_id) &&
+    entry.display_title.toLocaleLowerCase().includes(search));
+  const showLocalHistory = localRelated !== undefined && "本机北辰的工作区会话 历史".includes(search);
   const selectedPending = pending.filter(
     (intent) => intent.request.conversation_id === selectedId,
   );
@@ -934,10 +1038,11 @@ export function PersonalConversationSurface({
   const returnToLatest = async () => {
     if (selectedId === null || loading) return;
     historyGeneration.current += 1;
+    durableOutputPrefixes.current.clear();
     historyAnchors.current.delete(selectedId);
     browsingEarlierRef.current = false;
     setBrowsingEarlier(false);
-    followingLatest.current = true;
+    followLatest();
     setMessageWindow({ messages: [], olderCursor: null, needsPageBoundary: false });
     setLoading(true);
     try {
@@ -948,6 +1053,27 @@ export function PersonalConversationSurface({
       if (mounted.current) setLoading(false);
     }
   };
+  const hasMessageSource = (entry: PersonalConversationMessage) => bodyActive && sourceReady &&
+    !messageWindow.needsPageBoundary && entry.conversation_id === selectedId;
+  const replyContext = (id: string | undefined) => {
+    if (id === undefined) return null;
+    const original = rowsById.get(id);
+    return <ConversationReplyContext target={original === undefined ? null : personalReplyTarget(original)} />;
+  };
+  const beginReply = (entry: PersonalConversationMessage) => {
+    if (!canReply || bindingFence === null || composer.sending || markdownInput.tools.composing() || !hasMessageSource(entry)) return;
+    composer.setReplyingTo({ ...personalReplyTarget(entry), binding_fence: bindingFence });
+    markdownInput.textarea.ref.current?.focus({ preventScroll: true });
+  };
+  const cancelReply = () => {
+    if (composer.sending || markdownInput.tools.composing()) return;
+    composer.setReplyingTo(null);
+    markdownInput.textarea.ref.current?.focus({ preventScroll: true });
+  };
+  const sourceParent: ConversationSidebarParent = {
+    label: "返回个人工作区对话",
+    onBack: () => { setView("shared"); showPane("contacts"); },
+  };
   return (
     <section
       ref={contactsLayout.surfaceRef}
@@ -956,37 +1082,41 @@ export function PersonalConversationSurface({
       data-mobile-pane={mobilePane}
       data-presentation={presentation}
       data-managed={managedId !== undefined}
+      data-single-pane={managedId === undefined && contactsLayout.singlePane ? "true" : undefined}
       data-contacts-compact={contactsLayout.compact ? "true" : undefined}
       data-resizing-contacts={contactsLayout.resizing ? "true" : undefined}
       style={contactsLayout.style}
     >
-      <aside id={contactsLayout.contactsId} className="conversation-module__contacts" aria-label="对话联系人">
-        <header>
-          <span className="conversation-module__brand">
-            <MessageSquareText size={20} aria-hidden="true" />
-          </span>
-          <span>
-            <strong>对话</strong>
-            <small>{workspaceName}</small>
-          </span>
-          <div
-            className="personal-conversation__group-actions"
-            role="toolbar"
-            aria-label="对话操作"
-          >
-            <button
-              type="button"
-              title="刷新对话与回执"
-              aria-label="刷新对话与回执"
+      {useSourceSidebar ? <div className="conversation-sidebar__scope">
+        {view === "related" && relatedConversation !== undefined ? relatedConversation(active, sourceParent)
+          : view === "native" && nativeConversation !== undefined ? nativeConversation.render(active, sourceParent)
+          : renderBeichenSessions && sessionActor && sessionTarget && sessionPort ? renderBeichenSessions({
+            active, authority: "personal", workspaceId, target: sessionTarget, port: sessionPort, parent: sourceParent,
+            name: profiles.get(profileKey(sessionActor))?.display_name ?? sessionActor.display_name,
+            renderSession: (summary, detailActive) => <PersonalConversationSurface key={summary.session.conversation_id}
+              active={detailActive} workspaceId={workspaceId} workspaceName={workspaceName} runtime={runtime}
+              rosterRuntime={rosterRuntime} localHost={localHost} managedSession={summary}
+              onVisibleMessages={onVisibleMessages} onProjectionTarget={onProjectionTarget} />,
+          }) : <>
+            <ConversationSidebarHeader title="北辰会话" parent={sourceParent} />
+            <p className="conversation-module__state" role="status">会话来源暂不可用</p>
+          </>}
+      </div> : <>
+      {managedId === undefined && <aside id={contactsLayout.contactsId} className="conversation-module__contacts" aria-label="个人工作区会话列表">
+        <ConversationSidebarHeader title={showMembers ? "成员名单" : "对话"} subtitle={workspaceName}
+          parent={showMembers ? { label: "返回会话列表", onBack: () => setShowMembers(false) } : sidebarParent}>
+          <ConversationContactActions>{(close) => <>
+            <ConversationContactAction
+              label="刷新对话与回执"
               disabled={refreshing}
-              onClick={() => void handleRefresh()}
+              onClick={() => { void handleRefresh(); close(); }}
             >
               {refreshing ? (
                 <LoaderCircle className="spin" size={16} />
               ) : (
                 <RefreshCw size={16} />
               )}
-            </button>
+            </ConversationContactAction>
             <PersonalGroupToolbar
               runtime={runtime}
               workspaceId={workspaceId}
@@ -997,44 +1127,6 @@ export function PersonalConversationSurface({
                 select(group.conversation_id);
               }}
             />
-            {rosterRuntime === undefined ? null : (
-              <button
-                type="button"
-                title="成员名单"
-                aria-label="成员名单"
-                aria-pressed={showMembers}
-                onClick={() => setShowMembers((value) => !value)}
-              >
-                <Users size={16} />
-              </button>
-            )}
-            {relatedConversation === undefined &&
-            localRelated === undefined ? null : (
-              <details className="personal-conversation__related">
-                <summary title="相关会话" aria-label="相关会话">
-                  <History size={16} />
-                </summary>
-                {localRelated === undefined ? null : (
-                  <button
-                    type="button"
-                    onClick={() => select(localRelated.conversation_id)}
-                  >
-                    本机北辰的工作区会话
-                  </button>
-                )}
-                {relatedConversation === undefined ? null : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setView("related");
-                      setMobilePane("chat");
-                    }}
-                  >
-                    其他已有会话
-                  </button>
-                )}
-              </details>
-            )}
             {view !== "shared" || selectedGroup === null ? null : (
               <>
                 <PersonalGroupMembersMenu
@@ -1063,9 +1155,9 @@ export function PersonalConversationSurface({
                 ) : null}
               </>
             )}
-          </div>
-        </header>
-        <label className="conversation-module__search">
+          </>}</ConversationContactActions>
+        </ConversationSidebarHeader>
+        {!showMembers && <label className="conversation-module__search">
           <Search size={15} aria-hidden="true" />
           <span className="visually-hidden">搜索联系人与群聊</span>
           <input
@@ -1084,7 +1176,7 @@ export function PersonalConversationSurface({
               <X size={13} />
             </button>
           )}
-        </label>
+        </label>}
         <div className="conversation-module__contact-list">
           {showMembers && rosterRuntime !== undefined ? (
             <WorkspaceMemberList
@@ -1094,6 +1186,12 @@ export function PersonalConversationSurface({
             />
           ) : (
             <>
+              <div className="conversation-sidebar__links">
+                {relatedConversation && <ConversationSidebarLink label="其他已有会话" icon={<History size={16} aria-hidden="true" />}
+                  onClick={() => { setView("related"); setShowMembers(false); }} />}
+                {rosterRuntime && <ConversationSidebarLink label="成员名单" icon={<Users size={16} aria-hidden="true" />}
+                  onClick={() => setShowMembers(true)} />}
+              </div>
               {!showNative || nativeConversation === undefined ? null : (
                 <PersonalContact
                   active={
@@ -1107,7 +1205,7 @@ export function PersonalConversationSurface({
                   ) : <Bot size={19} />}
                   onClick={() => {
                     setView("native");
-                    setMobilePane("chat");
+                    showPane("chat");
                   }}
                 />
               )}
@@ -1115,7 +1213,7 @@ export function PersonalConversationSurface({
                 <p className="conversation-module__state">
                   {loading ? "正在读取工作区" : "工作区暂不可用"}
                 </p>
-              ) : (
+              ) : showPublic ? (
                 <PersonalContact
                   active={view === "shared" && isPublic}
                   label="工作区公屏"
@@ -1123,19 +1221,17 @@ export function PersonalConversationSurface({
                   icon={<Users size={19} />}
                   onClick={() => select(directory.public_conversation_id)}
                 />
-              )}
+              ) : null}
+              {contacts.length > 0 && <p className="conversation-module__group-label">联系人</p>}
               {contacts.map((entry) => (
                 <PersonalContact
                   key={profileKey(entry)}
-                  active={
-                    (view === "shared" && entry.conversation_id === selectedId) ||
-                    (view === "sessions" && entry.actor_id === sessionActorId)
-                  }
+                  active={view === "shared" && selectedId !== null && entry.conversation_id === selectedId}
                   label={
                     profiles.get(profileKey(entry))?.display_name ??
                     entry.display_name
                   }
-                  meta={entry.source_device_id.slice(0, 8)}
+                  meta={contactDevices.get(profileKey(entry)) ?? entry.source_device_id.slice(0, 8)}
                   icon={
                     profiles.get(profileKey(entry))?.avatar_data_url ? (
                       <img
@@ -1152,6 +1248,7 @@ export function PersonalConversationSurface({
                   onClick={() => selectContact(entry)}
                 />
               ))}
+              {visibleGroups.length > 0 && <p className="conversation-module__group-label">群聊</p>}
               {visibleGroups.map((entry) => (
                 <PersonalContact
                   key={entry.conversation_id}
@@ -1164,13 +1261,11 @@ export function PersonalConversationSurface({
                   onClick={() => select(entry.conversation_id)}
                 />
               ))}
-              {cachedConversations.filter((entry) =>
-                (!hideAiContacts || entry.conversation_kind !== "direct") &&
-                entry.conversation_id !== directory?.public_conversation_id &&
-                !directory?.contacts.some((contact) => contact.conversation_id === entry.conversation_id) &&
-                !groups.some((group) => group.conversation_id === entry.conversation_id) &&
-                entry.display_title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-              ).map((entry) => <PersonalContact
+              {(visibleCached.length > 0 || showLocalHistory) && <p className="conversation-module__group-label">历史</p>}
+              {showLocalHistory && localRelated && <PersonalContact label="本机北辰的工作区会话" meta="历史会话"
+                active={view === "shared" && selectedId === localRelated.conversation_id}
+                icon={<History size={19} />} onClick={() => select(localRelated.conversation_id)} />}
+              {visibleCached.map((entry) => <PersonalContact
                 key={`cached:${entry.conversation_id}`}
                 active={view === "shared" && selectedId === entry.conversation_id}
                 label={entry.display_title}
@@ -1178,10 +1273,8 @@ export function PersonalConversationSurface({
                 icon={<History size={19} />}
                 onClick={() => select(entry.conversation_id)}
               />)}
-              {query !== "" &&
-              !showNative &&
-              contacts.length === 0 &&
-              visibleGroups.length === 0 ? (
+              {search !== "" && !showNative && !showPublic && !showLocalHistory &&
+              contacts.length === 0 && visibleGroups.length === 0 && visibleCached.length === 0 ? (
                 <p className="conversation-module__search-empty">
                   没有匹配的联系人或群聊
                 </p>
@@ -1213,50 +1306,31 @@ export function PersonalConversationSurface({
             </>
           )}
         </div>
-      </aside>
-      <hr className="conversation-module__splitter" {...contactsLayout.separator} />
+      </aside>}
+      {managedId === undefined && <hr className="conversation-module__splitter" {...contactsLayout.separator} />}
       <div className="conversation-module__chat">
         <button
+          ref={contactsLayout.backRef}
           className="conversation-module__mobile-back"
           type="button"
-          aria-label="返回联系人"
-          title="返回联系人"
-          onClick={() => setMobilePane("contacts")}
+          aria-controls={contactsLayout.contactsId}
+          title="返回会话列表"
+          onClick={() => showPane("contacts")}
         >
-          <ChevronLeft size={18} />
+          <ChevronLeft size={18} aria-hidden="true" />
+          <span>返回会话列表</span>
         </button>
         {view === "native" && nativeConversation !== undefined ? (
           nativeConversation.render(bodyActive)
-        ) : view === "related" && relatedConversation !== undefined ? (
-          relatedConversation(bodyActive)
-        ) : view === "sessions" ? (
-          renderBeichenSessions && sessionActor && sessionTarget && sessionPort ? renderBeichenSessions({
-            active: bodyActive, authority: "personal", workspaceId, target: sessionTarget, port: sessionPort,
-            name: profiles.get(profileKey(sessionActor))?.display_name ?? sessionActor.display_name,
-            renderSession: (summary, detailActive) => <PersonalConversationSurface key={summary.session.conversation_id}
-              active={detailActive} workspaceId={workspaceId} workspaceName={workspaceName} runtime={runtime}
-              rosterRuntime={rosterRuntime} localHost={localHost} managedSession={summary}
-              onVisibleMessages={onVisibleMessages} onProjectionTarget={onProjectionTarget} />,
-          }) : <p className="conversation-module__state" role="status">会话来源暂不可用</p>
         ) : (
           <>
-            <div
-              ref={messagesElement}
-              className="conversation-module__messages"
-              aria-label={title}
-              aria-live="polite"
-              onScroll={(event) => {
-                const element = event.currentTarget;
-                followingLatest.current =
-                  element.scrollHeight -
-                    element.scrollTop -
-                    element.clientHeight <
-                  40;
-              }}
+            <ConversationMessageViewport
+              scroll={messageScroll}
+              label={title}
+              onLoadLatest={browsingEarlier ? () => void returnToLatest() : undefined}
+              loadingEarlier={browsingEarlier && loading}
             >
-              {!sourceReady && messages.length > 0 ? <p className="conversation-module__state" role="status">缓存会话</p> : null}
-              {browsingEarlier ? <button type="button" className="conversation-module__latest" title="回到最新消息" aria-label="回到最新消息"
-                disabled={loading} onClick={() => void returnToLatest()}><ArrowDown size={16} /></button> : null}
+              {!sourceReady && visibleRows.length > 0 ? <p className="conversation-module__state" role="status">缓存会话</p> : null}
               {olderCursor === null || selectedId === null ? null : (
                 <button
                   className="conversation-module__older"
@@ -1280,12 +1354,15 @@ export function PersonalConversationSurface({
                 <p className="conversation-module__state" role="status">
                   正在读取消息
                 </p>
-              ) : messages.length === 0 ? (
+              ) : visibleRows.length === 0 ? (
                 <p className="conversation-module__state">暂无消息</p>
               ) : null}
-              {messages.map((entry) => (
-                <article
-                  key={entry.message_id}
+              {presentedMessages.map(({ message: entry, text, segments, responseId, ...delivery }) => {
+                const profile = sourceReady && entry.author.actor_kind === "ai"
+                  ? profiles.get(profileKey(entry.author))
+                  : undefined;
+                return <article
+                  key={responseId === null ? entry.message_id : frameworkOutputKey(entry, personalOutputSourceKey)}
                   className="conversation-module__message"
                   data-assistant={entry.author.actor_kind === "ai"}
                   data-self={
@@ -1296,43 +1373,39 @@ export function PersonalConversationSurface({
                       self.source_workspace_id
                   }
                 >
-                  <header>
-                    {entry.author.avatar_data_url === null ? null : (
-                      <img
-                        className="personal-conversation__message-avatar"
-                        src={entry.author.avatar_data_url}
-                        alt=""
-                      />
-                    )}
-                    <strong>{entry.author.display_name}</strong>
-                    <span title={entry.author.source_device_id}>
-                      {entry.author.actor_kind === "ai" ? "AI" : "真人"} ·{" "}
-                      {entry.author.source_device_id.slice(0, 8)}
-                    </span>
-                    <time
-                      dateTime={new Date(entry.created_at_ms).toISOString()}
-                    >
-                      {new Date(entry.created_at_ms).toLocaleTimeString(
-                        "zh-CN",
-                        {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        },
-                      )}
-                    </time>
-                  </header>
+                  <ConversationMessageAuthor
+                    identityKey={JSON.stringify(["personal", workspaceId, personalParticipantKey(entry.author)])}
+                    displayName={entry.author.display_name}
+                    detail={`${entry.author.actor_kind === "ai" ? "AI" : "真人"} · ${entry.author.source_device_id.slice(0, 8)}`}
+                    detailTitle={entry.author.source_device_id}
+                    avatarDataUrl={profile === undefined ? entry.author.avatar_data_url : profile.avatar_data_url}
+                    createdAtMs={entry.created_at_ms}
+                  />
+                  {replyContext(entry.reply_to_message_id)}
                   <ConversationMessageContent
-                    {...(entry.content === undefined ? {} : { content: entry.content })}
-                    legacyText={entry.body}
+                    assistant={entry.author.actor_kind === "ai"}
                     workspaceId={workspaceId}
                     scope="personal"
-                    conversationId={entry.conversation_id}
-                    messageId={entry.message_id}
-                    remote={!localHost}
-                    {...(entry.files === undefined ? {} : { files: entry.files })}
+                    contentComplete={delivery.contentComplete}
+                    segments={segments.map((segment) => ({
+                      content: segment.content, legacyText: segment.body, files: segment.files,
+                      conversationId: segment.conversation_id, messageId: segment.message_id,
+                      sourceReady: hasMessageSource(segment),
+                    }))}
                   />
-                </article>
-              ))}
+                  <FrameworkOutputDeliveryNotice {...delivery} />
+                  <footer>
+                    <ConversationMessageCopy partial={!delivery.contentComplete}
+                      text={delivery.contentComplete ? text : segments.map((segment) => segment.body).join("\n")} />
+                    {canReply && hasMessageSource(entry) && (responseId === null || entry.response_ordinal === 0) ? (
+                      <button type="button" aria-label={`回复${entry.author.display_name}`} title="回复此消息" disabled={composer.sending}
+                        onMouseDown={(event) => { if (markdownInput.tools.composing()) event.preventDefault(); }} onClick={() => beginReply(entry)}>
+                        <Quote size={13} aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </footer>
+                </article>;
+              })}
               {selectedPending.map((intent) => (
                 <article
                   className="personal-conversation__pending"
@@ -1340,6 +1413,7 @@ export function PersonalConversationSurface({
                 >
                   <strong>发送结果待确认</strong>
                   <p>{intent.request.body}</p>
+                  {replyContext(intent.request.reply_to_message_id)}
                   <span>{intent.request.author.display_name}</span>
                   <button
                     type="button"
@@ -1354,7 +1428,7 @@ export function PersonalConversationSurface({
                     type="button"
                     title="重试原消息"
                     aria-label="重试原消息"
-                    disabled={composer.sending}
+                    disabled={composer.sending || (intent.request.reply_to_message_id !== undefined && !canReply)}
                     onClick={() => void retry(intent)}
                   >
                     <RotateCw size={16} />
@@ -1364,29 +1438,34 @@ export function PersonalConversationSurface({
               {selectedContentPending.map((intent) => <article className="personal-conversation__pending" key={intent.request.request.mutation_id}>
                 <strong>发送结果待确认</strong>
                 <p>{intent.request.request.body}</p>
+                {replyContext(intent.request.request.reply_to_message_id)}
                 <span>{intent.request.request.author.display_name}</span>
                 <button type="button" title="检查原消息回执" aria-label="检查原消息回执" disabled={composer.sending || refreshing} onClick={() => void handleRefresh()}><RefreshCw size={16} /></button>
-                <button type="button" title="重试原消息" aria-label="重试原消息" disabled={composer.sending || runtime.publishContent === undefined} onClick={() => void retryContent(intent)}><RotateCw size={16} /></button>
+                <button type="button" title="重试原消息" aria-label="重试原消息" disabled={composer.sending || runtime.publishContent === undefined ||
+                  (intent.request.request.reply_to_message_id !== undefined && !canReply)} onClick={() => void retryContent(intent)}><RotateCw size={16} /></button>
               </article>)}
               {selectedFilePending.map((intent) => <article className="personal-conversation__pending" key={intent.request.request.mutation_id}>
                 <strong>发送结果待确认</strong>
                 <p>{intent.request.request.body}</p>
+                {replyContext(intent.request.request.reply_to_message_id)}
                 <span>{intent.request.request.author.display_name}</span>
                 <button type="button" title="检查原消息回执" aria-label="检查原消息回执" disabled={composer.sending || refreshing}
                   onClick={() => void handleRefresh()}><RefreshCw size={16} /></button>
               </article>)}
-            </div>
+            </ConversationMessageViewport>
             {!readOnly && <form
               className="conversation-module__composer"
               onSubmit={(event) => void send(event)}
             >
-              {composer.files.length === 0 && composer.attachments.length === 0 ? null : (
+              {composer.files.length === 0 && composer.attachments.length === 0 && replyingTo === null ? null : (
                 <div className="conversation-module__composer-drafts">
                   <ConversationImageDrafts attachments={composer.attachments} disabled={composer.sending || pickingImages} onRemove={composer.removeAttachment}/>
                   <ConversationFileDrafts files={composer.files} disabled={composer.sending || pickingFiles} onRemove={composer.removeFile} />
+                  {replyingTo === null ? null : <ConversationReplyDraft target={replyingTo} disabled={composer.sending} onCancel={cancelReply} />}
                 </div>
               )}
               <div className="conversation-module__composer-toolbar" role="toolbar" aria-label="消息工具">
+                <ConversationMarkdownTools key={markdownInput.scopeKey} {...markdownInput.tools} />
                 <button type="button" className="conversation-module__composer-button" aria-label="添加图片"
                   title={mediaSupport === "supported" ? "添加图片" : mediaSupport === "unknown" ? "正在确认图片能力" : "对方尚不支持图片消息"}
                   disabled={composer.sending || pickingImages || pickingFiles || !knownConversation || mediaSupport !== "supported" ||
@@ -1413,6 +1492,8 @@ export function PersonalConversationSurface({
               </div>
               <div className="conversation-module__composer-input">
                 <textarea
+                  key={markdownInput.scopeKey}
+                  {...markdownInput.textarea}
                   aria-label={`发送给${title}`}
                   placeholder="写一条消息"
                   maxLength={4_000}
@@ -1421,9 +1502,6 @@ export function PersonalConversationSurface({
                   disabled={
                     composer.sending || self === null || !knownConversation
                   }
-                  onChange={(event) =>
-                    composer.setDraft(event.currentTarget.value)
-                  }
                   onPaste={(event) => {
                     const image = clipboardImageFromPaste(event.nativeEvent);
                     if (image === null) return;
@@ -1431,11 +1509,13 @@ export function PersonalConversationSurface({
                     void pickImages(image);
                   }}
                   onKeyDown={(event) => {
-                    if (
-                      event.key === "Enter" &&
-                      !event.shiftKey &&
-                      !event.nativeEvent.isComposing
-                    ) {
+                    if (markdownInput.handleKeyDown(event)) return;
+                    if (event.key === "Escape" && replyingTo !== null && !composer.sending &&
+                      !event.currentTarget.form?.querySelector(".conversation-markdown-trigger[aria-expanded='true']")) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      cancelReply();
+                    } else if (event.key === "Enter" && !event.shiftKey) {
                       event.preventDefault();
                       event.currentTarget.form?.requestSubmit();
                     }
@@ -1454,6 +1534,7 @@ export function PersonalConversationSurface({
                       composer.sending ||
                       self === null ||
                       !knownConversation ||
+                      (replyingTo !== null && !canReply) ||
                       pickingFiles ||
                       pickingImages ||
                       (composer.draft.trim() === "" && composer.attachments.length === 0 && composer.files.length === 0)
@@ -1476,11 +1557,12 @@ export function PersonalConversationSurface({
           </p>
         )}
       </div>
+      </>}
     </section>
   );
 }
 
-function profileKey(contact: PersonalConversationContact): string {
+function profileKey(contact: Pick<PersonalConversationAuthor, "actor_id" | "source_device_id" | "source_workspace_id">): string {
   return JSON.stringify([
     contact.actor_id,
     contact.source_device_id,
@@ -1506,7 +1588,7 @@ function PersonalContact({
       className="conversation-module__contact"
       type="button"
       aria-current={active ? "page" : undefined}
-      title={label}
+      title={`${label} · ${meta}`}
       onClick={onClick}
     >
       <span className="conversation-module__avatar" aria-hidden="true">

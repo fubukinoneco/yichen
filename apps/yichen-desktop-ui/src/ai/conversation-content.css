@@ -61,6 +61,7 @@
   margin: 8px 0;
 }
 .conversation-content-files > * { min-width: 0; }
+.conversation-content-files > .conversation-content-image { margin: 0; }
 
 .conversation-content-images {
   display: flex;

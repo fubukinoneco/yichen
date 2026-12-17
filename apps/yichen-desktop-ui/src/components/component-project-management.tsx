@@ -2,7 +2,8 @@ import { Archive, Import, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ProjectPluginCreate } from "../modules/conversation/project-plugin-create.js";
 import { ProjectPluginArchiveDialog, useProjectPluginArchives } from "../modules/conversation/project-plugin-archive.js";
-import { ProjectPluginDialog, ProjectPluginPage, useProjectPlugins } from "../modules/conversation/interactive-project-plugins.js";
+import { ProjectPluginDialog, ProjectPluginPage, ProjectPluginRecovery, useProjectPlugins } from "../modules/conversation/interactive-project-plugins.js";
+import { useProjectPluginFolderNavigation } from "../modules/conversation/interactive-workbench.js";
 import { interactiveConversationRuntime, type InteractiveConversationRuntime, type InteractiveProject } from "../platform/interactive-conversation-runtime.js";
 import { projectPluginArchiveRuntime } from "../platform/project-plugin-archive-runtime.js";
 import { importModDistribution } from "../platform/mod-store-distribution.js";
@@ -11,8 +12,9 @@ import { BlankComponentCreate } from "./blank-component-create.js";
 
 // Management projections deliberately bypass the component instance list: the
 // original root and Sequence registration, not a new installation, own these rows.
-export function ComponentProjectManagement({ runtime = interactiveConversationRuntime, onCatalogChanged }: Readonly<{
+export function ComponentProjectManagement({ runtime = interactiveConversationRuntime, onCatalogChanged, workspaceId = null, onOpenWorkbench }: Readonly<{
   runtime?: InteractiveConversationRuntime; onCatalogChanged: () => Promise<void>;
+  workspaceId?: string | null; onOpenWorkbench?: () => void;
 }>) {
   const [owner] = useState(() => ({}));
   const [rows, setRows] = useState<readonly InteractiveProject[]>([]);
@@ -46,6 +48,7 @@ export function ComponentProjectManagement({ runtime = interactiveConversationRu
   const refresh = useCallback(async (seek?: string) => { setRows([]); setNext(null); await read(null, seek); }, [read]);
   const selected = useRef<string | null>(null);
   const controller = useProjectPlugins(runtime.projectPlugins, true, owner, () => refresh(selected.current ?? undefined));
+  const locateFolders = useProjectPluginFolderNavigation(runtime);
   selected.current = controller.projectId;
   const archives = useProjectPluginArchives(projectPluginArchiveRuntime, owner);
   const projectAvailable = runtime.projectPlugins !== undefined;
@@ -55,13 +58,18 @@ export function ComponentProjectManagement({ runtime = interactiveConversationRu
     return () => { ++generation.current; };
   }, [projectAvailable, refresh]);
   const lock = controller.busy || controller.unknown || controller.dialog !== null || archives.busy || archives.dialog !== null || importing || creating !== null;
-  function created(id: string) { setCreating(null); controller.openCreated(id); void refresh(id); }
+  const setFolders = locateFolders && onOpenWorkbench ? (project: InteractiveProject) => {
+    if (lock) return;
+    if (locateFolders(project)) onOpenWorkbench();
+    else setError("当前无法打开这个项目的工作台文件夹设置。");
+  } : undefined;
+  function openProject(id: string) { setCreating(null); controller.openCreated(id); void refresh(id); }
   function refreshCatalog() {
     void onCatalogChanged().catch(() => setError("组件列表暂未更新，请重新打开组件管理核对。"));
   }
   async function distribution() {
     if (lock) return;
-    setImporting(true); setError(null); setNotice(null);
+    setImporting(true); setError(null); setNotice(null); archives.cancel();
     try {
       const result = await importModDistribution();
       if (result.status === "candidate") setNotice(`已加入仓库待审：${result.name}。尚未安装。`);
@@ -72,28 +80,34 @@ export function ComponentProjectManagement({ runtime = interactiveConversationRu
     <header><h2>管理组件</h2></header>
     <div className="interactive-plugins__toolbar">
       <button type="button" disabled={lock} onClick={() => {
-        setKind("generic"); setError(null); setNotice(null); setCreating(projectCreateAvailable ? "choose" : "generic");
+        archives.cancel(); setKind("generic"); setError(null); setNotice(null); setCreating(projectCreateAvailable ? "choose" : "generic");
       }}><Plus size={16} /> 创建组件</button>
-      {projectAvailable && <button type="button" disabled={lock} onClick={() => void archives.previewImport()}><Archive size={16} /> 导入易辰项目</button>}
+      {projectAvailable && <button type="button" disabled={lock} onClick={() => {
+        setError(null); setNotice(null); void archives.previewImport();
+      }}><Archive size={16} /> 导入易辰项目 ZIP</button>}
       <button type="button" disabled={lock} onClick={() => void distribution()}><Import size={16} /> 导入通用分发 ZIP</button>
       {projectAvailable && <button type="button" disabled={lock || loading} title="刷新" aria-label="刷新项目组件" onClick={() => void refresh(controller.projectId ?? undefined)}>
         <RefreshCw size={16} /></button>}
     </div>
     {error || controller.error || archives.error ? <p role="alert">{error ?? controller.error ?? archives.error}</p> : null}
     {archives.notice || notice ? <p role="status">{archives.notice ?? notice}</p> : null}
+    {controller.notice ? <p role="status">{controller.notice}</p> : null}
     {!projectAvailable ? null : controller.projectId === null ? <>
       <ul>{rows.map((p) => <li key={p.project_id}><button type="button" disabled={lock} onClick={() => controller.open(p)}>
         {p.project_plugin?.name ?? p.title}</button><small>{p.project_plugin_pending ? "有待核对操作" :
-          p.project_plugin?.state === "prepared" ? "已保存，导航待核对" : "易辰项目"}</small></li>)}</ul>
+          p.project_plugin?.state === "prepared" ? "易辰项目 · 已保存" : "易辰项目"}</small></li>)}</ul>
       {next && <button type="button" disabled={lock || loading} onClick={() => void read(next)}>继续读取目录</button>}
     </> : <ProjectPluginPage key={controller.projectId} projectId={controller.projectId}
       project={rows.find((p) => p.project_id === controller.projectId)} controller={controller}
-      edit={(p, action) => void controller.edit(p, action)} exportArchive={(p) => void archives.previewExport(p)}
+      host="components" workspaceId={workspaceId} conversationRuntime={runtime} externalBusy={lock}
+      edit={(p, action) => { if (!lock) void controller.edit(p, action); }}
+      {...(setFolders ? { setFolders } : {})}
+      {...(archives.available ? { exportArchive: (p: InteractiveProject) => { if (!lock) void archives.previewExport(p); } } : {})}
       {...(archives.inspectSkill ? { inspectArchivedSkill: archives.inspectSkill } : {})} />}
-    {controller.unknown && <button type="button" disabled={controller.busy} onClick={() => void controller.reconcile()}>核对原操作</button>}
-    {controller.canContinue && <button type="button" disabled={controller.busy} onClick={() => void controller.continueOriginal()}>继续原操作</button>}
-    {controller.dialog && <ProjectPluginDialog dialog={controller.dialog} busy={controller.busy} error={controller.error}
-      onCancel={controller.cancel} onSubmit={(op) => void controller.submit(op)} onSetFolders={() => {}} />}
+    {controller.projectId === null ? <ProjectPluginRecovery controller={controller} /> : null}
+    {controller.dialog && <ProjectPluginDialog key={`${controller.dialog.project.project_id}/${controller.dialog.action}`}
+      dialog={controller.dialog} busy={controller.busy} error={controller.error}
+      onCancel={controller.cancel} onSubmit={(op) => void controller.submit(op)} />}
     {creating === "choose" && <LocalConfirmationForm title="创建组件" icon={Plus} confirmLabel="继续"
       busy={false} disabled={kind === "project" && !projectCreateAvailable} error={null}
       onCancel={() => setCreating(null)} onConfirm={() => setCreating(kind)}>
@@ -104,7 +118,9 @@ export function ComponentProjectManagement({ runtime = interactiveConversationRu
     </LocalConfirmationForm>}
     {creating === "generic" && <BlankComponentCreate onClose={() => { setCreating(null); refreshCatalog(); }}
       onCreated={({ name }) => { setCreating(null); setNotice(`已创建：${name}`); refreshCatalog(); }} />}
-    {creating === "project" && <ProjectPluginCreate runtime={runtime} onCreated={created} onClose={() => setCreating(null)} />}
-    <ProjectPluginArchiveDialog controller={archives} onImported={(result) => created(result.project_id)} />
+    {creating === "project" && <ProjectPluginCreate runtime={runtime} onCreated={(id) => {
+      setNotice("易辰项目已保存。"); openProject(id);
+    }} onClose={() => setCreating(null)} />}
+    <ProjectPluginArchiveDialog controller={archives} onImported={(result) => openProject(result.project_id)} />
   </section>;
 }

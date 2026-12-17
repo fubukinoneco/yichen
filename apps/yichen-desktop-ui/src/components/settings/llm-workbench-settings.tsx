@@ -43,6 +43,7 @@ import { ModelsSection } from "./llm-workbench/models.js";
 import { PermissionSettings } from "./llm-workbench/permissions.js";
 import { OcrSection, useWorkbenchOcrSettings } from "./llm-workbench/ocr.js";
 import { WorkbenchPluginSettings } from "./llm-workbench/plugins.js";
+import { projectPluginSkillLimitRuntime, type ProjectPluginSkillLimitRuntime } from "../../platform/project-plugin-skill-limit.js";
 import { LlmSettingsNotice } from "./llm-workbench/shared.js";
 import { ToolsSection, type ToolDirectoryPage } from "./llm-workbench/tools.js";
 import { settingsDiagnosticCode } from "./settings-diagnostic.js";
@@ -104,9 +105,11 @@ export function LlmWorkbenchSettingsPanel({
   commandStatus = isTauri() ? workbenchCommandStatusRuntime : undefined,
   compactionPreference = isTauri() ? compactionPreferenceRuntime : undefined,
   pluginRuntime = isTauri() ? interactiveConversationRuntime.plugins : undefined,
+  pluginSkillLimit = isTauri() ? projectPluginSkillLimitRuntime : undefined,
   childModelNotesRuntime = isTauri() ? workbenchChildModelNotesRuntime : undefined,
   voiceRoleSettingsRuntime = isTauri() ? workbenchVoiceSettingsRuntime : undefined,
   onOpenApprovalChannels,
+  onOpenExternalCliSettings,
   initialSnapshot,
   initialSection = "models",
 }: Readonly<{
@@ -118,9 +121,11 @@ export function LlmWorkbenchSettingsPanel({
   commandStatus?: WorkbenchCommandStatusRuntime;
   compactionPreference?: CompactionPreferenceRuntime;
   pluginRuntime?: InteractivePluginRuntime;
+  pluginSkillLimit?: ProjectPluginSkillLimitRuntime;
   childModelNotesRuntime?: ChildModelNotesRuntime;
   voiceRoleSettingsRuntime?: WorkbenchVoiceSettingsRuntime;
   onOpenApprovalChannels?: (() => void) | undefined;
+  onOpenExternalCliSettings?: (() => void) | undefined;
   initialSnapshot?: LlmWorkbenchControlSnapshot;
   initialSection?: InitialSection;
 }>) {
@@ -219,9 +224,14 @@ export function LlmWorkbenchSettingsPanel({
   const dirty = EDITABLE_SECTIONS.some(sectionDirty);
   settingsDirty.current = dirty;
 
+  function pluginSettingsBusy() {
+    const changed = ':is([data-settings-pending="true"],[data-settings-dirty="true"])';
+    return Boolean(pane.current?.querySelector(`:is(.interactive-plugins--settings,[data-project-plugin-limit])${changed}, .interactive-plugins--settings ${changed}`));
+  }
+
   function selectPage(next: SettingsPage) {
     if (next === page || savingRef.current || sequencePending) return;
-    if (page === "plugins" && pane.current?.querySelector('.interactive-plugins--settings:is([data-settings-pending="true"],[data-settings-dirty="true"]), .interactive-plugins--settings :is([data-settings-pending="true"],[data-settings-dirty="true"])')) return;
+    if (page === "plugins" && pluginSettingsBusy()) return;
     if (page === "permissions" && pane.current?.querySelector('.llm-permission-settings[data-settings-pending="true"]')) return;
     if (isToolPage(next)) setToolPage(next);
     setVisited((previous) => previous.has(next) ? previous : new Set([...previous, next]));
@@ -230,7 +240,7 @@ export function LlmWorkbenchSettingsPanel({
 
   function refreshPage() {
     if (savingRef.current || sequencePending) return;
-    if (page === "plugins" && pane.current?.querySelector('.interactive-plugins--settings:is([data-settings-pending="true"],[data-settings-dirty="true"]), .interactive-plugins--settings :is([data-settings-pending="true"],[data-settings-dirty="true"])')) return;
+    if (page === "plugins" && pluginSettingsBusy()) return;
     if (page === "permissions" && pane.current?.querySelector('.llm-permission-settings:is([data-settings-pending="true"],[data-settings-dirty="true"])')) return;
     if (page === "execution" && pane.current?.querySelector('[data-workbench-compaction-preference][data-settings-pending="true"]')) return;
     const scope = isToolPage(page) ? "tools" : page;
@@ -455,7 +465,8 @@ export function LlmWorkbenchSettingsPanel({
           {visited.has("permissions") ? <div hidden={page !== "permissions"}>
             <PermissionSettings runtime={permissionRuntime} refreshToken={pageRefresh.permissions ?? 0} />
           </div> : null}
-          {page === "plugins" ? <WorkbenchPluginSettings key={pageRefresh.plugins ?? 0} runtime={pluginRuntime} /> : null}
+          {page === "plugins" ? <WorkbenchPluginSettings key={pageRefresh.plugins ?? 0} runtime={pluginRuntime} skillLimit={pluginSkillLimit}
+            onOpenExternalCliSettings={onOpenExternalCliSettings} /> : null}
         </div>
         {saveSection === null ? null : (
           <SettingsSaveStatus message={sectionDirty(saveSection) ? "修改尚未保存" : "没有待保存的修改"}>

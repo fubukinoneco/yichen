@@ -22,6 +22,7 @@ function deferred() {
 const id = (value: number) => value.toString(16).padStart(32, "0");
 const defaultRef = "fixture:default";
 const alternateRef = "fixture:alternate";
+const cliRef = "official-cli:codex";
 const model = (ref: string, name: string) => ({ model_option_ref: ref, display_name: name, operations: ["chat"],
   capabilities: [], health: "healthy" as const, selectable: true, enabled: true });
 const options: InteractiveModelOptions = { default_model_option_ref: defaultRef, settings_revision: 1, catalog_revision: 2,
@@ -29,6 +30,7 @@ const options: InteractiveModelOptions = { default_model_option_ref: defaultRef,
     { ...model("fixture:review", "审批专用"), capabilities: ["approval_review_only"] },
     { ...model("fixture:ocr", "视觉专用"), operations: ["image_understanding"] },
     { ...model("fixture:offline", "已停用"), enabled: false, selectable: false }] };
+const cliOption = { ...model(cliRef, "GPT Codex CLI"), capabilities: ["official_cli_harness"] };
 const project = (value: number, title: string, parent: number | null, canCreate = true): InteractiveProject => ({
   project_id: id(value), title, revision: 1, created_at_unix_ms: 1, updated_at_unix_ms: 1, has_directory: false,
   parent_project_id: parent === null ? null : id(parent),
@@ -210,6 +212,46 @@ test("a conversation preview cannot bypass the default model required to start t
   }
 });
 
+test("native draft previews only CLI entries, without changing the provider default or fallback", async () => {
+  let disconnected = false;
+  const runtime = createInteractiveConversationRuntime(async (native, operation, request) => {
+    assert.equal(native, "llm_interactive_model_options");
+    assert.equal(operation, "llm.interactive.model_options");
+    assert.deepEqual(request, { draft: true });
+    if (disconnected) throw new Error("Furnace unavailable");
+    return { ...options, default_model_option_ref: cliRef, options: [cliOption,
+      { ...cliOption, model_option_ref: "official-cli:unknown" }] };
+  }, { nativeCliModelOptions: true, readControlSnapshot: async () => ({ schema_version: "2.0", operation: "llm.control.snapshot.result",
+    settings: { settings_revision: options.settings_revision }, model_settings: { default_main_model_ref: defaultRef }, model_options: options }) });
+  const read = required(runtime.draftModelOptions);
+  const preview = await read();
+  assert.equal(preview.default_model_option_ref, defaultRef);
+  assert.deepEqual(preview.options.map((row) => row.model_option_ref), [...options.options.map((row) => row.model_option_ref), cliRef]);
+  disconnected = true;
+  assert.equal((await read()).options.length, options.options.length);
+});
+
+test("first send preserves an explicit CLI choice after the session catalog rechecks it", async () => {
+  const f = await fixture();
+  const catalog = { ...options, default_model_option_ref: null, options: [...options.options, cliOption] };
+  f.hooks.draftCatalog = async () => catalog;
+  f.hooks.catalog = async () => catalog;
+  try {
+    await f.start();
+    await f.click("选择模型：无可用默认模型");
+    const cli = required([...f.doc.querySelectorAll<HTMLButtonElement>('[role="option"]')]
+      .find((row) => row.textContent?.includes("GPT Codex CLI")));
+    await act(async () => cli.click());
+    await f.type("显式执行 CLI");
+    await act(async () => { f.submit(); });
+    assert.equal(f.creates.length, 1);
+    assert.equal(f.turnWrites.length, 1);
+    const command = required(f.turnWrites[0]);
+    assert.ok(command.action === "start");
+    assert.equal(command.request.model_option_ref, cliRef);
+  } finally { await f.close(); }
+});
+
 test("an oversized first draft creates nothing; the exact edited message creates and sends once", async () => {
   const f = await fixture();
   const tail = "\n首条完整正文\u{1f4ac}";
@@ -246,6 +288,7 @@ test("empty and project drafts create only on valid send, then share the scoped 
     await f.start();
     assert.ok(f.findButton("选择模型：默认对话模型"));
     assert.equal(f.findButton("添加附件")?.disabled, true, "no attachment owner exists before creation");
+    assert.match(f.findButton("添加附件")?.title ?? "", /选择.*会话.*再添加附件/);
     assert.equal(f.findButton("在只读项目中开始新对话"), undefined);
     await f.click("选择模型：默认对话模型");
     const list = required(f.doc.querySelector('[role="listbox"]'));
@@ -276,7 +319,8 @@ test("empty and project drafts create only on valid send, then share the scoped 
     assert.equal(f.turnWrites.length, 1);
     const start = required(f.turnWrites[0]);
     assert.equal(start.action, "start");
-    assert.deepEqual(start.request, { ...interactiveScopeOf(standalone), request_id: start.request.request_id, text: message, model_option_ref: null });
+    assert.deepEqual(start.request, { ...interactiveScopeOf(standalone), request_id: start.request.request_id,
+      text: message, model_option_ref: null, question_ui: true });
     assert.ok(f.findButton(title)?.querySelector("svg.lucide-message-circle"));
     assert.ok(f.findButton(parent.title)?.querySelector("svg.lucide-folder-open"));
     await f.click("对话工作台");
@@ -284,6 +328,7 @@ test("empty and project drafts create only on valid send, then share the scoped 
 
     await f.click("在子项目中开始新对话");
     assert.equal(f.doc.querySelector(".next-page-header strong")?.textContent, "子项目 / 新对话");
+    assert.match(f.findButton("添加附件")?.title ?? "", /项目中选择或新建会话/);
     assert.equal(f.doc.activeElement, f.draft());
     assert.equal(f.creates.length, 1, "opening the project draft must not persist an empty session");
     await f.click("选择模型：默认对话模型");
@@ -297,7 +342,7 @@ test("empty and project drafts create only on valid send, then share the scoped 
     const scopedTurn = required(f.turnWrites[1]);
     assert.equal(scopedTurn.action, "start");
     assert.deepEqual(scopedTurn.request, { ...interactiveScopeOf(scoped), request_id: scopedTurn.request.request_id,
-      text: scoped.title, model_option_ref: alternateRef });
+      text: scoped.title, model_option_ref: alternateRef, question_ui: true });
     assert.equal(f.findButton(scoped.title)?.closest("ul")?.getAttribute("aria-label"), child.title);
     assert.equal(f.creates.length, 2);
     assert.equal(f.turnWrites.length, 2);

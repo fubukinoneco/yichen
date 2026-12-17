@@ -5,12 +5,13 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use yichen_managed_sidecar::{
-    ManagedSidecarConfig, ManagedSidecarErrorKind, ManagedSidecarHealth,
+    MANAGED_SIDECAR_REQUEST_TIMEOUT, ManagedSidecarConfig, ManagedSidecarErrorKind, ManagedSidecarHealth,
     ManagedSidecarMaintenanceOutcome, ManagedSidecarManager, ManagedSidecarProfile,
     ManagedSidecarStartOutcome,
 };
@@ -443,6 +444,11 @@ fn nested_interactive_furnace_rechecks_do_not_wait_for_an_ordinary_manager_tick(
             Ok(match route {
                 "conversation.framework.sequence_control.access" => json!({"state":"current","revision":observed}),
                 "llm-workbench-conversation-browser" => json!({"state":"current","availability_revision":observed}),
+                "llm-workbench-sequence-skill" if request.payload["kind"] == "check" => {
+                    assert_eq!(request.payload["pin"], json!({"package_id":"beichen.notes.organize",
+                        "version":"1.1.0","content_pin":"a".repeat(64)}));
+                    json!({"state":"available","revision":observed})
+                }
                 _ => json!({"state":"available","offers":[]}),
             })
         };
@@ -480,13 +486,19 @@ fn nested_interactive_furnace_rechecks_do_not_wait_for_an_ordinary_manager_tick(
         assert_eq!(pending.join().unwrap(), Ok(json!({"allowed":false})));
     });
     assert_eq!(calls.load(Ordering::Relaxed), 14);
+    // A child already has a pinned Skill. It must check the live revision, not rediscover it.
+    revision.store(17, Ordering::Release);
+    assert_eq!(check("child-skill-original"), Ok(json!({"allowed":true})));
+    revision.store(18, Ordering::Release);
+    assert_eq!(check("child-skill-revised"), Ok(json!({"allowed":false})));
+    assert_eq!(calls.load(Ordering::Relaxed), 16);
     // Business operations on a mixed route are never serviced by a private Check.
     assert_eq!(check("ineligible-effect"), Err(Error::OutcomeUnknown));
     manager.unregister_background_host_request_handler("llm-workbench-conversation-browser");
     manager.stop(StopReason::UserRequest).unwrap();
     assert!(!original.is_current());
     assert_eq!(check("scheduled-stale"), Err(Error::Unavailable));
-    assert_eq!(calls.load(Ordering::Relaxed), 14);
+    assert_eq!(calls.load(Ordering::Relaxed), 16);
     assert_eq!(spawn_count(&root), 1);
 }
 
@@ -535,6 +547,160 @@ fn wait_for_phase(manager: &mut ManagedSidecarManager, expected: ProcessPhase, t
 
 fn assert_protocol_timeout(error: yichen_managed_sidecar::ManagedSidecarError) {
     assert_eq!(error.kind(), ManagedSidecarErrorKind::ProtocolTimedOut);
+}
+
+fn cold_transport_fixture(
+    root: &TestRoot,
+    process_id: &str,
+    plan: &str,
+    delay_ms: &str,
+) -> (ManagedSidecarManager, Arc<Mutex<Vec<serde_json::Value>>>) {
+    let profile = ManagedSidecarProfile::new(
+        process_id,
+        "YICHEN_MANAGED_SIDECAR_FIXTURE_TOKEN",
+        "fixture.sidecar.v1",
+        "fixture.sidecar",
+    )
+    .and_then(|profile| profile.with_legacy_startup_retry_limit(3))
+    .and_then(|profile| profile.with_staged_runtime_startup(MANAGED_SIDECAR_REQUEST_TIMEOUT))
+    .unwrap();
+    let config = ManagedSidecarConfig::new(
+        profile,
+        compile_fixture(root),
+        root.runtime().join("_internal"),
+        root.data_root(),
+    )
+    .and_then(|config| config.with_startup_option("--fixture-plan", plan))
+    .and_then(|config| config.with_startup_option("--fixture-delay-ms", delay_ms))
+    .unwrap()
+    .with_channel_state_control();
+    let mut manager = ManagedSidecarManager::new(config).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::clone(&events);
+    manager.set_diagnostic_observer(move |event| {
+        if event["operation_class"] == "startup" {
+            capture.lock().unwrap().push(event);
+        }
+    });
+    (manager, events)
+}
+
+#[test]
+#[ignore = "acceptance: real 9-second hello, health and heartbeat waits"]
+fn workbench_cold_transport_accepts_slow_hello_and_first_health_but_not_slow_heartbeat() {
+    let root = TestRoot::new();
+    let (mut manager, events) =
+        cold_transport_fixture(&root, "llm.workbench.sidecar", "delay_hello_and_health", "9000");
+    manager.set_diagnostic_caller_sequence(42);
+    assert_eq!(manager.start().unwrap(), ManagedSidecarStartOutcome::Started);
+    let (hello_ms, initial_health_ms, total_ms) = {
+        let events = events.lock().unwrap();
+        let phase = |event: &serde_json::Value| event["phase"].as_str().unwrap().to_owned();
+        assert_eq!(
+            events.iter().map(phase).collect::<Vec<_>>(),
+            [
+                "startup_spawn_started", "startup_spawn_finished", "startup_hello_started",
+                "startup_hello_finished", "startup_initial_health_started", "startup_initial_health_finished",
+            ]
+        );
+        for event in events.iter() {
+            assert_eq!(event.as_object().unwrap().len(), 9);
+            assert_eq!(event["worker_generation"], 1);
+            assert_eq!(event["caller_request_sequence"], 42);
+            assert_eq!(event["startup_timeout_ms"], 20_000);
+            for key in ["source", "operation_class", "phase", "elapsed_ms", "outcome", "error_kind"] {
+                assert!(event.get(key).is_some(), "diagnostic field {key}");
+            }
+        }
+        let elapsed = |index: usize| events[index]["elapsed_ms"].as_u64().unwrap();
+        assert_eq!(events[5]["outcome"], "succeeded");
+        (elapsed(3) - elapsed(2), elapsed(5) - elapsed(4), elapsed(5))
+    };
+    assert!(hello_ms > 8000 && initial_health_ms > 8000 && total_ms < 20_000);
+    let start = Instant::now();
+    assert_protocol_timeout(manager.health().expect_err("regular health still has eight seconds"));
+    let heartbeat_ms = start.elapsed().as_millis();
+    assert!(heartbeat_ms >= 7900 && heartbeat_ms < 15_000);
+    assert_eq!(events.lock().unwrap().len(), 6, "heartbeat isn't a cold start");
+    manager.stop(StopReason::ApplicationShutdown).unwrap();
+    println!("workbench_cold_transport hello_ms={hello_ms} first_health_ms={initial_health_ms} total_ms={total_ms} heartbeat_timeout_ms={heartbeat_ms}");
+}
+
+#[test]
+#[ignore = "acceptance: real shared 20-second startup deadline and delayed replacement"]
+fn workbench_cold_transport_has_one_deadline_and_recovers_on_its_next_spawn() {
+    use std::sync::atomic::AtomicBool;
+    use yichen_contracts::TraceContext;
+
+    let root = TestRoot::new();
+    let (mut manager, events) = cold_transport_fixture(
+        &root, "llm.workbench.sidecar", "delay_hello_and_health,delay_hello_with_requests", "12000",
+    );
+    assert_protocol_timeout(manager.start().expect_err("two 12-second phases exceed one budget"));
+    assert_eq!(manager.snapshot().phase, ProcessPhase::RestartBackoff);
+    assert_eq!(manager.snapshot().operating_system_pid, None);
+    let budget_elapsed_ms = {
+        let events = events.lock().unwrap();
+        assert_eq!(events[3]["phase"], "startup_hello_finished");
+        assert_eq!(events[3]["outcome"], "succeeded");
+        let failed = events.last().unwrap();
+        assert_eq!(failed["phase"], "startup_initial_health_finished");
+        assert_eq!(failed["outcome"], "failed");
+        assert_eq!(failed["error_kind"], "protocol_timed_out");
+        failed["elapsed_ms"].as_u64().unwrap()
+    };
+    assert!((19_900..23_000).contains(&budget_elapsed_ms));
+    let failed_worker = manager.worker_generation_witness();
+    assert!(failed_worker.ended_proof().is_some());
+    assert_eq!(
+        wait_for_next_spawn(&mut manager, &root, 1, Duration::from_secs(16)),
+        ManagedSidecarMaintenanceOutcome::Restarted,
+    );
+    assert_eq!(spawn_count(&root), 2);
+    assert_eq!(manager.snapshot().phase, ProcessPhase::Running);
+    let recovery_ms = {
+        let events = events.lock().unwrap();
+        let recovered = events.last().unwrap();
+        assert_eq!(recovered["worker_generation"], 2);
+        assert_eq!(recovered["phase"], "startup_initial_health_finished");
+        assert_eq!(recovered["outcome"], "succeeded");
+        recovered["elapsed_ms"].as_u64().unwrap()
+    };
+    assert!(recovery_ms > 8_000 && recovery_ms < 20_000);
+
+    let start = Instant::now();
+    let mut seen = false;
+    let error = manager.execute_request_with_timeout(
+        "isolated-request".to_owned(),
+        "fixture.waiting".to_owned(),
+        TraceContext::root("1".repeat(32), "2".repeat(16)).unwrap(),
+        serde_json::json!({}),
+        Duration::from_millis(750),
+        &AtomicBool::new(false),
+        |event| seen |= event.payload["waiting"] == true,
+    ).expect_err("ordinary request still uses its own deadline");
+    assert!(seen);
+    assert_eq!(error.kind(), ManagedSidecarErrorKind::RequestTimedOut);
+    let request_timeout_ms = start.elapsed().as_millis();
+    assert!(request_timeout_ms >= 700 && request_timeout_ms < 5_000);
+    manager.stop(StopReason::ApplicationShutdown).unwrap();
+    println!("workbench_cold_transport combined_timeout_ms={budget_elapsed_ms} recovery_ms={recovery_ms} ordinary_timeout_ms={request_timeout_ms}");
+}
+
+#[test]
+#[ignore = "acceptance: real eight-second control for a different staged worker"]
+fn non_workbench_cold_transport_keeps_original_deadline() {
+    let root = TestRoot::new();
+    let (mut manager, events) =
+        cold_transport_fixture(&root, "llm.workbench.fixture", "delay_hello_and_health", "9000");
+    let start = Instant::now();
+    assert_protocol_timeout(manager.start().expect_err("other staged workers still time out"));
+    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(manager.snapshot().phase, ProcessPhase::RestartBackoff);
+    let startup_timeout_ms = start.elapsed().as_millis();
+    assert!(startup_timeout_ms >= 7900 && startup_timeout_ms < 15_000);
+    manager.stop(StopReason::ApplicationShutdown).unwrap();
+    println!("non_workbench_cold_transport startup_timeout_ms={startup_timeout_ms}");
 }
 
 #[test]

@@ -323,7 +323,9 @@ def test_runner_uses_frozen_profile_and_current_trigger_for_projection():
     root = message_event("old-root")
     trigger = message_event("current-trigger")
     assembly = SimpleNamespace(snapshot=SimpleNamespace(meme_profile=dict(DEFAULT_PROFILE)))
-    context = SimpleNamespace(root_event=root, trigger_event=trigger)
+    context = SimpleNamespace(
+        root_event=root, trigger_event=trigger, run_state=SimpleNamespace(run_id=new_run_id()),
+    )
     library.profile["prefix"] = "/changed"
     _, items = runner._project_output_items(
         _output(AssistantMessageItem(content="/表情 分类开心")), context, assembly,
@@ -344,7 +346,7 @@ def test_tool_context_preserves_actual_trigger_without_changing_original_owner(t
         root_event=root, trigger_event=trigger, logical_work_thread=None,
         run_state=SimpleNamespace(run_id=run_id), is_cancelled=lambda: False,
         begin_effect=lambda: None, generation=1, budget_owner_run_id=None,
-        model_visible_information=None,
+        model_visible_information=None, managed_child_binding=None,
     )
     runner = object.__new__(AgentRunner)
     tool_context = runner._tool_context(context, assembly, invocation_id=invocation_id)

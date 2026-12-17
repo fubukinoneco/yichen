@@ -38,11 +38,6 @@ const VERSION: &str = "0.21.0";
 const PACKAGE_SUMMARY: &str = "易辰框架原生接口；page_capture 用于获取易辰主前端当前页面图像，不截电脑屏幕或视觉模块目标。其他原生操作按原有授权开放，先读取具体工具定义。";
 const NATIVE_CONTROL_PERMISSION: &str = "agent_control.native";
 
-const VISION_CONTROL_PACKAGE_ID: &str = "yichen.vision_control";
-const VISION_CONTROL_PROVIDER_MODULE: &str = "module.vision_control";
-const VISION_CONTROL_MANUAL_REF: &str = "manual.vision_control";
-const VISION_CONTROL_VERSION: &str = "0.1.0";
-
 pub(crate) fn apply_framework_capture_visibility(
     visibility: &mut yichen_tool_registry::YichenToolVisibilityContext,
 ) {
@@ -68,12 +63,20 @@ pub(crate) fn apply_framework_capture_visibility(
     }
 }
 
-pub const VISION_CONTROL_HOTKEY_TOOL_ID: &str = "yichen.vision_control.hotkey";
-pub const VISION_CONTROL_CAPTURE_TOOL_ID: &str = "yichen.vision_control.capture";
-pub const VISION_CONTROL_POINTER_CLICK_TOOL_ID: &str = "yichen.vision_control.pointer_click";
-pub const VISION_CONTROL_POINTER_MOVE_TOOL_ID: &str = "yichen.vision_control.pointer_move";
-pub const VISION_CONTROL_SCROLL_TOOL_ID: &str = "yichen.vision_control.scroll";
-pub const VISION_CONTROL_TEXT_INPUT_TOOL_ID: &str = "yichen.vision_control.text_input";
+const COMPUTER_USE_PACKAGE_ID: &str = "yichen.computer_use";
+const COMPUTER_USE_PROVIDER: &str = crate::beichen_computer_use::PROVIDER;
+const COMPUTER_USE_MANUAL: &str = "manual.computer_use";
+const COMPUTER_USE_VERSION: &str = "0.3.0";
+const COMPUTER_USE_CAPTURE_TOOL_ID: &str = "yichen.computer_use.capture";
+const COMPUTER_USE_ACCESS_TOOL_ID: &str = "yichen.computer_use.request_access";
+const COMPUTER_USE_ENTER_TOOL_ID: &str = "yichen.computer_use.enter";
+const COMPUTER_USE_STATUS_TOOL_ID: &str = "yichen.computer_use.status";
+const COMPUTER_USE_STOP_TOOL_ID: &str = "yichen.computer_use.stop";
+const COMPUTER_USE_HOTKEY_TOOL_ID: &str = "yichen.computer_use.hotkey";
+const COMPUTER_USE_POINTER_CLICK_TOOL_ID: &str = "yichen.computer_use.pointer_click";
+const COMPUTER_USE_POINTER_MOVE_TOOL_ID: &str = "yichen.computer_use.pointer_move";
+const COMPUTER_USE_SCROLL_TOOL_ID: &str = "yichen.computer_use.scroll";
+const COMPUTER_USE_TEXT_INPUT_TOOL_ID: &str = "yichen.computer_use.text_input";
 
 pub const AGENT_STATUS_TOOL_ID: &str = "yichen.agent_control.status";
 pub const AGENT_DIAGNOSTICS_TOOL_ID: &str = "yichen.agent_control.diagnostics";
@@ -768,53 +771,104 @@ pub fn agent_control_tool_package() -> YichenToolPackage {
 }
 
 #[must_use]
-pub fn vision_control_tool_package() -> YichenToolPackage {
+pub fn computer_use_tool_package() -> YichenToolPackage {
     YichenToolPackage {
-        package_id: VISION_CONTROL_PACKAGE_ID.to_owned(),
-        version: VISION_CONTROL_VERSION.to_owned(),
-        display_name: "用户授权视觉目标".to_owned(),
-        summary: "用户开启视觉后可重拍已选目标；控制模式另开放有界键鼠输入，最近截图坐标或 1000x1000 归一化坐标。工具不能另选窗口、屏幕、区域或路径。".to_owned(),
-        manual_ref: VISION_CONTROL_MANUAL_REF.to_owned(),
-        provider_module: VISION_CONTROL_PROVIDER_MODULE.to_owned(),
+        package_id: COMPUTER_USE_PACKAGE_ID.to_owned(),
+        version: COMPUTER_USE_VERSION.to_owned(),
+        display_name: "Computer Use".to_owned(),
+        summary: "在本机北辰对话中查看获准的外部窗口或显示器，并操作获准的前台外部窗口。".to_owned(),
+        manual_ref: COMPUTER_USE_MANUAL.to_owned(),
+        provider_module: COMPUTER_USE_PROVIDER.to_owned(),
         tools: vec![
-            vision_control_definition(
-                VISION_CONTROL_CAPTURE_TOOL_ID,
-                "重拍用户所选视觉目标",
-                "仅重拍用户已经选择且启用的目标，使用当前会话分辨率；未看清时按需调用，不接收目标、坐标、区域或路径参数。",
+            computer_use_definition(
+                COMPUTER_USE_CAPTURE_TOOL_ID,
+                "查看本次 Computer Use 目标",
+                "截取获准的外部窗口或显示器图像。",
+                json!({"type":"object","properties":{"target": computer_use_capture_target_schema()},
+                    "description":"不传 target 时，仅捕获已进入的当前操作窗口；指定 target 取得只读截图而非操作帧。",
+                    "additionalProperties":false}),
+            ),
+            computer_use_definition(
+                COMPUTER_USE_ENTER_TOOL_ID,
+                "进入窗口操作",
+                "进入本轮已获准且已在前台的窗口。",
                 empty_input_schema(),
             ),
-            vision_control_definition(
-                VISION_CONTROL_HOTKEY_TOOL_ID,
+            computer_use_definition(
+                COMPUTER_USE_HOTKEY_TOOL_ID,
                 "发送快捷键",
-                "向当前绑定目标发送最多四个键组成的快捷键；仅对会话已绑定窗口在动作开始时尝试前置一次，失败拒绝输入，执行中失焦停止。",
+                "向当前操作窗口发送受限组合键。",
                 vision_hotkey_input_schema(),
             ),
-            vision_control_definition(
-                VISION_CONTROL_POINTER_CLICK_TOOL_ID,
+            computer_use_definition(
+                COMPUTER_USE_POINTER_CLICK_TOOL_ID,
                 "点击截图坐标",
-                "按最近截图坐标系点击所选目标，可使用 1000x1000 归一化坐标系；执行前重新验证目标、前台状态和边界。",
+                "点击当前操作窗口中指定的位置。",
                 vision_pointer_click_input_schema(),
             ),
-            vision_control_definition(
-                VISION_CONTROL_POINTER_MOVE_TOOL_ID,
+            computer_use_definition(
+                COMPUTER_USE_POINTER_MOVE_TOOL_ID,
                 "移动到截图坐标",
-                "按最近截图坐标系移动指针，可使用 1000x1000 归一化坐标系，并严格映射到所选目标边界。",
+                "将指针移到当前操作窗口中的指定位置。",
                 vision_pointer_input_schema(),
             ),
-            vision_control_definition(
-                VISION_CONTROL_SCROLL_TOOL_ID,
+            computer_use_definition(
+                COMPUTER_USE_ACCESS_TOOL_ID,
+                "申请外部目标权限",
+                "向本机申请指定目标的只读或操作权限。",
+                json!({"type":"object","oneOf":[
+                    {"type":"object","properties":{"application":computer_use_application_schema()},
+                        "required":["application"], "additionalProperties":false,
+                        "description":"申请操作指定程序已处于前台的窗口。"},
+                    {"type":"object","properties":{"target":computer_use_capture_target_schema()},
+                        "required":["target"], "additionalProperties":false,
+                        "description":"仅申请指定窗口或显示器的只读许可，不截图。approval_pending 时等待本人在 90 秒内确认，不重复申请。获准后用相同 target 调用 capture；本轮已结束则等同一本机对话的新消息。"}
+                ]}),
+            ),
+            computer_use_definition(
+                COMPUTER_USE_SCROLL_TOOL_ID,
                 "滚动截图位置",
-                "在最近截图坐标系内执行有界滚动，可使用 1000x1000 归一化坐标系，并严格映射到所选目标边界。",
+                "在当前操作窗口中的指定位置滚动。",
                 vision_scroll_input_schema(),
             ),
-            vision_control_definition(
-                VISION_CONTROL_TEXT_INPUT_TOOL_ID,
+            computer_use_definition(
+                COMPUTER_USE_STATUS_TOOL_ID,
+                "读取窗口操作状态",
+                "查询许可、停止原因或原回执。read_only_cached 表示同一对话有未过期的只读许可，本轮尚未绑定；用原 target 调用 capture 时复核。idle 表示当前未绑定且没有可用的只读许可。",
+                json!({"type":"object","properties":{"call_id":{"type":"string","minLength":1,"maxLength":192}},
+                    "additionalProperties":false}),
+            ),
+            computer_use_definition(
+                COMPUTER_USE_STOP_TOOL_ID,
+                "停止窗口操作",
+                "退出本轮窗口操作，不结束长期观察。",
+                empty_input_schema(),
+            ),
+            computer_use_definition(
+                COMPUTER_USE_TEXT_INPUT_TOOL_ID,
                 "输入文本",
-                "向当前绑定目标直接输入有界文本；不使用剪贴板，仅对会话已绑定窗口在动作开始时尝试前置一次，失败拒绝输入，执行中失焦停止。",
+                "向当前操作窗口直接输入短文本。",
                 vision_text_input_schema(),
             ),
         ],
     }
+}
+
+fn computer_use_application_schema() -> Value {
+    json!({"type":"string", "minLength":5, "maxLength":120,
+        "pattern":r"^[A-Za-z0-9][A-Za-z0-9._ -]*\.[eE][xX][eE]$",
+        "description":"确切的外部程序文件名（例如 example.exe）。"})
+}
+
+fn computer_use_capture_target_schema() -> Value {
+    json!({"type":"object","description":"指定只读目标；不切换焦点，也不授权输入。", "oneOf":[
+        {"type":"object","properties":{"kind":{"type":"string","const":"window"},
+            "application":computer_use_application_schema()},"required":["kind","application"],"additionalProperties":false},
+        {"type":"object","properties":{"kind":{"type":"string","const":"display"},
+            "display":{"type":"string","pattern":"^(primary|[1-9][0-9]{0,4})$",
+                "description":"主显示器指定 primary，其他按明确的 Windows 显示器编号指定。"}},
+            "required":["kind","display"],"additionalProperties":false}
+    ]})
 }
 
 pub fn agent_control_tool_handlers(
@@ -1237,97 +1291,100 @@ pub fn agent_control_tool_handlers(
     ]
 }
 
-pub fn vision_control_tool_handlers(
-    endpoint_dir: PathBuf,
-) -> Vec<(&'static str, Box<dyn YichenToolHandler>)> {
+pub fn computer_use_tool_handlers() -> Vec<(&'static str, Box<dyn YichenToolHandler>)> {
     vec![
         (
-            VISION_CONTROL_CAPTURE_TOOL_ID,
-            Box::new(VisionControlToolHandler::new(
-                endpoint_dir.clone(),
-                "capture",
-            )),
+            COMPUTER_USE_CAPTURE_TOOL_ID,
+            Box::new(ComputerUseToolHandler("capture")),
         ),
         (
-            VISION_CONTROL_HOTKEY_TOOL_ID,
-            Box::new(VisionControlToolHandler::new(
-                endpoint_dir.clone(),
-                "hotkey",
-            )),
+            COMPUTER_USE_ACCESS_TOOL_ID,
+            Box::new(ComputerUseToolHandler("request_access")),
         ),
         (
-            VISION_CONTROL_POINTER_CLICK_TOOL_ID,
-            Box::new(VisionControlToolHandler::new(
-                endpoint_dir.clone(),
-                "pointer_click",
-            )),
+            COMPUTER_USE_ENTER_TOOL_ID,
+            Box::new(ComputerUseToolHandler("enter")),
         ),
         (
-            VISION_CONTROL_POINTER_MOVE_TOOL_ID,
-            Box::new(VisionControlToolHandler::new(
-                endpoint_dir.clone(),
-                "pointer_move",
-            )),
+            COMPUTER_USE_STATUS_TOOL_ID,
+            Box::new(ComputerUseToolHandler("status")),
         ),
         (
-            VISION_CONTROL_SCROLL_TOOL_ID,
-            Box::new(VisionControlToolHandler::new(
-                endpoint_dir.clone(),
-                "scroll",
-            )),
+            COMPUTER_USE_STOP_TOOL_ID,
+            Box::new(ComputerUseToolHandler("stop")),
         ),
         (
-            VISION_CONTROL_TEXT_INPUT_TOOL_ID,
-            Box::new(VisionControlToolHandler::new(endpoint_dir, "text_input")),
+            COMPUTER_USE_HOTKEY_TOOL_ID,
+            Box::new(ComputerUseToolHandler("hotkey")),
+        ),
+        (
+            COMPUTER_USE_POINTER_CLICK_TOOL_ID,
+            Box::new(ComputerUseToolHandler("pointer_click")),
+        ),
+        (
+            COMPUTER_USE_POINTER_MOVE_TOOL_ID,
+            Box::new(ComputerUseToolHandler("pointer_move")),
+        ),
+        (
+            COMPUTER_USE_SCROLL_TOOL_ID,
+            Box::new(ComputerUseToolHandler("scroll")),
+        ),
+        (
+            COMPUTER_USE_TEXT_INPUT_TOOL_ID,
+            Box::new(ComputerUseToolHandler("text_input")),
         ),
     ]
 }
 
-fn vision_control_definition(
+fn computer_use_definition(
     tool_id: &str,
     display_name: &str,
     summary: &str,
     input_schema: Value,
 ) -> YichenToolDefinition {
-    let capture = tool_id == VISION_CONTROL_CAPTURE_TOOL_ID;
+    let capture = tool_id == COMPUTER_USE_CAPTURE_TOOL_ID;
+    let read = capture || tool_id == COMPUTER_USE_STATUS_TOOL_ID;
+    let session = capture || matches!(tool_id, COMPUTER_USE_ACCESS_TOOL_ID | COMPUTER_USE_ENTER_TOOL_ID |
+        COMPUTER_USE_STATUS_TOOL_ID | COMPUTER_USE_STOP_TOOL_ID);
+    let mut required_permissions = vec![if session {
+        crate::beichen_computer_use::SESSION_PERMISSION.to_owned()
+    } else {
+        crate::agent_bridge::VISION_INPUT_PERMISSION.to_owned()
+    }];
+    if tool_id == COMPUTER_USE_ENTER_TOOL_ID {
+        required_permissions.push(crate::beichen_computer_use::INPUT_ENTRY_PERMISSION.to_owned());
+    }
     YichenToolDefinition {
         tool_id: tool_id.to_owned(),
-        package_id: VISION_CONTROL_PACKAGE_ID.to_owned(),
-        version: VISION_CONTROL_VERSION.to_owned(),
+        package_id: COMPUTER_USE_PACKAGE_ID.to_owned(),
+        version: COMPUTER_USE_VERSION.to_owned(),
         display_name: display_name.to_owned(),
         summary: summary.to_owned(),
         input_schema,
         output_schema: object_output_schema(),
         execution_mode: YichenToolExecutionMode::Immediate,
-        side_effect: if capture {
+        side_effect: if read {
             YichenToolSideEffect::Read
         } else {
             YichenToolSideEffect::Write
         },
-        risk: if capture {
+        risk: if read {
             ConfirmationRisk::Routine
         } else {
             ConfirmationRisk::Consequential
         },
-        // Enabling full-control mode is the explicit user authorization fence.
+        // Discovery is not authorization. The native host enforces target grants.
         confirmation_policy: YichenToolConfirmationPolicy::NotRequired,
         workspace_scopes: vec![YichenToolWorkspaceScope::Personal],
         identity_kinds: vec![YichenToolIdentityKind::FormalDevice],
-        required_permissions: vec![
-            if capture {
-                crate::agent_bridge::VISION_CAPTURE_PERMISSION
-            } else {
-                crate::agent_bridge::VISION_INPUT_PERMISSION
-            }
-            .to_owned(),
-        ],
+        required_permissions,
         execution_limits: Some(YichenToolExecutionLimits {
             timeout_ms: if capture { 30_000 } else { 10_000 },
             max_result_bytes: 16_384,
             max_concurrency: 1,
         }),
-        manual_ref: VISION_CONTROL_MANUAL_REF.to_owned(),
-        provider_module: VISION_CONTROL_PROVIDER_MODULE.to_owned(),
+        manual_ref: COMPUTER_USE_MANUAL.to_owned(),
+        provider_module: COMPUTER_USE_PROVIDER.to_owned(),
     }
 }
 
@@ -1439,60 +1496,11 @@ struct AgentControlToolHandler {
     operation: AgentControlOperation,
 }
 
-struct VisionControlToolHandler {
-    endpoint_dir: PathBuf,
-    operation: &'static str,
-}
+struct ComputerUseToolHandler(&'static str);
 
-impl VisionControlToolHandler {
-    const fn new(endpoint_dir: PathBuf, operation: &'static str) -> Self {
-        Self {
-            endpoint_dir,
-            operation,
-        }
-    }
-}
-
-impl YichenToolHandler for VisionControlToolHandler {
-    fn execute(
-        &self,
-        context: &YichenToolExecutionContext,
-        arguments: &Value,
-    ) -> YichenToolHandlerOutcome {
-        if arguments.as_object().is_none()
-            || (self.operation == "capture"
-                && arguments.as_object().is_some_and(|value| !value.is_empty()))
-        {
-            return failure(context, "yichen.vision_control_request_invalid");
-        }
-        let mut body = json!({
-            "owner_person_id": context.actor_id,
-            "workspace_id": context.workspace_id,
-            "trace_id": context.trace_id,
-            "arguments": arguments,
-        });
-        let path = if self.operation == "capture" {
-            body.as_object_mut()
-                .expect("constructed request object")
-                .remove("arguments");
-            "/api/agent/v1/vision/capture".to_owned()
-        } else {
-            format!("/api/agent/v1/vision/control/{}", self.operation)
-        };
-        match bridge_call(&self.endpoint_dir, "POST", &path, Some(&body)) {
-            Ok(value) if self.operation == "capture" => {
-                match project_page_capture_response(value) {
-                    Ok(output) => YichenToolHandlerOutcome::Succeeded(output),
-                    Err(_) => failure(context, "yichen.vision_control_response_invalid"),
-                }
-            }
-            Ok(value) => value
-                .get("data")
-                .cloned()
-                .map(YichenToolHandlerOutcome::Succeeded)
-                .unwrap_or_else(|| failure(context, "yichen.vision_control_response_invalid")),
-            Err(code) => failure(context, &code),
-        }
+impl YichenToolHandler for ComputerUseToolHandler {
+    fn execute(&self, context: &YichenToolExecutionContext, arguments: &Value) -> YichenToolHandlerOutcome {
+        crate::beichen_computer_use::dispatch(self.0, context, arguments)
     }
 }
 
@@ -2986,18 +2994,24 @@ fn empty_input_schema() -> Value {
 
 fn vision_pointer_coordinates_schema() -> Value {
     json!({
-        "x": {"type": "integer", "minimum": 0, "maximum": 16384, "description": "最近截图坐标系内的 x；建议使用 0..999。"},
-        "y": {"type": "integer", "minimum": 0, "maximum": 16384, "description": "最近截图坐标系内的 y；建议使用 0..999。"},
+        "frame_ref": vision_frame_ref_schema(),
+        "x": {"type": "integer", "minimum": 0, "maximum": 16384, "description": "当前引用帧内的横坐标；使用送图像素，或指定 1000x1000 坐标系后使用 0..999。"},
+        "y": {"type": "integer", "minimum": 0, "maximum": 16384, "description": "当前引用帧内的纵坐标；使用送图像素，或指定 1000x1000 坐标系后使用 0..999。"},
         "frame_width": {"type": "integer", "minimum": 1, "maximum": 16384, "description": "坐标系宽度；归一化调用使用 1000。"},
         "frame_height": {"type": "integer", "minimum": 1, "maximum": 16384, "description": "坐标系高度；归一化调用使用 1000。"}
     })
+}
+
+fn vision_frame_ref_schema() -> Value {
+    json!({"type": "string", "pattern": "^frame:[0-9a-f]{32}$", "maxLength": 38,
+        "description": "本次受信截图回执的 frame_ref；引用不能代替操作授权。"})
 }
 
 fn vision_pointer_input_schema() -> Value {
     json!({
         "type": "object",
         "properties": vision_pointer_coordinates_schema(),
-        "required": ["x", "y", "frame_width", "frame_height"],
+        "required": ["frame_ref", "x", "y", "frame_width", "frame_height"],
         "additionalProperties": false
     })
 }
@@ -3018,7 +3032,7 @@ fn vision_pointer_click_input_schema() -> Value {
     json!({
         "type": "object",
         "properties": properties,
-        "required": ["x", "y", "frame_width", "frame_height"],
+        "required": ["frame_ref", "x", "y", "frame_width", "frame_height"],
         "additionalProperties": false
     })
 }
@@ -3035,7 +3049,7 @@ fn vision_scroll_input_schema() -> Value {
     json!({
         "type": "object",
         "properties": properties,
-        "required": ["x", "y", "frame_width", "frame_height", "delta"],
+        "required": ["frame_ref", "x", "y", "frame_width", "frame_height", "delta"],
         "additionalProperties": false
     })
 }
@@ -3044,9 +3058,10 @@ fn vision_text_input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
+            "frame_ref": vision_frame_ref_schema(),
             "text": {"type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^[^\\u0000\\r\\n]+$"}
         },
-        "required": ["text"],
+        "required": ["frame_ref", "text"],
         "additionalProperties": false
     })
 }
@@ -3056,10 +3071,8 @@ fn vision_hotkey_input_schema() -> Value {
         "ctrl",
         "shift",
         "alt",
-        "win",
         "enter",
         "tab",
-        "escape",
         "space",
         "backspace",
         "delete",
@@ -3081,6 +3094,7 @@ fn vision_hotkey_input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
+            "frame_ref": vision_frame_ref_schema(),
             "keys": {
                 "type": "array",
                 "items": {"type": "string", "enum": keys},
@@ -3089,7 +3103,7 @@ fn vision_hotkey_input_schema() -> Value {
                 "uniqueItems": true
             }
         },
-        "required": ["keys"],
+        "required": ["frame_ref", "keys"],
         "additionalProperties": false
     })
 }
@@ -3999,11 +4013,11 @@ mod tests {
     }
 
     #[test]
-    fn vision_control_tools_are_bounded_session_gated_and_direct_after_enablement() {
-        let package = vision_control_tool_package();
-        package.validate().expect("vision control package");
-        assert_eq!(package.provider_module, VISION_CONTROL_PROVIDER_MODULE);
-        let handlers = vision_control_tool_handlers(PathBuf::from("endpoint"));
+    fn computer_use_tools_are_bounded_session_gated_and_use_separate_authority() {
+        let package = computer_use_tool_package();
+        package.validate().expect("computer use package");
+        assert_eq!(package.provider_module, COMPUTER_USE_PROVIDER);
+        let handlers = computer_use_tool_handlers();
         let tool_ids = package
             .tools
             .iter()
@@ -4013,13 +4027,22 @@ mod tests {
         sorted.sort_unstable();
         assert_eq!(tool_ids, sorted);
         assert_eq!(handlers.len(), package.tools.len());
-        assert_eq!(package.tools.len(), 6);
+        assert_eq!(package.tools.len(), 10);
+        // Search results include summaries, before the caller inspects any method.
+        for summary in std::iter::once(&package.summary).chain(package.tools.iter().map(|t| &t.summary)) {
+            for detail in ["frame_ref", "call_id", "1000x1000", "example.exe"] {
+                assert!(!summary.contains(detail), "CU invocation detail in discovery: {detail}");
+            }
+        }
 
         for tool in &package.tools {
-            let capture = tool.tool_id == VISION_CONTROL_CAPTURE_TOOL_ID;
+            let capture = tool.tool_id == COMPUTER_USE_CAPTURE_TOOL_ID;
+            let read = capture || tool.tool_id == COMPUTER_USE_STATUS_TOOL_ID;
+            let session = capture || matches!(tool.tool_id.as_str(), COMPUTER_USE_ACCESS_TOOL_ID | COMPUTER_USE_ENTER_TOOL_ID |
+                COMPUTER_USE_STATUS_TOOL_ID | COMPUTER_USE_STOP_TOOL_ID);
             assert_eq!(
                 tool.side_effect,
-                if capture {
+                if read {
                     YichenToolSideEffect::Read
                 } else {
                     YichenToolSideEffect::Write
@@ -4027,24 +4050,21 @@ mod tests {
             );
             assert_eq!(
                 tool.risk,
-                if capture {
+                if read {
                     ConfirmationRisk::Routine
                 } else {
                     ConfirmationRisk::Consequential
                 }
             );
-            assert_eq!(
-                tool.required_permissions,
-                vec![if capture {
-                    crate::agent_bridge::VISION_CAPTURE_PERMISSION
-                } else {
-                    crate::agent_bridge::VISION_INPUT_PERMISSION
-                }]
-            );
-            if capture {
-                assert_eq!(tool.input_schema["properties"], json!({}));
-                assert_eq!(tool.input_schema["additionalProperties"], false);
+            let mut required = vec![if session {
+                crate::beichen_computer_use::SESSION_PERMISSION
+            } else {
+                crate::agent_bridge::VISION_INPUT_PERMISSION
+            }];
+            if tool.tool_id == COMPUTER_USE_ENTER_TOOL_ID {
+                required.push(crate::beichen_computer_use::INPUT_ENTRY_PERMISSION);
             }
+            assert_eq!(tool.required_permissions, required);
             assert_eq!(
                 tool.confirmation_policy,
                 YichenToolConfirmationPolicy::NotRequired
@@ -4053,7 +4073,6 @@ mod tests {
             let schema = tool.input_schema.to_string();
             for forbidden in [
                 "target_id",
-                "window",
                 "handle",
                 "path",
                 "global_x",
@@ -4068,19 +4087,87 @@ mod tests {
         let click = package
             .tools
             .iter()
-            .find(|tool| tool.tool_id == VISION_CONTROL_POINTER_CLICK_TOOL_ID)
+            .find(|tool| tool.tool_id == COMPUTER_USE_POINTER_CLICK_TOOL_ID)
             .expect("click tool");
         assert_eq!(click.input_schema["properties"]["x"]["maximum"], 16384);
         assert_eq!(
             click.input_schema["required"],
-            json!(["x", "y", "frame_width", "frame_height"])
+            json!(["frame_ref", "x", "y", "frame_width", "frame_height"])
         );
         let text = package
             .tools
             .iter()
-            .find(|tool| tool.tool_id == VISION_CONTROL_TEXT_INPUT_TOOL_ID)
+            .find(|tool| tool.tool_id == COMPUTER_USE_TEXT_INPUT_TOOL_ID)
             .expect("text input tool");
         assert_eq!(text.input_schema["properties"]["text"]["maxLength"], 2048);
+    }
+
+    #[test]
+    fn computer_use_capture_schemas_select_one_bounded_target_and_keep_input_separate() {
+        use yichen_contracts::{
+            YichenToolAuditRecord, YichenToolGatewayDescribeRequest, YichenToolGatewayPrepareRequest,
+            YichenToolPreparationStatus::{ConfirmationRequired, Ready},
+        };
+        use yichen_tool_executor::{SystemToolClock, ToolAuditWriteError, YichenToolAuditPort};
+        use yichen_tool_gateway::{EmptyTaskQueryPort, ToolGatewayErrorKind, YichenToolGateway};
+        use yichen_tool_registry::{YichenToolCallerPrincipal, YichenToolVisibilityContext};
+        struct NoAudit;
+        impl YichenToolAuditPort for NoAudit {
+            fn append(&mut self, _: YichenToolAuditRecord) -> Result<(), ToolAuditWriteError> { Ok(()) }
+        }
+        let mut gateway = YichenToolGateway::new(NoAudit, SystemToolClock, EmptyTaskQueryPort);
+        gateway.replace_packages(vec![computer_use_tool_package()]).unwrap();
+        let mut scope = YichenToolVisibilityContext {
+            actor_id: "person-fixture".to_owned(), workspace_id: "workspace-fixture".to_owned(),
+            caller_principal: YichenToolCallerPrincipal::module("module.beichen.local", "workspace-fixture").unwrap(),
+            workspace_scope: YichenToolWorkspaceScope::Personal,
+            identity_kind: YichenToolIdentityKind::FormalDevice,
+            visible_provider_modules: None,
+            granted_permissions: [crate::beichen_computer_use::SESSION_PERMISSION.to_owned()].into(),
+        };
+        let read_only_catalog = gateway.visible_catalog(&scope).unwrap();
+        assert_eq!(read_only_catalog.tools.iter().map(|tool| tool.tool_id.as_str()).collect::<Vec<_>>(),
+            [COMPUTER_USE_CAPTURE_TOOL_ID, COMPUTER_USE_ACCESS_TOOL_ID,
+                COMPUTER_USE_STATUS_TOOL_ID, COMPUTER_USE_STOP_TOOL_ID]);
+        scope.granted_permissions.insert(crate::beichen_computer_use::INPUT_ENTRY_PERMISSION.to_owned());
+        let catalog = gateway.visible_catalog(&scope).unwrap().catalog;
+        let mut prepare_status = |id: &str, arguments: Value| {
+            let disclosure = gateway.describe(&scope, &YichenToolGatewayDescribeRequest {
+                catalog: catalog.clone(), tool_id: id.to_owned(),
+            }).unwrap();
+            match gateway.prepare(&scope, &YichenToolGatewayPrepareRequest {
+                invocation_id: "capture-contract".to_owned(), tool_id: id.to_owned(),
+                catalog: catalog.clone(), disclosure: disclosure.receipt, arguments, idempotency: None,
+            }, &"a".repeat(32)) {
+                Ok(prepared) => Some(prepared.status),
+                Err(error) if error.kind() == ToolGatewayErrorKind::SchemaRejected => None,
+                Err(error) => panic!("unexpected preparation error: {error:?}"),
+            }
+        };
+        for target in [json!({"kind":"window","application":"Example.EXE"}),
+            json!({"kind":"display","display":"primary"}), json!({"kind":"display","display":"2"})] {
+            let arguments = json!({"target":target});
+            assert_eq!(prepare_status(COMPUTER_USE_CAPTURE_TOOL_ID, arguments.clone()), Some(Ready));
+            assert_eq!(prepare_status(COMPUTER_USE_ACCESS_TOOL_ID, arguments.clone()), Some(Ready));
+            assert_eq!(prepare_status(COMPUTER_USE_ENTER_TOOL_ID, arguments), None);
+        }
+        assert_eq!(prepare_status(COMPUTER_USE_CAPTURE_TOOL_ID, json!({})), Some(Ready));
+        assert_eq!(prepare_status(COMPUTER_USE_ACCESS_TOOL_ID, json!({})), None);
+        let input_access = json!({"application":"Example.EXE"});
+        assert_eq!(prepare_status(COMPUTER_USE_ACCESS_TOOL_ID, input_access.clone()), Some(ConfirmationRequired));
+        assert_eq!(prepare_status(COMPUTER_USE_CAPTURE_TOOL_ID, input_access), None);
+        assert_eq!(prepare_status(COMPUTER_USE_ENTER_TOOL_ID, json!({})), Some(ConfirmationRequired));
+        assert_eq!(prepare_status(COMPUTER_USE_STOP_TOOL_ID, json!({})), Some(ConfirmationRequired));
+        for arguments in [json!({"target":null}),
+            json!({"target":{"kind":"window","application":"C:\\Example.EXE"}}),
+            json!({"target":{"kind":"window","application":"Example.EXE","target_id":"window:123"}}),
+            json!({"target":{"kind":"display","display":"02"}}),
+            json!({"target":{"kind":"display","display":"all"}}),
+            json!({"target":{"kind":"display","display":2}}),
+            json!({"target":{"kind":"display","display":"2"},"application":"Example.EXE"})] {
+            assert_eq!(prepare_status(COMPUTER_USE_CAPTURE_TOOL_ID, arguments.clone()), None, "{arguments}");
+            assert_eq!(prepare_status(COMPUTER_USE_ACCESS_TOOL_ID, arguments), None, "invalid approval target");
+        }
     }
 
     #[test]

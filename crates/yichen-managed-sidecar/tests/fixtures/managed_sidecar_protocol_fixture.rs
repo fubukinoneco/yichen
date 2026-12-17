@@ -102,9 +102,13 @@ fn run() -> Result<(), String> {
             write_hello_accepted(&mut output)?;
             serve_priority_requests(&mut input, &mut output, &behavior, &arguments)
         }
-        "timeout-rebind" => {
+        "timeout-rebind" | "delay_hello_and_health" | "delay_hello_with_requests" => {
+            if behavior != "timeout-rebind" {
+                thread::sleep(arguments.delay);
+            }
             write_hello_accepted(&mut output)?;
-            serve_timeout_rebind_requests(&mut input, &mut output)
+            let health_delay = (behavior == "delay_hello_and_health").then_some(arguments.delay);
+            serve_timeout_rebind_requests(&mut input, &mut output, health_delay)
         }
         "ready_exit" => {
             write_hello_accepted(&mut output)?;
@@ -300,7 +304,12 @@ fn serve_nested_workbench_checks(
                     checks.push(("conversation-framework-schedule-effect", "conversation.framework.schedule.effect.current",
                         "{}".to_owned(), r#""current":true"#));
                 }
-                if attempt == "ineligible-effect" {
+                if attempt.starts_with("child-skill-") {
+                    let pin = "a".repeat(64);
+                    checks.push(("llm-workbench-sequence-skill", "llm.workbench.sequence.skill",
+                        format!(r#"{{"kind":"check","scope":{SCOPE},"pin":{{"package_id":"beichen.notes.organize","version":"1.1.0","content_pin":"{pin}"}}}}"#),
+                        r#""revision":17"#));
+                } else if attempt == "ineligible-effect" {
                     checks.push(("llm-workbench-conversation-browser", "llm.workbench.tool_packages.call",
                         format!(r#"{{"kind":"attempt","conversation_scope":{SCOPE}}}"#), r#""executed":true"#));
                 } else if attempt != "plain-control" {
@@ -493,6 +502,7 @@ fn serve_priority_requests(
 fn serve_timeout_rebind_requests(
     input: &mut BufReader<io::StdinLock<'_>>,
     output: &mut BufWriter<io::StdoutLock<'_>>,
+    health_delay: Option<Duration>,
 ) -> Result<(), String> {
     let mut stalled = None::<String>;
     let mut model_read = None::<String>;
@@ -532,7 +542,12 @@ fn serve_timeout_rebind_requests(
 
         let id = json_string_field(&frame, "request_id").ok_or("missing request id")?;
         match json_string_field(&frame, "operation") {
-            Some("system.health") => write_health_result(output, id)?,
+            Some("system.health") => {
+                if let Some(delay) = health_delay {
+                    thread::sleep(delay);
+                }
+                write_health_result(output, id)?;
+            }
             Some("host.beichen.channels.state") => {
                 let revision = json_u64_field(&frame, "state_revision").ok_or("missing state revision")?;
                 catalog_revision = match json_string_field(&frame, "status") {

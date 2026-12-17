@@ -288,6 +288,7 @@ impl DesktopServerRuntimeMaterial {
         now_unix_ms: u64,
         authorization: &VerifiedServerOwnerBinding,
         candidate: &Self,
+        candidate_override: Option<Vec<String>>,
     ) -> Result<ServerLicense, &'static str> {
         if port == 0 {
             return Err("server.license_port_invalid");
@@ -300,14 +301,13 @@ impl DesktopServerRuntimeMaterial {
         )?;
         let material = Self::load(server_root, now_unix_ms)?;
         authorization.verify_license(&material.license)?;
-        if crate::network_addresses::https_candidates_use_port(
-            &material.license.claims.candidate_addresses,
-            port,
+        if candidate_override.as_ref().map_or_else(
+            || crate::network_addresses::https_candidates_use_port(&material.license.claims.candidate_addresses, port),
+            |addresses| addresses == &material.license.claims.candidate_addresses,
         ) {
             return Ok(material.license);
         }
-        drop(material);
-        Self::reissue_for_port_authorized(server_root, port, now_unix_ms, authorization)
+        Self::persist_listener_candidates(server_root, port, now_unix_ms, material, candidate_override)
     }
 
     pub(crate) fn reissue_for_port_authorized(
@@ -315,17 +315,30 @@ impl DesktopServerRuntimeMaterial {
         port: u16,
         now_unix_ms: u64,
         authorization: &VerifiedServerOwnerBinding,
+        candidate_override: Option<Vec<String>>,
     ) -> Result<ServerLicense, &'static str> {
         if port == 0 {
             return Err("server.license_port_invalid");
         }
         let material = Self::load(server_root, now_unix_ms)?;
         authorization.verify_license(&material.license)?;
-        let candidates = crate::network_addresses::rebind_https_candidates(
-            &material.license.claims.candidate_addresses,
-            port,
-        )
-        .ok_or("server.license_candidate_update_failed")?;
+        Self::persist_listener_candidates(server_root, port, now_unix_ms, material, candidate_override)
+    }
+
+    fn persist_listener_candidates(
+        server_root: &Path,
+        port: u16,
+        now_unix_ms: u64,
+        material: Self,
+        candidate_override: Option<Vec<String>>,
+    ) -> Result<ServerLicense, &'static str> {
+        let candidates = candidate_override.or_else(|| {
+            crate::network_addresses::rebind_https_candidates(&material.license.claims.candidate_addresses, port)
+        }).filter(|addresses| crate::network_addresses::https_candidates_use_port(addresses, port))
+            .ok_or("server.license_candidate_update_failed")?;
+        if material.license.claims.candidate_addresses == candidates {
+            return Ok(material.license);
+        }
         let license =
             reissue_server_license_candidates(&material.license, &material.signing_key, candidates)
                 .map_err(|_| "server.license_candidate_update_failed")?;

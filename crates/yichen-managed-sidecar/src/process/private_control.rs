@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 use std::process::ChildStdin;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use yichen_contracts::{SidecarHostRequest, SidecarInboundFrame, SidecarOutboundFrame, SidecarRequest, TraceContext};
@@ -22,6 +22,7 @@ mod workbench_rechecks;
 
 pub const MANAGED_SIDECAR_CHANNEL_STATE_OPERATION: &str = "host.beichen.channels.state";
 const WORKBENCH_SEQUENCE_MCP_GATE_OPERATION: &str = "host.workbench.sequence.mcp_gate";
+const BEICHEN_AUTONOMOUS_TOOL_CHECK: &str = "host.beichen.autonomous_tool.check";
 const WORKBENCH_SEQUENCE_EDIT_GATE_OPERATION: &str = "host.workbench.sequence.edit_gate";
 pub(super) const PRIVATE_CHANNEL_REQUEST_PREFIX: &str = "private-channel-state-";
 pub(super) const PRIVATE_SEQUENCE_REQUEST_PREFIX: &str = "private-workbench-sequence-";
@@ -397,6 +398,21 @@ impl PriorityInput {
     }
 
     pub(super) fn write_normal(&self, frame: &SidecarInboundFrame) -> WriteResult {
+        self.queue_normal_write(frame)?.recv().map_err(|_| disconnected())?
+    }
+
+    /// For deadline-bound control frames. On expiry the caller must account for
+    /// a write already queued or in progress; it must not resend the frame.
+    pub(super) fn write_normal_before(&self, frame: &SidecarInboundFrame, deadline: Instant) -> WriteResult {
+        let receive = self.queue_normal_write(frame)?;
+        match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(ManagedSidecarError::new(Kind::ProtocolTimedOut)),
+            Err(RecvTimeoutError::Disconnected) => Err(disconnected()),
+        }
+    }
+
+    fn queue_normal_write(&self, frame: &SidecarInboundFrame) -> Result<Receiver<WriteResult>, ManagedSidecarError> {
         let bytes = encode_frame(frame, SIDECAR_MAX_FRAME_BYTES)?;
         let requires_ready = matches!(frame, SidecarInboundFrame::Request(request) if new_channel_effect(&request.operation));
         let (sent, receive) = sync_channel(1);
@@ -415,7 +431,7 @@ impl PriorityInput {
             });
             self.pipe.queued.notify_one();
         }
-        receive.recv().map_err(|_| disconnected())?
+        Ok(receive)
     }
 
     pub(super) fn close(&mut self) {
@@ -440,6 +456,7 @@ impl Drop for PriorityInput {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ManagedSidecarFurnaceOperation {
     Catalog,
+    CliOptions,
     Bind,
     Release,
     Submit,
@@ -454,6 +471,7 @@ impl ManagedSidecarFurnaceOperation {
     pub fn from_callback(wire: &str) -> Option<Self> {
         match wire {
             "host.furnace.catalog" => Some(Self::Catalog),
+            "host.furnace.cli_options" => Some(Self::CliOptions),
             "host.furnace.bind" => Some(Self::Bind),
             "host.furnace.release" => Some(Self::Release),
             "host.furnace.submit" => Some(Self::Submit),
@@ -469,6 +487,7 @@ impl ManagedSidecarFurnaceOperation {
     const fn wire(self) -> &'static str {
         match self {
             Self::Catalog => "furnace.private.catalog",
+            Self::CliOptions => "furnace.private.cli_options",
             Self::Bind => "furnace.private.bind",
             Self::Release => "furnace.private.release",
             Self::Submit => "furnace.private.submit",
@@ -693,6 +712,23 @@ impl ManagedSidecarSequencePort {
     ) -> Result<Value, ManagedSidecarSequenceError> {
         self.request_frame(operation.wire(), payload, timeout,
             MAX_SEQUENCE_REQUEST_FRAME, MAX_SEQUENCE_REPLY_BYTES, false)
+    }
+
+    /// Check a single owner-held Beichen runtime invocation without entering the
+    /// normal model request lane. Only the admission response can include its command.
+    pub fn check_beichen_autonomous_tool(
+        &self, invocation_ref: &str, take: bool, timeout: Duration,
+    ) -> Result<Value, ManagedSidecarSequenceError> {
+        if invocation_ref.len() != 32 || !invocation_ref.bytes().all(|byte|
+            byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(ManagedSidecarSequenceError::InvalidRequest);
+        }
+        let phase = if take { "take" } else { "current" };
+        self.request_frame(BEICHEN_AUTONOMOUS_TOOL_CHECK,
+            serde_json::json!({"invocation_ref": invocation_ref, "phase": phase}), timeout,
+            MAX_SEQUENCE_MCP_GATE_FRAME,
+            if take { MAX_SEQUENCE_REPLY_BYTES } else { MAX_SEQUENCE_MCP_GATE_REPLY_BYTES }, false)
     }
 
     /// Read the live interactive catalog once. Only a proven pre-admission
@@ -960,7 +996,7 @@ fn new_channel_effect(operation: &str) -> bool {
 mod catalog_read_tests {
     use super::*;
     use super::super::RuntimeLifetime;
-    use yichen_contracts::{BROWSER_SERVICE_TOOL_PACKAGE_DIGEST, SidecarFailure};
+    use yichen_contracts::{BROWSER_SERVICE_TOOL_PACKAGE_DIGEST, SidecarFailure, SidecarResult};
 
     fn scope() -> Value {
         json!({"owner_person_id":"owner","subject_id":"subject","workspace_id":"workspace","identity_epoch":"epoch",
@@ -1049,5 +1085,41 @@ mod catalog_read_tests {
                 assert_eq!(exchange.join().unwrap(), Err(expected));
             });
         }
+    }
+
+    #[test]
+    fn autonomous_tool_checks_use_exact_sequence_mailbox_and_reject_a_revoked_worker() {
+        use ManagedSidecarSequenceError::{InvalidRequest, OutcomeUnknown, Unavailable};
+        let mut lifetime = RuntimeLifetime::default();
+        lifetime.advance(1);
+        let pipe = Arc::new(PriorityPipe { queue: Mutex::default(), queued: Condvar::new(), job: Mutex::default() });
+        let port = ManagedSidecarSequencePort { pipe: Arc::clone(&pipe), witness: lifetime.witness() };
+        let wait = Duration::from_secs(3);
+        let invocation_ref = "ab".repeat(16);
+        assert_eq!(port.check_beichen_autonomous_tool("unbound", true, wait), Err(InvalidRequest));
+        assert!(pipe.queue.lock().unwrap().sequence_pending.is_none());
+
+        for (take, phase) in [(true, "take"), (false, "current")] {
+            thread::scope(|threads| {
+                let exchange = threads.spawn(|| port.check_beichen_autonomous_tool(&invocation_ref, take, wait));
+                let (mut queue, _) = pipe.queued.wait_timeout_while(
+                    pipe.queue.lock().unwrap(), wait, |queue| queue.sequence.is_none(),
+                ).unwrap();
+                let (id, frame) = queue.sequence.take().expect("autonomous check queued");
+                drop(queue);
+                let packet: Value = serde_json::from_slice(&frame.bytes).unwrap();
+                assert_eq!(packet["request_id"], id);
+                assert_eq!(packet["operation"], BEICHEN_AUTONOMOUS_TOOL_CHECK);
+                assert_eq!(packet["payload"], json!({"invocation_ref":invocation_ref, "phase":phase}));
+
+                if !take { port.revoke(); }
+                let payload = json!({"current":true});
+                assert!(pipe.receive_private_reply(&SidecarOutboundFrame::Result(SidecarResult {
+                    protocol_version: SIDECAR_PROTOCOL_VERSION, request_id: id, sequence: 0, payload: payload.clone(),
+                })));
+                assert_eq!(exchange.join().unwrap(), if take { Ok(payload) } else { Err(OutcomeUnknown) });
+            });
+        }
+        assert_eq!(port.check_beichen_autonomous_tool(&invocation_ref, false, wait), Err(Unavailable));
     }
 }

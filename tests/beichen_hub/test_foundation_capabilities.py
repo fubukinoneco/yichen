@@ -176,6 +176,7 @@ def test_schedule_tools_keep_storage_revision_and_script_hash_inside_host(tmp_pa
         notify_beichen=False,
         notification_prompt=None,
         script_sha256="a" * 64,
+        registered_authority=None,
         last_run_id=None,
         pending_coalesced=False,
         revision=7,
@@ -193,6 +194,16 @@ def test_schedule_tools_keep_storage_revision_and_script_hash_inside_host(tmp_pa
         def list(self, *, limit):
             assert limit == 100
             return [task]
+
+        def latest_occurrences(self, schedule_ids):
+            assert schedule_ids == [task.schedule_id]
+            return {
+                task.schedule_id: SimpleNamespace(
+                    scheduled_for=now, status=SimpleNamespace(value="failed"),
+                    run_id=None, run_status=None, result_summary="private summary",
+                    receipt={"status": "effect_unknown", "arguments": {"text": "private"}},
+                ),
+            }
 
         def update(self, schedule_id, arguments):
             del schedule_id, arguments
@@ -242,6 +253,12 @@ def test_schedule_tools_keep_storage_revision_and_script_hash_inside_host(tmp_pa
     )
     assert "script_sha256" not in created
     assert "revision" not in created
+    assert "last_result" not in created
+    listed = registrations["beichen_schedule_list"].handler.execute({}, None)
+    assert listed["schedules"][0]["last_result"] == {
+        "scheduled_for": now.isoformat(), "status": "failed", "run_id": None,
+        "run_status": None, "receipt_status": "effect_unknown",
+    }
 
 
 def test_foundation_tools_only_expose_current_catalog(tmp_path) -> None:

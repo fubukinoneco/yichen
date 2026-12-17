@@ -22,6 +22,11 @@ import type {
 } from "../../../.tmp/yichen-contracts/index.js";
 
 import { ExternalIndexView } from "../src/components/resources/external-index-view.js";
+import type {
+  ContentIndexDefinition,
+  ContentIndexField,
+  ContentIndexView,
+} from "../src/components/resources/resource-content-index-model.js";
 import {
   ResourceItemIcon,
   resourceItemIconDescriptor,
@@ -97,7 +102,6 @@ import {
   resourceManagerIndexStatusLabel,
   resourceManagerImportNotice,
   resourceManagerItemStatus,
-  resourceManagerKnowledgeIndexTargets,
   resourceManagerNextItemSelection,
   resourceManagerNextPackageSelection,
   resourceManagerObsoleteFieldCleanupBatches,
@@ -305,10 +309,9 @@ test("resource manager exposes persistent catalog, indexing, and refresh control
   assert.match(html, /aria-label="索引工作流"/);
   assert.doesNotMatch(html, />第二阶段</);
   assert.match(html, />结构判断</);
-  assert.match(html, />开始事实索引</);
-  assert.match(html, />开始信息索引</);
-  assert.equal((html.match(/>重新索引</g) ?? []).length, 3);
-  assert.match(html, /批量入口：结构判断 \/ 事实索引 \/ 信息索引/);
+  assert.match(html, /resource-manager__workflow-step-number">2<\/span>.*>信息索引<\/button>/u);
+  assert.doesNotMatch(html, />开始事实索引</u);
+  assert.doesNotMatch(html, />重新索引</);
   assert.match(html, />获取资源凭证</);
   assert.match(html, />引入新资源</);
   assert.match(html, />资源审核表</);
@@ -400,6 +403,8 @@ test("local overview uses formal information previews and merges item user metad
   const resource = {
     entry_id: "entry-overview",
     resource_id: 17,
+    credential_revision: 7,
+    source_issue: null,
     package_name: "本地包",
     absolute_folder_path: "C:\\resource",
     category: null,
@@ -443,7 +448,7 @@ test("local overview uses formal information previews and merges item user metad
         indexing_note: "",
         boundary_kind: "single_file",
         source_labels: ["source.txt"],
-        source_refs: [],
+        source_refs: [{ role: "resource_boundary", relative_ref: "磁盘子目录/source.txt" }],
         script_facts: {
           total_size_bytes: 1024,
           modified_at_unix_ms: 100,
@@ -485,8 +490,63 @@ test("local overview uses formal information previews and merges item user metad
     firstRow.academicAssessment,
     "标题：学术评价标题；学术评价作者：研究者乙；正文预览：学术评价正文预览",
   );
-  assert.equal(firstRow.tags, "正式标签、人工标签");
+  assert.deepEqual(firstRow.tags, ["正式标签", "人工标签"]);
   assert.equal(firstRow.category, "document");
+  assert.equal(firstRow.diskFolder, "C:\\resource\\磁盘子目录");
+
+  const field = (id: string, summary: string, format = "text"): ContentIndexField => ({
+    id, label: id, template: "*", format, group: "", summary, options: [], meaning: "",
+  });
+  const definition: ContentIndexDefinition = {
+    revision: "fixture",
+    templates: [{ id: "text", label: "文本作品", browse: "作品" }],
+    fields: [field("template", "template"), field("names", "title"), field("creators", "credits"),
+      field("abstract", "intro"), field("tags", "", "tags")],
+  };
+  const approved: ContentIndexView = {
+    published: true,
+    credential_revision: 7,
+    source_directory: null,
+    candidate: {
+      execution_ref: "task:unapproved", stale: false,
+      values: { abstract: "待审结果不可公开", tags: ["待审标签"] }, references: [],
+    },
+    values: {
+      template: "text", names: [{ name: "已批准题名", relation: "原名" }],
+      creators: [{ name: "已批准作者", role: "作者" }],
+      abstract: "已批准简介", tags: ["已批准标签", "人工标签"],
+      infoSources: [{ kind: "wiki", url: "https://example.invalid/wiki" }],
+      notes: { decision: "accept_unknown", note: "待查版本" },
+    },
+    references: [{ relative_ref: "article.md", kind: "文章" }, { relative_ref: "wiki.md", kind: "wiki" }],
+  };
+  const projected = localOverviewPackages([resource], {
+    logicalFolders: new Map([[17, "一级 / 二级"]]),
+    definition, indexedPackages: { "entry-overview": { "item-a": approved } },
+  })[0];
+  assert.equal(projected?.logicalFolder, "一级 / 二级");
+  const publishedRow = projected?.rows[0];
+  assert.ok(publishedRow);
+  assert.equal(publishedRow.name, "人工展示名");
+  assert.equal(publishedRow.catalogTitle, "已批准题名");
+  assert.equal(publishedRow.responsible, "作者：已批准作者");
+  assert.equal(publishedRow.summary, "已批准简介");
+  assert.deepEqual(publishedRow.tags, ["已批准标签", "人工标签", "正式标签"]);
+  assert.equal(publishedRow.category, "作品 · 文本作品");
+  assert.equal(publishedRow.materials, 1);
+  assert.equal(publishedRow.encyclopedia, "1 份快照 · 1 条链接");
+  assert.equal(publishedRow.notes, "待核实：待查版本");
+  assert.equal(publishedRow.modified, firstRow.modified);
+  assert.notEqual(publishedRow.modified, "");
+  assert.doesNotMatch(JSON.stringify(publishedRow), /待审结果|待审标签/);
+
+  for (const stale of [{ ...approved, credential_revision: 8 }, { ...approved, published: false }]) {
+    const unapprovedRow = localOverviewPackages([resource], {
+      definition, indexedPackages: { "entry-overview": { "item-a": stale } },
+    })[0]?.rows[0];
+    assert.equal(unapprovedRow?.summary, firstRow.summary);
+    assert.equal(unapprovedRow?.materials, null);
+  }
 });
 
 test("resource logic launch stays separate from the index workspace", () => {
@@ -497,22 +557,6 @@ test("resource logic launch stays separate from the index workspace", () => {
   assert.match(html, />资源逻辑管理</);
   assert.match(html, /aria-label="逻辑文件夹树"/);
   assert.doesNotMatch(html, />开始自动索引|>资源审查|>索引设置/);
-});
-
-test("database management keeps slice classification in its settings", () => {
-  const html = renderToStaticMarkup(
-    <ResourceManagerView initialPage="knowledge_pipeline" />,
-  );
-
-  assert.match(html, /aria-label="数据库管理"/);
-  assert.match(html, /aria-label="数据库子页面"/);
-  assert.match(html, /aria-current="page"[^>]*>索引设置</);
-  assert.match(html, />数据库切片分类</);
-  assert.match(html, /aria-label="数据库切片分类绑定"/);
-  assert.match(html, />资源项切片分类绑定</);
-  assert.doesNotMatch(html, />知识库切片分类管道</);
-  assert.doesNotMatch(html, /跨资源任务队列/);
-  assert.doesNotMatch(html, />开始事实索引/);
 });
 
 test("index settings keeps its unsaved settings subtree alive while the nested pipeline page is open", () => {
@@ -3626,8 +3670,8 @@ test("credential tutorial confirms the managed-folder copy workflow", () => {
   );
 
   assert.match(html, />获取资源凭证</);
-  assert.match(html, /确认只会打开软件托管的模板文件夹，不会按次生成新凭证/);
-  assert.match(html, /首次引入会自动领取唯一资源身份/);
+  assert.match(html, /请将空白模板复制到目标资源文件夹/);
+  assert.match(html, /首次扫描会为副本领取资源 ID/);
   assert.match(html, /每份模板副本在首次引入时领取独立身份/);
   assert.match(html, />确认并打开文件夹</);
   assert.deepEqual(resourceManagerCredentialAcquireRequest(), {});
@@ -7169,40 +7213,14 @@ test("one package request carries package-wide and subset targets without item a
       target_item_ids: [],
     },
   ]);
-  assert.deepEqual(
-    resourceManagerKnowledgeIndexTargets(
-      resources,
-      new Set(["entry-package", "entry-exact"]),
-      new Set([resourceItemSelectionKey("entry-exact", "item-d")]),
-    ),
-    [
-      {
-        source_kind: "local",
-        entry_id: "entry-exact",
-        selected_item_ids: ["item-d"],
-      },
-      {
-        source_kind: "local",
-        entry_id: "entry-package",
-        selected_item_ids: null,
-      },
-    ],
-  );
 });
 
-test("knowledge item selection never falls through to an implicit whole package", () => {
-  const resources = [
-    {
-      entry_id: "entry-subset",
-      items: [{ item_id: "item-a" }, { item_id: "item-b" }],
-    },
-  ] as unknown as ResourceManagerResourceInfo[];
+test("item selection never falls through to an implicit whole package", () => {
   const itemKey = resourceItemSelectionKey("entry-subset", "item-a");
-  const packageItemKeys = new Set(
-    resources[0]?.items.map((item) =>
-      resourceItemSelectionKey("entry-subset", item.item_id),
-    ),
-  );
+  const packageItemKeys = new Set([
+    itemKey,
+    resourceItemSelectionKey("entry-subset", "item-b"),
+  ]);
   let selection: ReturnType<typeof resourceManagerNextItemSelection> = {
     selectedEntryIds: new Set(),
     selectedItemKeys: new Set(),
@@ -7216,20 +7234,9 @@ test("knowledge item selection never falls through to an implicit whole package"
     packageItemKeys,
     true,
   );
-  assert.deepEqual(
-    resourceManagerKnowledgeIndexTargets(
-      resources,
-      selection.selectedEntryIds,
-      selection.selectedItemKeys,
-    ),
-    [
-      {
-        source_kind: "local",
-        entry_id: "entry-subset",
-        selected_item_ids: ["item-a"],
-      },
-    ],
-  );
+  assert.deepEqual(selection.selectedEntryIds, new Set(["entry-subset"]));
+  assert.deepEqual(selection.selectedItemKeys, new Set([itemKey]));
+  assert.deepEqual(selection.wholePackageEntryIds, new Set());
 
   selection = resourceManagerNextItemSelection(
     selection,
@@ -7255,22 +7262,9 @@ test("knowledge item selection never falls through to an implicit whole package"
     packageItemKeys,
     true,
   );
+  assert.deepEqual(selection.selectedEntryIds, new Set(["entry-subset"]));
   assert.deepEqual(selection.selectedItemKeys, new Set());
   assert.deepEqual(selection.wholePackageEntryIds, new Set(["entry-subset"]));
-  assert.deepEqual(
-    resourceManagerKnowledgeIndexTargets(
-      resources,
-      selection.selectedEntryIds,
-      selection.selectedItemKeys,
-    ),
-    [
-      {
-        source_kind: "local",
-        entry_id: "entry-subset",
-        selected_item_ids: null,
-      },
-    ],
-  );
 
   selection = resourceManagerNextPackageSelection(
     selection,
@@ -7280,29 +7274,7 @@ test("knowledge item selection never falls through to an implicit whole package"
   );
   assert.deepEqual(selection.selectedEntryIds, new Set());
   assert.deepEqual(selection.selectedItemKeys, new Set());
-  assert.deepEqual(
-    resourceManagerKnowledgeIndexTargets(
-      resources,
-      selection.selectedEntryIds,
-      selection.selectedItemKeys,
-    ),
-    [],
-  );
-
-  assert.deepEqual(
-    resourceManagerKnowledgeIndexTargets(
-      resources,
-      new Set(["entry-subset"]),
-      new Set(),
-    ),
-    [
-      {
-        source_kind: "local",
-        entry_id: "entry-subset",
-        selected_item_ids: null,
-      },
-    ],
-  );
+  assert.deepEqual(selection.wholePackageEntryIds, new Set());
 });
 
 test("Stage 2 candidate count only uses credential-derived admissions", () => {

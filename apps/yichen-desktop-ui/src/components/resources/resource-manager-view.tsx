@@ -36,6 +36,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -77,6 +78,8 @@ import type {
   ResourceIndexView,
   ResourceManagerCredentialAcquireRequest,
   ResourceManagerForceUpdateSelection,
+  ResourceManagerIndexBatchActivity,
+  ResourceManagerIndexResult,
   ResourceManagerObsoleteFieldCleanupSelection,
   ResourceManagerRemoveMissingRequest,
   ResourceManagerResourceInfo,
@@ -110,6 +113,7 @@ import {
   type ResourceIndexActivityStore,
   type ResourceIndexActivityStoreSnapshot,
   resourceIndexActivityIsLive,
+  resourceIndexActivityNotice,
   resourceIndexActivityStoreFor,
   resourceIndexActivityTerminalStatus,
 } from "../../platform/resource-index-activity-store.js";
@@ -142,6 +146,8 @@ import {
 } from "./external-resource-tables.js";
 import {
   type LocalResourceRowStatus,
+  localOverviewDiskFolder,
+  localOverviewFolderLabels,
   localResourceRowStatus,
 } from "./local-resource-catalog-presentation.js";
 import {
@@ -149,47 +155,75 @@ import {
   type LocalResourceCatalogStore,
   type LocalResourceCatalogStoreSnapshot,
   localResourceCatalogStoreFor,
+  settledIndexCatalogVersion,
 } from "./local-resource-catalog-store.js";
+import { IndexCatalogVersion } from "./index-workspace/catalog-change.js";
+import { useResourceTablePages, WorkListPager } from "./index-workspace/work-list-controls.js";
+import { ResourceTable, resourceTableColumns } from "./resource-table.js";
 import {
   type LocalResourceOverviewPackage,
   LocalResourceOverviewTable,
 } from "./local-resource-overview-table.js";
 import { resourceActivitySelection } from "./resource-activity-selection.js";
 import {
-  type ResourceControlPlaneController,
-  useResourceControlPlaneController,
-} from "./resource-control-plane-controller.js";
+  contentCellText,
+  contentIndexTargetKey,
+  contentSummaryField,
+  contentTags,
+  contentTitle,
+  contentUncertainty,
+  type ContentIndexAttempt,
+  type ContentIndexDefinition,
+  type ContentIndexTarget,
+  type ContentIndexValue,
+  type ContentIndexView,
+  type ResourceContentIndexPort,
+} from "./resource-content-index-model.js";
+import { indexMaterialCount, isIndexSnapshotReference } from "./resource-content-snapshots.js";
+import { informationSourcesText, webUrl } from "./resource-content-source-text.js";
+import { finishedTask, useResourceContentIndex } from "./resource-content-index-state.js";
+import { classificationLines, ResourceContentCatalogTable, ResourceContentReviewTable } from "./resource-content-index-view.js";
+import { ResourceContentIndexSettings } from "./resource-content-index-settings.js";
+import { IndexConfirmation, type IndexedSelectionRow } from "./resource-content-index-confirmation.js";
+import { ResourceContentItemDetails, type ItemLocalFacts } from "./resource-content-item-details.js";
 import { layoutResourceDag } from "./resource-dag-layout.js";
 import {
   ResourceItemIcon,
   resourceItemIconDescriptor,
 } from "./resource-item-icon.js";
 import { ResourceKnowledgePage } from "./resource-knowledge-page.js";
+import { ResourceDatabasePage } from "./resource-database-page.js";
 import {
   resourceCatalogWithLocalProjection,
   resourceLocalDetailIdentityKey,
   resourceLocalDetailSessionAccepts,
 } from "./resource-local-detail-session.js";
 import { ResourceLogicManagerPage } from "./resource-logic-tree.js";
+import { useResourceLogicStore } from "./resource-logic-store.js";
 import { ResourcePipelineView } from "./resource-pipeline-view.js";
 import {
   resourceItemSelectionKey,
+  resourceManagerContentItemSelected,
   resourceManagerNextItemSelection,
   resourceManagerNextPackageSelection,
+  resourceManagerSelectedContentItems,
 } from "./resource-selection.js";
 import { ResourceStage2ReviewSheetController } from "./resource-stage2-review-sheet-controller.js";
 import {
-  parseResourceStage2SettingsSnapshot,
   type ResourceStage2SettingsSnapshot,
   ResourceStage2SettingsView,
 } from "./resource-stage2-settings-view.js";
+import {
+  RESOURCE_FACT_INDEX_DISABLED_REASON,
+  RESOURCE_INFORMATION_INDEX_DISABLED_REASON,
+  RESOURCE_KNOWLEDGE_INDEX_DISABLED_REASON,
+} from "./resource-index-availability.js";
 import { createResourceUseCoordinator } from "./resource-use-coordinator.js";
 import { ResourceFullTextDialog } from "./resource-full-text-dialog.js";
 import { ResourceDetailResumeButton, useResourceDetailHandoff } from "./resource-detail-handoff.js";
 
 export {
   resourceItemSelectionKey,
-  resourceManagerKnowledgeIndexTargets,
   resourceManagerNextItemSelection,
   resourceManagerNextPackageSelection,
 } from "./resource-selection.js";
@@ -220,9 +254,6 @@ type ResourceManagerRefreshTrigger = "manual" | "automatic";
 type ResourceManagerGlobalConfirmationAction =
   | "refresh"
   | "structure"
-  | "structure_reindex"
-  | "facts"
-  | "information"
   | "remove_missing";
 type ResourceManagerPage = "table" | "review" | "settings" | "pipeline";
 type ResourceManagerPrimaryPage =
@@ -402,7 +433,20 @@ type ResourceDetailTarget = Readonly<{
   entryId: string;
   itemId: string | null;
   reviewUnitId?: string | null;
+  original?: boolean;
 }>;
+
+type InformationIndexSelection = IndexedSelectionRow & Readonly<{
+  target: ContentIndexTarget;
+  force: boolean | null;
+  credentialRevision: number | null;
+}>;
+
+type LocalIndexConfirmation =
+  | Readonly<{ kind: "structure"; catalog: ResourceCatalogView; selected: ReadonlySet<string>; indexed: readonly IndexedSelectionRow[] }>
+  | Readonly<{ kind: "information"; rows: readonly InformationIndexSelection[] }>;
+
+const LOCAL_INDEX_SELECTION_LIMIT = 512;
 
 type InvalidCredentialResolutionTarget = Readonly<{
   entryId: string;
@@ -1734,12 +1778,6 @@ export function resourceManagerObsoleteFieldCleanupBatches(
   return batches;
 }
 
-function executionBindingLoadErrorLabel(error: unknown): string {
-  return error instanceof DesktopRuntimeError
-    ? `索引执行配置加载失败（${error.code}）`
-    : "索引执行配置加载失败";
-}
-
 export function resourceManagerCommandFailureLabel(
   error: unknown,
   action: "load" | "scan",
@@ -1844,29 +1882,6 @@ export function resourceManagerAutomaticIndexCandidateCount(
   }).length;
 }
 
-function resourceManagerFactsCandidate(
-  resource: Pick<ResourceManagerResourceInfo, "status" | "is_latest">,
-): boolean {
-  return (
-    resource.status === 0 ||
-    resource.status === 3 ||
-    resource.status === 5 ||
-    (resource.status === 2 && resource.is_latest === false)
-  );
-}
-
-function resourceManagerStructureUndeterminedCandidate(
-  resource: Pick<ResourceManagerResourceInfo, "status" | "items">,
-): boolean {
-  return (
-    resource.items.length === 0 &&
-    resource.status !== 1 &&
-    resource.status !== 4 &&
-    resource.status !== 6 &&
-    resource.status !== 7
-  );
-}
-
 export function resourceManagerStructureActionUnavailableReason(options: {
   busy: boolean;
   catalogLoaded: boolean;
@@ -1880,6 +1895,102 @@ export function resourceManagerStructureActionUnavailableReason(options: {
   }
   if (!options.indexSchemeLoaded) return "索引方案尚未加载完成";
   return null;
+}
+
+function resourceStructureWorkbenchFeedback(code: string): string | null {
+  switch (code) {
+    case "llm.workbench.chat_unconfigured":
+      return "对话工作台尚未配置默认主模型";
+    case "llm.workbench.operation_forbidden":
+      return "对话工作台拒绝了结构判断操作";
+    case "resource.structure.agent_name_pool_exhausted":
+      return "工作台任务名额已满，未接纳本次请求，请稍后重试";
+    case "llm.workbench.request_invalid":
+    case "resource.structure.task_protocol_invalid":
+    case "resource.structure.task_unconfirmed":
+      return "无法确认工作台处理结果，请先核对任务状态";
+    case "resource.structure.task_transport_unavailable":
+      return "无法与对话工作台通信";
+    default:
+      return null;
+  }
+}
+
+export function resourceManagerStructureRegistrationNotice(
+  result: ResourceManagerIndexResult,
+): string {
+  const skipped = [
+    result.skipped_current_count > 0
+      ? `${result.skipped_current_count} 包已有正式资源项`
+      : null,
+    result.skipped_active_count > 0
+      ? `${result.skipped_active_count} 包已有活动任务`
+      : null,
+    result.skipped_unavailable_count > 0
+      ? `${result.skipped_unavailable_count} 包不可用`
+      : null,
+  ].filter((reason) => reason !== null);
+  const summary =
+    result.batches.length === 0
+      ? "没有登记新的结构判断任务"
+      : `资源侧已登记结构判断：${result.runs.length} 个资源包，共 ${result.batches.length} 个批次；登记不代表工作台已接纳`;
+  return skipped.length === 0
+    ? summary
+    : `${summary}。跳过：${skipped.join("、")}`;
+}
+
+function resourceManagerStructureSubmissionFailureLabel(error: unknown): string {
+  if (error instanceof DesktopRuntimeError) {
+    const feedback = resourceStructureWorkbenchFeedback(error.code);
+    if (feedback !== null) return `${feedback}（${error.code}）`;
+    if (error.code === "resource.manager_missing_selection_changed") {
+      return `部分所选资源包不可用，请刷新后重试（${error.code}）`;
+    }
+  }
+  return resourceIndexCommandFailureLabel(error, "index");
+}
+
+export function resourceManagerStructureTaskStatus(
+  activity: ResourceManagerIndexBatchActivity,
+): string {
+  const terminal = resourceIndexActivityTerminalStatus(activity);
+  if (terminal === "cancelled") return "结构判断任务已取消";
+
+  const failedRun = activity.run_progress.find(
+    (run) => run.status === "failed" && run.last_feedback_code !== null,
+  );
+  const code =
+    failedRun?.last_feedback_code ??
+    resourceIndexActivityNotice(activity)?.feedbackCode ?? null;
+  const feedback = code === null ? null : resourceStructureWorkbenchFeedback(code);
+  const failedCount = activity.progress.failed_count;
+  const detail = code === null ? "" : `（${code}）`;
+
+  if (terminal === "failed" || failedCount > 0) {
+    const status = failedCount > 0
+      ? `${failedCount} 个资源包的结构判断任务失败`
+      : "结构判断任务失败";
+    return `${status}${feedback === null ? "" : `：${feedback}`}${detail}`;
+  }
+  if (terminal === "completed") return "结构判断任务已结束";
+  if (feedback !== null) return `${feedback}${detail}`;
+  switch (activity.progress.control.state) {
+    case "paused":
+      return "结构判断任务已暂停";
+    case "pause_requested":
+      return "结构判断任务正在暂停";
+    case "cancel_requested":
+      return "结构判断任务正在取消";
+    case "committing":
+      return "正在保存正式资源项";
+    default:
+      break;
+  }
+  if (activity.progress.status === "running") return "结构判断正在执行";
+  if (activity.progress.status === "waiting_for_channel") {
+    return `结构判断正在等待工作台处理${detail}`;
+  }
+  return `结构判断正在排队${detail}`;
 }
 
 function factKey(itemId: string | null, fieldId: string): string {
@@ -3827,6 +3938,55 @@ export function resourceItemTechnicalSummary(
   return values.filter((value) => value !== "").join(" · ");
 }
 
+function contentItemLocalFacts(resource: ResourceManagerResourceInfo, item: ResourceManagerResourceItem): ItemLocalFacts {
+  const facts = item.script_facts;
+  const technical = facts.lightweight_technical;
+  const identity = resourceItemIdentity(resource, item);
+  const sizes = localOverviewTechnicalSpecs(item);
+  const metadata = resourceItemUserMetadata(resource, item.item_id);
+  const rows: ItemLocalFacts = [
+    ["资源包", resource.package_name],
+    ["资源项标识", item.item_id],
+    ["结构关系", resourceItemContainmentLabel(item)],
+    ["本地来源", item.source_refs.map(({ relative_ref }) => relative_ref)],
+    ["源名称", identity.sourceNames],
+    ["格式（上次采集）", facts.detected_formats],
+    ["文件大小（上次采集）", formatSize(technical?.file_size_bytes ?? facts.total_size_bytes)],
+    ["修改时间（上次采集）", formatTime(technical?.modified_at_unix_ms ?? facts.modified_at_unix_ms)],
+    ["图片规格（上次采集）", sizes.imageSpec],
+    ["音频规格（上次采集）", sizes.audioSpec],
+    ["视频规格（上次采集）", sizes.videoSpec],
+    ["文档规格（上次采集）", sizes.documentSpec],
+    ["归档规格（上次采集）", sizes.archiveSpec],
+    ["软件规格（上次采集）", sizes.softwareSpec],
+    ["凭证状态", resourceManagerSourceStatusLabel(resource)],
+    ["人工展示名称", metadata?.display_name ?? ""],
+    ["人工标签", metadata?.tags ?? []],
+    ["索引补充要求", resourceItemIndexingNote(item)],
+  ];
+  return rows.filter(([, value]) => value.length > 0);
+}
+
+function structureSourceBlocker(resource: ResourceManagerResourceInfo): string | null {
+  if (resource.source_issue !== null || resource.status === 6) return resourceManagerSourceStatusLabel(resource);
+  if ([1, 4, 7].includes(resource.status)) return "已有未结束的结构判断任务";
+  return null;
+}
+
+function sameStructureScope(shown: ResourceCatalogView, current: ResourceCatalogView, selected: ReadonlySet<string>): boolean {
+  if (shown.scope.scan_scope_id !== current.scope.scan_scope_id || current.credentialReadPending) return false;
+  const before = shown.resources.filter(({ entry_id }) => selected.size === 0 || selected.has(entry_id));
+  const after = current.resources.filter(({ entry_id }) => selected.size === 0 || selected.has(entry_id));
+  if (before.length !== after.length || (selected.size !== 0 && before.length !== selected.size)) return false;
+  const byEntry = new Map(after.map((resource) => [resource.entry_id, resource]));
+  return before.every((resource) => {
+    const next = byEntry.get(resource.entry_id);
+    return next?.resource_id === resource.resource_id && next.record_revision === resource.record_revision &&
+      next.credential_revision === resource.credential_revision && next.source_issue === resource.source_issue &&
+      next.credential_absolute_path === resource.credential_absolute_path;
+  });
+}
+
 function stage1DirectAcceptedFieldValue(
   item: ResourceManagerResourceItem,
   fieldId: string,
@@ -3967,19 +4127,6 @@ function resourceStage2ItemAdmission(
       (admission) => admission.item_id === itemId,
     ) ?? null
   );
-}
-
-export function resourceKnowledgeIndexMarker(
-  resource: ResourceManagerResourceInfo,
-  itemId: string | null = null,
-): "√" | "×" {
-  if (itemId !== null) {
-    const item = resource.items.find(
-      (candidate) => candidate.item_id === itemId,
-    );
-    return item?.knowledge_indexed ? "√" : "×";
-  }
-  return resource.knowledge_indexed ? "√" : "×";
 }
 
 export function resourceManagerItemStatus(
@@ -4130,13 +4277,6 @@ function resourceTaskStageStatus(
     case "stale":
       return { label: "已过期", tone: "danger" };
   }
-}
-
-function resourceStage1DirectPromptCatalogForScheme(
-  scheme: ResourceIndexScheme | null,
-): ResourceStage1DirectPromptCatalogView | null {
-  if (scheme === null) return null;
-  return scheme.stage1_direct_prompt_catalog;
 }
 
 function stage1DirectPromptEditForTemplate(
@@ -4487,6 +4627,12 @@ export function resourceIndexStatusMarkerCompletion(
   itemId: string | null,
   key: ResourceIndexStatusMarkerKey,
 ): Readonly<{ complete: boolean; tone: ResourceItemStageStatusTone }> {
+  if (key === "structure") {
+    const complete = itemId === null
+      ? resource.items.length > 0
+      : resource.items.some((item) => item.item_id === itemId);
+    return { complete, tone: complete ? "complete" : "pending" };
+  }
   // A marker for an item must never be satisfied by a stale or foreign item
   // id returned by a previous catalog snapshot.
   const targetItems =
@@ -4496,15 +4642,6 @@ export function resourceIndexStatusMarkerCompletion(
   const itemIds = targetItems.map((item) => item.item_id);
   const hasItems = itemIds.length > 0;
   const stage = resource.index_stage;
-  if (key === "structure") {
-    return {
-      complete: hasItems && stage.boundary_review.length === 0,
-      tone: resourceIndexStatusTone(
-        resource,
-        hasItems && stage.boundary_review.length === 0,
-      ),
-    };
-  }
   if (key === "facts") {
     const receipt = stage.receipts.facts;
     const snapshotItems = new Set(stage.fact_snapshot?.item_ids ?? []);
@@ -4691,6 +4828,35 @@ function ResourcePackageStructureHeading({
   );
 }
 
+async function openLocalIndexedResource(
+  resourceUse: ReturnType<typeof createResourceUseCoordinator>,
+  id: number,
+  itemId: string,
+): Promise<void> {
+  try {
+    const result = await resourceUse.use({ kind: "local", resource_id: id, item_id: itemId });
+    publishNotification({
+      source: "资源管理器",
+      message: result.status === "unsupported"
+        ? "当前软件不支持该格式文件的运用"
+        : result.route === "browser"
+          ? "已在浏览器打开"
+          : result.route === "module"
+            ? "已在对应资源模块打开"
+            : "已在对应资源组件打开",
+      level: result.status === "unsupported" ? "warning" : "info",
+      durationMs: 4_000,
+    });
+  } catch {
+    publishNotification({
+      source: "资源管理器",
+      message: "无法使用该资源，请检查文件是否存在或格式是否受支持。",
+      level: "error",
+      durationMs: 6_000,
+    });
+  }
+}
+
 export const ResourceManagerResourceTable = memo(
   function ResourceManagerResourceTable({
     resources,
@@ -4759,39 +4925,6 @@ export const ResourceManagerResourceTable = memo(
       });
     }, [resources, searchTerm]);
 
-    async function openLocalResource(
-      resource: ResourceManagerResourceInfo,
-      itemId: string | null,
-    ): Promise<void> {
-      try {
-        const result = await resourceUse.use({
-          kind: "local",
-          resource_id: resource.resource_id,
-          item_id: itemId,
-        });
-        publishNotification({
-          source: "资源管理器",
-          message:
-            result.status === "unsupported"
-              ? "当前软件不支持该格式文件的运用"
-              : result.route === "browser"
-                ? "已在浏览器打开"
-                : result.route === "module"
-                  ? "已在对应资源模块打开"
-                  : "已在对应资源组件打开",
-          level: result.status === "unsupported" ? "warning" : "info",
-          durationMs: 4_000,
-        });
-      } catch {
-        publishNotification({
-          source: "资源管理器",
-          message: "无法使用该资源，请检查文件是否存在或格式是否受支持。",
-          level: "error",
-          durationMs: 6_000,
-        });
-      }
-    }
-
     const totalItemCount = resources.reduce(
       (count, resource) => count + resource.items.length,
       0,
@@ -4800,6 +4933,10 @@ export const ResourceManagerResourceTable = memo(
       (count, resource) => count + resource.items.length,
       0,
     );
+    const page = useResourceTablePages(visibleResources, {
+      scope: searchTerm,
+      countItems: (resource) => resource.items.length,
+    });
     const visiblePackageEntryIds = visibleResources.map(
       (resource) => resource.entry_id,
     );
@@ -4864,10 +5001,14 @@ export const ResourceManagerResourceTable = memo(
             {visibleItemCount} / {totalItemCount} 个资源项
           </span>
         </search>
-        <table className="resource-manager__table">
-          <thead>
-            <tr>
-              <th className="resource-manager__select-column" scope="col">
+        <ResourceTable
+          className="resource-manager__table"
+          label="本地资源索引表"
+          loading={loading}
+          scrollKey={page.pageKey}
+          pager={<WorkListPager {...page.pager} label="本地资源索引表分页" loading={loading} />}
+          columns={[
+            { id: "package-select", label: "选择资源包", width: 34, min: 32, className: "resource-manager__select-column", heading: (
                 <input
                   type="checkbox"
                   aria-label="选择全部可见资源包"
@@ -4888,8 +5029,8 @@ export const ResourceManagerResourceTable = memo(
                     }
                   }}
                 />
-              </th>
-              <th className="resource-manager__select-column" scope="col">
+            ) },
+            { id: "item-select", label: "选择资源项", width: 34, min: 32, className: "resource-manager__select-column", heading: (
                 <input
                   type="checkbox"
                   aria-label="选择全部可见资源项"
@@ -4914,39 +5055,14 @@ export const ResourceManagerResourceTable = memo(
                     }
                   }}
                 />
-              </th>
-              <th className="resource-manager__package-column" scope="col">
-                资源包
-              </th>
-              <th className="resource-manager__size-column" scope="col">
-                总大小
-              </th>
-              <th className="resource-manager__containment-column" scope="col">
-                逻辑属
-              </th>
-              <th className="resource-manager__identity-column" scope="col">
-                资源项
-              </th>
-              <th className="resource-manager__author-column" scope="col">
-                作者
-              </th>
-              <th className="resource-manager__tags-column" scope="col">
-                标签
-              </th>
-              <th
-                className="resource-manager__classification-column"
-                scope="col"
-              >
-                分类
-              </th>
-              <th className="resource-manager__stage-status-column" scope="col">
-                索引状态
-              </th>
-              <th className="resource-manager__view-column" scope="col">
-                查看
-              </th>
-            </tr>
-          </thead>
+            ) },
+            ...resourceTableColumns([
+              ["资源包", 156, 86], ["总大小", 70, 58], ["逻辑属", 124, 66],
+              ["资源项", 156, 96], ["作者", 94, 54], ["标签", 108, 58],
+              ["分类", 112, 80], ["索引状态", 132, 85], ["查看", 68, 58],
+            ]),
+          ]}
+        >
           {visibleResources.length === 0 ? (
             <tbody>
               <tr className="resource-manager__empty">
@@ -4960,7 +5076,7 @@ export const ResourceManagerResourceTable = memo(
               </tr>
             </tbody>
           ) : (
-            visibleResources.map((resource) => {
+            page.rows.map((resource) => {
               const displayRows = localResourceTableRowProjections(resource);
               const wholePackageSelected = wholePackageEntryIds.has(
                 resource.entry_id,
@@ -5086,7 +5202,7 @@ export const ResourceManagerResourceTable = memo(
                         data-resource-level="item"
                         data-parent-entry-id={resource.entry_id}
                         onDoubleClick={() =>
-                          void openLocalResource(resource, itemId)
+                          void openLocalIndexedResource(resourceUse, resource.resource_id, itemId)
                         }
                       >
                         {isFirstPackageRow ? (
@@ -5231,7 +5347,7 @@ export const ResourceManagerResourceTable = memo(
               );
             })
           )}
-        </table>
+        </ResourceTable>
       </div>
     );
   },
@@ -5302,7 +5418,9 @@ export function resourceManagerStage1StructureSavedNotice(
   ) {
     return "资源结构未变化：当前没有资源项";
   }
-  return `资源结构已保存：${result.resource_item_count} 个资源项，新增 ${result.added_item_ids.length} 项，删除 ${result.removed_item_ids.length} 项`;
+  const count = result.resource_item_count;
+  const summary = `资源结构已保存：${count} 个正式资源项，新增 ${result.added_item_ids.length} 项，删除 ${result.removed_item_ids.length} 项`;
+  return count === 0 ? `${summary}；结构判断未完成` : summary;
 }
 
 export function stage1StructureSelectionsEqual(
@@ -5355,48 +5473,21 @@ export function stage1StructureSelectionAfterToggle(
 
 export function stage1StructureReplacementAcknowledgementIsConsistent(
   result: ResourceManagerStage1StructureReplaceResult,
-  requestedPaths: readonly string[],
+  expectedEntry: string | readonly string[],
 ): boolean {
-  const normalizedRequested = normalizeStage1StructureSelection(requestedPaths);
-  const normalizedAcknowledged = normalizeStage1StructureSelection(
-    result.selected_paths,
-  );
+  // Older callers passed the request's selections. Those are not a proof of
+  // what was saved; only bind the reply to the target and its committed catalog.
+  if (typeof expectedEntry === "string" && result.entry_id !== expectedEntry) {
+    return false;
+  }
   const resource = result.catalog.resources.find(
     (candidate) => candidate.entry_id === result.entry_id,
   );
-  if (
-    resource === undefined ||
-    normalizedRequested.length !== requestedPaths.length ||
-    normalizedAcknowledged.length !== result.selected_paths.length ||
-    !normalizedRequested.every(
-      (path, index) => path === requestedPaths[index],
-    ) ||
-    !normalizedAcknowledged.every(
-      (path, index) => path === result.selected_paths[index],
-    ) ||
-    !stage1StructureSelectionsEqual(
-      normalizedAcknowledged,
-      normalizedRequested,
-    ) ||
-    result.resource_item_count !== resource.items.length ||
-    resource.item_count !== resource.items.length
-  ) {
-    return false;
-  }
-  const boundaryPaths = resource.items.flatMap((item) =>
-    item.source_refs
-      .filter((source) => source.role === "resource_boundary")
-      .map((source) => source.relative_ref),
-  );
-  const normalizedBoundaries = normalizeStage1StructureSelection(boundaryPaths);
-  const sortedBoundaryPaths = [...boundaryPaths].sort();
   return (
-    boundaryPaths.length === resource.items.length &&
-    normalizedBoundaries.length === boundaryPaths.length &&
-    normalizedBoundaries.every(
-      (path, index) => path === sortedBoundaryPaths[index],
-    ) &&
-    stage1StructureSelectionsEqual(normalizedBoundaries, normalizedRequested)
+    resource !== undefined &&
+    !result.selected_paths.includes(".") &&
+    result.resource_item_count === resource.items.length &&
+    resource.item_count === resource.items.length
   );
 }
 
@@ -5435,6 +5526,7 @@ export function ResourceStage1StructureDialog({
   runtime,
   continuation = null,
   suggestedPaths,
+  readOnly = false,
   onClose,
   onSaved,
 }: Readonly<{
@@ -5442,6 +5534,7 @@ export function ResourceStage1StructureDialog({
   runtime: ResourceManagerRuntimePort;
   continuation?: ResourceManagerStage1StructureContinuation | null;
   suggestedPaths?: readonly string[];
+  readOnly?: boolean;
   onClose: () => void;
   onSaved: (result: ResourceManagerStage1StructureReplaceResult) => void;
 }>) {
@@ -5516,11 +5609,15 @@ export function ResourceStage1StructureDialog({
   useEffect(() => {
     let active = true;
     setBusy("load");
+    setStructure(null);
     setError(null);
     void runtime
       .loadStage1Structure({ entry_id: entryId })
       .then((result) => {
         if (!active) return;
+        if (result.entry_id !== entryId) {
+          throw new Error("Stage 1 structure load acknowledgement mismatch");
+        }
         clearIconChanges();
         setStructure(result);
         setSelectedPaths(
@@ -5534,8 +5631,8 @@ export function ResourceStage1StructureDialog({
         );
         setStructureScrollTop(0);
       })
-      .catch(() => {
-        if (active) setError("完整资源目录读取失败");
+      .catch((cause: unknown) => {
+        if (active) setError(runtimeErrorText(cause, "完整资源目录读取失败"));
       })
       .finally(() => {
         if (active) setBusy(null);
@@ -5584,7 +5681,7 @@ export function ResourceStage1StructureDialog({
   }
 
   async function save(): Promise<void> {
-    if (busy !== null) return;
+    if (busy !== null || readOnly || structure?.entry_id !== entryId) return;
     setBusy("save");
     setError(null);
     const requestedPaths = normalizeStage1StructureSelection([
@@ -5609,13 +5706,7 @@ export function ResourceStage1StructureDialog({
         icon_changes_by_relative_path,
         ...(continuation === null ? {} : { continuation }),
       });
-      if (
-        result.entry_id !== entryId ||
-        !stage1StructureReplacementAcknowledgementIsConsistent(
-          result,
-          requestedPaths,
-        )
-      ) {
+      if (!stage1StructureReplacementAcknowledgementIsConsistent(result, entryId)) {
         throw new Error(
           "Stage 1 structure replacement acknowledgement mismatch",
         );
@@ -5672,6 +5763,11 @@ export function ResourceStage1StructureDialog({
             <X size={17} aria-hidden="true" />
           </button>
         </header>
+        {readOnly ? (
+          <p className="resource-manager__workflow-status">
+            历史结构审核记录只读；可在资源表单独修改正式结构。
+          </p>
+        ) : null}
         <div
           className="resource-manager__structure-tree"
           onScroll={(event) =>
@@ -5717,7 +5813,7 @@ export function ResourceStage1StructureDialog({
                       <input
                         type="checkbox"
                         checked={checked}
-                        disabled={busy !== null || !selectable}
+                        disabled={busy !== null || readOnly || !selectable}
                         onChange={(event) => {
                           const nextChecked = event.currentTarget.checked;
                           if (!nextChecked) setIconChange(relativePath, null);
@@ -5741,7 +5837,7 @@ export function ResourceStage1StructureDialog({
                       {node.size_bytes === null ? null : (
                         <small>{formatSize(node.size_bytes)}</small>
                       )}
-                      {selectable && checked ? (
+                      {!readOnly && selectable && checked ? (
                         <span className="resource-manager__structure-icon-actions">
                           <button
                             type="button"
@@ -5798,8 +5894,8 @@ export function ResourceStage1StructureDialog({
           </button>
           <button
             type="button"
-            disabled={busy !== null}
-            title="保存当前完整结构"
+            disabled={busy !== null || readOnly || structure?.entry_id !== entryId}
+            title={readOnly ? "历史结构审核记录只读" : "保存当前完整结构"}
             onClick={() => setConfirmSave(true)}
             {...effectAttributes("press_feedback")}
           >
@@ -5816,7 +5912,7 @@ export function ResourceStage1StructureDialog({
           </button>
         </footer>
       </section>
-      {confirmSave ? (
+        {!readOnly && confirmSave ? (
         <div className="resource-manager__modal-layer resource-manager__modal-layer--nested">
           <section
             className="resource-index-review__reject-dialog"
@@ -6508,6 +6604,8 @@ type ResourceManagerViewProps = Readonly<{
   workspaceId?: string | null;
   ownerId?: string | null;
   runtime?: ResourceManagerRuntimePort;
+  contentIndex?: ResourceContentIndexPort | undefined;
+  indexingUnavailableReason?: string | undefined;
   onActivitySelectionChange?:
     | ((selection: ActivityObjectRef | null) => void)
     | undefined;
@@ -6645,8 +6743,55 @@ function localOverviewTechnicalSpecs(item: ResourceManagerResourceItem) {
   };
 }
 
+type LocalOverviewPublishedProjection = Readonly<{
+  logicalFolders?: ReadonlyMap<number, string>;
+  definition?: ContentIndexDefinition | null;
+  indexedPackages?: Readonly<Record<string, Readonly<Record<string, ContentIndexView>>>>;
+}>;
+
+function localOverviewIndexText(value: ContentIndexValue | undefined): string {
+  const uncertainty = contentUncertainty(value);
+  if (uncertainty !== null) return uncertainty.note ? `待核实：${uncertainty.note}` : "待核实";
+  return contentCellText(value);
+}
+
+function localOverviewPublishedFields(
+  definition: ContentIndexDefinition | null | undefined,
+  view: ContentIndexView | undefined,
+  credentialRevision: number,
+) {
+  if (!definition || !view?.published || view.credential_revision !== credentialRevision) return null;
+  const { values, references } = view;
+  const summary = (role: "title" | "credits" | "intro") => {
+    const field = contentSummaryField(definition, values, role);
+    return field === undefined ? "" : localOverviewIndexText(values[field.id]);
+  };
+  const snapshots = references.filter(isIndexSnapshotReference).length;
+  const sources = new Set(informationSourcesText(values.infoSources, values.wikiPages)
+    ?.split(/\r?\n/u).flatMap((part) => {
+      const url = webUrl(part);
+      return url === null ? [] : [url.href];
+    }));
+  return {
+    catalogTitle: contentTitle(definition, values, ""),
+    catalogNames: summary("title"),
+    responsible: summary("credits"),
+    summary: summary("intro"),
+    tags: contentTags(definition, values),
+    category: classificationLines(definition, values).join(" · "),
+    releaseTime: localOverviewIndexText(values.releaseYear),
+    notes: localOverviewIndexText(values.notes),
+    materials: indexMaterialCount(references),
+    encyclopedia: [
+      snapshots === 0 ? "" : `${snapshots} 份快照`,
+      sources.size === 0 ? "" : `${sources.size} 条链接`,
+    ].filter(Boolean).join(" · "),
+  };
+}
+
 export function localOverviewPackages(
   resources: readonly ResourceManagerResourceInfo[],
+  { logicalFolders, definition, indexedPackages }: LocalOverviewPublishedProjection = {},
 ): LocalResourceOverviewPackage[] {
   return resources.map((resource) => {
     const projections = localResourceTableRowProjections(resource);
@@ -6657,15 +6802,15 @@ export function localOverviewPackages(
           entryId: resource.entry_id,
           resourceId: resource.resource_id,
           itemId: null,
-          packageName: resource.package_name,
-          containment: projection.containment,
           iconDescriptor: projection.iconDescriptor,
           name: projection.name,
+          catalogTitle: "",
+          catalogNames: "",
           responsible: projection.responsible,
           summary: "",
-          tags: "",
-          version: "",
-          series: "",
+          tags: [],
+          materials: null,
+          notes: "",
           encyclopedia: "",
           comment: "",
           academicAssessment: "",
@@ -6676,6 +6821,7 @@ export function localOverviewPackages(
           releaseTime: "",
           publicIdentifiers: "",
           size: formatSize(resource.total_size_bytes),
+          diskFolder: localOverviewDiskFolder(resource, null),
           modified: formatTime(
             resource.script_facts.folder_modified_at_unix_ms,
           ),
@@ -6698,29 +6844,32 @@ export function localOverviewPackages(
         resource,
         item.item_id,
       );
+      const published = localOverviewPublishedFields(
+        definition,
+        indexedPackages?.[resource.entry_id]?.[item.item_id],
+        resource.credential_revision,
+      );
       const technicalSpecs = localOverviewTechnicalSpecs(item);
+      const status = published !== null && projection.status.tone !== "danger" && projection.status.tone !== "stale"
+        ? { label: "信息索引完成", tone: "normal" as const }
+        : projection.status;
       return {
         entryId: resource.entry_id,
         resourceId: resource.resource_id,
         itemId: item.item_id,
-        packageName: resource.package_name,
-        containment: projection.containment,
         iconDescriptor: projection.iconDescriptor,
         name: projection.name,
-        responsible: projection.responsible,
-        summary: informationPreview?.resource_definition ?? "",
-        tags: projection.tags,
-        version: resourceItemFactDisplay(
-          resource,
-          item.item_id,
-          "identity.edition_or_version",
+        catalogTitle: published?.catalogTitle ?? "",
+        catalogNames: published?.catalogNames ?? "",
+        responsible: published?.responsible ?? projection.responsible,
+        summary: published?.summary ?? informationPreview?.resource_definition ?? "",
+        tags: uniqueStrings(
+          published?.tags ?? item.llm_semantics.tags,
+          resourceItemUserMetadata(resource, item.item_id)?.tags ?? [],
         ),
-        series: resourceItemFactDisplay(
-          resource,
-          item.item_id,
-          "identity.parent_works",
-        ),
-        encyclopedia: informationPreview?.encyclopedia_article ?? "",
+        materials: published?.materials ?? null,
+        notes: published?.notes ?? "",
+        encyclopedia: published?.encyclopedia ?? informationPreview?.encyclopedia_article ?? "",
         comment: quotedSourcePreviewText(
           informationPreview?.comment ?? null,
           "评论作者",
@@ -6744,8 +6893,8 @@ export function localOverviewPackages(
           item.item_id,
           "identity.short_or_former_titles",
         ),
-        category: projection.classificationId ?? "",
-        releaseTime: resourceItemFactDisplay(
+        category: published?.category ?? projection.classificationId ?? "",
+        releaseTime: published?.releaseTime ?? resourceItemFactDisplay(
           resource,
           item.item_id,
           "identity.release_time",
@@ -6756,6 +6905,7 @@ export function localOverviewPackages(
           "identity.stable_identifiers",
         ),
         size: formatSize(item.script_facts.total_size_bytes),
+        diskFolder: localOverviewDiskFolder(resource, item),
         modified: formatTime(item.script_facts.modified_at_unix_ms),
         formats: item.script_facts.detected_formats.join("、"),
         source: item.source_labels.join("、"),
@@ -6763,13 +6913,14 @@ export function localOverviewPackages(
         ...technicalSpecs,
         diskLocation: resource.absolute_folder_path,
         indexingNote: item.indexing_note,
-        statusLabel: projection.status.label,
-        tone: projection.status.tone,
+        statusLabel: status.label,
+        tone: status.tone,
       };
     });
     return {
       entryId: resource.entry_id,
       packageName: resource.package_name,
+      logicalFolder: logicalFolders?.get(resource.resource_id) ?? null,
       rows,
     };
   });
@@ -6778,12 +6929,14 @@ export function localOverviewPackages(
 function LocalResourceOverviewSection({
   runtime,
   catalogState,
+  contentIndex,
   preferenceScope,
   onView,
   onReadStatus,
 }: Readonly<{
   runtime: ResourceManagerRuntimePort;
   catalogState: LocalResourceCatalogStoreSnapshot;
+  contentIndex?: ResourceContentIndexPort | undefined;
   preferenceScope: string;
   onView: (target: ResourceManagerLogicIndexTargetResult) => void;
   onReadStatus: (
@@ -6813,13 +6966,53 @@ function LocalResourceOverviewSection({
       ? null
       : runtimeErrorText(catalogState.error, "本地资源信息表读取失败");
 
+  const { snapshot: logicSnapshot } = useResourceLogicStore(runtime);
+  const logicEpoch = logicSnapshot.invalidationEpoch;
+  const hasResources = resources.length > 0;
+  const [locations, setLocations] = useState<Readonly<{
+    runtime: ResourceManagerRuntimePort;
+    epoch: number;
+    labels: ReadonlyMap<number, string>;
+  }> | null>(null);
+  useEffect(() => {
+    if (!hasResources) return;
+    let active = true;
+    // Read under the current owner; do not reuse another view's logic directory cache.
+    void Promise.all([
+      runtime.loadLogicFolderCatalog(),
+      runtime.loadLogic({ scope: "all", folder_id: null }),
+    ]).then(([folders, directory]) => {
+      if (active) setLocations({ runtime, epoch: logicEpoch, labels: localOverviewFolderLabels(folders.folders, directory.packages) });
+    }, () => {
+      if (active) setLocations(null);
+    });
+    return () => { active = false; };
+  }, [runtime, logicEpoch, hasResources, preferenceScope]);
+  const logicalFolders = locations?.runtime === runtime && locations.epoch === logicEpoch
+    ? locations.labels : undefined;
+  const packageKey = useMemo(() => !contentIndex ? "[]" : JSON.stringify(resources.flatMap((resource) =>
+    resource.items.length === 0 ? [] : [[resource.entry_id, resource.resource_id, resource.credential_revision,
+      resource.items.map((item) => item.item_id)]],
+  )), [contentIndex, resources]);
+  const content = useResourceContentIndex(contentIndex, packageKey, { observe: false });
+  const packages = useMemo(() => localOverviewPackages(resources, {
+    ...(logicalFolders === undefined ? {} : { logicalFolders }),
+    ...(contentIndex === undefined ? {} : { definition: content.definition, indexedPackages: content.packages }),
+  }), [resources, logicalFolders, contentIndex, content.definition, content.packages]);
+  const unreadIndexedPackages = resources.filter(({ entry_id }) => Object.hasOwn(content.packageErrors, entry_id)).length;
+  const indexWarning = contentIndex === undefined ? null : [
+    content.definitionError,
+    unreadIndexedPackages === 0 ? null : `${unreadIndexedPackages} 个资源包未取得最新信息索引字段`,
+  ].filter(Boolean).join(" · ");
+
   return (
     <LocalResourceOverviewTable
       key={preferenceScope}
-      packages={localOverviewPackages(resources)}
+      packages={packages}
       preferenceScope={preferenceScope}
-      loading={catalogState.loading}
+      loading={catalogState.loading || (catalogState.catalog === null && error === null)}
       error={error}
+      indexWarning={indexWarning}
       runtime={runtime}
       onView={(target) =>
         onView({
@@ -6848,13 +7041,8 @@ function ResourceGlobalScopeConfirmationDialog({
       ? "刷新"
       : action === "structure"
         ? "结构判断"
-        : action === "structure_reindex"
-          ? "重新建立结构判断"
-          : action === "facts"
-            ? "事实索引"
-            : action === "information"
-              ? "信息索引"
-              : "删除缺失项";
+        : "删除缺失项";
+  const structureAction = action === "structure";
   return (
     <div className="resource-manager__modal-layer">
       <section
@@ -6879,13 +7067,22 @@ function ResourceGlobalScopeConfirmationDialog({
           </button>
         </header>
         <div className="resource-manager__confirmation-copy">
-          <strong>当前没有勾选资源，将对全部资源执行{label}。</strong>
-          <span>预计范围：{resourceCount} 个资源包</span>
+          <strong>
+            {structureAction
+              ? `当前没有勾选资源，将在全部目录范围内${label}。`
+              : `当前没有勾选资源，将对全部资源执行${label}。`}
+          </strong>
+          <span>
+            {structureAction ? "目录范围" : "预计范围"}：{resourceCount} 个资源包
+          </span>
+          {structureAction ? (
+            <span>
+              {action === "structure" ? "跳过已有正式资源项的包；" : ""}
+              跳过有活动任务或不可用的包。
+            </span>
+          ) : null}
           {action === "remove_missing" ? (
             <span>只删除资源目录中已确认缺失的记录，不删除磁盘文件。</span>
-          ) : null}
-          {action === "facts" ? (
-            <span>{INDEX_CONFIRMATION_WARNING}</span>
           ) : null}
         </div>
         <footer>
@@ -6984,6 +7181,8 @@ export function ResourceManagerView({
   workspaceId,
   ownerId,
   runtime = resourceManagerRuntime,
+  contentIndex,
+  indexingUnavailableReason,
   onActivitySelectionChange,
   onOpenComponent,
   onOpenStandardTasks,
@@ -7011,6 +7210,10 @@ export function ResourceManagerView({
   const [externalTarget, setExternalTarget] =
     useState<ExternalIndexTarget | null>(null);
   const [localReviewDirty, setLocalReviewDirty] = useState(false);
+  const [localSettingsDirty, setLocalSettingsDirty] = useState(false);
+  const [indexSettingsDirty, setIndexSettingsDirty] = useState(false);
+  const [contentReviewPending, setContentReviewPending] = useState(false);
+  const contentReviewPendingId = useId();
   const [localOverviewReadStatus, setLocalOverviewReadStatus] = useState<
     Readonly<{
       readAtUnixMs: number | null;
@@ -7042,7 +7245,6 @@ export function ResourceManagerView({
     },
     [],
   );
-  const controlPlane = useResourceControlPlaneController({ ownerId, runtime });
   const localCatalogStore = useMemo(
     () => localResourceCatalogStoreFor(runtime, ownerId, workspaceId),
     [ownerId, runtime, workspaceId],
@@ -7060,6 +7262,13 @@ export function ResourceManagerView({
     localCatalogState.store === localCatalogStore
       ? localCatalogState.snapshot
       : localCatalogStore.getSnapshot();
+  const indexCatalogVersion = useMemo(
+    () =>
+      primaryPage === "database" || primaryPage === "knowledgeBase"
+        ? settledIndexCatalogVersion(localCatalogSnapshot.catalog)
+        : null,
+    [primaryPage, localCatalogSnapshot.catalog],
+  );
   const taskActivityStore = useMemo(
     () => resourceIndexActivityStoreFor(runtime, workspaceId),
     [runtime, workspaceId],
@@ -7129,26 +7338,31 @@ export function ResourceManagerView({
     return { waiting, running, review, failed };
   }, [taskActivity.result]);
 
-  function navigatePrimary(next: ResourceManagerPrimaryPage): void {
-    if (
-      primaryPage === "local" &&
-      localReviewDirty &&
-      !window.confirm(
-        "当前审核草稿尚未同步到服务端，离开可能丢失未保存内容。确认离开本地资源索引吗？",
-      )
-    ) {
-      return;
+  function confirmLeavingPrimary(): boolean {
+    if (primaryPage === "local" && localReviewDirty) {
+      return window.confirm("审核草稿有未保存的修改，确认离开本地资源吗？");
     }
+    if ((primaryPage === "local" && localSettingsDirty) ||
+        ((primaryPage === "database" || primaryPage === "knowledgeBase") && indexSettingsDirty)) {
+      return window.confirm("设置有未保存的修改，确认离开当前页面吗？");
+    }
+    return true;
+  }
+
+  function navigatePrimary(next: ResourceManagerPrimaryPage): void {
+    if (primaryPage === next || !confirmLeavingPrimary()) return;
     setPrimaryPage(next);
   }
 
   function openLocalIndex(target: ResourceManagerLogicIndexTargetResult): void {
+    if (!confirmLeavingPrimary()) return;
     setLocalIndexTarget(target);
     setLocalPage("table");
     setPrimaryPage("local");
   }
 
   function navigateLocal(next: ResourceManagerLocalPage): void {
+    if (next === localPage) return;
     if (
       localPage === "review" &&
       next !== "review" &&
@@ -7159,6 +7373,8 @@ export function ResourceManagerView({
     ) {
       return;
     }
+    if (localPage === "settings" && localSettingsDirty &&
+        !window.confirm("索引设置有未保存的修改，确认离开当前页面吗？")) return;
     setLocalPage(next);
   }
 
@@ -7222,6 +7438,7 @@ export function ResourceManagerView({
         {onOpenStandardTasks === undefined ? null : <button
           type="button"
           className="resource-manager__task-panel-trigger"
+          title="查看资源侧任务状态"
           onClick={onOpenStandardTasks}
           {...effectAttributes("press_feedback")}
         >
@@ -7266,10 +7483,12 @@ export function ResourceManagerView({
                 }}
               />
             ) : (
-              <div className="resource-manager__overview">
+              <div className="resource-manager__overview resource-table-page">
                 <LocalResourceOverviewSection
+                  key={preferenceScope}
                   runtime={runtime}
                   catalogState={localCatalogSnapshot}
+                  contentIndex={contentIndex}
                   preferenceScope={preferenceScope}
                   onView={openLocalIndex}
                   onReadStatus={handleLocalOverviewReadStatus}
@@ -7289,7 +7508,7 @@ export function ResourceManagerView({
                   <h2>运行状态</h2>
                   <dl>
                     <div>
-                      <dt>当前任务</dt>
+                      <dt>索引活动记录</dt>
                       <dd>
                         {overviewTaskCounts === null
                           ? "未知"
@@ -7297,11 +7516,11 @@ export function ResourceManagerView({
                       </dd>
                     </div>
                     <div>
-                      <dt>失败任务</dt>
+                      <dt>活动记录中的失败</dt>
                       <dd>
                         {overviewTaskCounts === null
                           ? "未知"
-                          : `${overviewTaskCounts.failed}（当前活动投影）`}
+                          : overviewTaskCounts.failed}
                       </dd>
                     </div>
                     <div>
@@ -7380,32 +7599,22 @@ export function ResourceManagerView({
             onKnowledgeSelectionChange={() => undefined}
             {...(onOpenComponent === undefined ? {} : { onOpenComponent })}
           />
-        ) : primaryPage === "database" ? (
-          <ResourceKnowledgePage
-            runtime={runtime}
-            workspaceId={workspaceId ?? "workspace-main"}
-            initialTarget={null}
-            initialSettingsOpen={initialPage === "knowledge_pipeline"}
-            onViewResource={(target) =>
-              openLocalIndex({
-                entry_id: target.entry_id,
-                resource_id: target.resource_id,
-                item_id: target.item_id,
-              })
-            }
-            getLocalItemDisplayName={resourceManagerItemDisplayName}
-            getLocalItemsForDisplay={resourceManagerPackageItemsForDisplay}
-            {...(onOpenComponent === undefined ? {} : { onOpenComponent })}
-          />
-        ) : primaryPage === "knowledgeBase" ? (
-          <section
-            className="system-surface resource-manager__knowledge-empty"
-            aria-labelledby="resource-knowledge-base-title"
-          >
-            <BookOpenText size={24} aria-hidden="true" />
-            <h1 id="resource-knowledge-base-title">知识库</h1>
-            <p>未接入</p>
-          </section>
+        ) : primaryPage === "database" || primaryPage === "knowledgeBase" ? (
+          <IndexCatalogVersion.Provider value={indexCatalogVersion}>
+            {primaryPage === "database" ? (
+              <ResourceDatabasePage
+                key={preferenceScope}
+                initialSettings={initialPage === "knowledge_pipeline"}
+                onViewResource={openLocalIndex}
+                onSettingsDirtyChange={setIndexSettingsDirty}
+              />
+            ) : (
+              <ResourceKnowledgePage
+                key={preferenceScope}
+                onSettingsDirtyChange={setIndexSettingsDirty}
+              />
+            )}
+          </IndexCatalogVersion.Provider>
         ) : (
           <>
             <nav
@@ -7416,7 +7625,7 @@ export function ResourceManagerView({
                 [
                   ["table", "资源索引表"],
                   ["settings", "索引设置"],
-                  ["review", "资源审核表"],
+                  ["review", contentIndex ? "资源审查表" : "资源审核表"],
                 ] as const
               ).map(([page, label]) => (
                 <button
@@ -7424,26 +7633,34 @@ export function ResourceManagerView({
                   type="button"
                   className={localPage === page ? "is-active" : undefined}
                   aria-current={localPage === page ? "page" : undefined}
+                  data-review-pending={page === "review" && contentReviewPending || undefined}
+                  aria-describedby={page === "review" && contentReviewPending ? contentReviewPendingId : undefined}
                   onClick={() => navigateLocal(page)}
                   {...effectAttributes("press_feedback")}
                 >
                   {label}
                 </button>
               ))}
+              <span id={contentReviewPendingId} hidden>有待审项</span>
             </nav>
             <ResourceManagerIndexView
+              key={preferenceScope}
               workspaceId={workspaceId}
               ownerId={ownerId}
               runtime={runtime}
+              contentIndex={contentIndex}
+              indexingUnavailableReason={indexingUnavailableReason}
               catalogStore={localCatalogStore}
+              catalogProjection={localCatalogSnapshot.catalog}
               {...(onOpenComponent === undefined ? {} : { onOpenComponent })}
               onActivitySelectionChange={onActivitySelectionChange}
               onReviewDirtyChange={setLocalReviewDirty}
+              onSettingsDirtyChange={setLocalSettingsDirty}
+              onContentReviewPendingChange={setContentReviewPending}
               initialIndexTarget={localIndexTarget}
               initialOpenReviewStage={null}
               requestedPage={localPage}
               onRequestedPageChange={setLocalPage}
-              controlPlane={controlPlane}
             />
           </>
         )}
@@ -7456,31 +7673,40 @@ function ResourceManagerIndexView({
   workspaceId,
   ownerId,
   runtime,
+  contentIndex,
+  indexingUnavailableReason,
   catalogStore,
+  catalogProjection,
   onOpenComponent,
   onActivitySelectionChange,
   onReviewDirtyChange,
+  onSettingsDirtyChange,
+  onContentReviewPendingChange,
   initialIndexTarget,
   initialOpenReviewStage,
-  controlPlane,
   requestedPage,
   onRequestedPageChange,
 }: Readonly<{
   workspaceId?: string | null | undefined;
   ownerId?: string | null | undefined;
   runtime: ResourceManagerRuntimePort;
+  contentIndex?: ResourceContentIndexPort | undefined;
+  indexingUnavailableReason?: string | undefined;
   catalogStore: LocalResourceCatalogStore;
+  catalogProjection: LocalResourceCatalog | null;
   onOpenComponent?: ExternalComponentOpenPort;
   onActivitySelectionChange?:
     | ((selection: ActivityObjectRef | null) => void)
     | undefined;
   onReviewDirtyChange?: ((dirty: boolean) => void) | undefined;
+  onSettingsDirtyChange?: ((dirty: boolean) => void) | undefined;
+  onContentReviewPendingChange?: ((pending: boolean) => void) | undefined;
   initialIndexTarget: ResourceManagerLogicIndexTargetResult | null;
   initialOpenReviewStage: ResourceIndexReviewStage | null;
-  controlPlane: ResourceControlPlaneController;
   requestedPage: ResourceManagerLocalPage;
   onRequestedPageChange: (page: ResourceManagerLocalPage) => void;
 }>) {
+  const informationIndexStatusId = useId();
   const [catalog, setCatalog] = useState<ResourceCatalogView | null>(null);
   const [busy, setBusy] = useState<ResourceManagerAction | null>("load");
   const [notice, setNotice] = useState<string | null>(null);
@@ -7516,15 +7742,14 @@ function ResourceManagerIndexView({
             itemId: initialIndexTarget.item_id,
           },
   );
-  const [pendingIndexAction, setPendingIndexAction] = useState<
-    "automatic" | "start_selected" | null
-  >(null);
   const [showRemoveMissingConfirmation, setShowRemoveMissingConfirmation] =
     useState(false);
   const [showObsoleteCleanupConfirmation, setShowObsoleteCleanupConfirmation] =
     useState(false);
   const [pendingGlobalAction, setPendingGlobalAction] =
     useState<ResourceManagerGlobalConfirmationAction | null>(null);
+  const [indexConfirmation, setIndexConfirmation] = useState<LocalIndexConfirmation | null>(null);
+  const globalStructureCatalog = useRef<ResourceCatalogView | null>(null);
   const [stage1StructureEntryId, setStage1StructureEntryId] = useState<
     string | null
   >(null);
@@ -7533,31 +7758,15 @@ function ResourceManagerIndexView({
   const [invalidCredentialTarget, setInvalidCredentialTarget] =
     useState<InvalidCredentialResolutionTarget | null>(null);
   const [showCredentialTutorial, setShowCredentialTutorial] = useState(false);
-  const [showIndexScheme, setShowIndexScheme] = useState(false);
   const [indexScheme, setIndexScheme] = useState<ResourceIndexScheme | null>(
     null,
   );
-  const [stage1Workflow, setStage1Workflow] =
-    useState<Stage1WorkflowPresentationView | null>(null);
-  const [stage1FieldContracts, setStage1FieldContracts] = useState<
-    readonly ResourceIndexPipelineFieldContract[]
-  >([]);
   const [reviewQueue, setReviewQueue] =
     useState<ResourceIndexReviewLoadResultView | null>(null);
   const [reviewQueueError, setReviewQueueError] = useState<string | null>(null);
-  const [executionBinding, setExecutionBinding] =
-    useState<ResourceIndexExecutionBindingLoadResult | null>(null);
-  const [executionBindingDraft, setExecutionBindingDraft] =
-    useState<ResourceIndexModelBindingIntent | null>(null);
-  const [executionBindingLoading, setExecutionBindingLoading] = useState(true);
-  const [executionBindingError, setExecutionBindingError] = useState<
-    string | null
-  >(null);
   const [page, setPage] = useState<ResourceManagerPage>(
     initialOpenReviewStage === null ? requestedPage : "review",
   );
-  const [settingsStage, setSettingsStage] =
-    useState<ResourceIndexSettingsStage>("facts");
   const [reviewStage, setReviewStage] = useState<ResourceIndexReviewStage>(
     initialOpenReviewStage ?? "facts",
   );
@@ -7567,7 +7776,7 @@ function ResourceManagerIndexView({
     setPage(requestedPage);
   }, [page, requestedPage]);
   const [stage1ReviewDraftDirty, setStage1ReviewDraftDirty] = useState(false);
-  const [commonReviewDraftDirty, setCommonReviewDraftDirty] = useState(false);
+  const [contentReviewDirty, setContentReviewDirty] = useState(false);
   const [reviewDraft, setReviewDraft] = useState<
     Map<string, ResourceReviewDraftItem>
   >(() => new Map());
@@ -7577,18 +7786,11 @@ function ResourceManagerIndexView({
   const [stage1StructureReviewDraft, setStage1StructureReviewDraft] = useState<
     Map<string, ResourceStage1StructureReviewDraftItem>
   >(() => new Map());
-  const [reviewRefillCancelling, setReviewRefillCancelling] = useState(false);
   const [pipelineCatalog, setPipelineCatalog] =
     useState<ResourceIndexPipelineCatalog | null>(null);
   const [pipelineCatalogError, setPipelineCatalogError] = useState<
     string | null
   >(null);
-  const [stage2Settings, setStage2Settings] =
-    useState<ResourceStage2SettingsSnapshot | null>(null);
-  const [stage2SettingsError, setStage2SettingsError] = useState<string | null>(
-    null,
-  );
-  const [stage2SettingsReload, setStage2SettingsReload] = useState(0);
   const [autoRefresh, setAutoRefresh] = useState(false);
   const [refreshIntervalSeconds, setRefreshIntervalSeconds] = useState(
     DEFAULT_REFRESH_INTERVAL_SECONDS,
@@ -7625,7 +7827,6 @@ function ResourceManagerIndexView({
     useRef<Stage1ReviewDraftRecovery | null>(
       readStage1ReviewRecovery(ownerId, workspaceId),
     );
-  const reviewLoadErrorRef = useRef<unknown>(null);
   const catalogLoadInFlightRef = useRef<Promise<boolean> | null>(null);
   const catalogLoadQueuedRef = useRef<Promise<boolean> | null>(null);
   const busyRef = useRef<ResourceManagerAction | null>("load");
@@ -7658,14 +7859,13 @@ function ResourceManagerIndexView({
           itemId: initialIndexTarget.item_id,
         },
   );
-  const reviewRefillCancelRequestedRef = useRef(false);
-  const reviewRefillInvocationPendingRef = useRef(false);
   const activityAttachmentRef = useRef<ReturnType<
     ResourceIndexActivityStore["attach"]
   > | null>(null);
-  const previousLiveBatchesRef = useRef<ReadonlyMap<string, boolean> | null>(
-    null,
-  );
+  const previousBatchTerminalsRef = useRef<ReadonlyMap<
+    string,
+    ReturnType<typeof resourceIndexActivityTerminalStatus>
+  > | null>(null);
   const pendingTerminalCatalogRefreshRef = useRef(false);
   const [terminalCatalogSyncRetry] = useState(() =>
     createResourceManagerTerminalCatalogSyncRetry(),
@@ -7818,56 +8018,43 @@ function ResourceManagerIndexView({
     [onActivitySelectionChange],
   );
 
-  const applyCatalog = useCallback(
-    (update: ResourceCatalogUpdate, preserveSelection: boolean) => {
-      const candidate: ResourceCatalogView = {
-        ...update,
-        databasePublishedAtUnixMs:
-          update.databasePublishedAtUnixMs ??
-          catalogRef.current?.databasePublishedAtUnixMs ??
-          null,
-        credentialReadPending: update.credentialReadPending ?? false,
-      };
-      const next = catalogStore.publish(candidate);
-      const available = new Set(next.resources.map((item) => item.entry_id));
-      const availableItemKeys = new Set(
-        next.resources.flatMap((resource) =>
-          resource.items.map((item) =>
-            resourceItemSelectionKey(resource.entry_id, item.item_id),
-          ),
-        ),
-      );
-      const nextItemSelection = preserveSelection
-        ? new Set(
-            [...selectedItemKeysRef.current].filter((key) =>
-              availableItemKeys.has(key),
-            ),
-          )
-        : new Set<string>();
-      const nextWholePackageSelection = preserveSelection
-        ? new Set(
-            [...wholePackageEntryIdsRef.current].filter((entryId) =>
-              available.has(entryId),
-            ),
-          )
-        : new Set<string>();
-      const nextSelection = preserveSelection
-        ? new Set(
+  const projectCatalog = useCallback(
+    (next: ResourceCatalogView, preserveSelection: boolean) => {
+      if (next === catalogRef.current && preserveSelection) return next;
+      let nextSelection = new Set<string>();
+      let nextItemSelection = new Set<string>();
+      let nextWholePackageSelection = new Set<string>();
+      if (preserveSelection) {
+        if (next.credentialReadPending) {
+          // An incomplete read cannot establish that a chosen package or item disappeared.
+          nextSelection = selectedEntryIdsRef.current;
+          nextItemSelection = selectedItemKeysRef.current;
+          nextWholePackageSelection = wholePackageEntryIdsRef.current;
+        } else {
+          const entryIdsWithSelectedItems = new Set<string>();
+          for (const resource of next.resources) {
+            if (wholePackageEntryIdsRef.current.has(resource.entry_id)) {
+              nextWholePackageSelection.add(resource.entry_id);
+            }
+            if (selectedItemKeysRef.current.size > 0) {
+              for (const item of resource.items) {
+                const key = resourceItemSelectionKey(resource.entry_id, item.item_id);
+                if (selectedItemKeysRef.current.has(key)) {
+                  nextItemSelection.add(key);
+                  entryIdsWithSelectedItems.add(resource.entry_id);
+                }
+              }
+            }
+          }
+          nextSelection = new Set(
             [...selectedEntryIdsRef.current].filter(
               (entryId) =>
                 nextWholePackageSelection.has(entryId) ||
-                next.resources.some(
-                  (resource) =>
-                    resource.entry_id === entryId &&
-                    resource.items.some((item) =>
-                      nextItemSelection.has(
-                        resourceItemSelectionKey(entryId, item.item_id),
-                      ),
-                    ),
-                ),
+                entryIdsWithSelectedItems.has(entryId),
             ),
-          )
-        : new Set<string>();
+          );
+        }
+      }
       catalogRef.current = next;
       selectedEntryIdsRef.current = nextSelection;
       selectedItemKeysRef.current = nextItemSelection;
@@ -7891,9 +8078,35 @@ function ResourceManagerIndexView({
           setDetailTarget(null);
         }
       }
+      return next;
     },
-    [catalogStore, publishSelection],
+    [publishSelection],
   );
+
+  const applyCatalog = useCallback(
+    (update: ResourceCatalogUpdate, preserveSelection: boolean) =>
+      projectCatalog(
+        catalogStore.publish({
+          ...update,
+          databasePublishedAtUnixMs:
+            update.databasePublishedAtUnixMs ??
+            catalogRef.current?.databasePublishedAtUnixMs ??
+            null,
+          credentialReadPending: update.credentialReadPending ?? false,
+        }),
+        preserveSelection,
+      ),
+    [catalogStore, projectCatalog],
+  );
+
+  useEffect(() => {
+    if (
+      catalogProjection !== null &&
+      catalogStore.getSnapshot().catalog === catalogProjection
+    ) {
+      projectCatalog(catalogProjection, true);
+    }
+  }, [catalogProjection, catalogStore, projectCatalog]);
 
   const applySnapshot = useCallback(
     (snapshot: ResourceManagerSnapshot, preserveSelection: boolean) => {
@@ -7912,6 +8125,31 @@ function ResourceManagerIndexView({
     },
     [applyCatalog],
   );
+
+  const readHistoricalReview = useCallback(async (reviewMutationEpoch = reviewMutationEpochRef.current) => {
+    try {
+      let review: ResourceIndexReviewLoadResultView | null = null;
+      for (const delayMs of [0, 100, 250]) {
+        if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+        try {
+          review = await runtime.loadIndexReview({});
+          break;
+        } catch (cause) {
+          if (!(cause instanceof DesktopRuntimeError) || cause.code !== "resource.manager_refresh_in_progress" || delayMs === 250) throw cause;
+        }
+      }
+      if (review === null) throw new Error("Historical resource review has no result");
+      if (reviewMutationEpoch === reviewMutationEpochRef.current && !reviewDraftDirtyRef.current) applyReviewQueueMutation(review, true);
+      return true;
+    } catch (cause) {
+      if (reviewMutationEpoch !== reviewMutationEpochRef.current || reviewDraftDirtyRef.current) return true;
+      setReviewQueue(null);
+      setStage1DirectReviewDraft(new Map());
+      setStage1StructureReviewDraft(new Map());
+      setReviewQueueError(`历史资源审查队列加载失败${cause instanceof DesktopRuntimeError ? `（${cause.code}）` : ""}`);
+      return false;
+    }
+  }, [applyReviewQueueMutation, runtime]);
 
   const loadCatalog = useCallback(
     (preserveSelection: boolean): Promise<boolean> => {
@@ -7934,61 +8172,12 @@ function ResourceManagerIndexView({
 
       const mutationEpoch = catalogMutationEpochRef.current;
       const reviewMutationEpoch = reviewMutationEpochRef.current;
-      reviewLoadErrorRef.current = null;
       const catalogLoad =
         catalogRef.current === null
           ? catalogStore.load()
           : catalogStore.refresh();
       const pending = catalogLoad.then(async (result) => {
-        let reviewAvailable = true;
-        try {
-          let review: ResourceIndexReviewLoadResultView | null = null;
-          for (const delayMs of [0, 100, 250]) {
-            if (delayMs > 0) {
-              await new Promise((resolve) => setTimeout(resolve, delayMs));
-            }
-            try {
-              review = await runtime.loadIndexReview({});
-              break;
-            } catch (reviewError) {
-              if (
-                !(reviewError instanceof DesktopRuntimeError) ||
-                reviewError.code !== "resource.manager_refresh_in_progress" ||
-                delayMs === 250
-              ) {
-                throw reviewError;
-              }
-            }
-          }
-          if (review === null) {
-            throw new Error("Resource review queue did not return a result");
-          }
-          reviewLoadErrorRef.current = null;
-          if (
-            reviewMutationEpoch === reviewMutationEpochRef.current &&
-            !reviewDraftDirtyRef.current
-          ) {
-            applyReviewQueueMutation(review, true);
-          }
-        } catch (reviewError) {
-          reviewLoadErrorRef.current = reviewError;
-          if (
-            reviewMutationEpoch === reviewMutationEpochRef.current &&
-            !reviewDraftDirtyRef.current
-          ) {
-            reviewAvailable = false;
-            setReviewQueue(null);
-            setStage1DirectReviewDraft(new Map());
-            setStage1StructureReviewDraft(new Map());
-            const code =
-              reviewError instanceof DesktopRuntimeError
-                ? `（${reviewError.code}）`
-                : "";
-            setReviewQueueError(
-              `资源审查队列加载失败${code}；在队列恢复前不会建立新任务`,
-            );
-          }
-        }
+        const reviewAvailable = contentIndex !== undefined || await readHistoricalReview(reviewMutationEpoch);
         const current = catalogRef.current;
         const olderGeneration =
           current !== null &&
@@ -7996,9 +8185,10 @@ function ResourceManagerIndexView({
           result.scope.generation < current.scope.generation;
         if (
           mutationEpoch === catalogMutationEpochRef.current &&
-          !olderGeneration
+          !olderGeneration &&
+          catalogStore.getSnapshot().catalog === result
         ) {
-          applyCatalog(result, preserveSelection);
+          projectCatalog(result, preserveSelection);
         }
         setCatalogSyncWarning(null);
         return reviewAvailable;
@@ -8012,30 +8202,12 @@ function ResourceManagerIndexView({
       catalogLoadInFlightRef.current = tracked;
       return tracked;
     },
-    [applyCatalog, applyReviewQueueMutation, catalogStore, runtime],
+    [catalogStore, contentIndex, projectCatalog, readHistoricalReview],
   );
-
-  const loadExecutionBinding = useCallback(async () => {
-    setExecutionBindingLoading(true);
-    setExecutionBindingError(null);
-    try {
-      const result = await runtime.loadExecutionBinding({});
-      setExecutionBinding(result);
-      setExecutionBindingDraft(result.binding.intent);
-      return result;
-    } catch (loadError) {
-      setExecutionBinding(null);
-      setExecutionBindingDraft(null);
-      setExecutionBindingError(executionBindingLoadErrorLabel(loadError));
-      throw loadError;
-    } finally {
-      setExecutionBindingLoading(false);
-    }
-  }, [runtime]);
 
   useEffect(() => {
     let active = true;
-    void loadCatalog(initialIndexTarget !== null)
+    void loadCatalog(true)
       .catch((loadError) => {
         if (active) {
           setError(resourceManagerCommandFailureLabel(loadError, "load"));
@@ -8058,13 +8230,9 @@ function ResourceManagerIndexView({
       .then((result) => {
         if (!active) return;
         setIndexScheme(result.scheme);
-        setStage1Workflow(result.stage1_workflow);
-        setStage1FieldContracts(result.stage1_field_contracts);
       })
       .catch(() => {
         if (active) {
-          setStage1Workflow(null);
-          setStage1FieldContracts([]);
           setError("索引方案加载失败");
         }
       });
@@ -8074,6 +8242,7 @@ function ResourceManagerIndexView({
   }, [runtime]);
 
   useEffect(() => {
+    if (contentIndex?.settings) return;
     let active = true;
     void runtime
       .pipelineCatalog({})
@@ -8088,34 +8257,10 @@ function ResourceManagerIndexView({
     return () => {
       active = false;
     };
-  }, [runtime]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: stage2SettingsReload is the explicit reload revision.
-  useEffect(() => {
-    let active = true;
-    setStage2Settings(null);
-    setStage2SettingsError(null);
-    void runtime
-      .loadStage2Settings()
-      .then((result) => {
-        if (!active) return;
-        const parsed = parseResourceStage2SettingsSnapshot(result);
-        if (parsed === null) {
-          setStage2SettingsError("第二阶段设置返回了无法识别的结构");
-          return;
-        }
-        setStage2Settings(parsed);
-      })
-      .catch(() => {
-        if (active) setStage2SettingsError("第二阶段真实设置暂不可用");
-      });
-    return () => {
-      active = false;
-    };
-  }, [runtime, stage2SettingsReload]);
+  }, [runtime, contentIndex]);
 
   useEffect(() => {
-    previousLiveBatchesRef.current = null;
+    previousBatchTerminalsRef.current = null;
     pendingTerminalCatalogRefreshRef.current = false;
     terminalCatalogSyncRetry.cancel();
     const attachment = activityStore.attach(
@@ -8131,10 +8276,6 @@ function ResourceManagerIndexView({
       attachment.dispose();
     };
   }, [activityStore, terminalCatalogSyncRetry]);
-
-  useEffect(() => {
-    void loadExecutionBinding().catch(() => undefined);
-  }, [loadExecutionBinding]);
 
   const refreshCurrent = useCallback(
     async (trigger: ResourceManagerRefreshTrigger) => {
@@ -8157,10 +8298,6 @@ function ResourceManagerIndexView({
           );
           return;
         }
-        if (reviewQueue === null || reviewQueueError !== null) {
-          const reviewAvailable = await loadCatalog(true);
-          if (!reviewAvailable) return;
-        }
         const currentAfterLoad = catalogRef.current;
         if (currentAfterLoad === null) return;
         const selections = resourceManagerRefreshSelections(
@@ -8181,7 +8318,6 @@ function ResourceManagerIndexView({
         });
         if (requestSequence.current !== sequence) return;
         applySnapshot(result.snapshot, true);
-        await controlPlane.refreshAll();
         setNotice(
           `${trigger === "automatic" ? "已自动刷新" : "已刷新"}${selections.length > 0 ? ` ${selections.length} 个所选资源包` : "全部资源"}；${knownRefreshSummary(result.snapshot.report)}`,
         );
@@ -8202,11 +8338,7 @@ function ResourceManagerIndexView({
       applySnapshot,
       beginAction,
       catalogStore,
-      controlPlane.refreshAll,
       finishAction,
-      loadCatalog,
-      reviewQueue,
-      reviewQueueError,
       runtime,
     ],
   );
@@ -8237,23 +8369,23 @@ function ResourceManagerIndexView({
   }, [indexActivity.error, indexActivity.loading, indexActivity.refreshing]);
 
   useEffect(() => {
+    if (indexActivity.result === null) return;
     const next = new Map(
-      (indexActivity.result?.activities ?? []).map((activity) => [
+      indexActivity.result.activities.map((activity) => [
         activity.batch.batch_id,
-        resourceIndexActivityIsLive(activity),
+        resourceIndexActivityTerminalStatus(activity),
       ]),
     );
-    const previous = previousLiveBatchesRef.current;
-    previousLiveBatchesRef.current = next;
+    const previous = previousBatchTerminalsRef.current;
+    previousBatchTerminalsRef.current = next;
     if (
       previous !== null &&
       [...next].some(
-        ([batchId, live]) => live === false && previous.get(batchId) === true,
+        ([batchId, terminal]) => terminal !== null && terminal !== previous.get(batchId),
       )
     ) {
       terminalCatalogSyncRetry.cancel();
       pendingTerminalCatalogRefreshRef.current = true;
-      setStage2SettingsReload((current) => current + 1);
     }
     if (
       !pendingTerminalCatalogRefreshRef.current ||
@@ -8264,12 +8396,7 @@ function ResourceManagerIndexView({
     }
     terminalCatalogSyncRetry.start({
       load: async () => {
-        if (!(await loadCatalog(true))) {
-          throw (
-            reviewLoadErrorRef.current ??
-            new Error("resource.manager_index_review_load_failed")
-          );
-        }
+        await catalogStore.refresh();
       },
       onSuccess: () => {
         pendingTerminalCatalogRefreshRef.current = false;
@@ -8279,7 +8406,7 @@ function ResourceManagerIndexView({
         setCatalogSyncWarning(
           resourceManagerTerminalSyncFailureLabel(
             loadError,
-            reviewLoadErrorRef.current,
+            null,
             attempt,
             maxAttempts,
           ),
@@ -8289,7 +8416,7 @@ function ResourceManagerIndexView({
         pendingTerminalCatalogRefreshRef.current = false;
       },
     });
-  }, [busy, indexActivity.result, loadCatalog, terminalCatalogSyncRetry]);
+  }, [busy, catalogStore, indexActivity.result, terminalCatalogSyncRetry]);
 
   useEffect(() => {
     if (
@@ -8394,489 +8521,157 @@ function ResourceManagerIndexView({
     }
   }
 
-  async function saveIndexScheme(
-    customFields: ResourceIndexCustomFieldDefinition[],
-    profileId = indexScheme?.profile_id ?? "quick",
-    defaultMaxOutputTokens = indexScheme?.default_max_output_tokens ?? 8_192,
-    classifications: readonly ResourceIndexClassificationDefinition[] = indexScheme?.classification_definitions ??
-      [],
-    preservedLegacyReviewAcknowledgements: ResourceIndexScheme["review_acknowledgements"] = indexScheme?.review_acknowledgements ??
-      [],
-    options: {
-      closeSchemeDialog?: boolean;
-      stage1DirectPromptEdits?: readonly ResourceStage1DirectPromptTemplateEditView[];
-      resetStage1DirectPrompts?: boolean;
-      stage1TaskTimeoutSeconds?: number;
-    } = {},
-  ): Promise<boolean> {
-    if (indexScheme === null) return false;
+  async function saveStructurePrompt(
+    edit: ResourceStage1DirectPromptTemplateEditView,
+  ): Promise<void> {
+    if (indexScheme === null || edit.prompt_id !== "stage1.boundary") return;
     const sequence = beginAction("scheme");
-    if (sequence === null) return false;
+    if (sequence === null) return;
     try {
       const request: ResourceIndexSchemeSaveRequest = {
         expected_revision: indexScheme.revision,
-        profile_id: profileId,
-        default_max_output_tokens: defaultMaxOutputTokens,
-        stage1_task_timeout_seconds:
-          options.stage1TaskTimeoutSeconds ??
-          indexScheme.stage1_task_timeout_seconds,
+        profile_id: indexScheme.profile_id,
+        default_max_output_tokens: indexScheme.default_max_output_tokens,
+        stage1_task_timeout_seconds: indexScheme.stage1_task_timeout_seconds,
         prompt_edits: [],
-        stage1_direct_prompt_edits: [
-          ...(options.stage1DirectPromptEdits ?? []),
-        ],
-        reset_stage1_direct_prompts: options.resetStage1DirectPrompts ?? false,
+        stage1_direct_prompt_edits: [edit],
+        reset_stage1_direct_prompts: false,
         prompt: "",
-        custom_fields: customFields,
-        classification_definitions: classifications
-          .map((classification) => ({
-            classification_id: classification.classification_id.trim(),
-            display_name: classification.display_name.trim(),
-            explanation: classification.explanation.trim(),
-          }))
-          .sort((left, right) =>
-            left.classification_id < right.classification_id
-              ? -1
-              : left.classification_id > right.classification_id
-                ? 1
-                : 0,
-          ),
-        review_acknowledgements: [
-          ...preservedLegacyReviewAcknowledgements,
-        ].sort((left, right) =>
-          left.entry_id < right.entry_id
-            ? -1
-            : left.entry_id > right.entry_id
-              ? 1
-              : 0,
-        ),
+        custom_fields: [...indexScheme.custom_fields],
+        classification_definitions: [...indexScheme.classification_definitions],
+        review_acknowledgements: [...indexScheme.review_acknowledgements],
       };
       const result = await runtime.saveIndexScheme(request);
-      if (requestSequence.current !== sequence) return false;
+      if (requestSequence.current !== sequence) return;
       setIndexScheme(result.scheme);
-      setStage1Workflow(result.stage1_workflow);
-      setStage1FieldContracts(result.stage1_field_contracts);
-      if (options.closeSchemeDialog ?? true) setShowIndexScheme(false);
-      setNotice(
-        options.resetStage1DirectPrompts
-          ? "第一阶段提示词已恢复默认"
-          : options.stage1DirectPromptEdits?.length
-            ? "提示词模板与索引方案已保存"
-            : "索引方案已保存",
+      setNotice("结构判断提示词已保存");
+    } catch (saveError) {
+      if (requestSequence.current !== sequence) return;
+      setError(
+        saveError instanceof DesktopRuntimeError
+          ? `结构判断提示词保存失败（${saveError.code}）`
+          : "结构判断提示词保存失败",
       );
-      return true;
-    } catch {
-      if (requestSequence.current === sequence) setError("索引方案保存失败");
-      return false;
     } finally {
       finishAction(sequence);
     }
   }
 
-  async function saveExecutionBinding() {
-    if (executionBinding === null || executionBindingDraft === null) return;
-    const sequence = beginAction("binding_save");
-    if (sequence === null) return;
-    try {
-      const result = await runtime.saveExecutionBinding({
-        target_id: executionBinding.target.target_id,
-        expected_revision: executionBinding.binding.revision,
-        intent: executionBindingDraft,
-      });
-      if (requestSequence.current !== sequence) return;
-      setExecutionBinding({
-        ...executionBinding,
-        binding: result.binding,
-      });
-      setExecutionBindingDraft(result.binding.intent);
-      setExecutionBindingError(null);
-      setNotice("索引执行模型已保存");
-    } catch {
-      if (requestSequence.current !== sequence) return;
-      try {
-        const latest = await runtime.loadExecutionBinding({});
-        if (requestSequence.current !== sequence) return;
-        setExecutionBinding(latest);
-        setExecutionBindingDraft(latest.binding.intent);
-        setExecutionBindingError(null);
-        setError("模型选择未保存，已载入最新配置，请重试");
-      } catch {
-        if (requestSequence.current !== sequence) return;
-        setExecutionBinding(null);
-        setExecutionBindingDraft(null);
-        setExecutionBindingError("模型选择未保存，索引执行配置暂不可用");
-        setError("模型选择未保存，索引执行配置暂不可用");
-      }
-    } finally {
-      finishAction(sequence);
-    }
-  }
-
-  async function indexRequiredResources(
-    selections: readonly ResourceManagerStage1PackageSelection[] = [],
-    intent: "start" | "rerun" = "start",
-    structureOnly = false,
-    forceStructureOnly = false,
+  async function submitStructureDetermination(
+    reindex: boolean,
+    shown: ResourceCatalogView,
+    selected: ReadonlySet<string>,
+    confirmedReindex: ReadonlySet<string> = new Set(),
   ) {
     const current = catalogRef.current;
     if (
+      indexingUnavailableReason !== undefined ||
       current === null ||
-      indexScheme === null ||
-      (!structureOnly &&
-        (executionBinding === null ||
-          executionBindingDraft === null ||
-          !bindingIntentEquals(
-            executionBinding.binding.intent,
-            executionBindingDraft,
-          )))
-    )
-      return;
-    const sequence = beginAction(intent === "rerun" ? "fact_rerun" : "index");
-    if (sequence === null) return;
-    try {
-      setNotice(
-        structureOnly
-          ? forceStructureOnly
-            ? "正在建立强制结构判断任务，请稍候"
-            : "正在建立结构判断任务，请稍候"
-          : intent === "rerun"
-            ? "正在建立重新索引任务，请稍候"
-            : "正在建立索引任务，请稍候",
-      );
-      const result = await runtime.index(
-        resourceManagerAutomaticIndexRequest(
-          current.scope,
-          "",
-          indexScheme.revision,
-          structureOnly ? 0 : (executionBinding?.binding.revision ?? 0),
-          "facts_only",
-          selections,
-          structureOnly,
-          structureOnly && forceStructureOnly,
-        ),
-      );
-      if (requestSequence.current !== sequence) return;
-      if (result.batches.length === 0) {
-        setNotice(
-          structureOnly
-            ? "所选资源当前没有可建立的结构判断任务"
-            : intent === "rerun"
-              ? "所选资源当前没有可建立的重新索引任务"
-              : "当前没有需要索引的资源；已索引且最新的资源已跳过",
-        );
-        return;
-      }
-      catalogMutationEpochRef.current += 1;
-      setPendingIndexAction(null);
-      setNotice(
-        `${
-          structureOnly ? "结构判断任务" : "任务"
-        }已建立：${result.runs.length} 个资源，共 ${result.batches.length} 个批次。${
-          structureOnly ? "将使用工作台默认模型" : "执行模型已按任务创建时的配置冻结"
-        }，请在下方查看实时阶段。`,
-      );
-      try {
-        await activityStore.refresh();
-        setActivitySyncWarning(null);
-      } catch (refreshError) {
-        if (requestSequence.current !== sequence) return;
-        setActivitySyncWarning(
-          `任务已建立，但任务状态同步失败；系统将自动重试（${
-            refreshError instanceof DesktopRuntimeError
-              ? refreshError.code
-              : "resource.index_activity_sync_failed"
-          }）`,
-        );
-      }
-      if (requestSequence.current !== sequence) return;
-      try {
-        await loadCatalog(true);
-      } catch (refreshError) {
-        if (requestSequence.current !== sequence) return;
-        setCatalogSyncWarning(
-          `任务已建立，但资源列表刷新失败；不会重复提交任务（${
-            refreshError instanceof DesktopRuntimeError
-              ? refreshError.code
-              : "resource.manager_catalog_sync_failed"
-          }）`,
-        );
-      }
-      await controlPlane.refreshAll();
-    } catch (indexError) {
-      if (requestSequence.current === sequence)
-        setError(
-          resourceIndexCommandFailureLabel(
-            indexError,
-            intent === "rerun" ? "fact_rerun" : "index",
-          ),
-        );
-    } finally {
-      finishAction(sequence);
-    }
-  }
-
-  async function indexSelectedResources(): Promise<void> {
-    const currentResources = catalogRef.current?.resources ?? [];
-    const selections = resourceManagerStage1PackageSelections(
-      currentResources,
-      selectedEntryIds,
-      selectedItemKeys,
-    );
-    const targetedItemCount = selections.reduce(
-      (count, selection) => count + selection.target_item_ids.length,
-      0,
-    );
-    if (
-      selections.length !== selectedEntryIds.size ||
-      targetedItemCount !== selectedItemKeys.size
+      current.credentialReadPending ||
+      indexScheme === null
     ) {
-      setError("部分所选资源包或限定资源项已经变化，请刷新后重试");
       return;
     }
-    await indexRequiredResources(selections);
-  }
-
-  async function indexSelectedResourceInformation(): Promise<void> {
-    const currentResources = catalogRef.current?.resources ?? [];
-    const targetEntryIds =
-      selectedEntryIds.size > 0
-        ? selectedEntryIds
-        : new Set(currentResources.map((resource) => resource.entry_id));
-    const selections = resourceManagerStage2PackageSelections(
-      currentResources,
-      targetEntryIds,
-      selectedItemKeys,
-    );
-    const targetedItemCount = selections.reduce(
-      (count, selection) => count + selection.target_item_ids.length,
-      0,
-    );
-    if (
-      selections.length !== targetEntryIds.size ||
-      targetedItemCount !== selectedItemKeys.size
-    ) {
-      setError("部分所选资源包或限定资源项已经变化，请刷新后重试");
-      return;
-    }
-    const sequence = beginAction("information_index");
-    if (sequence === null) return;
-    try {
-      setNotice("正在按资源包建立第二阶段信息索引任务，请稍候");
-      const result = await runtime.startStage2({ selections: [...selections] });
-      if (requestSequence.current !== sequence) return;
-      const skipped =
-        result.skipped_completed_item_count +
-        result.skipped_stage1_required_item_count +
-        result.skipped_unsupported_item_count;
-      setNotice(
-        result.started_item_count === 0
-          ? `没有建立新的资源包任务；已跳过 ${skipped} 个资源项`
-          : `已受理资源包信息索引任务；本轮安排 ${result.started_item_count} 个资源项，跳过 ${skipped} 个资源项`,
-      );
-      catalogMutationEpochRef.current += 1;
-      try {
-        await loadCatalog(true);
-      } catch (refreshError) {
-        if (requestSequence.current !== sequence) return;
-        setCatalogSyncWarning(
-          `任务已建立，但资源列表刷新失败；不会重复提交任务（${
-            refreshError instanceof DesktopRuntimeError
-              ? refreshError.code
-              : "resource.manager_catalog_sync_failed"
-          }）`,
-        );
-      }
-      await controlPlane.refreshAll();
-    } catch (indexError) {
-      if (requestSequence.current !== sequence) return;
-      const code =
-        indexError instanceof DesktopRuntimeError ? indexError.code : null;
-      setError(
-        code === "resource.manager_review_pending"
-          ? "第一阶段或第二阶段仍有待审查内容，清空两个审查表后才能建立新任务"
-          : code === "resource.stage2.stage1_required"
-            ? "所选资源项尚未完成第一阶段身份索引"
-            : code === "resource.stage2.pipeline_unavailable"
-              ? "所选资源项没有可用的第二阶段分类管道"
-              : code === "resource.stage2.selection_revision_changed"
-                ? "资源目录已变化，请刷新后重试"
-                : "第二阶段信息索引任务建立失败",
-      );
-    } finally {
-      finishAction(sequence);
-    }
-  }
-
-  async function startStructureDetermination(): Promise<void> {
-    if (selectedItemKeys.size > 0) {
+    if (selectedItemKeysRef.current.size > 0) {
       setError("请仅勾选资源包");
       return;
     }
-    const current = catalogRef.current;
-    if (current === null) return;
-    const candidates =
-      selectedEntryIds.size > 0
-        ? current.resources.filter(
-            (resource) =>
-              selectedEntryIds.has(resource.entry_id) &&
-              resourceManagerStructureUndeterminedCandidate(resource),
-          )
-        : current.resources.filter(
-            resourceManagerStructureUndeterminedCandidate,
-          );
-    if (candidates.length === 0) {
-      setNotice("当前没有需要结构判断的资源包");
+    const currentSelection = selectedEntryIdsRef.current;
+    if (currentSelection.size !== selected.size || [...selected].some((id) => !currentSelection.has(id)) ||
+        !sameStructureScope(shown, current, selected)) {
+      setError("目录或勾选范围发生变化，没有提交结构判断；请重新确认");
       return;
     }
-    const selections = resourceManagerStage1PackageSelections(
-      current.resources,
-      new Set(candidates.map((resource) => resource.entry_id)),
-      new Set(),
-    );
-    if (
-      selections.length !== candidates.length ||
-      selections.some(
-        (selection) =>
-          !candidates.some(
-            (resource) => resource.entry_id === selection.entry_id,
-          ),
-      )
-    ) {
-      setError("部分所选资源包已经变化，请刷新后重试");
+    const scoped = current.resources.filter(({ entry_id }) => selected.size === 0 || selected.has(entry_id));
+    const fresh = new Set(scoped.filter((resource) => resource.items.length === 0 && structureSourceBlocker(resource) === null)
+      .map(({ entry_id }) => entry_id));
+    const rebuilt = new Set(reindex ? scoped.filter((resource) => confirmedReindex.has(resource.entry_id) &&
+      resource.items.length !== 0 && structureReindexBlocker(resource) === null)
+      .map(({ entry_id }) => entry_id) : []);
+    if ((selected.size > 0 && fresh.size > LOCAL_INDEX_SELECTION_LIMIT) || rebuilt.size > LOCAL_INDEX_SELECTION_LIMIT) {
+      setError(`显式结构判断每次最多接受 ${LOCAL_INDEX_SELECTION_LIMIT} 个资源包；请缩小勾选范围`);
       return;
     }
-    await indexRequiredResources(selections, "start", true);
-  }
-
-  async function reindexStructureDetermination(): Promise<void> {
-    if (selectedItemKeys.size > 0) {
-      setError("请仅勾选资源包");
-      return;
-    }
-    const current = catalogRef.current;
-    if (current === null) return;
-    const entryIds =
-      selectedEntryIds.size > 0
-        ? selectedEntryIds
-        : new Set(current.resources.map((resource) => resource.entry_id));
-    const selections = resourceManagerStage1PackageSelections(
-      current.resources,
-      entryIds,
-      new Set(),
-    );
-    if (selections.length !== entryIds.size) {
-      setError("部分所选资源包已经变化，请刷新后重试");
-      return;
-    }
-    await indexRequiredResources(selections, "start", true, true);
-  }
-
-  async function saveStage2AdditionalPrompt(
-    additionalPrompt: string,
-  ): Promise<void> {
-    if (stage2Settings === null) return;
-    const sequence = beginAction("stage2_prompt_save");
+    const sequence = beginAction("index");
     if (sequence === null) return;
+    const summary: ResourceManagerIndexResult = {
+      batches: [], runs: [], skipped_current_count: 0, skipped_active_count: 0, skipped_unavailable_count: 0,
+    };
+    function register(result: ResourceManagerIndexResult): void {
+      summary.batches.push(...result.batches);
+      summary.runs.push(...result.runs);
+      summary.skipped_current_count += result.skipped_current_count;
+      summary.skipped_active_count += result.skipped_active_count;
+      summary.skipped_unavailable_count += result.skipped_unavailable_count;
+      if (result.batches.length > 0) catalogMutationEpochRef.current += 1;
+      if (requestSequence.current === sequence) setNotice(resourceManagerStructureRegistrationNotice(summary));
+    }
+    const indexed = scoped.filter(({ items }) => items.length > 0);
+    const conflict = reindex ? indexed.filter((resource) => !rebuilt.has(resource.entry_id)).length : 0;
     try {
-      await runtime.saveStage2AdditionalPrompt({
-        expected_generation: stage2Settings.pipelines.generation,
-        additional_prompt: additionalPrompt,
-      });
-      if (requestSequence.current !== sequence) return;
-      const loaded = await runtime.loadStage2Settings();
-      if (requestSequence.current !== sequence) return;
-      const parsed = parseResourceStage2SettingsSnapshot(loaded);
-      if (parsed === null) {
-        throw new Error("resource.stage2.settings_invalid");
+      setNotice("正在登记结构判断请求");
+      if (selected.size > 0) {
+        summary.skipped_current_count = reindex ? 0 : indexed.length;
+        for (const resource of scoped.filter(({ items }) => items.length === 0)) {
+          if (resource.source_issue !== null || resource.status === 6) summary.skipped_unavailable_count += 1;
+          else if (structureSourceBlocker(resource) !== null) summary.skipped_active_count += 1;
+        }
       }
-      setStage2Settings(parsed);
-      setStage2SettingsError(null);
-      setNotice(
-        additionalPrompt.trim() === ""
-          ? "第二阶段追加提示词已清空"
-          : "第二阶段追加提示词已保存",
-      );
-    } catch (saveError) {
-      if (requestSequence.current !== sequence) return;
-      const code =
-        saveError instanceof DesktopRuntimeError ? saveError.code : null;
-      setError(
-        code === "resource.stage2.settings_changed"
-          ? "第二阶段设置已变化，请重新加载后再保存"
-          : "第二阶段追加提示词保存失败",
-      );
-    } finally {
-      finishAction(sequence);
-    }
-  }
-
-  async function saveStage2TaskPrompt(
-    pipelineId: string,
-    pipelineVersion: number,
-    promptEntryId: string,
-    taskTemplate: string,
-  ): Promise<void> {
-    if (stage2Settings === null) return;
-    const sequence = beginAction("stage2_prompt_save");
-    if (sequence === null) return;
-    try {
-      await runtime.saveStage2Prompt({
-        expected_generation: stage2Settings.pipelines.generation,
-        pipeline_id: pipelineId,
-        pipeline_version: pipelineVersion,
-        prompt_entry_id: promptEntryId,
-        task_template: taskTemplate,
-      });
-      if (requestSequence.current !== sequence) return;
-      const loaded = await runtime.loadStage2Settings();
-      if (requestSequence.current !== sequence) return;
-      const parsed = parseResourceStage2SettingsSnapshot(loaded);
-      if (parsed === null) {
-        throw new Error("resource.stage2.settings_invalid");
+      // [] is the native all-packages selector. Use it only for the confirmed
+      // global ordinary pass, whose native implementation skips existing items.
+      if (fresh.size > 0 || (selected.size === 0 && rebuilt.size === 0)) {
+        register(await runtime.index(resourceManagerAutomaticIndexRequest(current.scope, "", indexScheme.revision, 0,
+          "facts_only", selected.size === 0 ? [] : resourceManagerStage1PackageSelections(current.resources, fresh, new Set()), true, false)));
       }
-      setStage2Settings(parsed);
-      setStage2SettingsError(null);
-      setNotice("本节点提示词已保存，新任务将使用新版本");
-    } catch (saveError) {
       if (requestSequence.current !== sequence) return;
-      const code =
-        saveError instanceof DesktopRuntimeError ? saveError.code : null;
-      setError(
-        code === "resource.stage2.settings_changed" ||
-          code === "resource.stage2.prompt_target_changed"
-          ? "第二阶段设置已变化，请重新加载后再保存"
-          : code === "resource.stage2.prompt_invalid"
-            ? "本节点提示词不能为空且不能超过长度限制"
-            : "本节点提示词保存失败",
-      );
+      if (rebuilt.size > 0) {
+        const next = summary.batches.length > 0 ? projectCatalog(await catalogStore.refresh(), true) : current;
+        if (requestSequence.current !== sequence) return;
+        if (!sameStructureScope(current, next, rebuilt) || next.resources.some((resource) =>
+          rebuilt.has(resource.entry_id) && structureSourceBlocker(resource) !== null)) {
+          throw new Error("resource.structure_reindex_scope_changed");
+        }
+        if (selected.size === 0) summary.skipped_current_count = 0;
+        register(await runtime.index(resourceManagerAutomaticIndexRequest(next.scope, "", indexScheme.revision, 0,
+          "facts_only", resourceManagerStage1PackageSelections(next.resources, rebuilt, new Set()), true, true)));
+      }
+      if (requestSequence.current !== sequence) return;
+      setNotice(resourceManagerStructureRegistrationNotice(summary) + (conflict ? `；${conflict} 包受保护，未登记重做。` : ""));
+    } catch (indexError) {
+      if (requestSequence.current !== sequence) return;
+      setError(indexError instanceof Error && indexError.message === "resource.structure_reindex_scope_changed"
+        ? "待重新判断的资源包发生变化，未继续提交重做部分；请重新确认范围"
+        : resourceManagerStructureSubmissionFailureLabel(indexError));
     } finally {
-      finishAction(sequence);
+      try {
+        if (summary.batches.length > 0 && requestSequence.current === sequence) {
+          try {
+            await activityStore.refresh();
+            if (requestSequence.current === sequence) setActivitySyncWarning(null);
+          } catch (cause) {
+            if (requestSequence.current === sequence) setActivitySyncWarning(
+              `资源侧已登记，但任务状态同步失败；系统将自动重试（${
+                cause instanceof DesktopRuntimeError ? cause.code : "resource.index_activity_sync_failed"
+              }）`,
+            );
+          }
+          if (requestSequence.current === sequence) {
+            try {
+              await catalogStore.refresh();
+              if (requestSequence.current === sequence) setCatalogSyncWarning(null);
+            } catch (cause) {
+              if (requestSequence.current === sequence) setCatalogSyncWarning(
+                `资源侧已登记，但资源列表刷新失败；不会重复提交任务（${
+                  cause instanceof DesktopRuntimeError ? cause.code : "resource.manager_catalog_sync_failed"
+                }）`,
+              );
+            }
+          }
+        }
+      } finally {
+        finishAction(sequence);
+      }
     }
-  }
-
-  async function rerunResourceItemsFacts(
-    resource: ResourceManagerResourceInfo,
-    itemIds: readonly string[],
-  ): Promise<void> {
-    const targetItemIds = [...new Set(itemIds)].sort();
-    const formalItemIds = new Set(resource.items.map((item) => item.item_id));
-    if (
-      targetItemIds.length === 0 ||
-      targetItemIds.length !== itemIds.length ||
-      targetItemIds.some((itemId) => !formalItemIds.has(itemId))
-    ) {
-      setError("所选资源项不在当前正式结构中，无法重新索引");
-      return;
-    }
-    await indexRequiredResources(
-      [
-        {
-          entry_id: resource.entry_id,
-          expected_revision: resource.record_revision,
-          target_item_ids: targetItemIds,
-        },
-      ],
-      "rerun",
-    );
   }
 
   async function applyFactPatch(
@@ -9358,6 +9153,7 @@ function ResourceManagerIndexView({
       key,
       packageItemKeys,
       checked,
+      contentIndex !== undefined,
     );
     selectedEntryIdsRef.current = next.selectedEntryIds;
     selectedItemKeysRef.current = next.selectedItemKeys;
@@ -9371,6 +9167,46 @@ function ResourceManagerIndexView({
     () => catalog?.resources ?? [],
     [catalog?.resources],
   );
+  const [showLegacyReview, setShowLegacyReview] = useState(false);
+  const contentPackageKey = useMemo(() => !contentIndex ? "[]" : JSON.stringify(resources
+    .filter((resource) => resource.items.length > 0)
+    .map((resource) => [resource.entry_id, resource.resource_id, resource.credential_revision,
+      resource.items.map((item) => item.item_id)])), [contentIndex, resources]);
+  const contentState = useResourceContentIndex(contentIndex, contentPackageKey, {
+    readPublishedCatalog: () => catalogStore.refresh(),
+  });
+  const contentUse = useMemo(() => createResourceUseCoordinator(onOpenComponent), [onOpenComponent]);
+  const contentPackages = useMemo(() => contentIndex === undefined ? [] : resources.map((resource) => ({
+    entryId: resource.entry_id,
+    resourceId: resource.resource_id,
+    name: resource.package_name,
+    size: formatSize(resource.total_size_bytes),
+    items: localResourceTableRowProjections(resource).flatMap((row) =>
+      row.itemId === null ? [] : [{
+        target: { entry_id: resource.entry_id, resource_id: resource.resource_id, item_id: row.itemId },
+        name: row.name,
+        packageName: resource.package_name,
+        credentialRevision: resource.credential_revision,
+        icon: row.iconDescriptor === null ? null : <ResourceItemIcon descriptor={row.iconDescriptor} runtime={runtime}
+          entryId={resource.entry_id} itemId={row.itemId} size={16} />,
+      }]),
+  })), [contentIndex, resources, runtime]);
+  const selectedContentItems = resourceManagerSelectedContentItems(contentPackages, selectedItemKeys, wholePackageEntryIdsRef.current);
+  const resourcesByEntry = useMemo(() => new Map(resources.map((resource) => [resource.entry_id, resource])), [resources]);
+  const getItemLocalFacts = useCallback((target: ContentIndexTarget) => {
+    const resource = resourcesByEntry.get(target.entry_id);
+    const item = resource?.items.find(({ item_id }) => item_id === target.item_id);
+    return resource?.resource_id === target.resource_id && item ? contentItemLocalFacts(resource, item) : undefined;
+  }, [resourcesByEntry]);
+  const hasContentReviewPending = catalog?.credentialReadPending === false && contentPackages.some(({ entryId, items }) =>
+    !Object.hasOwn(contentState.packageErrors, entryId) && items.some(({ target, credentialRevision }) => {
+      const view = contentState.packages[entryId]?.[target.item_id];
+      return view?.candidate != null && view.credential_revision === credentialRevision;
+    }));
+  useEffect(() => {
+    onContentReviewPendingChange?.(hasContentReviewPending);
+  }, [hasContentReviewPending, onContentReviewPendingChange]);
+  useEffect(() => () => onContentReviewPendingChange?.(false), [onContentReviewPendingChange]);
   const reviewPackageNamesByEntryId = useMemo(
     () =>
       new Map(
@@ -9385,10 +9221,6 @@ function ResourceManagerIndexView({
         indexScheme?.classification_definitions,
       ),
     [indexScheme, pipelineCatalog],
-  );
-  const automaticIndexCandidateCount = useMemo(
-    () => resourceManagerAutomaticIndexCandidateCount(resources, "facts_only"),
-    [resources],
   );
   const classificationOptionLabels = useMemo(
     () =>
@@ -9409,15 +9241,6 @@ function ResourceManagerIndexView({
       resources.filter((resource) => selectedEntryIds.has(resource.entry_id)),
     [resources, selectedEntryIds],
   );
-  const actionEntryIds = useMemo(
-    () =>
-      selectedEntryIds.size > 0
-        ? selectedEntryIds
-        : new Set(resources.map((resource) => resource.entry_id)),
-    [resources, selectedEntryIds],
-  );
-  const actionResources =
-    selectedEntryIds.size > 0 ? selectedResources : resources;
   const selectedMissingCount = useMemo(
     () => selectedResources.filter(resourceManagerCanRemoveMissing).length,
     [selectedResources],
@@ -9441,6 +9264,10 @@ function ResourceManagerIndexView({
             (resource) => resource.entry_id === detailReviewUnit.entry_id,
           ),
         );
+  const detailContentItem = contentIndex && !detailTarget?.original && detailResource
+    ? contentPackages.find(({ entryId }) => entryId === detailResource.entry_id)?.items
+      .find(({ target }) => target.item_id === detailTarget?.itemId)
+    : undefined;
   const activeIndexActivity =
     indexActivity.result?.activities.find(resourceIndexActivityIsLive) ?? null;
   const hasLiveIndexActivity = activeIndexActivity !== null;
@@ -9451,18 +9278,10 @@ function ResourceManagerIndexView({
   const pendingInvalidReviewEntries = reviewQueue?.invalid_entries ?? [];
   const reviewQueueAvailable =
     reviewQueue !== null && reviewQueueError === null;
-  const factRerunDisabledReason = resourceIndexReviewRefillDisabledReason({
-    hasEligibleLegacyFactUnit: pendingReviewUnits.some(
-      (unit) => unit.kind === "fact",
-    ),
-    hasDirectReview:
-      pendingStage1DirectReviews.length > 0 ||
-      pendingStage1StructureReviews.length > 0,
-  });
 
   useEffect(() => {
-    onReviewDirtyChange?.(stage1ReviewDraftDirty || commonReviewDraftDirty);
-  }, [commonReviewDraftDirty, onReviewDirtyChange, stage1ReviewDraftDirty]);
+    onReviewDirtyChange?.(stage1ReviewDraftDirty || contentReviewDirty);
+  }, [onReviewDirtyChange, stage1ReviewDraftDirty, contentReviewDirty]);
 
   useEffect(
     () => () => {
@@ -9694,150 +9513,6 @@ function ResourceManagerIndexView({
     }));
   }
 
-  function resetReviewFieldDraft(
-    unitId: string,
-    entryId: string,
-    itemId: string | null,
-    fieldId: string,
-  ) {
-    updateReviewDraftItem(unitId, entryId, itemId, (current) => {
-      const nextFields = { ...current.fieldDrafts };
-      delete nextFields[fieldId];
-      return { ...current, fieldDrafts: nextFields };
-    });
-  }
-
-  function updateReviewIndexingNoteDraft(
-    unitId: string,
-    entryId: string,
-    itemId: string,
-    indexingNote: string,
-  ) {
-    updateReviewDraftItem(unitId, entryId, itemId, (current) => ({
-      ...current,
-      indexingNoteTouched: true,
-      indexingNote,
-    }));
-  }
-
-  async function rerunFactReviewStage() {
-    if (factRerunDisabledReason !== null) {
-      setError(factRerunDisabledReason);
-      return;
-    }
-    const sequence = beginAction("review_refill");
-    if (sequence === null) return;
-    reviewMutationEpochRef.current += 1;
-    reviewRefillCancelRequestedRef.current = false;
-    reviewRefillInvocationPendingRef.current = true;
-    try {
-      let refillQueue =
-        reviewQueue ?? ({ review_required: true, units: [] } as const);
-      const draftDecisions = resourceIndexReviewDraftSaveDecisions(
-        pendingReviewUnits,
-        reviewDraft,
-      );
-      if (draftDecisions.length > 0) {
-        refillQueue = await runtime.saveIndexReviewDraft({
-          units: draftDecisions,
-          stage1_direct_decisions: [],
-        });
-        if (requestSequence.current !== sequence) return;
-        applyReviewQueueMutation(refillQueue);
-        setStage1DirectReviewDraft(stage1DirectReviewDraft);
-      }
-      const request = resourceIndexReviewRefillRequest(refillQueue.units);
-      if (request.units.length === 0) {
-        setError("当前没有可由 AI 重新填写的事实审核单元");
-        return;
-      }
-      const completed = await runtime.refillIndexReview(request);
-      if (requestSequence.current !== sequence) return;
-      if (reviewRefillCancelRequestedRef.current) return;
-      const refreshed = await runtime.loadIndexReview({});
-      if (requestSequence.current !== sequence) return;
-      applyReviewQueueMutation(refreshed);
-      setNotice(resourceIndexReviewRefillCompletionNotice(completed));
-      setError(
-        completed.summary.failed_unit_count > 0
-          ? `AI 重新填写有 ${completed.summary.failed_unit_count} 个审核单元失败；原审核内容已保留，请查看条目后继续人工处理`
-          : null,
-      );
-    } catch (refillError) {
-      if (requestSequence.current !== sequence) return;
-      if (reviewRefillCancelRequestedRef.current) return;
-      const code =
-        refillError instanceof DesktopRuntimeError ? refillError.code : null;
-      setError(
-        code === "resource.manager_review_conflict"
-          ? "审核内容已变化，AI 未覆盖旧版本；已重新加载审查表"
-          : code === "resource.manager_review_refill_no_targets"
-            ? "当前事实审核单元没有可重新填写的红色条目"
-            : "AI 重新填写失败；原审核内容和人工草稿均已保留",
-      );
-      try {
-        const refreshed = await runtime.loadIndexReview({});
-        if (requestSequence.current !== sequence) return;
-        applyReviewQueueMutation(refreshed);
-      } catch {
-        setReviewQueueError(
-          "资源审查队列重新加载失败；在队列恢复前不会建立新任务",
-        );
-      }
-    } finally {
-      reviewRefillInvocationPendingRef.current = false;
-      if (!reviewRefillCancelRequestedRef.current) {
-        finishAction(sequence);
-      }
-    }
-  }
-
-  async function cancelFactReviewRefill() {
-    if (
-      busyRef.current !== "review_refill" ||
-      reviewRefillCancelling ||
-      reviewRefillCancelRequestedRef.current
-    ) {
-      return;
-    }
-    const sequence = requestSequence.current;
-    reviewMutationEpochRef.current += 1;
-    reviewRefillCancelRequestedRef.current = true;
-    setReviewRefillCancelling(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const result = await runtime.cancelIndexReviewRefill({
-        refill_id: null,
-      });
-      setNotice(
-        result.resources_released
-          ? `已取消 AI 填写；${result.cancelled_unit_count} 个审核单元已冻结，模型资源已释放`
-          : `已取消 AI 填写；${result.cancelled_unit_count} 个审核单元已冻结，模型资源清理未确认`,
-      );
-      setError(null);
-      try {
-        const refreshed = await runtime.loadIndexReview({});
-        applyReviewQueueMutation(refreshed);
-      } catch {
-        setReviewQueueError(
-          result.resources_released
-            ? "AI 填写已取消且资源已释放，但审查表重新加载失败；请稍后重试"
-            : "AI 填写已取消，但模型资源清理未确认且审查表重新加载失败；请稍后重试",
-        );
-      }
-      finishAction(sequence);
-    } catch {
-      reviewRefillCancelRequestedRef.current = false;
-      if (!reviewRefillInvocationPendingRef.current) {
-        finishAction(sequence);
-      }
-      setError("取消 AI 填写失败；当前调用可能仍在运行，请再次取消");
-    } finally {
-      setReviewRefillCancelling(false);
-    }
-  }
-
   async function quarantineInvalidStage1Review(
     entry: ResourceReviewInvalidEntry,
   ) {
@@ -9922,12 +9597,10 @@ function ResourceManagerIndexView({
   }, []);
 
   function confirmReviewNavigation(): boolean {
-    const dirty =
-      reviewStage === "facts"
-        ? reviewDraftDirtyRef.current
-        : commonReviewDraftDirty;
+    if (contentReviewDirty && !window.confirm("当前审查有未保存的修改，确认离开？")) return false;
     return (
-      !dirty ||
+      reviewStage !== "facts" ||
+      !reviewDraftDirtyRef.current ||
       window.confirm(
         "当前审核草稿尚未同步到服务端，离开可能丢失未保存内容。确认离开当前审核页吗？",
       )
@@ -10171,7 +9844,6 @@ function ResourceManagerIndexView({
       );
       if (successfulUnitIds.size > 0) {
         void loadCatalog(true).catch(() => undefined);
-        await controlPlane.refreshAll();
       }
       submitPhase = "reload";
       try {
@@ -10298,126 +9970,48 @@ function ResourceManagerIndexView({
     }
   }
 
+  if (page === "settings" && contentIndex?.settings) {
+    const template = indexScheme?.stage1_direct_prompt_catalog.templates.find(({ prompt_id }) => prompt_id === "stage1.boundary");
+    return <ResourceContentIndexSettings port={contentIndex} busy={busy !== null} error={error} notice={notice}
+      structurePreference={template && { revision: template.version, text: template.task_template }}
+      disabledReason={indexingUnavailableReason} onDirtyChange={onSettingsDirtyChange}
+      validateStructure={({ revision, text }) => stage1DirectPromptEditIsValid({
+        prompt_id: "stage1.boundary", expected_version: revision, task_template: text,
+      })}
+      onSaveStructure={({ revision, text }) => void saveStructurePrompt({
+        prompt_id: "stage1.boundary", expected_version: revision, task_template: text,
+      })}
+      onBack={() => { setPage("table"); onRequestedPageChange("table"); }} />;
+  }
+
   if (page === "settings" || page === "pipeline") {
     return (
       <ResourceIndexSettingsWorkspace
         activePage={page}
         settingsPage={
-          <ResourceIndexSettingsPage
-            stage={settingsStage}
-            busy={busy}
+          <ResourceStructureSettingsPage
+            busy={busy !== null}
             error={error}
             notice={notice}
             pipelineCatalogError={pipelineCatalogError}
-            executionBinding={executionBinding}
-            executionBindingDraft={executionBindingDraft}
-            executionBindingLoading={executionBindingLoading}
-            executionBindingError={executionBindingError}
-            indexScheme={indexScheme}
-            directPromptCatalog={resourceStage1DirectPromptCatalogForScheme(
-              indexScheme,
+            template={indexScheme?.stage1_direct_prompt_catalog.templates.find(
+              (candidate) => candidate.prompt_id === "stage1.boundary",
             )}
-            stage1Workflow={stage1Workflow}
-            stage1FieldContracts={stage1FieldContracts}
-            stage2Settings={stage2Settings}
-            stage2SettingsError={stage2SettingsError}
-            showIndexScheme={showIndexScheme}
-            onStageChange={setSettingsStage}
             onBack={() => {
               setPage("table");
               onRequestedPageChange("table");
             }}
             onOpenPipelines={() => void openPipelines()}
-            onReloadBinding={() =>
-              void loadExecutionBinding().catch(() => undefined)
-            }
-            onBindingDraftChange={setExecutionBindingDraft}
-            onSaveBinding={() => void saveExecutionBinding()}
-            onSaveStage1DirectPromptEdits={(stage1DirectPromptEdits) =>
-              void saveIndexScheme(
-                indexScheme?.custom_fields ?? [],
-                indexScheme?.profile_id,
-                indexScheme?.default_max_output_tokens,
-                indexScheme?.classification_definitions,
-                indexScheme?.review_acknowledgements,
-                { closeSchemeDialog: false, stage1DirectPromptEdits },
-              )
-            }
-            onRestoreStage1DirectPrompts={() =>
-              void saveIndexScheme(
-                indexScheme?.custom_fields ?? [],
-                indexScheme?.profile_id,
-                indexScheme?.default_max_output_tokens,
-                indexScheme?.classification_definitions,
-                indexScheme?.review_acknowledgements,
-                {
-                  closeSchemeDialog: false,
-                  resetStage1DirectPrompts: true,
-                },
-              )
-            }
-            onSaveStage1TaskTimeout={(stage1TaskTimeoutSeconds) =>
-              void saveIndexScheme(
-                indexScheme?.custom_fields ?? [],
-                indexScheme?.profile_id,
-                indexScheme?.default_max_output_tokens,
-                indexScheme?.classification_definitions,
-                indexScheme?.review_acknowledgements,
-                {
-                  closeSchemeDialog: false,
-                  stage1TaskTimeoutSeconds,
-                },
-              )
-            }
-            onOpenIndexScheme={() => setShowIndexScheme(true)}
-            onReloadStage2Settings={() =>
-              setStage2SettingsReload((current) => current + 1)
-            }
-            onSaveStage2AdditionalPrompt={saveStage2AdditionalPrompt}
-            onSaveStage2TaskPrompt={saveStage2TaskPrompt}
-            onCloseIndexScheme={() => setShowIndexScheme(false)}
-            onSaveIndexScheme={(
-              customFields,
-              profileId,
-              defaultMaxOutputTokens,
-            ) =>
-              void saveIndexScheme(
-                customFields,
-                profileId,
-                defaultMaxOutputTokens,
-              )
-            }
-            knowledgeWorkspace={null}
+            onSave={(edit) => void saveStructurePrompt(edit)}
           />
         }
         pipelinePage={
           pipelineCatalog === null ? null : (
             <div className="resource-manager__pipeline-page">
-              <ResourceManagerFeedback
-                error={error ?? reviewQueueError}
-                notice={notice}
-                activitySyncWarning={activitySyncWarning}
-                catalogSyncWarning={catalogSyncWarning}
-              />
               <ResourcePipelineView
                 catalog={pipelineCatalog}
                 classifications={indexScheme?.classification_definitions ?? []}
-                busy={busy === "scheme"}
-                onSave={async (classifications) => {
-                  if (indexScheme === null) return;
-                  await saveIndexScheme(
-                    indexScheme.custom_fields,
-                    indexScheme.profile_id,
-                    indexScheme.default_max_output_tokens,
-                    classifications,
-                    indexScheme.review_acknowledgements,
-                    { closeSchemeDialog: false },
-                  );
-                }}
-                onOpenPromptSettings={() => {
-                  setSettingsStage("facts");
-                  setPage("settings");
-                }}
+                readOnly
                 onBack={() => setPage("settings")}
               />
             </div>
@@ -10456,6 +10050,12 @@ function ResourceManagerIndexView({
     setStage1StructureEntryId(target.review_binding.entry_id);
   }
 
+  function openManualStage1Structure(entryId: string): void {
+    if (indexingUnavailableReason !== undefined) return;
+    setStage1StructureContinuation(null);
+    setStage1StructureEntryId(entryId);
+  }
+
   function closeStage1Structure(): void {
     setStage1StructureEntryId(null);
     setStage1StructureContinuation(null);
@@ -10466,7 +10066,7 @@ function ResourceManagerIndexView({
   ): void {
     catalogMutationEpochRef.current += 1;
     reviewMutationEpochRef.current += 1;
-    applyCatalog(
+    const current = applyCatalog(
       {
         scope: result.catalog.scope,
         resources: result.catalog.resources,
@@ -10477,7 +10077,13 @@ function ResourceManagerIndexView({
       true,
     );
     setError(null);
-    setNotice(resourceManagerStage1StructureSavedNotice(result));
+    const resource = current.resources.find((entry) => entry.entry_id === result.entry_id);
+    setNotice(resource === undefined
+      ? "已收到保存回执，但该资源包已不在当前目录"
+      : resourceManagerStage1StructureSavedNotice({
+          ...result,
+          resource_item_count: resource.items.length,
+        }));
     void loadCatalog(true).catch(() =>
       setCatalogSyncWarning(
         "资源结构已保存，但资源列表刷新失败；正式结构不受影响，请稍后刷新",
@@ -10486,21 +10092,40 @@ function ResourceManagerIndexView({
   }
 
   if (page === "review") {
+    if (contentIndex && !showLegacyReview) return (
+      <ResourceContentReviewTable
+        items={contentPackages.flatMap((resource) => resource.items)}
+        state={contentState}
+        onBack={leaveReviewPage}
+        onHistory={() => {
+          if (!confirmReviewNavigation()) return;
+          setShowLegacyReview(true);
+          void readHistoricalReview();
+        }}
+        getItemLocalFacts={getItemLocalFacts}
+        onDirtyChange={setContentReviewDirty}
+        writesDisabledReason={indexingUnavailableReason}
+      />
+    );
     return (
       <>
+        {contentIndex ? <div className="resource-content resource-content--history">
+          <button type="button" onClick={() => setShowLegacyReview(false)}>返回本次资源审查</button>
+        </div> : null}
         <ResourceIndexReviewPage
           stage={reviewStage}
           unifiedReviewPage={
             reviewStage === "facts" ? null : (
-              <ResourceStage2ReviewSheetController
-                key={reviewStage}
-                runtime={runtime}
-                onDirtyChange={setCommonReviewDraftDirty}
-                onMutation={() => {
-                  setStage2SettingsReload((current) => current + 1);
-                  return controlPlane.refreshAll();
-                }}
-              />
+              <>
+                <p className="resource-manager__workflow-status">
+                  {RESOURCE_INFORMATION_INDEX_DISABLED_REASON}
+                </p>
+                <ResourceStage2ReviewSheetController
+                  key={reviewStage}
+                  runtime={runtime}
+                  readOnly
+                />
+              </>
             )
           }
           units={reviewQueueAvailable ? pendingReviewUnits : []}
@@ -10515,12 +10140,11 @@ function ResourceManagerIndexView({
           queueAvailable={reviewQueueAvailable}
           draft={reviewDraft}
           directDraft={stage1DirectReviewDraft}
-          busy={busy !== null || hasLiveIndexActivity || reviewRefillCancelling}
+          busy={busy !== null || hasLiveIndexActivity}
           error={error ?? reviewQueueError}
           notice={notice}
-          rerunDisabledReason={factRerunDisabledReason}
-          refillActive={busy === "review_refill" || reviewRefillCancelling}
-          refillCancelling={reviewRefillCancelling}
+          readOnly
+          rerunDisabledReason={RESOURCE_FACT_INDEX_DISABLED_REASON}
           onStageChange={changeReviewStage}
           onBack={leaveReviewPage}
           onView={(unitId, entryId, itemId) => {
@@ -10546,8 +10170,6 @@ function ResourceManagerIndexView({
             )
           }
           onDirectDraftChange={updateStage1DirectReviewDraft}
-          onRerun={() => void rerunFactReviewStage()}
-          onCancelRefill={() => void cancelFactReviewRefill()}
           onQuarantineInvalid={(entry) =>
             void quarantineInvalidStage1Review(entry)
           }
@@ -10562,6 +10184,7 @@ function ResourceManagerIndexView({
             entryId={stage1StructureEntryId}
             runtime={runtime}
             continuation={stage1StructureContinuation}
+            readOnly
             suggestedPaths={resourceManagerStage1StructureProposalPaths(
               pendingStage1StructureReviews,
               stage1StructureEntryId,
@@ -10586,6 +10209,7 @@ function ResourceManagerIndexView({
             }
             factPatchBusy={busy !== null || hasLiveIndexActivity}
             reviewMode={true}
+            reviewReadOnly
             reviewSearchDiagnostics={
               detailReviewUnit?.search_diagnostics ?? null
             }
@@ -10600,48 +10224,10 @@ function ResourceManagerIndexView({
                     ),
                   )
             }
-            onReviewClassificationChange={(itemId, classificationId) =>
-              updateReviewClassificationDraft(
-                detailTarget?.reviewUnitId ?? detailResource.entry_id,
-                detailResource.entry_id,
-                itemId,
-                classificationId,
-              )
-            }
-            onReviewFieldChange={(itemId, fieldId, fieldDraft) =>
-              updateReviewFieldDraft(
-                detailTarget?.reviewUnitId ?? detailResource.entry_id,
-                detailResource.entry_id,
-                itemId,
-                fieldId,
-                fieldDraft,
-              )
-            }
-            onReviewFieldReset={(itemId, fieldId) =>
-              resetReviewFieldDraft(
-                detailTarget?.reviewUnitId ?? detailResource.entry_id,
-                detailResource.entry_id,
-                itemId,
-                fieldId,
-              )
-            }
             onFactPatch={async () => {
-              throw new Error("resource.review_draft_submit_required");
+              throw new Error("resource.index_legacy_execution_disabled");
             }}
-            onIndexingNoteSubmit={async (request) => {
-              if (
-                request.entry_id !== detailResource.entry_id ||
-                request.item_id !== detailTarget?.itemId
-              ) {
-                throw new Error("resource.index_item_instruction_mismatch");
-              }
-              updateReviewIndexingNoteDraft(
-                detailTarget?.reviewUnitId ?? detailResource.entry_id,
-                detailResource.entry_id,
-                request.item_id,
-                request.indexing_note,
-              );
-            }}
+            onIndexingNoteSubmit={undefined}
             onClose={() => {
               detailTargetRef.current = null;
               setDetailTarget(null);
@@ -10653,107 +10239,120 @@ function ResourceManagerIndexView({
   }
 
   const refreshBusy = busy === "refresh" || busy === "automatic";
-  const executionBindingDirty =
-    executionBinding !== null &&
-    executionBindingDraft !== null &&
-    !bindingIntentEquals(
-      executionBinding.binding.intent,
-      executionBindingDraft,
-    );
-  const executionBindingReady =
-    executionBinding !== null &&
-    executionBindingDraft !== null &&
-    !executionBindingDirty;
-  const primaryIndexUnavailableReason =
-    busy !== null
-      ? "资源管理器正在处理其他操作"
-      : catalog === null
-        ? "资源目录尚未加载完成"
-        : catalog.credentialReadPending
-          ? "正在读取资源凭证，完整目录就绪后才能执行索引"
-          : indexScheme === null
-            ? "索引方案尚未加载完成"
-            : !executionBindingReady
-              ? executionBindingDirty
-                ? "模型选择有未保存的修改"
-                : "索引执行配置尚未就绪"
-              : selectedEntryIds.size > 0
-                ? !selectedResources.every(
-                    (resource) =>
-                      resource.status !== 6 && resource.source_issue === null,
-                  )
-                  ? "所选资源包含文件异常或不可用项目"
-                  : null
-                : automaticIndexCandidateCount === 0
-                  ? "当前没有需要索引或更新的资源"
-                  : null;
   const structureOnlyUnavailableReason =
+    indexingUnavailableReason ??
     resourceManagerStructureActionUnavailableReason({
       busy: busy !== null,
       catalogLoaded: catalog !== null,
       credentialReadPending: catalog?.credentialReadPending === true,
       indexSchemeLoaded: indexScheme !== null,
-    });
-  const stage2Selections = resourceManagerStage2PackageSelections(
-    resources,
-    actionEntryIds,
-    selectedItemKeys,
-  );
-  const stage2CandidateCount = resourceManagerStage2CandidateCount(
-    resources,
-    stage2Selections,
-  );
-  const selectedStage2Admissions = actionResources.flatMap((resource) =>
-    resourceStage2Admissions(resource),
-  );
-  const selectedHasHistoricalTerminalFacts = selectedStage2Admissions.some(
-    (admission) => admission.status === "historical_terminal",
-  );
-  const stage1ReviewTableIsEmpty =
-    reviewQueueAvailable &&
-    pendingReviewUnits.length === 0 &&
-    pendingStage1DirectReviews.length === 0 &&
-    pendingStage1StructureReviews.length === 0 &&
-    pendingInvalidReviewEntries.length === 0;
-  const informationIndexUnavailableReason =
-    busy !== null
-      ? "资源管理器正在处理其他操作"
-      : catalog === null
-        ? "资源目录尚未加载完成"
-        : catalog.credentialReadPending
-          ? "正在读取资源凭证，完整目录就绪后才能执行信息索引"
-          : !stage1ReviewTableIsEmpty
-            ? "请先清空第一阶段资源审查表"
-            : stage2Settings === null
-              ? (stage2SettingsError ?? "第二阶段审查状态尚未加载完成")
-              : stage2Settings.pending_review_count > 0
-                ? "请先清空第二阶段资源审查表"
-                : !actionResources.every(
-                      (resource) =>
-                        resource.status !== 6 && resource.source_issue === null,
-                    )
-                  ? "所选资源包含文件异常或不可用项目"
-                  : stage2CandidateCount === 0
-                    ? selectedHasHistoricalTerminalFacts
-                      ? "所选范围只有历史事实记录，缺少可验证的新版发布清单，不能进入信息索引"
-                      : "所选范围没有可建立的信息索引任务"
-                    : null;
+    }) ?? (selectedItemKeys.size > 0 ? "结构判断只接受资源包，请取消资源项勾选" : null);
+  function structureReindexBlocker(resource: ResourceManagerResourceInfo): string | null {
+    const blocked = structureSourceBlocker(resource);
+    if (blocked !== null || !contentIndex) return blocked;
+    if (!contentState.activityReady || contentState.activityError || Object.hasOwn(contentState.packageErrors, resource.entry_id)) return "信息索引状态未确认";
+    const items = contentState.packages[resource.entry_id];
+    if (resource.items.some(({ item_id }) => items?.[item_id]?.credential_revision !== resource.credential_revision)) {
+      return "信息索引状态未确认";
+    }
+    if (resource.items.some(({ item_id }) => items?.[item_id]?.candidate != null)) return "已有待审的信息索引";
+    if (resource.items.some(({ item_id }) => {
+      const task = contentState.tasks[contentIndexTargetKey({ entry_id: resource.entry_id, resource_id: resource.resource_id, item_id })];
+      return task !== undefined && !finishedTask(task.phase);
+    })) return "已有未结束或未确认的信息索引任务";
+    return null;
+  }
+
+  function openStructureChoice() {
+    if (structureOnlyUnavailableReason !== null || catalog === null) return;
+    const selected = new Set(selectedEntryIdsRef.current);
+    const indexed = resources.filter((resource) => resource.items.length > 0 &&
+      (selected.size === 0 || selected.has(resource.entry_id))).map((resource) => ({
+        key: resource.entry_id, name: resource.package_name, blocker: structureReindexBlocker(resource),
+      }));
+    if (indexed.length > 0) setIndexConfirmation({ kind: "structure", catalog, selected, indexed });
+    else if (selected.size === 0) {
+      globalStructureCatalog.current = catalog;
+      setPendingGlobalAction("structure");
+    } else void submitStructureDetermination(false, catalog, selected);
+  }
+
+  const informationRows: readonly InformationIndexSelection[] = selectedContentItems.map(({ target, name, packageName }) => {
+    const resource = resourcesByEntry.get(target.entry_id);
+    const view = contentState.packages[target.entry_id]?.[target.item_id];
+    const current = resource?.resource_id === target.resource_id && view?.credential_revision === resource.credential_revision &&
+      !Object.hasOwn(contentState.packageErrors, target.entry_id) ? view : undefined;
+    const force = current?.published ?? null;
+    const blocker = resource === undefined ? "该资源项已不在目录" : structureSourceBlocker(resource) ??
+      (force === null ? "该资源项的索引状态暂未确认" : contentState.indexBlocker(target, force));
+    return { key: contentIndexTargetKey(target), target, name, packageName, force, blocker,
+      credentialRevision: current?.credential_revision ?? null };
+  });
+  const informationIndexUnavailableReason = indexingUnavailableReason ??
+    (!contentState.canStart ? contentState.unavailableReason ?? "当前宿主未接入正式信息索引"
+      : catalog === null ? busy === "load" ? "正在读取资源目录" : "资源目录暂不可用"
+        : catalog.credentialReadPending ? "正在读取资源凭证"
+          : contentState.busy || busy !== null ? "正在处理资源操作"
+            : contentState.activityError !== null ? "信息索引任务状态未确认，请先刷新任务状态"
+              : !contentState.activityReady ? "正在读取信息索引任务状态"
+              : informationRows.length === 0 ? contentPackages.some(({ items }) => items.length > 0)
+                ? "请选择要索引的资源项或整个资源包" : "暂无正式资源项"
+                : informationRows.every(({ blocker, force }) => blocker !== null && !force)
+                  ? informationRows[0]?.blocker ?? "所选资源项暂不可索引" : null);
+
+  function submitInformation(shown: readonly InformationIndexSelection[], reindex: boolean) {
+    if (informationIndexUnavailableReason !== null) return;
+    const current = new Map(informationRows.map((row) => [row.key, row]));
+    if (shown.length !== current.size || shown.some(({ key }) => !current.has(key))) {
+      setError("所选资源项已变化，没有提交信息索引；请重新确认");
+      return;
+    }
+    const rows: ContentIndexAttempt[] = [];
+    const skipped: string[] = [];
+    for (const row of shown) {
+      const latest = current.get(row.key);
+      if (!latest || latest.force !== row.force || latest.credentialRevision !== row.credentialRevision ||
+          latest.target.resource_id !== row.target.resource_id) {
+        skipped.push("凭证或索引发生变化");
+      } else if (row.blocker || latest.blocker) {
+        skipped.push(latest.blocker ?? row.blocker!);
+      } else if (row.force && !reindex) {
+        skipped.push("跳过已有批准索引的项");
+      } else if (row.force !== null) rows.push({ target: row.target, force: row.force });
+    }
+    if (rows.length > LOCAL_INDEX_SELECTION_LIMIT) {
+      setError(`信息索引每次最多接受 ${LOCAL_INDEX_SELECTION_LIMIT} 个资源项；请缩小勾选范围`);
+      return;
+    }
+    setError(null);
+    void contentState.startSelection(rows, skipped);
+  }
+
+  function openInformationChoice() {
+    if (informationIndexUnavailableReason !== null) return;
+    if (informationRows.some(({ force }) => force === true)) setIndexConfirmation({ kind: "information", rows: informationRows });
+    else submitInformation(informationRows, false);
+  }
   const pendingGlobalResourceCount =
-    pendingGlobalAction === "structure"
-      ? resources.filter(resourceManagerStructureUndeterminedCandidate).length
-      : pendingGlobalAction === "information"
-        ? stage2CandidateCount
-        : pendingGlobalAction === "facts"
-          ? automaticIndexCandidateCount
-          : pendingGlobalAction === "remove_missing"
-            ? actionMissingCount
-            : resources.length;
+    pendingGlobalAction === "remove_missing" ? actionMissingCount : resources.length;
+  const structureActivities = indexActivity.result?.activities
+    .filter((activity) => activity.execution_route_state === "workbench_managed")
+    .sort(
+      (left, right) => right.batch.created_at_unix_ms - left.batch.created_at_unix_ms,
+    ) ?? [];
+  const latestStructureActivities = structureActivities.filter((activity) =>
+    activity.batch.created_at_unix_ms === structureActivities[0]?.batch.created_at_unix_ms,
+  );
+  const displayedStructureActivity = latestStructureActivities.find((activity) =>
+    activity.progress.failed_count > 0 || resourceIndexActivityTerminalStatus(activity) === "failed",
+  ) ?? latestStructureActivities.find(resourceIndexActivityIsLive) ?? latestStructureActivities[0];
 
   return (
     <section
       className="system-surface resource-manager"
       aria-labelledby="resource-manager-title"
     >
+      <div className="resource-manager__table-page resource-table-page">
       <header className="resource-manager__header">
         <div className="resource-manager__heading">
           <Database size={20} aria-hidden="true" />
@@ -10931,7 +10530,6 @@ function ResourceManagerIndexView({
       <section className="resource-manager__workflow" aria-label="索引工作流">
         <header className="resource-manager__workflow-heading">
           <strong>资源索引流程</strong>
-          <span>按资源边界依次完成结构、事实与信息索引</span>
         </header>
         <div className="resource-manager__workflow-controls">
           <div className="resource-manager__workflow-step">
@@ -10943,19 +10541,11 @@ function ResourceManagerIndexView({
                 disabled={structureOnlyUnavailableReason !== null}
                 title={
                   structureOnlyUnavailableReason ??
-                  (selectedItemKeys.size > 0
-                    ? "结构判断只接受资源包，请取消资源项勾选"
-                    : selectedEntryIds.size > 0
-                      ? "对所选资源包执行结构判断并直接写入资源凭证"
-                      : "对所有尚未确定资源项的资源包执行结构判断并直接写入资源凭证")
+                  (selectedEntryIds.size > 0
+                    ? "对所选资源包执行结构判断"
+                    : "确认后在整个目录执行结构判断")
                 }
-                onClick={() => {
-                  if (selectedEntryIds.size === 0) {
-                    setPendingGlobalAction("structure");
-                  } else {
-                    void startStructureDetermination();
-                  }
-                }}
+                onClick={openStructureChoice}
                 {...effectAttributes("press_feedback")}
               >
                 {busy === "index" ? (
@@ -10968,25 +10558,6 @@ function ResourceManagerIndexView({
                   <FolderTree size={16} aria-hidden="true" />
                 )}
                 结构判断
-              </button>
-              <button
-                type="button"
-                className="resource-manager__workflow-reindex"
-                disabled={structureOnlyUnavailableReason !== null}
-                title={
-                  structureOnlyUnavailableReason ??
-                  "对所选资源包（或全部资源包）强制重新建立结构判断任务"
-                }
-                onClick={() => {
-                  if (selectedEntryIds.size === 0) {
-                    setPendingGlobalAction("structure_reindex");
-                  } else {
-                    void reindexStructureDetermination();
-                  }
-                }}
-                {...effectAttributes("press_feedback")}
-              >
-                重新索引
               </button>
             </div>
           </div>
@@ -11001,140 +10572,68 @@ function ResourceManagerIndexView({
               <button
                 type="button"
                 className="resource-manager__index-action"
-                disabled={primaryIndexUnavailableReason !== null}
-                title={
-                  primaryIndexUnavailableReason ??
-                  "对所选资源包（或自动选择范围内待索引资源）开始第一阶段事实索引"
-                }
-                onClick={() => {
-                  const factsCandidates =
-                    selectedEntryIds.size > 0
-                      ? resources.filter((resource) =>
-                          selectedEntryIds.has(resource.entry_id),
-                        )
-                      : resources.filter(resourceManagerFactsCandidate);
-                  if (
-                    factsCandidates.some(
-                      (resource) => resource.items.length === 0,
-                    )
-                  ) {
-                    setError(
-                      "请先完成资源项判断（尚未确定结构的资源包请先执行结构判断）",
-                    );
-                    return;
-                  }
-                  selectedEntryIds.size > 0
-                    ? setPendingIndexAction("start_selected")
-                    : setPendingGlobalAction("facts");
-                }}
-                {...effectAttributes("press_feedback")}
-              >
-                {busy === "index" ? (
-                  <LoaderCircle
-                    className="resource-manager__spinner"
-                    size={16}
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Play size={16} aria-hidden="true" />
-                )}
-                开始事实索引
-              </button>
-              <button
-                type="button"
-                className="resource-manager__workflow-reindex"
-                disabled
-                title="事实索引重新索引尚未开放"
-              >
-                重新索引
-              </button>
-            </div>
-          </div>
-          <ArrowRight
-            className="resource-manager__workflow-arrow"
-            size={18}
-            aria-hidden="true"
-          />
-          <div className="resource-manager__workflow-step">
-            <span className="resource-manager__workflow-step-number">3</span>
-            <div className="resource-manager__workflow-action-stack">
-              <button
-                type="button"
-                className="resource-manager__index-action"
                 disabled={informationIndexUnavailableReason !== null}
-                title={
-                  informationIndexUnavailableReason ??
-                  (selectedItemKeys.size > 0
-                    ? "为所选资源包建立信息索引任务，仅处理表中勾选的资源项"
-                    : selectedEntryIds.size > 0
-                      ? "对所选资源包中尚未完成的资源项建立信息索引任务"
-                      : "对全部资源包中尚未完成的资源项建立信息索引任务")
-                }
-                onClick={() => {
-                  if (selectedEntryIds.size === 0) {
-                    setPendingGlobalAction("information");
-                  } else {
-                    void indexSelectedResourceInformation();
-                  }
-                }}
+                aria-describedby={informationIndexUnavailableReason === null ? undefined : informationIndexStatusId}
+                title={informationIndexUnavailableReason ?? "对所选资源项提交信息索引"}
+                onClick={openInformationChoice}
                 {...effectAttributes("press_feedback")}
               >
-                {busy === "information_index" ? (
-                  <LoaderCircle
-                    className="resource-manager__spinner"
-                    size={16}
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Play size={16} aria-hidden="true" />
-                )}
-                开始信息索引
-              </button>
-              <button
-                type="button"
-                className="resource-manager__workflow-reindex"
-                disabled
-                title="信息索引重新索引尚未开放"
-              >
-                重新索引
+                <Play size={16} aria-hidden="true" />
+                信息索引
               </button>
             </div>
           </div>
         </div>
-        <p className="resource-manager__workflow-status" aria-live="polite">
-          {activeIndexActivity !== null
-            ? `任务正在执行：${
-                activeIndexActivity.progress.current_stage_label ?? "等待执行"
-              }。本任务沿用创建时冻结的模型。`
-            : (primaryIndexUnavailableReason ??
-              "资源项引入阶段完成结构判断；随后依次执行事实索引与信息索引。数据库构建已迁至数据库工作区。")}
-        </p>
+        {informationIndexUnavailableReason === null ? null : (
+          <p id={informationIndexStatusId} className="resource-manager__workflow-status">
+            {informationIndexUnavailableReason}
+          </p>
+        )}
+        {indexActivity.error === null && displayedStructureActivity !== undefined ? (
+          <p className="resource-manager__workflow-status" role="status">
+            {resourceManagerStructureTaskStatus(displayedStructureActivity)}
+          </p>
+        ) : null}
       </section>
       <div className="resource-manager__summary" aria-live="polite">
         <div className="resource-manager__scope-summary">
           <span>{resources.length} 个资源包</span>
           <span>{selectedEntryIds.size} 个资源包已选择</span>
-          <span>{selectedItemKeys.size} 个资源项限定范围</span>
+          <span>{contentIndex ? selectedContentItems.length : selectedItemKeys.size} 个资源项已选择</span>
           <span>{missingResourceCount} 项文件缺失</span>
-          <span>批量入口：结构判断 / 事实索引 / 信息索引</span>
+          {catalog?.credentialReadPending === true ? <span>正在读取资源凭证</span> : null}
           {catalog === null ? null : (
             <span>最近刷新：{formatTime(catalog.refreshedAtUnixMs)}</span>
           )}
         </div>
-        {error === null && reviewQueueError === null ? (
-          <p>{notice ?? ""}</p>
-        ) : (
-          <p role="alert">{error ?? reviewQueueError}</p>
-        )}
-        {activitySyncWarning === null ? null : (
-          <p role="alert">{activitySyncWarning}</p>
+        {notice === null ? null : <p>{notice}</p>}
+        {error === null ? null : <p role="alert">{error}</p>}
+        {(activitySyncWarning ?? indexActivity.error) === null ? null : (
+          <p role="alert">{activitySyncWarning ?? indexActivity.error}</p>
         )}
         {catalogSyncWarning === null ? null : (
           <p role="alert">{catalogSyncWarning}</p>
         )}
       </div>
       <div className="resource-manager__catalog-content">
-        <ResourceManagerResourceTable
+        {contentIndex ? <ResourceContentCatalogTable
+          packages={contentPackages}
+          state={contentState}
+          loading={busy === "load"}
+          selectedEntries={selectedEntryIds}
+          wholePackages={wholePackageEntryIdsRef.current}
+          selectedItems={({ target }) => wholePackageEntryIdsRef.current.has(target.entry_id) ||
+            selectedItemKeys.has(resourceItemSelectionKey(target.entry_id, target.item_id))}
+          onSelectPackage={updateSelection}
+          onSelectItem={(target, checked) => updateItemSelection(target.entry_id, target.item_id, checked)}
+          onClearSelection={() => updateAllSelection(false)}
+          onStructure={indexingUnavailableReason !== undefined || catalog?.credentialReadPending === true
+            ? undefined : openManualStage1Structure}
+          onView={(entryId, itemId) => handleViewResource({ entryId, itemId })}
+          onUseOriginal={({ target }) => void openLocalIndexedResource(contentUse, target.resource_id, target.item_id)}
+          onOpenReview={() => { setShowLegacyReview(false); setPage("review"); onRequestedPageChange("review"); }}
+          extraPromptPort={indexingUnavailableReason === undefined && catalog?.credentialReadPending === false ? contentIndex : undefined}
+        /> : <ResourceManagerResourceTable
           resources={resources}
           loading={busy === "load"}
           runtime={runtime}
@@ -11146,7 +10645,7 @@ function ResourceManagerIndexView({
           onSelectionChange={updateSelection}
           onItemSelectionChange={updateItemSelection}
           classificationOptionLabels={classificationOptionLabels}
-          {...(catalog?.credentialReadPending === true
+          {...(indexingUnavailableReason !== undefined || catalog?.credentialReadPending === true
             ? {}
             : {
                 onClassificationChange: (
@@ -11159,21 +10658,17 @@ function ResourceManagerIndexView({
                     itemId,
                     classificationId,
                   ),
-                onOpenStructure: openStage1Structure,
+                onOpenStructure: openManualStage1Structure,
               })}
           onView={handleViewResource}
-        />
+        />}
+      </div>
       </div>
 
       {stage1StructureEntryId === null ? null : (
         <ResourceStage1StructureDialog
           entryId={stage1StructureEntryId}
           runtime={runtime}
-          continuation={stage1StructureContinuation}
-          suggestedPaths={resourceManagerStage1StructureProposalPaths(
-            pendingStage1StructureReviews,
-            stage1StructureEntryId,
-          )}
           onClose={closeStage1Structure}
           onSaved={handleStage1StructureSaved}
         />
@@ -11183,46 +10678,35 @@ function ResourceManagerIndexView({
         <ResourceGlobalScopeConfirmationDialog
           action={pendingGlobalAction}
           resourceCount={pendingGlobalResourceCount}
-          onClose={() => setPendingGlobalAction(null)}
+          onClose={() => { globalStructureCatalog.current = null; setPendingGlobalAction(null); }}
           onConfirm={() => {
             const action = pendingGlobalAction;
+            const shown = globalStructureCatalog.current;
+            globalStructureCatalog.current = null;
             setPendingGlobalAction(null);
             if (action === "refresh") {
               void refreshCurrent("manual");
             } else if (action === "structure") {
-              void startStructureDetermination();
-            } else if (action === "structure_reindex") {
-              void reindexStructureDetermination();
-            } else if (action === "remove_missing") {
-              void removeMissingSelected();
-            } else if (action === "facts") {
-              void indexRequiredResources();
+              if (shown !== null) void submitStructureDetermination(false, shown, new Set());
             } else {
-              void indexSelectedResourceInformation();
+              void removeMissingSelected();
             }
           }}
         />
       )}
 
-      {pendingIndexAction !== null ? (
-        <ResourceIndexConfirmationDialog
-          action={pendingIndexAction}
-          resourceCount={
-            pendingIndexAction === "automatic"
-              ? selectedEntryIds.size > 0
-                ? selectedEntryIds.size
-                : automaticIndexCandidateCount
-              : selectedEntryIds.size
-          }
-          busy={busy === "index"}
-          onClose={() => setPendingIndexAction(null)}
-          onConfirm={() =>
-            void (pendingIndexAction === "automatic"
-              ? indexRequiredResources()
-              : indexSelectedResources())
-          }
-        />
-      ) : null}
+      {indexConfirmation === null ? null : <IndexConfirmation kind={indexConfirmation.kind}
+        indexed={indexConfirmation.kind === "structure" ? indexConfirmation.indexed : indexConfirmation.rows.filter(({ force }) => force === true)}
+        total={indexConfirmation.kind === "structure"
+          ? indexConfirmation.selected.size || indexConfirmation.catalog.resources.length : indexConfirmation.rows.length}
+        all={indexConfirmation.kind === "structure" && indexConfirmation.selected.size === 0}
+        onCancel={() => setIndexConfirmation(null)}
+        onChoose={(reindex) => {
+          setIndexConfirmation(null);
+          if (indexConfirmation.kind === "structure") void submitStructureDetermination(reindex, indexConfirmation.catalog,
+            indexConfirmation.selected, new Set(indexConfirmation.indexed.filter(({ blocker }) => blocker === null).map(({ key }) => key)));
+          else submitInformation(indexConfirmation.rows, reindex);
+        }} />}
 
       {showRemoveMissingConfirmation ? (
         <ResourceRemoveMissingDialog
@@ -11264,11 +10748,23 @@ function ResourceManagerIndexView({
         />
       ) : null}
 
-      {detailResource === null ? null : (
+      {detailContentItem !== undefined ? (() => {
+        const { target, name, packageName, credentialRevision } = detailContentItem;
+        const packageError = contentState.packageErrors[target.entry_id];
+        const view = contentState.packages[target.entry_id]?.[target.item_id];
+        return <ResourceContentItemDetails key={contentIndexTargetKey(target)} name={name} packageName={packageName}
+          facts={getItemLocalFacts(target) ?? []} definition={contentState.definition} definitionError={contentState.definitionError}
+          view={!packageError && view?.credential_revision === credentialRevision ? view : undefined} packageError={packageError}
+          openSource={(reference) => contentState.open(target, reference)}
+          onOriginal={() => handleViewResource({ entryId: target.entry_id, itemId: target.item_id, original: true })}
+          onClose={() => { detailTargetRef.current = null; setDetailTarget(null); }} />;
+      })() : detailResource === null ? null : (
         <ResourceDetailDialog
           key={`${detailResource.entry_id}:${detailTarget?.itemId ?? "package"}`}
           resource={detailResource}
           itemId={detailTarget?.itemId ?? null}
+          onViewItem={contentIndex && detailTarget?.itemId === null ? (itemId) =>
+            handleViewResource({ entryId: detailResource.entry_id, itemId }) : undefined}
           workspaceId={workspaceId?.trim() || null}
           runtime={runtime}
           factFieldDefinitions={resourceFactFieldDefinitions(
@@ -11291,10 +10787,7 @@ function ResourceManagerIndexView({
               classificationOverrides,
             )
           }
-          onFactRerun={(item) =>
-            rerunResourceItemsFacts(detailResource, [item.item_id])
-          }
-          factRerunDisabledReason={null}
+          factRerunDisabledReason={RESOURCE_FACT_INDEX_DISABLED_REASON}
           onIndexingNoteSubmit={async (request) => {
             if (
               request.entry_id !== detailResource.entry_id ||
@@ -11382,6 +10875,113 @@ function ResourceManagerFeedback({
         <p role="alert">{catalogSyncWarning}</p>
       )}
     </div>
+  );
+}
+
+function ResourceStructureSettingsPage({
+  busy,
+  error,
+  notice,
+  pipelineCatalogError,
+  template,
+  onBack,
+  onOpenPipelines,
+  onSave,
+}: Readonly<{
+  busy: boolean;
+  error: string | null;
+  notice: string | null;
+  pipelineCatalogError: string | null;
+  template: ResourceStage1DirectPromptTemplateView | undefined;
+  onBack: () => void;
+  onOpenPipelines: () => void;
+  onSave: (edit: ResourceStage1DirectPromptTemplateEditView) => void;
+}>) {
+  const [localDraft, setLocalDraft] =
+    useState<ResourceStage1DirectPromptTemplateEditView | null>(null);
+  const draft =
+    template === undefined
+      ? null
+      : localDraft?.expected_version === template.version
+        ? localDraft
+        : stage1DirectPromptEditForTemplate(template);
+
+  return (
+    <section
+      className="system-surface resource-index-settings"
+      aria-labelledby="resource-index-settings-title"
+    >
+      <header className="resource-index-subpage__header">
+        <button
+          type="button"
+          title="返回资源管理器"
+          aria-label="返回资源管理器"
+          onClick={onBack}
+          {...effectAttributes("press_feedback")}
+        >
+          <ArrowLeft size={17} aria-hidden="true" />
+        </button>
+        <div className="resource-index-review__direct-value">
+          <Settings2 size={19} aria-hidden="true" />
+          <h1 id="resource-index-settings-title">索引设置</h1>
+        </div>
+      </header>
+      <ResourceManagerFeedback error={error} notice={notice} />
+      <div className="resource-index-settings__stage resource-table-page">
+        <section
+          className="resource-index-settings__direct"
+          aria-label="结构判断设置"
+        >
+          <div className="resource-index-settings__section-heading">
+            <strong>结构判断</strong>
+            <span>默认主模型由易辰设置的「对话工作台」统一管理，资源管理不单独绑定模型。</span>
+          </div>
+          {template === undefined || draft === null ? (
+            <p>{busy ? "正在读取结构判断提示词" : "结构判断提示词暂不可用"}</p>
+          ) : (
+            <>
+              <ResourceStage1DirectPromptEditor
+                template={template}
+                draft={draft}
+                busy={busy}
+                onChange={setLocalDraft}
+              />
+              <button
+                type="button"
+                disabled={
+                  busy ||
+                  !stage1DirectPromptEditIsValid(draft) ||
+                  !stage1DirectPromptEditDiffers(template, draft)
+                }
+                onClick={() => onSave(draft)}
+                {...effectAttributes("press_feedback")}
+              >
+                保存结构判断提示词
+              </button>
+            </>
+          )}
+        </section>
+        <section
+          className="resource-index-settings__direct"
+          aria-label="已停用的索引设置"
+        >
+          <p>{RESOURCE_FACT_INDEX_DISABLED_REASON}</p>
+          <p>{RESOURCE_INFORMATION_INDEX_DISABLED_REASON}</p>
+          <p>{RESOURCE_KNOWLEDGE_INDEX_DISABLED_REASON}</p>
+          {pipelineCatalogError === null ? null : (
+            <p role="alert">{pipelineCatalogError}</p>
+          )}
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onOpenPipelines}
+            {...effectAttributes("press_feedback")}
+          >
+            查看历史分类管道
+          </button>
+        </section>
+      </div>
+    </section>
   );
 }
 
@@ -11571,7 +11171,7 @@ export function ResourceIndexSettingsPage({
         onStageChange={onStageChange}
       />
 
-      <div className="resource-index-settings__stage">
+      <div className="resource-index-settings__stage resource-table-page">
         {stage === "knowledge" ? (
           knowledgeWorkspace
         ) : (
@@ -11905,6 +11505,7 @@ function ResourceStage1FieldContractTable({
       left.field_id.localeCompare(right.field_id)
     );
   });
+  const page = useResourceTablePages(orderedFields);
 
   return (
     <section
@@ -11920,18 +11521,15 @@ function ResourceStage1FieldContractTable({
       {orderedFields.length === 0 ? (
         <p role="status">统一事实字段尚未载入</p>
       ) : (
-        <div className="resource-index-settings__stage1-fields-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">字段</th>
-                <th scope="col">控制</th>
-                <th scope="col">值结构</th>
-                <th scope="col">字段解释与填写要求</th>
-              </tr>
-            </thead>
+        <ResourceTable
+          label="统一事实字段表"
+          viewportClassName="resource-index-settings__stage1-fields-scroll"
+          columns={resourceTableColumns([["字段", 172, 96], ["控制", 69, 56], ["值结构", 138, 76], ["字段解释与填写要求", 380, 148]])}
+          scrollKey={page.pageKey}
+          pager={<WorkListPager {...page.pager} label="统一事实字段表分页" />}
+        >
             <tbody>
-              {orderedFields.map((field) => (
+              {page.rows.map((field) => (
                 <tr key={field.field_id}>
                   <th scope="row">
                     <strong>{field.display_name}</strong>
@@ -11967,8 +11565,7 @@ function ResourceStage1FieldContractTable({
                 </tr>
               ))}
             </tbody>
-          </table>
-        </div>
+        </ResourceTable>
       )}
     </section>
   );
@@ -12520,12 +12117,14 @@ function resourceIndexReviewFactRecordStatus(
 function ResourceIndexReviewFactRecord({
   row,
   busy,
+  readOnly,
   onClassificationDraftChange,
   onFieldDraftChange,
   onView,
 }: Readonly<{
   row: ResourceIndexReviewFactRecordRow;
   busy: boolean;
+  readOnly: boolean;
   onClassificationDraftChange: (
     unit: ResourceIndexReviewFactUnitView,
     itemId: string,
@@ -12556,13 +12155,13 @@ function ResourceIndexReviewFactRecord({
         <strong title={displayName}>{displayName}</strong>
         <small title={containment}>{containment}</small>
         <small className="resource-index-review__legacy">
-          旧版索引，可继续审核
+          {readOnly ? "旧版索引，只读" : "旧版索引，可继续审核"}
         </small>
       </div>
 
       <ResourceIndexReviewQuickFacts
         row={row}
-        busy={busy}
+        busy={busy || readOnly}
         onFieldDraftChange={onFieldDraftChange}
       />
 
@@ -12573,7 +12172,7 @@ function ResourceIndexReviewFactRecord({
             <select
               aria-label={`分类 ${displayName}`}
               value={row.classification ?? ""}
-              disabled={busy}
+              disabled={busy || readOnly}
               onChange={(event) =>
                 onClassificationDraftChange(
                   row.unit,
@@ -13302,12 +12901,14 @@ function resourceStage1ReviewIdentityLabel(value: unknown, fallback: string) {
 function ResourceStage1ReviewCell({
   cell,
   busy,
+  readOnly,
   onOpen,
   selected,
   onSelect,
 }: Readonly<{
   cell: ResourceStage1ReviewCellTarget;
   busy: boolean;
+  readOnly: boolean;
   onOpen: () => void;
   selected: boolean;
   onSelect: () => void;
@@ -13324,7 +12925,7 @@ function ResourceStage1ReviewCell({
       className="resource-index-review__sheet-cell"
       data-review-cell-tone={tone}
       data-review-cell-selected={selected ? "true" : "false"}
-      title={`${cell.displayName}：${label}；双击编辑`}
+      title={`${cell.displayName}：${label}；双击${readOnly ? "查看" : "编辑"}`}
       onDoubleClick={busy ? undefined : onOpen}
     >
       <button
@@ -13346,11 +12947,13 @@ function ResourceStage1ReviewCell({
 function ResourceStage1ReviewCellDialog({
   cell,
   busy,
+  readOnly,
   onChange,
   onClose,
 }: Readonly<{
   cell: ResourceStage1ReviewCellTarget;
   busy: boolean;
+  readOnly: boolean;
   onChange: (draft: ResourceStage1DirectValueDraft) => void;
   onClose: () => void;
 }>) {
@@ -13441,14 +13044,18 @@ function ResourceStage1ReviewCellDialog({
           </div>
           <button
             type="button"
-            aria-label="关闭字段编辑"
+            aria-label={readOnly ? "关闭字段详情" : "关闭字段编辑"}
             onClick={onClose}
             {...effectAttributes("press_feedback")}
           >
             <X size={16} aria-hidden="true" />
           </button>
         </header>
-        <div className="resource-index-review__cell-dialog-body">
+        <fieldset
+          className="resource-index-review__cell-dialog-body"
+          disabled={readOnly}
+          style={{ border: 0, margin: 0, minWidth: 0 }}
+        >
           <p>{cell.explanation}</p>
           {cell.fillingRequirement.trim() === "" ? null : (
             <small>{cell.fillingRequirement}</small>
@@ -13830,7 +13437,7 @@ function ResourceStage1ReviewCellDialog({
               ))
             )}
           </section>
-        </div>
+        </fieldset>
         <footer>
           <button
             type="button"
@@ -13838,11 +13445,11 @@ function ResourceStage1ReviewCellDialog({
             onClick={onClose}
             {...effectAttributes("press_feedback")}
           >
-            取消
+            {readOnly ? "关闭" : "取消"}
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || readOnly}
             onClick={() => {
               onChange(
                 draft.mode !== "replace"
@@ -13891,6 +13498,7 @@ function ResourceStage1DirectReviewSheet({
   directDraft,
   resourcePackageNamesByEntryId,
   busy,
+  readOnly,
   onDirectDraftChange,
   onRejectPackage,
   onOpenStructure,
@@ -13899,6 +13507,7 @@ function ResourceStage1DirectReviewSheet({
   directDraft: ResourceStage1DirectReviewDraft;
   resourcePackageNamesByEntryId: ReadonlyMap<string, string>;
   busy: boolean;
+  readOnly: boolean;
   onDirectDraftChange: (
     projection: ResourceStage1ReviewProjectionView,
     unit: ResourceStage1ReviewUnitWithBinding,
@@ -13939,6 +13548,7 @@ function ResourceStage1DirectReviewSheet({
     rows.push(row);
     rowsByEntry.set(row.binding.entry_id, rows);
   }
+  const sheetPage = useResourceTablePages([...rowsByEntry.entries()], { countItems: ([, rows]) => rows.length });
   const cellFor = (
     row: (typeof itemRows)[number],
     kind: ResourceStage1ReviewCellKind,
@@ -14064,29 +13674,23 @@ function ResourceStage1DirectReviewSheet({
   if (itemRows.length === 0) return null;
   return (
     <>
-      <div className="resource-index-review__sheet-wrap">
-        {itemRows.length === 0 ? null : (
-          <table className="resource-index-review__sheet">
-            <thead>
-              <tr>
-                <th scope="col">资源包</th>
-                <th scope="col">资源项</th>
-                <th scope="col">逻辑属</th>
-                <th scope="col">原名</th>
-                {additionalFieldColumns.map((column) => (
-                  <th
-                    key={column.fieldId}
-                    scope="col"
-                    title={column.explanation}
-                  >
-                    {column.displayName}
-                  </th>
-                ))}
-                <th scope="col">分类</th>
-              </tr>
-            </thead>
+      <ResourceTable
+        label="第一阶段资源审查表"
+        viewportClassName="resource-index-review__sheet-wrap"
+        className="resource-index-review__sheet"
+        loading={busy}
+        scrollKey={sheetPage.pageKey}
+        pager={<WorkListPager {...sheetPage.pager} label="第一阶段资源审查表分页" />}
+        columns={[
+          ...resourceTableColumns([["资源包", 144, 92], ["资源项", 164, 104], ["逻辑属", 110, 62], ["原名", 150, 88]]),
+          ...additionalFieldColumns.map((column) => ({
+            id: `field-${column.fieldId}`, label: column.displayName, title: column.explanation, width: 166, min: 106,
+          })),
+          ...resourceTableColumns([["分类", 118, 80]]),
+        ]}
+      >
             <tbody>
-              {[...rowsByEntry.entries()].flatMap(([entryId, rows]) =>
+              {sheetPage.rows.flatMap(([entryId, rows]) =>
                 rows.map((row, rowIndex) => {
                   const identityCell = cellFor(row, "identity", "identity");
                   const classificationCell = cellFor(
@@ -14147,7 +13751,7 @@ function ResourceStage1DirectReviewSheet({
                             className="resource-index-review__reject-package"
                             title={`否决 ${packageName} 的本轮第一阶段候选`}
                             aria-label={`否决资源包 ${packageName}`}
-                            disabled={busy || onRejectPackage === undefined}
+                            disabled={busy || readOnly || onRejectPackage === undefined}
                             onClick={() =>
                               onRejectPackage?.(entryId, packageName)
                             }
@@ -14158,8 +13762,8 @@ function ResourceStage1DirectReviewSheet({
                           <button
                             type="button"
                             className="resource-index-review__open-structure"
-                            title={`调整 ${packageName} 的资源结构`}
-                            aria-label={`调整资源包 ${packageName} 的结构`}
+                            title={`${readOnly ? "查看" : "调整"} ${packageName} 的资源结构`}
+                            aria-label={`${readOnly ? "查看" : "调整"}资源包 ${packageName} 的结构`}
                             disabled={busy || onOpenStructure === undefined}
                             onClick={() => onOpenStructure?.(entryId)}
                             {...effectAttributes("press_feedback")}
@@ -14178,6 +13782,7 @@ function ResourceStage1DirectReviewSheet({
                       <ResourceStage1ReviewCell
                         cell={identityCell}
                         busy={busy}
+                        readOnly={readOnly}
                         {...cellProps(identityCell)}
                       />
                       {additionalFieldColumns.map((column) => {
@@ -14198,6 +13803,7 @@ function ResourceStage1DirectReviewSheet({
                             key={column.fieldId}
                             cell={cell}
                             busy={busy}
+                            readOnly={readOnly}
                             {...cellProps(cell)}
                           />
                         );
@@ -14205,6 +13811,7 @@ function ResourceStage1DirectReviewSheet({
                       <ResourceStage1ReviewCell
                         cell={classificationCell}
                         busy={busy}
+                        readOnly={readOnly}
                         {...cellProps(classificationCell)}
                       />
                     </tr>
@@ -14212,13 +13819,12 @@ function ResourceStage1DirectReviewSheet({
                 }),
               )}
             </tbody>
-          </table>
-        )}
-      </div>
+      </ResourceTable>
       {edit === null ? null : (
         <ResourceStage1ReviewCellDialog
           cell={edit.cell}
           busy={busy}
+          readOnly={readOnly}
           onChange={(draft) => updateCell(edit, draft)}
           onClose={() => setEdit(null)}
         />
@@ -14241,9 +13847,10 @@ export function ResourceIndexReviewPage({
   busy,
   error,
   notice,
+  readOnly = false,
   rerunDisabledReason,
-  refillActive,
-  refillCancelling,
+  refillActive = false,
+  refillCancelling = false,
   onStageChange,
   onBack,
   onView,
@@ -14271,9 +13878,10 @@ export function ResourceIndexReviewPage({
   busy: boolean;
   error: string | null;
   notice: string | null;
+  readOnly?: boolean;
   rerunDisabledReason: string | null;
-  refillActive: boolean;
-  refillCancelling: boolean;
+  refillActive?: boolean;
+  refillCancelling?: boolean;
   onStageChange: (stage: ResourceIndexReviewStage) => void;
   onBack: () => void;
   onView: (unitId: string, entryId: string, itemId: string | null) => void;
@@ -14301,8 +13909,8 @@ export function ResourceIndexReviewPage({
       current: ResourceStage1StructureReviewDraftItem,
     ) => ResourceStage1StructureReviewDraftItem,
   ) => void;
-  onRerun: () => void;
-  onCancelRefill: () => void;
+  onRerun?: () => void;
+  onCancelRefill?: () => void;
   onQuarantineInvalid?: (entry: ResourceReviewInvalidEntry) => void;
   onRejectPackageCandidates?: (entryId: string) => void | Promise<void>;
   onOpenStructure?: (
@@ -14498,6 +14106,7 @@ export function ResourceIndexReviewPage({
       className="system-surface resource-index-review"
       aria-labelledby="resource-index-review-title"
     >
+      <div className="resource-index-review__table-page resource-table-page">
       <header className="resource-index-subpage__header">
         <button
           type="button"
@@ -14553,8 +14162,8 @@ export function ResourceIndexReviewPage({
               type="button"
               disabled={
                 refillActive
-                  ? refillCancelling
-                  : busy || rerunDisabledReason !== null
+                  ? readOnly || refillCancelling || onCancelRefill === undefined
+                  : readOnly || busy || rerunDisabledReason !== null || onRerun === undefined
               }
               title={
                 refillActive
@@ -14578,12 +14187,18 @@ export function ResourceIndexReviewPage({
               )}
               {refillActive ? "取消 AI 填写" : "AI 重新填写本阶段"}
             </button>
+            {onRerun === undefined && rerunDisabledReason !== null ? (
+              <span className="resource-manager__workflow-status">
+                {rerunDisabledReason}
+              </span>
+            ) : null}
           </div>
           <ResourceStage1DirectReviewSheet
             reviews={directReviews}
             directDraft={directDraft}
             resourcePackageNamesByEntryId={resourcePackageNamesByEntryId}
             busy={busy}
+            readOnly={readOnly}
             onDirectDraftChange={onDirectDraftChange}
             {...(onRejectPackageCandidates === undefined
               ? {}
@@ -14641,7 +14256,7 @@ export function ResourceIndexReviewPage({
                             ? "发布状态未确定，禁止隔离"
                             : "从活动审核队列隔离"
                         }
-                        disabled={busy || quarantineBlocked}
+                        disabled={busy || readOnly || quarantineBlocked}
                         onClick={() => onQuarantineInvalid(entry)}
                         {...effectAttributes("press_feedback")}
                       >
@@ -14691,6 +14306,7 @@ export function ResourceIndexReviewPage({
                       }
                       row={row}
                       busy={busy}
+                      readOnly={readOnly}
                       onClassificationDraftChange={onClassificationDraftChange}
                       onFieldDraftChange={onFieldDraftChange}
                       onView={onView}
@@ -14701,24 +14317,29 @@ export function ResourceIndexReviewPage({
             )}
           </ul>
           <footer className="resource-index-review__footer">
-            <span>
-              {totalSavableUnitCount} 个审核单元的草稿可保存
-              {directReviewUnitCount > 0
-                ? `；第一阶段直写 ${directApprovalReadyCount}/${directReviewUnitCount} 个具备通过条件`
-                : ""}
-              {directExcludedDecisionCount > 0
-                ? `；${directExcludedDecisionCount} 个直写单元已作终态排除决定`
-                : ""}
-              {directIssueUnitCount > 0
-                ? `；${directIssueUnitCount} 个资源包或资源项含待修字段`
-                : ""}
-              {readyUnitCount > 0 ? `；${readyUnitCount} 个可完整通过` : ""}
-              {hasRequiredRows ? "；未完成单元继续保留" : ""}
-            </span>
+            {readOnly ? (
+              <span>既有审核记录只读</span>
+            ) : (
+              <span>
+                {totalSavableUnitCount} 个审核单元的草稿可保存
+                {directReviewUnitCount > 0
+                  ? `；第一阶段直写 ${directApprovalReadyCount}/${directReviewUnitCount} 个具备通过条件`
+                  : ""}
+                {directExcludedDecisionCount > 0
+                  ? `；${directExcludedDecisionCount} 个直写单元已作终态排除决定`
+                  : ""}
+                {directIssueUnitCount > 0
+                  ? `；${directIssueUnitCount} 个资源包或资源项含待修字段`
+                  : ""}
+                {readyUnitCount > 0 ? `；${readyUnitCount} 个可完整通过` : ""}
+                {hasRequiredRows ? "；未完成单元继续保留" : ""}
+              </span>
+            )}
             <button
               type="button"
-              disabled={busy || totalSavableUnitCount === 0}
-              onClick={onSubmitDraft}
+              disabled={busy || readOnly || totalSavableUnitCount === 0}
+              title={readOnly ? RESOURCE_FACT_INDEX_DISABLED_REASON : undefined}
+              onClick={readOnly ? undefined : onSubmitDraft}
               {...effectAttributes("press_feedback")}
             >
               {busy ? (
@@ -14735,6 +14356,7 @@ export function ResourceIndexReviewPage({
           </footer>
         </>
       )}
+      </div>
       {boundaryDetail === null ? null : (
         <ResourceBoundaryReviewDetailDialog
           unit={boundaryDetail.unit}
@@ -14783,7 +14405,7 @@ export function ResourceIndexReviewPage({
               <button
                 type="button"
                 className="resource-index-review__reject-confirm"
-                disabled={busy || onRejectPackageCandidates === undefined}
+                disabled={busy || readOnly || onRejectPackageCandidates === undefined}
                 onClick={() => {
                   const entryId = rejectPackage.entryId;
                   setRejectPackage(null);
@@ -15066,7 +14688,7 @@ export function ResourceCredentialTutorialDialog({
         <div className="resource-manager__confirmation-copy">
           <strong>空白资源凭证模板用于引入资源文件夹。</strong>
           <span>
-            确认只会打开软件托管的模板文件夹，不会按次生成新凭证。请将空白模板复制到目标资源文件夹，再使用“引入新资源”扫描。首次引入会自动领取唯一资源身份，并按资源文件夹名称规范化凭证；请勿修改模板内容，也不要移走托管目录中的原始模板。
+            请将空白模板复制到目标资源文件夹，再用“引入新资源”选择该文件夹。首次扫描会为副本领取资源 ID，并使用短文件名（例如 1.ycr）。模板可重复复制，不需要修改内容或移走原件。
           </span>
         </div>
         <footer>
@@ -17011,12 +16633,14 @@ export function ResourceUnifiedIndexFacts({
 export function ResourceDetailDialog({
   resource: initialResource,
   itemId,
+  onViewItem,
   workspaceId,
   runtime,
   factFieldDefinitions,
   classificationDefinitions,
   factPatchBusy,
   reviewMode = false,
+  reviewReadOnly = false,
   reviewSearchDiagnostics,
   reviewDraftItem,
   onReviewClassificationChange,
@@ -17032,12 +16656,14 @@ export function ResourceDetailDialog({
 }: Readonly<{
   resource: ResourceManagerResourceInfo;
   itemId: string | null;
+  onViewItem?: ((itemId: string) => void) | undefined;
   workspaceId: string | null;
   runtime: ResourceManagerRuntimePort;
   factFieldDefinitions: readonly ResourceFactFieldDefinition[];
   classificationDefinitions: readonly ResourceIndexClassificationDefinition[];
   factPatchBusy: boolean;
   reviewMode?: boolean;
+  reviewReadOnly?: boolean;
   reviewSearchDiagnostics?: ResourceIndexReviewSearchDiagnostics | null;
   reviewDraftItem?: ResourceReviewDraftItem | undefined;
   onReviewClassificationChange?:
@@ -17879,7 +17505,7 @@ export function ResourceDetailDialog({
             resource={resource}
             itemId={itemId}
             factFieldDefinitions={factFieldDefinitions}
-            busy={factPatchBusy}
+            busy={factPatchBusy || reviewReadOnly}
             onPatch={onFactPatch}
             reviewMode={reviewMode}
             reviewFieldDrafts={reviewDraftItem?.fieldDrafts}
@@ -17964,6 +17590,9 @@ export function ResourceDetailDialog({
                       <header>
                         <strong>{identity.displayName}</strong>
                         <span>{resourceItemContainmentLabel(item)}</span>
+                        {onViewItem !== undefined && <button type="button" className="resource-manager__item-index-action"
+                          title={`查看 ${identity.displayName} 的索引详情`} aria-label={`查看 ${identity.displayName} 的索引详情`}
+                          onClick={() => onViewItem(item.item_id)}><Eye size={16} aria-hidden="true" /></button>}
                       </header>
                       {reviewMode ||
                       item.llm_semantics.description === null ? null : (
@@ -17989,7 +17618,7 @@ export function ResourceDetailDialog({
                               <span>分类</span>
                               <select
                                 value={detailClassificationId}
-                                disabled={factPatchBusy}
+                                disabled={factPatchBusy || reviewReadOnly}
                                 onChange={(event) =>
                                   onReviewClassificationChange?.(
                                     item.item_id,
@@ -18019,7 +17648,7 @@ export function ResourceDetailDialog({
                               type="button"
                               title="将当前分类设为待填写"
                               aria-label={`将 ${identity.displayName} 的分类设为待填写`}
-                              disabled={factPatchBusy}
+                              disabled={factPatchBusy || reviewReadOnly}
                               onClick={() =>
                                 onReviewClassificationChange?.(
                                   item.item_id,

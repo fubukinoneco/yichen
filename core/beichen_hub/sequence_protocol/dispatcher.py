@@ -442,6 +442,12 @@ class CapabilityExecutorNodePort:
                 output = output["output"]
                 from jsonschema import Draft202012Validator
                 Draft202012Validator(async_contract.output_schema).validate(output)
+            if (request.protocol.protocol_id == "general_search.search"
+                    and request.node.node_id == "fixed_search_script"
+                    and child.capability_id == "xsy.network.search" and isinstance(output, dict)):
+                # The published legacy sorter uses this field to distinguish owner
+                # evidence (including an empty page) from caller-supplied results.
+                output = {**output, "_full_results": output.get("top_5", [])}
             if child.response_attachments and isinstance(output, dict):
                 output = {**output, "_response_attachments": [value.model_dump(mode="json") for value in child.response_attachments]}
             return ProtocolNodeDispatchResult(

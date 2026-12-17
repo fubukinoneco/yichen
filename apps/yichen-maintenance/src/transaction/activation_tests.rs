@@ -2,6 +2,8 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod component_webview;
+mod fresh_restore;
+mod local_023_to_024;
 
 #[test]
 fn local_021_to_022_requires_a_target_inert_inspection_not_owner_validation() {

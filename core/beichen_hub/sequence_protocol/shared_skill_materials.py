@@ -9,6 +9,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from core.shared.note_skill_contract import NOTE_SKILL_ID
+from core.shared.project_bound_skill_wire import bound_skill_package
 from core.shared.provider_observation import ModelRequestCollection
 from core.shared.sequence_skill_wire import (
     SKILL_BODY_MAX_BYTES, SKILL_METADATA_MAX_BYTES, SKILL_OFFER_LIMIT, SKILL_PAGE_MAX_BYTES,
@@ -17,7 +19,6 @@ from core.shared.sequence_skill_wire import (
 
 from ..capabilities.tool_package_contracts import ToolBindingKind
 from ..contracts import canonical_json_hash
-from .caller_access import CallerAccessTarget
 from .external_contract import ExternalSequenceScope
 from .skill_resources import read_standard_resource
 from .standard_skill_package import read_owned_standard_skill, uses_standard_skill_namespace
@@ -52,8 +53,10 @@ class _Check(_Wire):
 
     @model_validator(mode="after")
     def matching_material(self):
-        if isinstance(self.pin, OfficialSkillMaterialPin) and not isinstance(self.scope, BeichenTaskSkillScope):
-            raise ValueError("Official material requires the native Beichen Task scope")
+        if isinstance(self.pin, OfficialSkillMaterialPin):
+            required = ExternalSequenceScope if self.pin.package_id == NOTE_SKILL_ID else BeichenTaskSkillScope
+            if not isinstance(self.scope, required):
+                raise ValueError("Official material requires its original native scope")
         return self
 
 
@@ -114,14 +117,16 @@ class SharedSkillMaterials:
                 self._monitor._mark_gap()
             self._observed.clear()
 
-    def _head(self, package_id, surface, *, expected=None):
+    def _head(self, package_id, surface, *, expected=None, scope=None, project_state=None):
         if not uses_standard_skill_namespace(package_id):
             return None
-        target = CallerAccessTarget(kind="skill", id=package_id)
-        inspection = self._access.inspect(target)
-        if inspection.flags is None or not inspection.flags.workbench:
-            return None
-        head = self._author.read_current_owned_head(package_id, ToolBindingKind.SKILL)
+        if bound_skill_package(package_id):
+            project_skills = getattr(self._app, "project_bound_skills", None)
+            if project_skills is None or not isinstance(scope, ExternalSequenceScope):
+                return None  # No full-project Skill through generic Tasks or dependency lookup.
+            head = project_skills.workbench_head(package_id, scope, state=project_state)
+        else:
+            head = self._author.read_current_owned_head(package_id, ToolBindingKind.SKILL)
         if head is None or not head.manifest.content_complete or head.manifest.missing_materials:
             return None
         pin = SkillMaterialPin(package_id=package_id, version=head.definition.version,
@@ -130,9 +135,10 @@ class SharedSkillMaterials:
             return None
         # Both surfaces use the same accepted original scope. Neither offers
         # nor version pins expand the child's ordinary Workbench tool grants.
-        if not self._access.allows("workbench", target, surface):
+        revision = self._access.workbench_skill_read_revision(package_id, surface, head)
+        if revision is None:
             return None
-        return head, pin, inspection.revision
+        return head, pin, revision
 
     def current(self, package_id, *, surface):
         return self._head(package_id, surface) is not None
@@ -142,22 +148,42 @@ class SharedSkillMaterials:
         return None if resolved is None else resolved[1]
 
     def _official(self, surface, *, package_id=None):
+        if getattr(self._app, "sequence_protocols", None) is None:
+            return (), None
         from .resource_frontend import NativeSequenceResources
 
         return NativeSequenceResources(self._app)._workbench_official_skill_materials(surface, package_id=package_id)
 
-    def _offers(self, cancelled, *, include_official=False):
+    def _offers(self, cancelled, *, scope):
         registry = self._author.registry
         if registry is None:
             return {"state": "unavailable"}
         revision = self._access.visibility_revision()
         generation = registry.generation
-        official, official_current = self._official("discovery") if include_official else ((), None)
+        conversation = isinstance(scope, ExternalSequenceScope)
+        official, official_current = self._official("discovery", package_id=NOTE_SKILL_ID if conversation else None)
+        project_owner = getattr(self._app, "project_bound_skills", None) if conversation else None
+        project_state = project_owner.snapshot() if project_owner is not None else None
 
         def offered():
+            inventory = sorted(registry.directory_inventory(), key=lambda item: item.capability_id)
+            if project_state is not None:
+                # Prioritize exact bindings of the active project. Bound descriptions
+                # do not crowd the other local Skills out of the metadata budget.
+                for item in inventory:
+                    if cancelled.is_set():
+                        return
+                    if not bound_skill_package(item.capability_id):
+                        continue
+                    resolved = self._head(item.capability_id, "discovery", scope=scope, project_state=project_state)
+                    if resolved is not None:
+                        head, pin, access_revision = resolved
+                        desc = head.definition.description.encode("utf-8")[:128].decode("utf-8", errors="ignore")
+                        yield pin, head.definition.display_name, desc, access_revision
             for pin, name, description, access_revision, _ in official:
-                yield pin, name, description, access_revision
-            for item in sorted(registry.directory_inventory(), key=lambda item: item.capability_id):
+                if (pin.package_id == NOTE_SKILL_ID) == conversation:
+                    yield pin, name, description, access_revision
+            for item in inventory:
                 if cancelled.is_set():
                     return
                 resolved = self._head(item.capability_id, "discovery")
@@ -176,6 +202,7 @@ class SharedSkillMaterials:
                 break
         alerts = self._alerts(tuple((row['pin']['package_id'], row['name']) for row in offers))
         if (cancelled.is_set() or self._access.visibility_revision() != revision or registry.generation != generation
+                or project_state is not None and project_owner.snapshot() != project_state
                 or official_current is not None and not official_current()):
             return {"state": "unavailable"}
         return {"state": "available", "offers": offers, **({'monitoring_alerts': alerts} if alerts else {})}
@@ -187,7 +214,7 @@ class SharedSkillMaterials:
                 if pin == request.pin:
                     return _ResolvedMaterial(material, pin, revision, name, description, None)
             return None
-        resolved = self._head(request.pin.package_id, "use", expected=request.pin)
+        resolved = self._head(request.pin.package_id, "use", expected=request.pin, scope=request.scope)
         if resolved is None:
             return None
         head, pin, revision = resolved
@@ -273,7 +300,7 @@ class SharedSkillMaterials:
                 return {"state": "unavailable"}
             if action == "skill_offer":
                 request = _Offer.model_validate(payload)
-                return self._offers(cancelled, include_official=isinstance(request.scope, BeichenTaskSkillScope))
+                return self._offers(cancelled, scope=request.scope)
             if action == "skill_terminal":
                 # No material bytes are returned or new work admitted. A live
                 # owner can settle its original observation after withdrawal.

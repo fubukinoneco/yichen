@@ -29,6 +29,7 @@ import {
 } from "./conversation-content.js";
 import { DesktopRuntimeError, invokeDesktopCommand } from "./ipc-client.js";
 import type { ConversationDisplayCache, ConversationDisplayCacheEntry } from "./conversation-history-window.js";
+import { readConversationResponsePart } from "./conversation-response-part.js";
 import {
   conversationFileLegacyBody,
   type ConversationFileAttachmentV1,
@@ -264,6 +265,28 @@ function isMessage(value: unknown): value is ServerConversationMessage {
   );
 }
 
+const RESPONSE_FIELDS = [
+  "response_id", "response_ordinal", "response_segment_count",
+  "response_delivery_status", "response_error_code",
+] as const satisfies readonly (keyof FrameworkOutputMetadata)[];
+
+// Delivery observations are outside the strict content DTO. Never let them
+// replace the original body, sender, media, or pagination identity.
+function withDeliveryObservation(message: ServerConversationHistoryMessage, parts: unknown): ServerConversationHistoryMessage {
+  const row = { ...message };
+  for (const key of RESPONSE_FIELDS) delete row[key];
+  if (!isRecord(parts) || !Object.hasOwn(parts, row.message_id)) return row;
+  const part = parts[message.message_id];
+  if (row.author_role_id === "guest_framework") return { ...row, ...readConversationResponsePart(part) };
+  if (row.author_role_id !== "framework") return row;
+  if (!isRecord(part) || typeof part.response_id !== "string" || !hasValidFrameworkOutputMetadata(part))
+    return row;
+  const metadata = Object.fromEntries(
+    RESPONSE_FIELDS.filter((key) => Object.hasOwn(part, key)).map((key) => [key, part[key]]),
+  );
+  return { ...row, ...metadata };
+}
+
 function isThreadSummary(
   value: unknown,
 ): value is ServerConversationThreadSummary {
@@ -466,6 +489,7 @@ function parseMessagePage(
     !Array.isArray(value.messages) ||
     !value.messages.every(isMessage) ||
     value.messages.length > 100 ||
+    new Set(value.messages.map((message) => message.message_id)).size !== value.messages.length ||
     (options.beforeThreadSequence !== undefined &&
       options.beforeThreadSequence !== null &&
       value.messages.some(
@@ -850,8 +874,13 @@ export function createServerConversationRuntime(
         if (!isMessage(entry)) throw new Error("Invalid conversation content message");
         return entry;
       },(entry) => entry.body_text));
-      const page=parseMessagePage({...raw,messages},threadId,options);
-      return {...page,messages,...readFrameworkRunPageFields(result.data as Record<string,unknown>)};
+      const page = parseMessagePage({ ...raw, messages }, threadId, options);
+      const data = result.data as Record<string, unknown>;
+      return {
+        ...page,
+        messages: messages.map((message) => withDeliveryObservation(message, data.message_parts)),
+        ...readFrameworkRunPageFields(data),
+      };
     },
     async sendContentMessage(workspaceId,input,lease) {
       if (await contentCapabilities(workspaceId) === null) throw new Error("Conversation media is unsupported");
@@ -1077,7 +1106,11 @@ export function createServerConversationRuntime(
           body_text: input.bodyText,
         },
         lease,
-        (value) => parseSendResult(value, input.target),
+        (value) => {
+          const parsed = parseSendResult(value, input.target);
+          if (parsed.message.reply_to_message_id !== (input.replyToMessageId ?? null)) throw new Error("Conversation reply target changed");
+          return parsed;
+        },
       );
     },
 

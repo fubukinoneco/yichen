@@ -99,7 +99,6 @@ use yichen_contracts::{
     ResourceManagerStage1CandidateRejectRequest, ResourceManagerStage1CandidateRejectResult,
     ResourceManagerStage1DirectTargetPlan, ResourceManagerStage1PackageSelection,
     ResourceManagerStage1StructureLoadRequest, ResourceManagerStage1StructureLoadResult,
-    ResourceManagerStage1StructureNode, ResourceManagerStage1StructureNodeKind,
     ResourceManagerStage1StructureReplaceRequest, ResourceManagerStage1StructureReplaceResult,
     ResourceManagerStage2AdditionalPromptSaveRequest,
     ResourceManagerStage2AdditionalPromptSaveResult, ResourceManagerStage2AdmissionStatus,
@@ -316,6 +315,9 @@ use yichen_xingshi_bridge::PostgresXingshiKnowledgeStore;
 
 use yichen_contracts::ResourceIndexViewMode;
 
+#[allow(dead_code, reason = "Workbench resource-content caller is prepared for desktop host wiring; the trial entry point is the isolated resource shell")]
+pub(crate) mod content_workbench;
+
 use crate::DesktopAuthenticatedRuntimeWarmupState;
 use crate::auth::DesktopIdentityState;
 use crate::ensure_authenticated_resource_store;
@@ -333,7 +335,7 @@ use crate::resource_index_executor::{
 use crate::resource_mutation::{
     execute_current_resource_mutation, execute_current_resource_mutation_pre_catalog,
 };
-use crate::resource_stage1_direct_runtime::ResourceStage1DirectRuntime;
+use crate::resource_stage1_direct_runtime::{ResourceStage1DirectRuntime, Stage1DirectSessionState};
 use crate::resource_stage2_direct_runtime::ResourceStage2DirectRuntime;
 
 pub const RESOURCE_MANAGER_CATALOG_LOAD_COMMAND: &str = "resource.manager_catalog_load";
@@ -498,9 +500,16 @@ pub const RESOURCE_MANAGER_REVIEW_BATCH_EXECUTE_COMMAND: &str =
 // These commands are not registered by the production invoke handler.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const RESOURCE_MANAGER_STAGE3_START_COMMAND: &str = "resource.manager_stage3_start";
-pub(crate) const LOCAL_INDEX_STAGE2_ENABLED: bool = true;
+pub(crate) const LOCAL_INDEX_STAGE1_FACTS_ENABLED: bool = false;
+pub(crate) const LOCAL_INDEX_STAGE2_ENABLED: bool = false;
 pub(crate) const LOCAL_INDEX_LATER_STAGES_ENABLED: bool = false;
-const _: () = assert!(!LOCAL_INDEX_LATER_STAGES_ENABLED);
+pub(crate) const INDEX_LEGACY_EXECUTION_DISABLED: &str = "resource.index_legacy_execution_disabled";
+pub(crate) const INDEX_LEGACY_CANCEL_UNCONFIRMED: &str = "resource.index_legacy_cancel_unconfirmed";
+pub(crate) const STAGE2_EXECUTION_DISABLED: &str = "resource.stage2_temporarily_disabled";
+pub(crate) const STAGE3_EXECUTION_DISABLED: &str = "resource.stage3_temporarily_disabled";
+const _: () = assert!(
+    !LOCAL_INDEX_STAGE1_FACTS_ENABLED && !LOCAL_INDEX_STAGE2_ENABLED && !LOCAL_INDEX_LATER_STAGES_ENABLED
+);
 pub const RESOURCE_MANAGER_STAGE3_TARGETS_COMMAND: &str = "resource.manager_stage3_targets";
 pub const RESOURCE_MANAGER_STAGE3_SETTINGS_COMMAND: &str = "resource.manager_stage3_settings";
 pub const RESOURCE_MANAGER_STAGE3_SLICE_CLASSIFICATION_LIST_COMMAND: &str =
@@ -1013,7 +1022,7 @@ fn force_postgres_reactivation(app: &AppHandle, _person_id: &str) -> Result<(), 
     postgres.deactivate_workspace()
 }
 
-type Stage1DirectRuntimeMap = BTreeMap<(String, String), Arc<ResourceStage1DirectRuntime>>;
+type Stage1DirectStateMap = BTreeMap<(String, String), Arc<Stage1DirectSessionState>>;
 type Stage2DirectRuntimeMap = BTreeMap<(String, String), Arc<ResourceStage2DirectRuntime>>;
 type Stage3WorkbenchAuthorityMap =
     BTreeMap<(String, String, String), Vec<Stage3WorkbenchAuthority>>;
@@ -1026,7 +1035,7 @@ pub struct DesktopResourceManagerState {
     index_worker: Arc<ResourceIndexWorkerCoordinator>,
     runtime_instance_id: Arc<String>,
     runtime_session_epoch: Arc<AtomicU64>,
-    stage1_direct_runtimes: Arc<Mutex<Stage1DirectRuntimeMap>>,
+    stage1_direct_states: Arc<Mutex<Stage1DirectStateMap>>,
     stage2_direct_runtimes: Arc<Mutex<Stage2DirectRuntimeMap>>,
     stage3_session_runs: Arc<Mutex<BTreeSet<(String, String)>>>,
     stage3_session_runs_changed: Arc<Condvar>,
@@ -1362,7 +1371,7 @@ impl DesktopResourceManagerState {
             index_worker: Arc::new(ResourceIndexWorkerCoordinator::default()),
             runtime_instance_id: Arc::new(format!("resource-runtime-{runtime_suffix}")),
             runtime_session_epoch: Arc::new(AtomicU64::new(1)),
-            stage1_direct_runtimes: Arc::new(Mutex::new(BTreeMap::new())),
+            stage1_direct_states: Arc::new(Mutex::new(BTreeMap::new())),
             stage2_direct_runtimes: Arc::new(Mutex::new(BTreeMap::new())),
             stage3_session_runs: Arc::new(Mutex::new(BTreeSet::new())),
             stage3_session_runs_changed: Arc::new(Condvar::new()),
@@ -1424,6 +1433,9 @@ impl DesktopResourceManagerState {
         store: Arc<PostgresResourceIdentityStore>,
         workbench: DesktopLlmWorkbenchRuntimeBridge,
     ) -> Result<bool, &'static str> {
+        if !LOCAL_INDEX_LATER_STAGES_ENABLED {
+            return Err(STAGE3_EXECUTION_DISABLED);
+        }
         let runtime_session_id = self.runtime_session_id();
         let key = (owner_id.clone(), runtime_session_id.clone());
         let mut active = self
@@ -1863,28 +1875,29 @@ impl DesktopResourceManagerState {
         self.managed_root.join("stage3").join("material-input")
     }
 
-    /// Direct Stage 1 keeps private Workbench authority in memory. Reuse the
-    /// same runtime for one authenticated desktop session so a bounded worker
-    /// pass never mistakes its own live binding for a restart.
+    /// Keep only session state. A cancellation pass can precede reactivation of
+    /// the same database, whose new worker lane owns a new catalog projection.
     pub(crate) fn stage1_direct_runtime(
         &self,
         owner_id: &str,
-        store: Arc<PostgresResourceIdentityStore>,
+        expected_session: &str,
+        store: &PostgresResourceIdentityStore,
         workbench: DesktopLlmWorkbenchRuntimeBridge,
-    ) -> Result<Arc<ResourceStage1DirectRuntime>, &'static str> {
-        let runtime_session_id = self.runtime_session_id();
-        let key = (owner_id.to_owned(), runtime_session_id.clone());
-        let mut runtimes = self
-            .stage1_direct_runtimes
+    ) -> Result<ResourceStage1DirectRuntime, &'static str> {
+        let mut states = self
+            .stage1_direct_states
             .lock()
             .map_err(|_| "resource.manager_state_unavailable")?;
-        runtimes.retain(|(existing_owner_id, existing_session_id), _| {
-            existing_owner_id != owner_id || existing_session_id == &runtime_session_id
-        });
-        let worker_store = Arc::new(store.worker_lane());
-        Ok(Arc::clone(runtimes.entry(key).or_insert_with(|| {
-            Arc::new(ResourceStage1DirectRuntime::new(worker_store, workbench))
-        })))
+        let runtime_session_id = self.runtime_session_id();
+        if runtime_session_id != expected_session {
+            return Err("resource.index_session_interrupted");
+        }
+        let key = (owner_id.to_owned(), runtime_session_id);
+        let state = Arc::clone(states.entry(key).or_default());
+        drop(states);
+        Ok(ResourceStage1DirectRuntime::new(
+            Arc::new(store.worker_lane()), workbench, state,
+        ))
     }
 
     pub(crate) fn stage2_direct_runtime(
@@ -2375,7 +2388,7 @@ impl DesktopResourceManagerState {
             .ok_or("resource.manager_workspace_identity_unavailable")
     }
 
-    fn capture_epoch_fence(
+    pub(crate) fn capture_epoch_fence(
         &self,
         person_id: String,
     ) -> Result<ResourceManagerEpochFence, ResourceManagerSessionError> {
@@ -2804,6 +2817,11 @@ impl DesktopResourceManagerState {
         let managed_template_path = self
             .credential_outbox(&operation.person_id)
             .join(RESOURCE_CREDENTIAL_TEMPLATE_FILE);
+        // The picker resolves a canonical path. Compare the host outbox using
+        // the same representation (including Windows' verbatim path prefix).
+        let managed_template_path = managed_template_path
+            .canonicalize()
+            .unwrap_or(managed_template_path);
         let managed_template_key = normalized_path(&managed_template_path.to_string_lossy());
         let mut protected_template_rejections = 0_u64;
         let discovered_resources = discovery
@@ -3103,7 +3121,9 @@ impl DesktopResourceManagerState {
                 };
                 guard.completed =
                     manager.run_catalog_authority_refresh(CatalogAuthorityRefreshInput {
-                        app: &app,
+                        on_progress: &|| {
+                            let _ = app.emit("resource-manager-catalog-changed", ());
+                        },
                         identities,
                         owner_id: &owner_id,
                         workspace_id: &workspace_id,
@@ -3130,7 +3150,7 @@ impl DesktopResourceManagerState {
 
     fn run_catalog_authority_refresh(&self, input: CatalogAuthorityRefreshInput<'_>) -> bool {
         let CatalogAuthorityRefreshInput {
-            app,
+            on_progress,
             identities,
             owner_id,
             workspace_id,
@@ -3200,7 +3220,7 @@ impl DesktopResourceManagerState {
                     now_unix_ms,
                 );
                 if outcomes.len() % RESOURCE_CATALOG_REFRESH_MAX_IN_FLIGHT == 0 {
-                    let _ = app.emit("resource-manager-catalog-changed", ());
+                    on_progress();
                 }
             }
             in_flight -= 1;
@@ -3286,17 +3306,18 @@ impl DesktopResourceManagerState {
         state.frozen_runtime_owners.clear();
         state.review_refill_groups.clear();
         drop(state);
-        self.stage1_direct_runtimes
+        let mut stage1_states = self.stage1_direct_states
             .lock()
-            .map_err(|_| "resource.manager_state_unavailable")?
-            .clear();
+            .map_err(|_| "resource.manager_state_unavailable")?;
         let stage2_runtime_guard = self
             .stage2_direct_runtimes
             .lock()
             .map_err(|_| "resource.manager_state_unavailable")?;
         let stage2_runtimes = stage2_runtime_guard.clone();
+        stage1_states.clear();
         self.runtime_session_epoch.fetch_add(1, Ordering::AcqRel);
         drop(stage2_runtime_guard);
+        drop(stage1_states);
         let mut first_error = None;
         for (key, runtime) in stage2_runtimes {
             match runtime.shutdown() {
@@ -3398,7 +3419,7 @@ fn test_directory_import_desktop_error(error: ResourceManagerDesktopError) -> St
     }
 }
 
-pub(crate) fn schedule_stage2_resumable_pumps(
+pub(crate) fn schedule_stage2_cancel_cleanup_pumps(
     manager: &DesktopResourceManagerState,
     store: Arc<PostgresResourceIdentityStore>,
     workbench: DesktopLlmWorkbenchRuntimeBridge,
@@ -3597,7 +3618,7 @@ struct CatalogRefreshOutcome {
 }
 
 struct CatalogAuthorityRefreshInput<'a> {
-    app: &'a AppHandle,
+    on_progress: &'a dyn Fn(),
     identities: Arc<PostgresResourceIdentityStore>,
     owner_id: &'a str,
     workspace_id: &'a str,
@@ -3645,25 +3666,9 @@ fn spawn_catalog_refresh_read(
                 Ok(None) => CatalogRefreshDisposition::ConfirmedMissing,
                 Err(_) => CatalogRefreshDisposition::Retain,
             },
-            None => match read_manager_resource_at_credential_path(
-                Path::new(&locator.credential_absolute_path),
-                now_unix_ms,
-            ) {
-                Ok(resource) if resource.entry_id == locator.entry_id => {
-                    let mut resource = resource;
-                    if let Some(runtime) = runtime
-                        && runtime.resource_id == resource.resource_id
-                    {
-                        resource.record_revision = runtime.record_revision;
-                        resource.status = runtime.status;
-                        resource.index_execution = runtime.index_execution;
-                        resource.indexed_at_unix_ms = runtime.indexed_at_unix_ms;
-                        resource.is_latest = runtime.is_latest;
-                        resource.update_detected = runtime.update_detected;
-                    }
-                    CatalogRefreshDisposition::Refreshed(Box::new(resource))
-                }
-                Ok(_) => CatalogRefreshDisposition::Retain,
+            None => match read_cold_catalog_resource(&locator, runtime.as_ref(), now_unix_ms) {
+                Ok(Some(resource)) => CatalogRefreshDisposition::Refreshed(Box::new(resource)),
+                Ok(None) => CatalogRefreshDisposition::Retain,
                 Err(
                     ResourceManagerSourceIssue::CredentialMissing
                     | ResourceManagerSourceIssue::ContainerMissing,
@@ -3681,6 +3686,37 @@ fn spawn_catalog_refresh_read(
             disposition,
         });
     });
+}
+
+fn read_cold_catalog_resource(
+    locator: &ResourceManagerCatalogLocatorRecord,
+    runtime: Option<&ResourceManagerCatalogRuntimeRecord>,
+    now_unix_ms: u64,
+) -> Result<Option<ResourceManagerResourceInfo>, ResourceManagerSourceIssue> {
+    let path = Path::new(&locator.credential_absolute_path);
+    let mut resource = read_manager_resource_at_credential_path(path, now_unix_ms)?;
+    if Path::new(&resource.credential_absolute_path) != path {
+        return Ok(None);
+    }
+    let Some(runtime) = runtime else {
+        return Ok((resource.entry_id == locator.entry_id).then_some(resource));
+    };
+    if runtime.entry_id != locator.entry_id {
+        return Ok(None);
+    }
+    if runtime.resource_id != resource.resource_id {
+        return Err(ResourceManagerSourceIssue::CredentialContentInvalid);
+    }
+    // Claiming a blank renames the file. The persisted locator, not a new
+    // filename hash, owns the entry after its path and resource ID match.
+    resource.entry_id.clone_from(&locator.entry_id);
+    resource.record_revision = runtime.record_revision;
+    resource.status = runtime.status;
+    resource.index_execution.clone_from(&runtime.index_execution);
+    resource.indexed_at_unix_ms = runtime.indexed_at_unix_ms;
+    resource.is_latest = runtime.is_latest;
+    resource.update_detected = runtime.update_detected;
+    Ok(Some(resource))
 }
 
 fn cold_catalog_error_projection(
@@ -10202,20 +10238,22 @@ pub async fn resource_manager_index_review_load(
     let manager = manager.inner().clone();
     let command_id = request.command_id;
     let outcome = tauri::async_runtime::spawn_blocking(move || {
-        reconcile_resource_index_review_publications(
-            &manager,
-            &operation,
-            &identities,
-            &person_id,
-            now_unix_ms,
-        )?;
-        reconcile_stage1_direct_publications(
-            &manager,
-            &operation,
-            &identities,
-            &person_id,
-            now_unix_ms,
-        )?;
+        if LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+            reconcile_resource_index_review_publications(
+                &manager,
+                &operation,
+                &identities,
+                &person_id,
+                now_unix_ms,
+            )?;
+            reconcile_stage1_direct_publications(
+                &manager,
+                &operation,
+                &identities,
+                &person_id,
+                now_unix_ms,
+            )?;
+        }
         manager
             .ensure_operation(&operation)
             .map_err(ResourceManagerIndexReviewDesktopError::Session)?;
@@ -10297,6 +10335,9 @@ pub async fn resource_manager_index_review_draft_save(
         ResourceReviewMutationCapability::Edit,
     ) {
         return resource_review_failure(trace, request.command_id, error);
+    }
+    if !LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, INDEX_LEGACY_EXECUTION_DISABLED);
     }
     let operation = match manager.begin_operation(person_id.clone()) {
         Ok(operation) => operation,
@@ -10487,6 +10528,9 @@ pub async fn resource_manager_index_review_refill(
         ResourceReviewMutationCapability::Edit,
     ) {
         return resource_review_failure(trace, request.command_id, error);
+    }
+    if !LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, INDEX_LEGACY_EXECUTION_DISABLED);
     }
     let operation = match manager.begin_operation(person_id.clone()) {
         Ok(operation) => operation,
@@ -11241,6 +11285,9 @@ pub async fn resource_manager_index_review_save(
     ) {
         return resource_review_failure(trace, request.command_id, error);
     }
+    if !LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, INDEX_LEGACY_EXECUTION_DISABLED);
+    }
     let operation = match manager.begin_operation(person_id.clone()) {
         Ok(operation) => operation,
         Err(error) => return manager_session_failure(trace, request.command_id, error),
@@ -11519,9 +11566,7 @@ enum ResourceManagerStage1StructureDesktopError {
     Storage(ResourceIdentityError),
     CatalogUnavailable,
     EntryUnavailable,
-    SourceUnavailable,
-    SourceUnsafe,
-    ResultInvalid,
+    Load(yichen_resource::Stage1StructureLoadError),
 }
 
 impl From<ResourceIdentityError> for ResourceManagerStage1StructureDesktopError {
@@ -11549,166 +11594,6 @@ fn metadata_is_link_or_reparse(metadata: &fs::Metadata) -> bool {
     {
         false
     }
-}
-
-fn stage1_selected_boundary_paths(resource: &ResourceManagerResourceInfo) -> Vec<String> {
-    normalize_stage1_selected_boundary_paths(
-        resource
-            .items
-            .iter()
-            .flat_map(|item| &item.source_refs)
-            .filter(|source| source.role == "resource_boundary")
-            .map(|source| source.relative_ref.clone()),
-    )
-}
-
-fn normalize_stage1_selected_boundary_paths(
-    candidates: impl IntoIterator<Item = String>,
-) -> Vec<String> {
-    let candidates = candidates.into_iter().collect::<BTreeSet<_>>();
-    let mut selected = Vec::<String>::new();
-    for candidate in candidates {
-        if candidate == "."
-            || selected.iter().any(|existing| {
-                existing == &candidate
-                    || candidate
-                        .strip_prefix(existing)
-                        .is_some_and(|suffix| suffix.starts_with('/'))
-            })
-        {
-            continue;
-        }
-        selected.push(candidate);
-    }
-    selected
-}
-
-fn build_stage1_structure_load_result(
-    resource: &ResourceManagerResourceInfo,
-) -> Result<ResourceManagerStage1StructureLoadResult, ResourceManagerStage1StructureDesktopError> {
-    let presentation = yichen_resource::read_manager_item_user_metadata_projection(resource)
-        .map_err(|_| ResourceManagerStage1StructureDesktopError::SourceUnavailable)?;
-    let root = PathBuf::from(&resource.absolute_folder_path);
-    let root_metadata = fs::symlink_metadata(&root)
-        .map_err(|_| ResourceManagerStage1StructureDesktopError::SourceUnavailable)?;
-    if !root_metadata.is_dir() || metadata_is_link_or_reparse(&root_metadata) {
-        return Err(ResourceManagerStage1StructureDesktopError::SourceUnsafe);
-    }
-    let canonical_root = fs::canonicalize(&root)
-        .map_err(|_| ResourceManagerStage1StructureDesktopError::SourceUnavailable)?;
-    let selected_paths = stage1_selected_boundary_paths(resource);
-    let selected = selected_paths.iter().cloned().collect::<BTreeSet<_>>();
-    let mut nodes = vec![ResourceManagerStage1StructureNode {
-        item_id: None,
-        relative_path: ".".to_owned(),
-        parent_relative_path: String::new(),
-        display_name: resource.package_name.clone(),
-        kind: ResourceManagerStage1StructureNodeKind::Directory,
-        size_bytes: None,
-        selected: false,
-        selectable: false,
-        icon: ResourceManagerItemIconDescriptor {
-            fallback_kind: ResourceManagerIconFallbackKind::Archive,
-            has_custom_icon: false,
-            presentation_revision: presentation.presentation_revision,
-        },
-    }];
-    let mut directories = vec![canonical_root.clone()];
-    while let Some(directory) = directories.pop() {
-        let mut entries = fs::read_dir(&directory)
-            .map_err(|_| ResourceManagerStage1StructureDesktopError::SourceUnavailable)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| ResourceManagerStage1StructureDesktopError::SourceUnavailable)?;
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let metadata = fs::symlink_metadata(&path)
-                .map_err(|_| ResourceManagerStage1StructureDesktopError::SourceUnavailable)?;
-            if metadata_is_link_or_reparse(&metadata) {
-                continue;
-            }
-            let file_name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| ResourceManagerStage1StructureDesktopError::SourceUnsafe)?;
-            if file_name.eq_ignore_ascii_case(&resource.credential_file_name)
-                || file_name.to_ascii_lowercase().ends_with(".ycr")
-            {
-                continue;
-            }
-            let relative = path
-                .strip_prefix(&canonical_root)
-                .map_err(|_| ResourceManagerStage1StructureDesktopError::SourceUnsafe)?;
-            let relative_path = relative
-                .components()
-                .map(|component| component.as_os_str().to_str())
-                .collect::<Option<Vec<_>>>()
-                .ok_or(ResourceManagerStage1StructureDesktopError::SourceUnsafe)?
-                .join("/");
-            let parent_relative_path = relative_path
-                .rsplit_once('/')
-                .map(|(parent, _)| parent.to_owned())
-                .unwrap_or_else(|| ".".to_owned());
-            let (kind, size_bytes) = if metadata.is_dir() {
-                directories.push(path);
-                (ResourceManagerStage1StructureNodeKind::Directory, None)
-            } else if metadata.is_file() {
-                (
-                    ResourceManagerStage1StructureNodeKind::File,
-                    Some(metadata.len()),
-                )
-            } else {
-                continue;
-            };
-            let formal_item = resource.items.iter().find(|item| {
-                item.source_refs.iter().any(|source| {
-                    source.role == "resource_boundary" && source.relative_ref == relative_path
-                })
-            });
-            let icon = formal_item.map_or_else(
-                || ResourceManagerItemIconDescriptor {
-                    fallback_kind: if kind == ResourceManagerStage1StructureNodeKind::Directory {
-                        ResourceManagerIconFallbackKind::Archive
-                    } else {
-                        fallback_kind_for_source_name(Some(&relative_path))
-                    },
-                    has_custom_icon: false,
-                    presentation_revision: presentation.presentation_revision,
-                },
-                |item| ResourceManagerItemIconDescriptor {
-                    fallback_kind: resource_item_fallback_kind(item),
-                    has_custom_icon: presentation
-                        .items
-                        .get(&item.item_id)
-                        .and_then(|metadata| metadata.icon_source_path.as_ref())
-                        .is_some(),
-                    presentation_revision: presentation.presentation_revision,
-                },
-            );
-            nodes.push(ResourceManagerStage1StructureNode {
-                item_id: formal_item.map(|item| item.item_id.clone()),
-                selected: selected.contains(&relative_path),
-                relative_path,
-                parent_relative_path,
-                display_name: file_name,
-                kind,
-                size_bytes,
-                selectable: true,
-                icon,
-            });
-        }
-    }
-    nodes.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
-    let result = ResourceManagerStage1StructureLoadResult {
-        entry_id: resource.entry_id.clone(),
-        package_name: resource.package_name.clone(),
-        nodes,
-        selected_paths,
-    };
-    result
-        .validate()
-        .map_err(|_| ResourceManagerStage1StructureDesktopError::ResultInvalid)?;
-    Ok(result)
 }
 
 #[tauri::command]
@@ -11754,7 +11639,8 @@ pub async fn resource_manager_stage1_structure_load(
             .iter()
             .find(|resource| resource.entry_id == entry_id)
             .ok_or(ResourceManagerStage1StructureDesktopError::EntryUnavailable)?;
-        let result = build_stage1_structure_load_result(resource)?;
+        let result = yichen_resource::build_stage1_structure_load_result(resource)
+            .map_err(ResourceManagerStage1StructureDesktopError::Load)?;
         manager.ensure_epoch_fence(&fence)?;
         Ok::<_, ResourceManagerStage1StructureDesktopError>(result)
     })
@@ -12086,6 +11972,9 @@ pub async fn resource_manager_stage1_structure_replace(
         Ok(None) => return authentication_required(trace, request.command_id),
         Err(_) => return identity_unavailable(trace, request.command_id),
     };
+    if request.payload.continuation.is_some() && !LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, INDEX_LEGACY_EXECUTION_DISABLED);
+    }
     let fence = match manager.capture_epoch_fence(person_id.clone()) {
         Ok(fence) => fence,
         Err(error) => return manager_session_failure(trace, request.command_id, error),
@@ -12679,6 +12568,9 @@ pub async fn resource_manager_index_fact_rerun(
         Ok(None) => return authentication_required(trace, request.command_id),
         Err(_) => return identity_unavailable(trace, request.command_id),
     };
+    if !LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, INDEX_LEGACY_EXECUTION_DISABLED);
+    }
     let operation = match manager.begin_operation(person_id.clone()) {
         Ok(operation) => operation,
         Err(error) => return manager_session_failure(trace, request.command_id, error),
@@ -13022,12 +12914,6 @@ pub async fn resource_manager_index_fact_rerun(
 
 const JAVASCRIPT_MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
 
-#[derive(Debug)]
-struct UnifiedIndexControlOutcome {
-    result: ResourceManagerIndexControlResult,
-    stage3_workspace_id: Option<String>,
-}
-
 fn index_activity_is_terminal(activity: &ResourceManagerIndexBatchActivity) -> bool {
     matches!(
         activity.batch.status,
@@ -13210,19 +13096,6 @@ pub async fn resource_manager_index_control(
     };
     let manager = manager.inner().clone();
     let workbench = llm.runtime_bridge();
-    let sidecar_runtime_root = llm.runtime_root();
-    let material_worker_exe = sidecar_runtime_root.join("llm-workbench-sidecar.exe");
-    let material_ocr_runtime_root = sidecar_runtime_root
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| sidecar_runtime_root.clone())
-        .join("ocr-runtime");
-    let stage3_material_input_root = manager.stage3_material_input_root();
-    let stage3_app = app.clone();
-    let stage3_manager = manager.clone();
-    let stage3_store = Arc::clone(&identities);
-    let stage3_workbench = workbench.clone();
-    let stage3_owner_id = person_id.clone();
     let cleanup_trace = trace.clone();
     let CommandEnvelope {
         command_id,
@@ -13234,23 +13107,26 @@ pub async fn resource_manager_index_control(
         if let Some(workspace_id) =
             identities.try_stage3_knowledge_batch_workspace_id(&person_id, &payload.batch_id)?
         {
+            let current_workspace_id = manager
+                .authenticated_resource_workspace_id(&person_id)
+                .map_err(|_| ResourceManagerSessionError::ScopeUnavailable)?;
+            if current_workspace_id != workspace_id {
+                return Err(ResourceManagerSessionError::ScopeUnavailable.into());
+            }
             let result =
-                identities.apply_stage3_knowledge_control(&person_id, &payload, now_unix_ms)?;
+                identities.apply_stage3_knowledge_cleanup_control(&person_id, &payload, now_unix_ms)?;
+            let _ = manager.wake_index_worker();
             manager.ensure_epoch_fence(&fence)?;
-            return Ok::<_, ResourceManagerUnifiedIndexDesktopError>(UnifiedIndexControlOutcome {
-                result,
-                stage3_workspace_id: Some(workspace_id),
-            });
+            return Ok::<_, ResourceManagerUnifiedIndexDesktopError>(result);
         }
         let cancellation_invocations =
             if payload.action == ResourceManagerIndexControlAction::Cancel {
                 identities
-                    .read_nonterminal_index_batch_llm_invocations(&person_id, &payload.batch_id)
-                    .unwrap_or_default()
+                    .read_nonterminal_index_batch_llm_invocations(&person_id, &payload.batch_id)?
             } else {
                 Vec::new()
             };
-        let result = identities.apply_index_batch_control(&person_id, &payload, now_unix_ms)?;
+        let result = identities.apply_structure_index_batch_control(&person_id, &payload, now_unix_ms)?;
         if payload.action == ResourceManagerIndexControlAction::Cancel
             && !cancellation_invocations.is_empty()
         {
@@ -13269,31 +13145,15 @@ pub async fn resource_manager_index_control(
         }
         let _ = manager.wake_index_worker();
         manager.ensure_epoch_fence(&fence)?;
-        Ok::<_, ResourceManagerUnifiedIndexDesktopError>(UnifiedIndexControlOutcome {
-            result,
-            stage3_workspace_id: None,
-        })
+        Ok::<_, ResourceManagerUnifiedIndexDesktopError>(result)
     })
     .await;
     match outcome {
-        Ok(Ok(outcome)) => {
-            if outcome.result.validate().is_err() {
+        Ok(Ok(result)) => {
+            if result.validate().is_err() {
                 return result_integrity_failure(trace, command_id);
             }
-            if let Some(workspace_id) = outcome.stage3_workspace_id {
-                let _ = crate::resource_stage3_knowledge_runtime::schedule_stage3_knowledge_resumable_pump(
-                    stage3_app,
-                    stage3_manager,
-                    stage3_store,
-                    stage3_workbench,
-                    stage3_owner_id,
-                    workspace_id,
-                    material_worker_exe,
-                    material_ocr_runtime_root,
-                    stage3_material_input_root,
-                );
-            }
-            CommandResponseEnvelope::succeeded(trace, command_id, outcome.result)
+            CommandResponseEnvelope::succeeded(trace, command_id, result)
                 .map_err(|_| "desktop.response_envelope_unavailable")
         }
         Ok(Err(error)) => unified_index_failure(trace, command_id, error),
@@ -13329,6 +13189,9 @@ pub async fn resource_manager_index_classification_confirm(
         Ok(None) => return authentication_required(trace, request.command_id),
         Err(_) => return identity_unavailable(trace, request.command_id),
     };
+    if !LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, INDEX_LEGACY_EXECUTION_DISABLED);
+    }
     let fence = match manager.capture_epoch_fence(person_id.clone()) {
         Ok(fence) => fence,
         Err(error) => return manager_session_failure(trace, request.command_id, error),
@@ -13524,7 +13387,7 @@ pub async fn resource_manager_execution_binding_load(
     app: AppHandle,
     identity: State<'_, DesktopIdentityState>,
     manager: State<'_, DesktopResourceManagerState>,
-    llm: State<'_, DesktopLlmWorkbenchState>,
+    _llm: State<'_, DesktopLlmWorkbenchState>,
     request: CommandEnvelope<ResourceIndexExecutionBindingLoadRequest>,
 ) -> Result<CommandResponseEnvelope<ResourceIndexExecutionBindingLoadResult>, &'static str> {
     let trace = validate_request(&request, RESOURCE_MANAGER_EXECUTION_BINDING_LOAD_COMMAND)?;
@@ -13563,16 +13426,6 @@ pub async fn resource_manager_execution_binding_load(
             now_unix_ms,
         )
     });
-    let route_bridge = llm.runtime_bridge();
-    let route_owner = person_id;
-    let route_trace = trace.clone();
-    let catalog_task = tauri::async_runtime::spawn_blocking(move || {
-        route_bridge.route_catalog_for_actor(
-            &route_owner,
-            &route_trace,
-            &LlmToolboxRouteCatalogRequest {},
-        )
-    });
     let binding = match binding_task.await {
         Ok(Ok(binding)) => binding,
         Ok(Err(error)) => {
@@ -13580,27 +13433,14 @@ pub async fn resource_manager_execution_binding_load(
         }
         Err(_) => return runtime_unavailable(trace, request.command_id),
     };
-    let route_catalog = match catalog_task.await {
-        Ok(Ok(catalog)) => Some(catalog),
-        Ok(Err(error)) if error.code == "llm.workbench.identity_changed" => {
-            return failed(
-                trace,
-                request.command_id,
-                "resource.manager_session_interrupted",
-                ErrorCategory::Conflict,
-                Retryability::AfterCondition,
-            );
-        }
-        Ok(Err(error)) if error.code == "llm.workbench.response_invalid" => None,
-        Ok(Err(_)) | Err(_) => None,
-    };
     if let Err(error) = manager.ensure_epoch_fence(&fence) {
         return manager_session_failure(trace, request.command_id, error);
     }
     let result = ResourceIndexExecutionBindingLoadResult {
         target: ResourceIndexExecutionTarget::temporary_direct_index(),
         binding,
-        route_catalog,
+        // This historical binding does not configure the standard structure Task.
+        route_catalog: None,
     };
     if result.validate().is_err() {
         return result_integrity_failure(trace, request.command_id);
@@ -13632,6 +13472,9 @@ pub async fn resource_manager_execution_binding_save(
         Ok(None) => return authentication_required(trace, request.command_id),
         Err(_) => return identity_unavailable(trace, request.command_id),
     };
+    if !LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, INDEX_LEGACY_EXECUTION_DISABLED);
+    }
     let operation = match manager.begin_operation(person_id.clone()) {
         Ok(operation) => operation,
         Err(error) => return manager_session_failure(trace, request.command_id, error),
@@ -14313,7 +14156,7 @@ pub async fn resource_manager_index(
     app: AppHandle,
     identity: State<'_, DesktopIdentityState>,
     manager: State<'_, DesktopResourceManagerState>,
-    llm: State<'_, DesktopLlmWorkbenchState>,
+    _llm: State<'_, DesktopLlmWorkbenchState>,
     request: CommandEnvelope<ResourceManagerIndexRequest>,
 ) -> Result<CommandResponseEnvelope<ResourceManagerIndexResult>, &'static str> {
     let trace = validate_request(&request, RESOURCE_MANAGER_INDEX_COMMAND)?;
@@ -14331,6 +14174,14 @@ pub async fn resource_manager_index(
         Ok(None) => return authentication_required(trace, request.command_id),
         Err(_) => return identity_unavailable(trace, request.command_id),
     };
+    if let Err(code) = require_structure_index_request(&request.payload) {
+        return resource_index_execution_disabled(trace, request.command_id, code);
+    }
+    let content_scope = match identity.authenticated_interconnect_scope() {
+        Ok(Some(scope)) if scope.native.owner_person_id == person_id => scope,
+        Ok(_) => return authentication_required(trace, request.command_id),
+        Err(_) => return identity_unavailable(trace, request.command_id),
+    };
     let operation = match manager.begin_operation(person_id.clone()) {
         Ok(operation) => operation,
         Err(error) => return manager_session_failure(trace, request.command_id, error),
@@ -14342,67 +14193,6 @@ pub async fn resource_manager_index(
     let now_unix_ms = match unix_time_ms() {
         Ok(now_unix_ms) => now_unix_ms,
         Err(_) => return runtime_unavailable(trace, request.command_id),
-    };
-    let (execution_snapshot, expected_binding) = if request.payload.stage1_structure_only {
-        (ResourceIndexExecutionSnapshot::workbench_managed(), None)
-    } else {
-        let binding_store = Arc::clone(&identities);
-        let binding_owner = person_id.clone();
-        let binding_task = tauri::async_runtime::spawn_blocking(move || {
-            binding_store.load_execution_binding(
-                &binding_owner,
-                RESOURCE_INDEX_EXECUTION_TARGET_ID,
-                now_unix_ms,
-            )
-        });
-        let route_bridge = llm.runtime_bridge();
-        let route_owner = person_id.clone();
-        let route_trace = trace.clone();
-        let catalog_task = tauri::async_runtime::spawn_blocking(move || {
-            route_bridge.route_catalog_for_actor(
-                &route_owner,
-                &route_trace,
-                &LlmToolboxRouteCatalogRequest {},
-            )
-        });
-        let binding = match binding_task.await {
-            Ok(Ok(binding)) => binding,
-            Ok(Err(error)) => {
-                return desktop_manager_failure(trace, request.command_id, error.into());
-            }
-            Err(_) => return runtime_unavailable(trace, request.command_id),
-        };
-        if binding.revision != request.payload.expected_binding_revision {
-            return failed(
-                trace,
-                request.command_id,
-                "resource.manager_execution_binding_stale",
-                ErrorCategory::Conflict,
-                Retryability::AfterCondition,
-            );
-        }
-        let snapshot = match catalog_task.await {
-            Ok(Ok(catalog)) => {
-                match resolve_resource_index_execution_snapshot(&binding, &catalog) {
-                    Ok(snapshot) => snapshot,
-                    Err(error) => return manager_session_failure(trace, request.command_id, error),
-                }
-            }
-            Ok(Err(error)) if error.code == "llm.workbench.identity_changed" => {
-                return failed(
-                    trace,
-                    request.command_id,
-                    "resource.manager_session_interrupted",
-                    ErrorCategory::Conflict,
-                    Retryability::AfterCondition,
-                );
-            }
-            Ok(Err(error)) if error.code == "llm.workbench.response_invalid" => {
-                return result_integrity_failure(trace, request.command_id);
-            }
-            Ok(Err(_)) | Err(_) => ResourceIndexExecutionSnapshot::awaiting_catalog(&binding),
-        };
-        (snapshot, Some(binding))
     };
     let worker_waker = manager.inner().clone();
     let manager = worker_waker.clone();
@@ -14426,21 +14216,26 @@ pub async fn resource_manager_index(
             return Err(ResourceManagerSessionError::StaleScope.into());
         }
         let mut selection = if payload.selections.is_empty() {
-            if payload.force {
-                forced_structure_index_selection(&current.resources)
-            } else {
-                automatic_index_selection(&current.resources, payload.execution_mode)
-            }
+            structure_index_selection(&current.resources, payload.force)
         } else {
-            explicit_stage1_index_selection(&current.resources, &payload.selections)?
-        };
-        if payload.stage1_structure_only && !payload.force {
-            let before = selection.indices.len();
+            let mut selection = explicit_stage1_index_selection(&current.resources, &payload.selections)?;
+            if !payload.force {
+                let before = selection.indices.len();
+                selection
+                    .indices
+                    .retain(|index| current.resources[*index].items.is_empty());
+                selection.skipped_current_count += (before - selection.indices.len()) as u64;
+            }
             selection
-                .indices
-                .retain(|index| current.resources[*index].items.is_empty());
-            selection.skipped_current_count += (before - selection.indices.len()) as u64;
-        }
+        };
+        let held = content_workbench::held_packages(&app, &content_scope)
+            .map_err(|_| ResourceManagerSessionError::ScopeUnavailable)?;
+        let eligible = selection.indices.len();
+        selection.indices.retain(|index| {
+            let resource = &current.resources[*index];
+            !held.contains(&(resource.entry_id.clone(), resource.resource_id))
+        });
+        selection.skipped_active_count += (eligible - selection.indices.len()) as u64;
         if selection.indices.is_empty() {
             return Ok(ResourceManagerIndexResult {
                 batches: Vec::new(),
@@ -14450,16 +14245,6 @@ pub async fn resource_manager_index(
                 skipped_unavailable_count: selection.skipped_unavailable_count,
             });
         }
-        let pipeline_snapshot = if payload.stage1_structure_only {
-            None
-        } else {
-            Some(manager.load_pipeline_snapshot(
-                &scheme.profile_id,
-                &scheme.classification_definitions,
-                scheme.stage1_task_timeout_seconds,
-            )?)
-        };
-
         let mut next_resources = current.resources.clone();
         for &index in &selection.indices {
             let resource = next_resources
@@ -14468,23 +14253,18 @@ pub async fn resource_manager_index(
             let normalized = normalize_manager_credential_for_index(resource, now_unix_ms)?;
             next_resources[index] = normalized;
         }
-        let target_plans = if payload.stage1_structure_only {
-            BTreeMap::new()
-        } else {
-            freeze_stage1_package_target_plans(&next_resources, &payload.selections)?
-        };
         let (batches, runs) = stage_automatic_index_selection(
             &mut next_resources,
             &selection,
             payload.execution_mode,
-            payload.stage1_structure_only,
+            true,
             payload.force,
             scheme.revision,
             scheme.default_max_output_tokens,
             &scheme.stage1_direct_prompt_catalog,
-            pipeline_snapshot.as_ref(),
-            &execution_snapshot,
-            &target_plans,
+            None,
+            &ResourceIndexExecutionSnapshot::workbench_managed(),
+            &BTreeMap::new(),
             now_unix_ms,
             |prefix| {
                 random_hex(16)
@@ -14509,7 +14289,7 @@ pub async fn resource_manager_index(
                         resources: &next_resources,
                         batches: &batches,
                         runs: &runs,
-                        expected_binding: expected_binding.as_ref(),
+                        expected_binding: None,
                         now_unix_ms,
                     })
                     .map_err(ResourceManagerDesktopError::from)
@@ -14540,6 +14320,22 @@ pub async fn resource_manager_index(
     }
 }
 
+fn require_structure_index_request(
+    payload: &ResourceManagerIndexRequest,
+) -> Result<(), &'static str> {
+    if !payload.stage1_structure_only
+        || payload.expected_binding_revision != 0
+        || normalize_stage1_direct_execution_mode(payload.execution_mode).is_err()
+        || payload
+            .selections
+            .iter()
+            .any(|selection| !selection.target_item_ids.is_empty())
+    {
+        return Err(INDEX_LEGACY_EXECUTION_DISABLED);
+    }
+    Ok(())
+}
+
 struct AutomaticIndexSelection {
     indices: Vec<usize>,
     skipped_current_count: u64,
@@ -14547,6 +14343,7 @@ struct AutomaticIndexSelection {
     skipped_unavailable_count: u64,
 }
 
+#[cfg(test)]
 fn automatic_index_selection(
     resources: &[ResourceManagerResourceInfo],
     execution_mode: ResourceIndexStageExecutionMode,
@@ -14615,8 +14412,9 @@ fn automatic_index_selection(
     selection
 }
 
-fn forced_structure_index_selection(
+fn structure_index_selection(
     resources: &[ResourceManagerResourceInfo],
+    force: bool,
 ) -> AutomaticIndexSelection {
     let mut selection = AutomaticIndexSelection {
         indices: Vec::new(),
@@ -14625,17 +14423,14 @@ fn forced_structure_index_selection(
         skipped_unavailable_count: 0,
     };
     for (index, resource) in resources.iter().enumerate() {
-        if matches!(
-            resource.status,
-            ResourceManagerIndexStatus::WaitingForChannel
-                | ResourceManagerIndexStatus::Indexing
-                | ResourceManagerIndexStatus::Updating
-        ) {
+        if index_status_is_active(resource.status) {
             selection.skipped_active_count += 1;
         } else if resource.status == ResourceManagerIndexStatus::Unavailable
             || resource.source_issue.is_some()
         {
             selection.skipped_unavailable_count += 1;
+        } else if !force && !resource.items.is_empty() {
+            selection.skipped_current_count += 1;
         } else {
             selection.indices.push(index);
         }
@@ -14664,7 +14459,7 @@ fn explicit_stage1_index_selection(
         if index_status_is_active(resource.status) {
             return Err(ResourceManagerSessionError::IndexAlreadyPending);
         }
-        if resource.status == ResourceManagerIndexStatus::Unavailable {
+        if resource.status == ResourceManagerIndexStatus::Unavailable || resource.source_issue.is_some() {
             return Err(ResourceManagerSessionError::MissingSelectionChanged);
         }
         indices.push(index);
@@ -14680,36 +14475,7 @@ fn explicit_stage1_index_selection(
     })
 }
 
-fn freeze_stage1_package_target_plans(
-    resources: &[ResourceManagerResourceInfo],
-    selections: &[ResourceManagerStage1PackageSelection],
-) -> Result<BTreeMap<String, ResourceManagerStage1DirectTargetPlan>, ResourceManagerSessionError> {
-    let mut plans = BTreeMap::new();
-    for selection in selections
-        .iter()
-        .filter(|selection| !selection.target_item_ids.is_empty())
-    {
-        let resource = resources
-            .binary_search_by(|resource| resource.entry_id.cmp(&selection.entry_id))
-            .ok()
-            .and_then(|index| resources.get(index))
-            .ok_or(ResourceManagerSessionError::StaleScope)?;
-        let frozen = freeze_resource_stage1_direct_reindex(resource, &selection.target_item_ids)
-            .map_err(|_| ResourceManagerSessionError::StaleScope)?
-            .ok_or(ResourceManagerSessionError::StaleScope)?;
-        plans.insert(
-            selection.entry_id.clone(),
-            ResourceManagerStage1DirectTargetPlan {
-                source_document_revision: frozen.document_revision,
-                source_credential_revision: frozen.credential_revision,
-                source_projection_sha256: frozen.projection_sha256,
-                target_item_ids: frozen.target_item_ids,
-            },
-        );
-    }
-    Ok(plans)
-}
-
+#[cfg(test)]
 fn resource_can_enter_classification_stage(resource: &ResourceManagerResourceInfo) -> bool {
     let mut stage = resource.index_stage.clone();
     stage.execution_mode = ResourceIndexStageExecutionMode::ClassificationPipeline;
@@ -14969,6 +14735,9 @@ pub async fn resource_manager_force_update(
         Ok(None) => return authentication_required(trace, request.command_id),
         Err(_) => return identity_unavailable(trace, request.command_id),
     };
+    if !LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, INDEX_LEGACY_EXECUTION_DISABLED);
+    }
     let operation = match manager.begin_operation(person_id.clone()) {
         Ok(operation) => operation,
         Err(error) => return manager_session_failure(trace, request.command_id, error),
@@ -15491,17 +15260,17 @@ fn stage1_structure_failure<T>(
             ErrorCategory::NotFound,
             Retryability::AfterCondition,
         ),
-        ResourceManagerStage1StructureDesktopError::SourceUnavailable => (
+        ResourceManagerStage1StructureDesktopError::Load(yichen_resource::Stage1StructureLoadError::SourceUnavailable) => (
             "resource.stage1_structure_source_unavailable",
             ErrorCategory::DependencyUnavailable,
             Retryability::AfterCondition,
         ),
-        ResourceManagerStage1StructureDesktopError::SourceUnsafe => (
+        ResourceManagerStage1StructureDesktopError::Load(yichen_resource::Stage1StructureLoadError::SourceUnsafe) => (
             "resource.stage1_structure_source_unsafe",
             ErrorCategory::Authorization,
             Retryability::Never,
         ),
-        ResourceManagerStage1StructureDesktopError::ResultInvalid => (
+        ResourceManagerStage1StructureDesktopError::Load(yichen_resource::Stage1StructureLoadError::ResultInvalid) => (
             "resource.stage1_structure_result_invalid",
             ErrorCategory::Integrity,
             Retryability::Never,
@@ -15794,6 +15563,16 @@ fn unified_index_failure<T>(
     error: ResourceManagerUnifiedIndexDesktopError,
 ) -> Result<CommandResponseEnvelope<T>, &'static str> {
     match error {
+        ResourceManagerUnifiedIndexDesktopError::Manager(ResourceManagerDesktopError::Storage(error))
+            if error.invariant_code() == Some(INDEX_LEGACY_EXECUTION_DISABLED) =>
+        {
+            resource_index_execution_disabled(trace, command_id, INDEX_LEGACY_EXECUTION_DISABLED)
+        }
+        ResourceManagerUnifiedIndexDesktopError::Manager(ResourceManagerDesktopError::Storage(error))
+            if error.invariant_code() == Some(INDEX_LEGACY_CANCEL_UNCONFIRMED) =>
+        {
+            failed(trace, command_id, INDEX_LEGACY_CANCEL_UNCONFIRMED, ErrorCategory::Conflict, Retryability::Manual)
+        }
         ResourceManagerUnifiedIndexDesktopError::Manager(error) => {
             desktop_manager_failure(trace, command_id, error)
         }
@@ -15819,6 +15598,14 @@ fn unified_index_failure<T>(
             failed(trace, command_id, error.code(), category, retryability)
         }
     }
+}
+
+pub(crate) fn resource_index_execution_disabled<T>(
+    trace: TraceContext,
+    command_id: String,
+    code: &'static str,
+) -> Result<CommandResponseEnvelope<T>, &'static str> {
+    failed(trace, command_id, code, ErrorCategory::Conflict, Retryability::AfterCondition)
 }
 
 const fn manager_failure_fields(
@@ -16213,6 +16000,11 @@ fn resource_review_action_failure<T>(
             ErrorCategory::Conflict,
             Retryability::AfterCondition,
         ),
+        ResourceReviewActionDesktopError::Invalid(code)
+            if matches!(code, STAGE2_EXECUTION_DISABLED | STAGE3_EXECUTION_DISABLED) =>
+        {
+            resource_index_execution_disabled(trace, command_id, code)
+        }
         ResourceReviewActionDesktopError::Invalid(code) => failed(
             trace,
             command_id,
@@ -17932,6 +17724,9 @@ pub async fn resource_manager_stage2_review_cell_save(
         Ok(None) => return authentication_required(trace, request.command_id),
         Err(_) => return identity_unavailable(trace, request.command_id),
     };
+    if !LOCAL_INDEX_STAGE2_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, STAGE2_EXECUTION_DISABLED);
+    }
     let identities = match authenticated_resource_store(&app, &person_id).await {
         Ok(identities) => identities,
         Err(error) => return storage_readiness_failure(trace, request.command_id, error),
@@ -18095,6 +17890,9 @@ pub async fn resource_manager_stage2_review_sheet_approve(
         Ok(None) => return authentication_required(trace, request.command_id),
         Err(_) => return identity_unavailable(trace, request.command_id),
     };
+    if !LOCAL_INDEX_STAGE2_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, STAGE2_EXECUTION_DISABLED);
+    }
     let identities = match authenticated_resource_store(&app, &person_id).await {
         Ok(identities) => identities,
         Err(error) => return storage_readiness_failure(trace, request.command_id, error),
@@ -18932,6 +18730,9 @@ pub async fn resource_manager_review_draft_save(
     ) {
         return resource_review_failure(trace, request.command_id, error);
     }
+    if !LOCAL_INDEX_STAGE2_ENABLED && !LOCAL_INDEX_LATER_STAGES_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, INDEX_LEGACY_EXECUTION_DISABLED);
+    }
     let identities = match authenticated_resource_store(&app, &person_id).await {
         Ok(identities) => identities,
         Err(error) => return storage_readiness_failure(trace, request.command_id, error),
@@ -19076,6 +18877,17 @@ fn close_resource_review_action(
         .ok_or(ResourceReviewActionDesktopError::NotFound)?;
     if !review_header_matches_close_request(&detail.header, request, action) {
         return Err(ResourceReviewActionDesktopError::RevisionConflict);
+    }
+    if action == ResourceManagerReviewCloseAction::Return {
+        match detail.header.payload_kind {
+            ResourceReviewPayloadKind::Stage2Information if !LOCAL_INDEX_STAGE2_ENABLED => {
+                return Err(ResourceReviewActionDesktopError::Invalid(STAGE2_EXECUTION_DISABLED));
+            }
+            ResourceReviewPayloadKind::Stage3Corpus if !LOCAL_INDEX_LATER_STAGES_ENABLED => {
+                return Err(ResourceReviewActionDesktopError::Invalid(STAGE3_EXECUTION_DISABLED));
+            }
+            _ => {}
+        }
     }
     let expected_terminal = match action {
         ResourceManagerReviewCloseAction::Return => ResourceReviewState::Returned,
@@ -19335,6 +19147,9 @@ fn publish_resource_review_action(
     }
     match &detail.payload {
         ResourceReviewDetailPayload::Stage2Information { .. } => {
+            if !LOCAL_INDEX_STAGE2_ENABLED && detail.header.state == ResourceReviewState::Pending {
+                return Err(ResourceReviewActionDesktopError::Invalid(STAGE2_EXECUTION_DISABLED));
+            }
             if detail.header.state != ResourceReviewState::Pending
                 && detail.header.state != ResourceReviewState::Publishing
                 && detail.header.state != ResourceReviewState::Published
@@ -23307,6 +23122,9 @@ pub async fn resource_manager_external_v2_update(
 #[path = "resource_manager_precise_fault_tests.rs"]
 mod precise_fault_tests;
 
+#[cfg(all(test, windows))]
+mod packaged;
+
 #[cfg(test)]
 mod tests {
     use yichen_contracts::{
@@ -23329,6 +23147,60 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn structure_admission_rejects_retired_modes_and_fact_item_targets() {
+        let mut request = ResourceManagerIndexRequest {
+            scan_scope_id: "scope-structure".into(),
+            expected_generation: 1,
+            prompt: String::new(),
+            execution_mode: ResourceIndexStageExecutionMode::Automatic,
+            stage1_structure_only: false,
+            force: false,
+            expected_scheme_revision: 1,
+            expected_binding_revision: 0,
+            selections: Vec::new(),
+        };
+        assert_eq!(
+            require_structure_index_request(&request),
+            Err(INDEX_LEGACY_EXECUTION_DISABLED)
+        );
+
+        request.stage1_structure_only = true;
+        assert_eq!(require_structure_index_request(&request), Ok(()));
+        request.execution_mode = ResourceIndexStageExecutionMode::FactsOnly;
+        request.force = true;
+        request.selections.push(ResourceManagerStage1PackageSelection {
+            entry_id: "entry-structure".into(),
+            expected_revision: 1,
+            target_item_ids: Vec::new(),
+        });
+        // The existing request spelling is valid only for an explicit structure package.
+        assert_eq!(require_structure_index_request(&request), Ok(()));
+
+        request.selections[0].target_item_ids.push("item-1".into());
+        assert_eq!(
+            require_structure_index_request(&request),
+            Err(INDEX_LEGACY_EXECUTION_DISABLED)
+        );
+        request.selections[0].target_item_ids.clear();
+        request.expected_binding_revision = 1;
+        assert_eq!(
+            require_structure_index_request(&request),
+            Err(INDEX_LEGACY_EXECUTION_DISABLED)
+        );
+        request.expected_binding_revision = 0;
+        for mode in [
+            ResourceIndexStageExecutionMode::LegacyMonolith,
+            ResourceIndexStageExecutionMode::ClassificationPipeline,
+        ] {
+            request.execution_mode = mode;
+            assert_eq!(
+                require_structure_index_request(&request),
+                Err(INDEX_LEGACY_EXECUTION_DISABLED)
+            );
+        }
+    }
 
     #[test]
     fn unavailable_knowledge_completion_projects_no_heads() {
@@ -23563,19 +23435,6 @@ mod tests {
         assert!(!changed.unchanged);
         assert_ne!(changed.snapshot_revision, first.snapshot_revision);
         assert_eq!(changed.activities.len(), 1);
-    }
-
-    #[test]
-    fn stage1_structure_load_drops_root_and_legacy_descendant_overlap() {
-        assert_eq!(
-            normalize_stage1_selected_boundary_paths([
-                ".".to_owned(),
-                "官方漫画/吹雪加油/1.pdf".to_owned(),
-                "设定集/人物.pdf".to_owned(),
-                "官方漫画".to_owned(),
-            ]),
-            vec!["官方漫画".to_owned(), "设定集/人物.pdf".to_owned()]
-        );
     }
 
     #[test]
@@ -24055,7 +23914,7 @@ mod tests {
         assert!(unified.contains("try_stage3_knowledge_batch_workspace_id"));
         assert!(!unified.contains("stage3_knowledge_batch_exists"));
         let durable_control = unified
-            .find("apply_index_batch_control")
+            .find("apply_structure_index_batch_control")
             .expect("durable legacy control");
         let cleanup_thread = unified
             .find("resource-index-legacy-cancel-cleanup")
@@ -27601,6 +27460,32 @@ mod tests {
     }
 
     #[test]
+    fn structure_selection_uses_formal_items_not_old_index_status() {
+        let mut indexed_empty = resource(1, "C:\\Library\\one", "C:\\Library\\one\\one.ycr", 10, 20);
+        indexed_empty.status = ResourceManagerIndexStatus::Indexed;
+        let mut failed_with_items = resource(2, "C:\\Library\\two", "C:\\Library\\two\\two.ycr", 10, 20);
+        add_formal_item(&mut failed_with_items);
+        failed_with_items.status = ResourceManagerIndexStatus::Failed;
+        let mut active = indexed_empty.clone();
+        active.status = ResourceManagerIndexStatus::Indexing;
+        let mut missing = indexed_empty.clone();
+        missing.status = ResourceManagerIndexStatus::Unavailable;
+        missing.source_issue = Some(ResourceManagerSourceIssue::CredentialMissing);
+
+        let resources = [indexed_empty, failed_with_items, active, missing];
+        let ordinary = structure_index_selection(&resources, false);
+        assert_eq!(ordinary.indices, [0]);
+        assert_eq!(ordinary.skipped_current_count, 1);
+        assert_eq!(ordinary.skipped_active_count, 1);
+        assert_eq!(ordinary.skipped_unavailable_count, 1);
+        let forced = structure_index_selection(&resources, true);
+        assert_eq!(forced.indices, [0, 1]);
+        assert_eq!(forced.skipped_current_count, 0);
+        assert_eq!(forced.skipped_active_count, 1);
+        assert_eq!(forced.skipped_unavailable_count, 1);
+    }
+
+    #[test]
     fn automatic_retry_reenters_direct_stage_one_for_a_previous_stage_two_failure() {
         let mut candidate = resource(
             1,
@@ -27684,7 +27569,7 @@ mod tests {
         existing.status = ResourceManagerIndexStatus::Indexed;
         existing.is_latest = Some(true);
         existing.update_detected = Some(false);
-        let selection = forced_structure_index_selection(std::slice::from_ref(&existing));
+        let selection = structure_index_selection(std::slice::from_ref(&existing), true);
         assert_eq!(selection.indices, vec![0]);
         let mut resources = vec![existing.clone()];
         let mut id = 0;

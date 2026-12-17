@@ -84,6 +84,8 @@ from .capabilities import (
 )
 from .capabilities.scoped_disclosure import ScopedDefinitionDisclosure
 from .command_router import CommandRoutingProcessor
+from .conversation_context import ConversationContext
+from .conversation_history import ConversationHistoryStore
 from .scheduling.capability_script_runner import CapabilityFreePlanScriptRunner
 from .search_channels import BeichenSearchChannels
 from .contracts import (
@@ -194,6 +196,7 @@ from .scheduling import (
     SchedulerConfig,
 )
 from .scheduling.service import FREE_PLAN_REQUEST_AUTHORITY_PROMPT
+from .contracts.schedule import ScheduleRegisteredAuthority
 from .speech import BeichenSpeechService
 from .state_store import (
     RuntimeStateConfig,
@@ -1155,6 +1158,7 @@ class BeichenApplication:
         core_runtime: Any | None = None,
         additional_capability_providers: tuple[CapabilityProvider, ...] = (),
         additional_context_providers: tuple[ContextProvider, ...] = (),
+        native_conversation_history: Callable[[], ConversationHistoryStore | None] | None = None,
         notebook_active_status_provider: Callable[[Any], ActiveStatusSnapshot]
         | None = None,
         outbound_desktop_sender: Callable[
@@ -1181,12 +1185,22 @@ class BeichenApplication:
         automatic_tool_approval: Callable[[ToolExecutionContext], bool] | None = None,
         tool_approval_authority: Callable[[ToolExecutionContext], Mapping[str, Any]] | None = None,
         native_host_command_operator: Callable[[ToolExecutionContext], bool] | None = None,
+        schedule_authority_revalidator: Callable[[ScheduleRegisteredAuthority, HardPermission], bool] | None = None,
+        schedule_authority_ready: Callable[[], bool] | None = None,
         recovery_state_provider: Callable[[], Mapping[str, object]] | None = None,
         scoped_disclosure: ScopedDefinitionDisclosure | None = None,
+        project_skill_catalog: Path | None = None,
+        project_skill_owner_person: str | None = None,
+        history_original_owner: str | None = None,
     ) -> None:
         self.project_root = Path(
             project_root or Path(__file__).resolve().parents[2]
         ).resolve()
+        from core.shared.official_cli_agents import OfficialCliAgents
+
+        self.official_cli_agents = OfficialCliAgents.for_native_owner(
+            self.project_root, person_id=project_skill_owner_person, project_catalog=project_skill_catalog,
+        )
         from core.llm_core.local_deploy.sovits_contract import SovitsPaths
         from core.llm_core.local_deploy.sovits_runtime import SovitsStartupBinding
 
@@ -1420,9 +1434,22 @@ class BeichenApplication:
             core_runtime=self.llm_core_runtime,
             recorder=self.xingshi_graph.recorder,
         )
+        from .historical_attachments import HistoricalAttachments
+
+        self.historical_attachments = HistoricalAttachments(
+            owner=history_original_owner, data_root=self.project_root, state_directory=Path(state_config.data_directory),
+            artifacts_root=self.llm_core_runtime.artifacts.artifact_dir,
+            repository=self.runtime_state.run_repository, outbox=self.runtime_state.response_outbox,
+            native_history=native_conversation_history or (lambda: None),
+            information_repository=self.runtime_state.information_control,
+            channel_path=self.runtime_state.information_adapter.channel_path,
+            read_meme=lambda attachment: self.meme_library.read_outgoing(attachment),
+            chart_path=lambda attachment: self.data_chart_service.outgoing_path(attachment),
+        )
         self.vision_caption_service = ImageCaptionService(
             role_settings=self.model_role_settings,
             gateway=self.llm_gateway,
+            history_attachment_reader=self.historical_attachments.original_image,
         )
         self.speech = BeichenSpeechService(
             gateway=self.llm_gateway,
@@ -1435,6 +1462,10 @@ class BeichenApplication:
         self.schedule_service = ScheduleService(
             self.runtime_state.schedules,
             request_policy_provider=self.free_plan_request_policy,
+            native_operator=native_host_command_operator,
+            authority_revalidator=schedule_authority_revalidator,
+            find_run=self.runtime_state.run_repository.get,
+            original_information=self.information_control.project_journaled_root,
         )
         self.response_delivery = ResponseDeliveryService(
             self.runtime_state.response_outbox
@@ -1444,6 +1475,7 @@ class BeichenApplication:
         )
         def observe_response_delivery(result: Any) -> None:
             self.information_control.record_response_delivery_result(result)
+            self.historical_attachments.remember_delivered(result)
             if result.response is None or result.terminal_at is None:
                 return
             try:
@@ -1498,6 +1530,7 @@ class BeichenApplication:
         self.onebot_server = OneBotReverseWebSocketServer(
             connector=self.napcat_connector,
             settings_store=self.napcat_settings,
+            retain_conversation_originals=history_original_owner is not None and connector_ingress_submitter is not None,
             ingress_repository=self.runtime_state.connector_ingress,
             claim_responses=lambda **kwargs: self.runtime.claim_responses(**kwargs),
             save_response_preparation=lambda response_id, **kwargs: self.runtime.save_response_preparation(response_id, **kwargs),
@@ -1606,6 +1639,7 @@ class BeichenApplication:
         from .sequence_protocol.guidance import StandardGuidanceProvider
         from .sequence_protocol.data_chart_design import data_chart_protocol_provider
         from .sequence_protocol.media_reading import media_reading_protocol_provider
+        from .sequence_protocol.note_organizing import note_organizing_protocol_provider
 
         self.sequence_protocol_author = ProtocolCompositionAuthor(
             self.project_root / "runtime_state" / "beichen_hub" / "sequence_standard_author",
@@ -1617,6 +1651,7 @@ class BeichenApplication:
                 StandardGuidanceProvider(),
                 data_chart_protocol_provider(),
                 media_reading_protocol_provider(),
+                note_organizing_protocol_provider(),
                 self.sequence_protocol_author,
                 self.sequence_runtime_protocols,
             )
@@ -1660,10 +1695,26 @@ class BeichenApplication:
             builder=self.sequence_package_builder,
         )
         self.task_boundary_pending = TaskBoundaryPendingRepository(self.project_root)
+        from .capabilities.tool_package_author import ToolPackageAuthor
+        self.tool_package_author = ToolPackageAuthor(
+            self.project_root / "runtime_state" / "beichen_hub" / "tool_packages",
+            package_store=self.sequence_protocol_author.store,
+            disclosures=self.runtime_state.capability_disclosures,
+            artifact_root=self.project_root / "artifacts" / "tool_packages",
+        )
+        self.project_bound_skills = None
+        if project_skill_catalog is not None and project_skill_owner_person is not None:
+            from .sequence_protocol.project_bound_skills import ProjectBoundSkills, ProjectSkillDisclosure
+
+            self.project_bound_skills = ProjectBoundSkills(self.tool_package_author,
+                lambda: self.sequence_resources_access, project_skill_catalog, project_skill_owner_person)
+            scoped_disclosure = ProjectSkillDisclosure(self.project_bound_skills, scoped_disclosure)
+
         self.prompt_manager = PromptManager(
             meme_library=self.meme_library,
             config=prompting_config,
-            content_adapter=CurrentContentAdapter(native_data_root=self.project_root),
+            content_adapter=CurrentContentAdapter(native_data_root=self.project_root,
+                qq_document_root=self.llm_core_runtime.artifacts.artifact_dir),
             persona_store=self.persona_store,
             context_retriever=CompositeContextProvider(
                 providers=(
@@ -1696,14 +1747,6 @@ class BeichenApplication:
         )
         self.prompt_inspection = PromptInspectionService(
             self.runtime_evidence.prompt_snapshots
-        )
-
-        from .capabilities.tool_package_author import ToolPackageAuthor
-        self.tool_package_author = ToolPackageAuthor(
-            self.project_root / "runtime_state" / "beichen_hub" / "tool_packages",
-            package_store=self.sequence_protocol_author.store,
-            disclosures=self.runtime_state.capability_disclosures,
-            artifact_root=self.project_root / "artifacts" / "tool_packages",
         )
 
         foundation = FoundationCapabilityProvider(
@@ -1749,6 +1792,7 @@ class BeichenApplication:
             effect_authorizer=capability_effect_authorizer,
             beichen_effect_authorizer=beichen_effect_authorizer,
             requester_revalidator=governance_requester_revalidator,
+            scheduled_effect_policy=self.schedule_service.evaluate_scheduled_effect,
             recovery_state_provider=recovery_state_provider,
         )
         engineering.bind_resource_policy(self.capability_policy)
@@ -1764,7 +1808,16 @@ class BeichenApplication:
             workspace_root=self.project_root / "runtime_state" / "beichen_hub" / "managed_scripts",
         )
         self.managed_protocol_owner = ManagedProtocolOwner(registry=self.sequence_protocols, runtime=self.sequence_runtime)
-        self.managed_skill_owner = ManagedSkillOwner(service=self.managed_child_service, runtime=self.sequence_runtime)
+        from core.shared.project_bound_skill_wire import bound_skill_package
+
+        def current_project_skill_use(definition, context):
+            if not bound_skill_package(definition.package_id):
+                return True
+            return self.project_bound_skills is not None and self.project_bound_skills.allow_managed_use(
+                definition, context, self.managed_child_service)
+
+        self.managed_skill_owner = ManagedSkillOwner(service=self.managed_child_service, runtime=self.sequence_runtime,
+                                                     current_use=current_project_skill_use)
         self.managed_mcp_owner = ManagedMcpOwner(
             workspace_root=self.project_root / "runtime_state" / "beichen_hub" / "managed_mcp",
             monitoring=self.sequence_runtime.monitoring,
@@ -1863,6 +1916,8 @@ class BeichenApplication:
         )
         from .capabilities.disclosure_directory import CapabilityDisclosureDirectory
         from .capabilities.disclosure_directory_provider import CapabilityDirectoryProvider
+        from .capabilities.external_cli import ExternalCliProvider
+        from .capabilities.notes import NoteCapabilityProvider
         from .capabilities.ocr import AttachmentOcrCapabilityProvider
         from .data_chart_toolkit import DataChartCapabilityProvider
         from .data_chart_toolkit.service import DataChartService
@@ -1871,6 +1926,18 @@ class BeichenApplication:
 
         self.tool_disclosure_directory = CapabilityDisclosureDirectory(self.runtime_state.capability_directory)
         self.data_chart_service = DataChartService(self.llm_core_runtime.artifacts.artifact_dir)
+        multimedia = MultimediaCapabilityProvider(
+            self.project_root / MATERIAL_CACHE_PATH, engineering.resolver, self.speech.transcribe_file,
+            transcribe_local_file=partial(self.speech.transcribe_file, _require_local=True),
+            model_image_max_bytes=self.llm_core_runtime.artifacts.settings.max_inline_bytes,
+        )
+        self.multimedia_service = multimedia.service
+        self.note_capabilities = NoteCapabilityProvider(
+            engineering.resolver, engineering.resource_policy, historical_inputs=self.historical_attachments,
+            page_cache=multimedia.service.cache,
+            model_image_max_bytes=self.llm_core_runtime.artifacts.settings.max_inline_bytes,
+            response_artifact_root=self.llm_core_runtime.artifacts.artifact_dir,
+        )
         self.capability_registry = CapabilityRegistry(
             providers=(
                 foundation,
@@ -1888,12 +1955,12 @@ class BeichenApplication:
                 outbound_capabilities,
                 MemeCapabilityProvider(self.meme_library),
                 DataChartCapabilityProvider(self.llm_core_runtime.artifacts.artifact_dir, service=self.data_chart_service),
+                self.historical_attachments,
+                self.note_capabilities,
+                ExternalCliProvider(self.official_cli_agents, self.llm_core_runtime.artifacts),
                 AttachmentOcrCapabilityProvider(self.llm_core_runtime, self.llm_gateway,
                                                 model_id=lambda: self.ocr_default_model_id()),
-                MultimediaCapabilityProvider(self.project_root / MATERIAL_CACHE_PATH,
-                    engineering.resolver, self.speech.transcribe_file,
-                    transcribe_local_file=partial(self.speech.transcribe_file, _require_local=True),
-                    model_image_max_bytes=self.llm_core_runtime.artifacts.settings.max_inline_bytes),
+                multimedia,
                 *additional_capability_providers,
             ),
             persona_store=self.persona_store,
@@ -1972,8 +2039,17 @@ class BeichenApplication:
         self.agent_runner = AgentRunner(
             meme_library=self.meme_library,
             managed_skill_observer=self.managed_skill_owner,
+            conversation_context=ConversationContext(
+                self.runtime_state.information_control,
+                self.response_delivery.inspect,
+                native_history=native_conversation_history,
+                find_native_run=self.runtime_state.run_repository.find_by_deduplication_key,
+                inspect_run_responses=self.response_delivery.inspect_run,
+                describe_attachments=self.historical_attachments.describe,
+            ),
             browser_capture_upload_root=self.project_root / "uploads",
             browser_capture_model_max_bytes=self.llm_core_runtime.artifacts.settings.max_inline_bytes,
+            history_attachment_reader=self.historical_attachments.original_image,
             prompt_manager=self.prompt_manager,
             gateway=self.llm_gateway,
             capability_executor=self.capability_executor,
@@ -2020,6 +2096,8 @@ class BeichenApplication:
             recorder=self.xingshi_graph.recorder,
             script_runner=self.free_plan_script_port,
             find_run_by_deduplication_key=self.runtime_state.run_repository.find_by_deduplication_key,
+            registered_wakeup_is_current=self.schedule_service.registered_wakeup_is_current,
+            registered_wakeup_ready=schedule_authority_ready,
         )
         self.llm_core_maintenance = LLMCoreHealthMaintenance(
             self.llm_gateway,
@@ -3302,6 +3380,7 @@ class BeichenApplication:
                 "receipt": receipt,
                 "updated_at": latest_occurrence.updated_at.isoformat(),
             }
+        registered = getattr(task, "registered_authority", None)
         return {
             "schedule_id": task.schedule_id,
             "title": title,
@@ -3339,6 +3418,7 @@ class BeichenApplication:
             "catch_up": make_up,
             "planner": planner,
             "planner_display": planner_display,
+            **({"registered_permissions": list(registered.permissions)} if registered is not None else {}),
             "is_free_plan": is_free_plan,
             "notify_beichen": bool(getattr(task, "notify_beichen", False)),
             "notification_prompt": getattr(task, "notification_prompt", None),
@@ -3660,6 +3740,7 @@ class BeichenApplication:
     def _capture_run_models(self):
         from types import MappingProxyType
 
+        from core.llm_core.chat_image_policy import ChatImagePolicy
         from .errors import HUB_RUNTIME_NOT_RUNNING, HubRuntimeError
         from .processor import RunModelSnapshot
 
@@ -3667,7 +3748,7 @@ class BeichenApplication:
         try:
             store.require_channel_publication()
             routes = self.llm_core_runtime.capture_routes()
-            roles = self.model_role_settings.get()
+            roles = self.model_role_settings.get(for_chat_images=True)
             primary = self._primary_personality_route()
             store.require_channel_publication()
             registered = store.load_registered_channels()
@@ -3682,14 +3763,12 @@ class BeichenApplication:
             raise HubRuntimeError(HUB_RUNTIME_NOT_RUNNING, "The personality route changed during Run admission.",
                                   retryable=True)
         vision = roles["roles"].get("vision")
-        if vision is not None and (not vision.get("enabled") or not any(
-            identity(row) == identity(vision) and Operation.IMAGE_UNDERSTANDING.value in row["operations"]
-            for row in roles["routes"]
-        )):
-            vision = None
+        # Preserve the user's role selection even if the route is unavailable.
+        # Only an off role permits sending original images to the primary model.
+        vision_route = vision if ChatImagePolicy.from_role(vision).registered_in(roles["routes"]) else None
         stt, tts = (roles["roles"].get(key) for key in ("stt", "tts"))
         keys = {(*identity(row), operation) for row, operation in ((primary, Operation.CHAT),
-                (vision, Operation.IMAGE_UNDERSTANDING), (stt, Operation.SPEECH_TO_TEXT), (tts, Operation.TEXT_TO_SPEECH))
+                (vision_route, Operation.IMAGE_UNDERSTANDING), (stt, Operation.SPEECH_TO_TEXT), (tts, Operation.TEXT_TO_SPEECH))
                 if row is not None and row.get("enabled", True)}
         output_limit = next((
             agent_route_output_limit(channel, model)

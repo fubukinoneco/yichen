@@ -57,6 +57,17 @@ def candidate(tmp_path, profile="test"):
     return root, manifest, catalog
 
 
+@pytest.mark.parametrize("name", [
+    "runtime/.secrets/signing.bin", "nested/.SSH/config", "runtime/OWNER.YID",
+    "runtime/ocr-runtime/python-runtime/identity.Key", "nested/member.p12. ",
+])
+def test_private_member_stops_update_before_archive_or_delta(tmp_path, name):
+    _, manifest, catalog = candidate(tmp_path)
+    manifest["program_files"].append(lock(name, b"synthetic"))
+    with pytest.raises(ValueError, match="release.private_program_member"):
+        MODULE.admit_layout(manifest, catalog)
+
+
 def add_powershell_fixture(root, manifest, catalog, monkeypatch):
     from tools.release import windows_powershell_assets as powershell
 

@@ -223,6 +223,7 @@ const notebookReadFailures = {
   "beichen.state_unavailable": "暂不能获取北辰状态，当前操作暂不可用。",
   "beichen.request_failed": "北辰请求处理失败。",
   "beichen.request_timed_out": "请求超时，暂时无法确认操作结果。",
+  "beichen.ordinary_request_slots_exhausted": "此前有请求仍未返回，北辰暂不接收新的普通请求。请先核对已有结果，不要重复提交；若持续未恢复，可在北辰设置中手动重载。",
   "beichen.runtime_not_started": "北辰尚未启动，暂时无法完成当前请求。",
   "beichen.settings_request_invalid": "设置请求无效，暂时无法完成此操作。",
   "sidecar.handler_failed": "北辰后台处理请求失败。",
@@ -416,9 +417,9 @@ test("native SoVITS picker waits for a correlated host reply without a dialog ti
   assert.equal(ui.networkCalls(), 0);
 });
 
-async function routeNotebookFailure(
+async function routeSettingsFailure(
   failure: unknown,
-  action: "notebook_read" | "notebook_save" = "notebook_read",
+  action: "notebook_read" | "notebook_save" | "work_mode_switch" = "notebook_read",
   payload: unknown = {},
 ) {
   const calls: unknown[] = [];
@@ -428,30 +429,31 @@ async function routeNotebookFailure(
   });
   const ui = settingsUiBridge();
   const pending = ui.request(action, payload).then(
-    () => assert.fail("expected notebook rejection"),
+    () => assert.fail("expected settings rejection"),
     (error: unknown) => error as Error & { code: string },
   );
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(ui.messages.length, 1);
   const decoded = decodeBeichenSettingsBridgeRequest(ui.messages[0]);
   assert.equal(decoded.status, "accepted");
-  if (decoded.status !== "accepted") assert.fail("expected notebook request");
+  if (decoded.status !== "accepted") assert.fail("expected settings request");
   const response: BeichenSettingsBridgeResponse =
     await dispatchBeichenSettingsBridgeRequest(decoded.request, runtime);
   ui.respond(response);
   const error = await pending;
   ui.respond(response);
   await new Promise<void>((resolve) => setImmediate(resolve));
-  const command =
-    action === "notebook_save"
-      ? BEICHEN_SETTINGS_COMMANDS.notebookSave
-      : BEICHEN_SETTINGS_COMMANDS.notebookRead;
+  const command = {
+    notebook_read: BEICHEN_SETTINGS_COMMANDS.notebookRead,
+    notebook_save: BEICHEN_SETTINGS_COMMANDS.notebookSave,
+    work_mode_switch: BEICHEN_SETTINGS_COMMANDS.workModeSwitch,
+  }[action];
   assert.deepEqual(calls, [
     [command.tauriCommand, command.protocolCommand, payload],
   ]);
   assert.equal(ui.messages.length, 1, "failure must not replay a request");
   assert.equal(ui.messages[0]?.action, action);
-  assert.equal(ui.guardCalls(), 1);
+  assert.equal(ui.guardCalls(), action === "work_mode_switch" ? 0 : 1);
   assert.equal(
     ui.timers.size,
     0,
@@ -463,7 +465,7 @@ async function routeNotebookFailure(
 
 test("approved native notebook failures reach the UI with localized messages and no replays", async () => {
   for (const [code, message] of Object.entries(notebookReadFailures)) {
-    const { response, error } = await routeNotebookFailure(
+    const { response, error } = await routeSettingsFailure(
       new DesktopRuntimeError(code, "synthetic-note-trace"),
     );
     assert.equal(response.ok, false);
@@ -507,7 +509,7 @@ test("native and private unknown notebook failures route to safe localized fallb
         ] as const,
     ),
   ] as const) {
-    const { response, error } = await routeNotebookFailure(failure);
+    const { response, error } = await routeSettingsFailure(failure);
     assert.equal(response.ok, false);
     if (response.ok) assert.fail("expected bridge failure");
     assert.equal(response.error_code, code);
@@ -525,7 +527,7 @@ test("notebook save failures retain safe messages without retrying submission", 
       "保存结果尚未确认，当前输入已保留。请先读取核对，不要重复提交。",
     ],
   ] as const) {
-    const { error } = await routeNotebookFailure(
+    const { error } = await routeSettingsFailure(
       new DesktopRuntimeError(code, "synthetic-save-trace"),
       "notebook_save",
       {
@@ -536,6 +538,23 @@ test("notebook save failures retain safe messages without retrying submission", 
         password: "synthetic-only-password",
       },
     );
+    assert.equal(error.code, code);
+    assert.equal(error.message, message);
+  }
+});
+
+test("work mode reports an unconfirmed switch or exhausted request slots without replay", async () => {
+  for (const [code, message] of [
+    ["beichen.settings.work_mode_switch_unconfirmed", "未收到可确认的切换结果，请先读取当前工作模式，不要重复切换。"],
+    ["beichen.ordinary_request_slots_exhausted", notebookReadFailures["beichen.ordinary_request_slots_exhausted"]],
+  ] as const) {
+    const { response, error } = await routeSettingsFailure(
+      new DesktopRuntimeError(code, "synthetic-work-mode-trace"),
+      "work_mode_switch",
+      { password: "fixture-only", target_work_mode_id: 2 },
+    );
+    if (response.ok) assert.fail("expected a bridge failure");
+    assert.equal(response.error_code, code);
     assert.equal(error.code, code);
     assert.equal(error.message, message);
   }

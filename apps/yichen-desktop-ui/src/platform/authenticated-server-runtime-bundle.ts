@@ -59,6 +59,7 @@ import {
 import {
   createWorkspaceInterconnectRuntime,
   type WorkspaceInterconnectRuntimePort,
+  type WorkspaceInterconnectSnapshot,
 } from "./workspace-interconnect-runtime.js";
 import {
   createWorkspaceResourceRuntime,
@@ -116,6 +117,24 @@ export function createAuthenticatedServerRuntimeBundle(
     invokeCommand,
     connectionState,
   );
+  const personalDeviceControl = createPersonalDeviceControlRuntime(
+    invokeCommand,
+    workspaceInterconnect.snapshot,
+  );
+  const rosterHostingListeners = new Map<string, () => void>();
+  function observePersonalHosting(
+    request: Promise<WorkspaceInterconnectSnapshot>,
+    trustMayHaveChanged = false,
+  ): Promise<WorkspaceInterconnectSnapshot> {
+    if (rosterHostingListeners.size > 0) {
+      void request.then((snapshot) => {
+        if (!trustMayHaveChanged && snapshot.personal_hosting?.enabled !== true) return;
+        const owner = snapshot.workspaces?.entries.find((entry) => entry.kind === "local_personal");
+        if (owner !== undefined) rosterHostingListeners.get(owner.workspace_id)?.();
+      }, () => undefined);
+    }
+    return request;
+  }
   const remoteCapability = createRemoteCapabilityRuntime(
     invokeCommand,
     connectionState,
@@ -133,6 +152,10 @@ export function createAuthenticatedServerRuntimeBundle(
   );
   const roster = createWorkspaceRosterRuntime({
     personal: (workspaceId) => personalConversation.roster!(workspaceId),
+    subscribeLocalPersonalHosting(workspaceId, listener) {
+      rosterHostingListeners.set(workspaceId, listener);
+      return () => rosterHostingListeners.delete(workspaceId);
+    },
     server: (workspaceId, localHost, after) =>
       (localHost ? localServerConversation : remoteConversation).roster!(
         workspaceId,
@@ -178,11 +201,18 @@ export function createAuthenticatedServerRuntimeBundle(
         : createServerControlRuntime(invokeCommand, subscribeRecoveryChanged),
     serverInitialization: createServerInitializationRuntime(invokeCommand),
     interconnectNetwork: createInterconnectNetworkRuntime(invokeCommand),
-    workspaceInterconnect,
-    personalDeviceControl: createPersonalDeviceControlRuntime(
-      invokeCommand,
-      workspaceInterconnect.snapshot,
-    ),
+    workspaceInterconnect: {
+      ...workspaceInterconnect,
+      snapshot: () => observePersonalHosting(workspaceInterconnect.snapshot()),
+      join: (request) => observePersonalHosting(workspaceInterconnect.join(request)),
+      reconnect: (workspaceId, locator) => observePersonalHosting(workspaceInterconnect.reconnect(workspaceId, locator)),
+    },
+    personalDeviceControl: {
+      ...personalDeviceControl,
+      snapshot: () => observePersonalHosting(personalDeviceControl.snapshot()),
+      setHosting: (enabled) => observePersonalHosting(personalDeviceControl.setHosting(enabled)),
+      setWorkspaceName: (name) => observePersonalHosting(personalDeviceControl.setWorkspaceName(name), true),
+    },
     forumOwner: createForumOwnerRuntime(invokeCommand),
     remoteCapability,
     localServerCapability,

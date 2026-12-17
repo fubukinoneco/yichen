@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 mod sequence_mcp;
 pub(crate) use sequence_mcp::NativeSequenceMcpAttempt;
+pub(crate) mod task_draft;
 
 pub(crate) const PRIVATE_TOOL_CALL_EVENT: &str = "yichen://private-tool-call";
 
@@ -29,6 +30,7 @@ const CONFLICT: &str = "llm.workbench.private_tool.attempt_conflict";
 pub(crate) enum PrivateToolCallerKind {
     Component,
     Module,
+    Beichen,
     WorkbenchUser,
 }
 
@@ -93,6 +95,9 @@ impl NativeResultAuthority {
     ) -> Result<Self, &'static str> {
         if window_label != "main" {
             return Err("llm.workbench.private_tool.owner_window_required");
+        }
+        if caller.caller_kind == PrivateToolCallerKind::Beichen {
+            return Err(SCOPE_MISMATCH);
         }
         Ok(Self { caller })
     }
@@ -505,6 +510,8 @@ struct PendingCall {
     result: Option<Value>,
     result_evidence: Option<ResultEvidence>,
     sequence_mcp: Option<sequence_mcp::SequenceMcpAdmission>,
+    native_task_draft: bool,
+    inline_image: Option<task_draft::TaskDraftImageFingerprint>,
 }
 
 // These are the original measurements.py framework dimensions, not provider
@@ -768,6 +775,8 @@ struct LoanState {
     release: Option<ReleasePort>,
     attempts: BTreeMap<AttemptKey, PendingCall>,
     sequence_mcp_binding: Option<sequence_mcp::FrozenSequenceMcpBinding>,
+    task_draft: Option<Arc<task_draft::NativeTaskDraftGrant>>,
+    task_draft_images: task_draft::TaskDraftImages,
     active_resource_leases: usize,
     resource_retirement_pending: bool,
     cancelled_executions: HashSet<String>,
@@ -844,6 +853,8 @@ impl PrivateToolHost {
                 release: Some(Arc::new(release)),
                 attempts: BTreeMap::new(),
                 sequence_mcp_binding: None,
+                task_draft: None,
+                task_draft_images: task_draft::TaskDraftImages::default(),
                 active_resource_leases: 0,
                 resource_retirement_pending: false,
                 cancelled_executions: HashSet::new(),
@@ -860,6 +871,7 @@ impl PrivateToolHost {
         let mut state = self.lock()?;
         let borrowed = lookup_loan_mut(&mut state, loan)?;
         require_current_session(borrowed)?;
+        task_draft::require_captured(borrowed)?;
         match borrowed.phase {
             PrivateToolLoanPhase::Borrowed => {
                 borrowed.phase = PrivateToolLoanPhase::AdmissionPending;
@@ -879,6 +891,7 @@ impl PrivateToolHost {
         root.validate()?;
         let mut state = self.lock()?;
         let borrowed = lookup_loan_mut(&mut state, loan)?;
+        task_draft::require_external_task_ref(borrowed, root.external_task_ref.as_deref())?;
         if let Some(existing) = &borrowed.root {
             if existing != &root {
                 return Err(SCOPE_MISMATCH);
@@ -985,8 +998,8 @@ impl PrivateToolHost {
             {
                 return Err(CONFLICT);
             }
-            if let Some(result) = &existing.result {
-                return Ok(completed(result));
+            if existing.result.is_some() {
+                return completed(existing, &key, &borrowed.task_draft_images);
             }
             if request.operation != PrivateToolOperation::Execute {
                 return Err(UNKNOWN);
@@ -1023,6 +1036,7 @@ impl PrivateToolHost {
         }
         // This location is reached only for a new, admitted Execute. Existing
         // attempts, queries and reconciliation return above without minting.
+        let native_draft = task_draft::prepare_admission(borrowed, &call)?;
         let sequence_mcp = sequence_mcp::prepare_admission(
             borrowed,
             &call,
@@ -1043,6 +1057,8 @@ impl PrivateToolHost {
                 result: None,
                 result_evidence: None,
                 sequence_mcp,
+                native_task_draft: native_draft.is_some(),
+                inline_image: None,
             },
         );
         drop(state);
@@ -1057,7 +1073,11 @@ impl PrivateToolHost {
             )
         });
         // Never hold the broker mutex across a renderer callback or host cleanup.
-        let emitted = catch_unwind(AssertUnwindSafe(|| emit(&call, native_attempt)))
+        let emitted = catch_unwind(AssertUnwindSafe(|| match native_draft {
+            Some(grant) => task_draft::dispatch(self, loan, &call, &key, grant, expires)
+                .map_err(str::to_owned),
+            None => emit(&call, native_attempt),
+        }))
             .ok()
             .is_some_and(|result| result.is_ok());
         let mut state = self.lock()?;
@@ -1066,8 +1086,8 @@ impl PrivateToolHost {
         pending.dispatching = false;
         self.inner.1.notify_all();
         if !emitted {
-            if let Some(result) = &pending.result {
-                return Ok(completed(result));
+            if pending.result.is_some() {
+                return completed(pending, &key, &borrowed.task_draft_images);
             }
             pending.phase = PrivateToolAttemptPhase::OutcomeUnknown;
             self.inner.1.notify_all();
@@ -1212,7 +1232,7 @@ impl PrivateToolHost {
                 submission.attempt_ref.clone(),
             ))
             .ok_or(SCOPE_MISMATCH)?;
-        if pending.sequence_mcp.is_some() {
+        if pending.sequence_mcp.is_some() || pending.native_task_draft {
             return Err(SCOPE_MISMATCH);
         }
         self.record_pending_result(pending, submission)
@@ -1556,19 +1576,24 @@ impl PrivateToolHost {
             .is_some_and(|result| result.is_ok());
         let mut state = self.lock()?;
         let borrowed = lookup_loan_mut(&mut state, loan)?;
-        if released {
+        let retired_draft = if released {
             borrowed.phase = PrivateToolLoanPhase::Released;
             // Caller files were never owned or touched here. Only an authorized
             // final lifecycle event permits discarding in-memory borrowed data.
             borrowed.attempts.clear();
+            borrowed.task_draft_images.clear_pending();
             borrowed.declaration.bindings.clear();
             borrowed.release = None;
             borrowed.session_subscription = None;
             borrowed.cancelled_executions.clear();
+            borrowed.task_draft.take()
         } else {
             borrowed.phase = PrivateToolLoanPhase::ReleaseFailed;
-        }
+            None
+        };
         self.inner.1.notify_all();
+        drop(state);
+        drop(retired_draft);
         if released {
             Ok(())
         } else {
@@ -1591,8 +1616,8 @@ impl PrivateToolHost {
             let borrowed = lookup_loan_mut(&mut state, loan)?;
             require_current_session(borrowed)?;
             let pending = borrowed.attempts.get_mut(key).ok_or(UNKNOWN)?;
-            if let Some(result) = &pending.result {
-                return Ok(completed(result));
+            if pending.result.is_some() {
+                return completed(pending, key, &borrowed.task_draft_images);
             }
             let remaining = expires.saturating_duration_since(Instant::now());
             if remaining.is_zero()
@@ -1652,7 +1677,7 @@ fn claimed_call<'a>(
         .attempts
         .get(&(execution.to_owned(), attempt.to_owned()))
         .ok_or(SCOPE_MISMATCH)?;
-    if pending.sequence_mcp.is_some() {
+    if pending.sequence_mcp.is_some() || pending.native_task_draft {
         return Err(SCOPE_MISMATCH);
     }
     if !same_claim_json(
@@ -1734,8 +1759,13 @@ fn require_current_session(loan: &LoanState) -> Result<(), &'static str> {
     )
 }
 
-fn completed(result: &Value) -> Value {
-    json!({"state": "completed", "response": result, "attachments": []})
+fn completed(
+    pending: &PendingCall,
+    key: &AttemptKey,
+    images: &task_draft::TaskDraftImages,
+) -> Result<Value, &'static str> {
+    let result = pending.result.as_ref().ok_or(UNKNOWN)?;
+    images.completed_payload(key, result, pending.inline_image.as_ref())
 }
 
 fn same_claim_json(expected: &Value, received: &Value) -> bool {

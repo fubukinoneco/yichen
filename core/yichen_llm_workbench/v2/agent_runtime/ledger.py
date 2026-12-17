@@ -54,13 +54,17 @@ def usage_fact(step_id: str, *, kind: str, usage, unknown: bool, timings, approv
     if not isinstance(timings, dict):
         timings = {}
     elapsed = _number(timings.get("elapsed_ms"))
-    decode = _number(timings.get("decode_ms"))
-    if elapsed is None or (decode is not None and decode > elapsed):
-        decode = None
-    # Keep the old readback field null so persisted v1 event pages stay compatible.
+
+    def measured_ms(field):
+        value = _number(timings.get(field))
+        return value if value is not None and elapsed is not None and value <= elapsed else None
+
+    # First protocol item is not necessarily visible text. Never infer it or
+    # decode time from the other durations; old v1 null fields stay readable.
+    durations = (elapsed, measured_ms("first_token_ms"), measured_ms("decode_ms"))
     return {"step_id": step_id, "kind": kind, "status": status,
             **({"approval_id": approval_id} if approval_id is not None else {}),
-            **dict(zip(USAGE_FIELDS, (*counters, elapsed, None, decode), strict=True))}
+            **dict(zip(USAGE_FIELDS, (*counters, *durations), strict=True))}
 
 
 def valid_ledger_event(kind: str, value: dict) -> bool:
@@ -128,7 +132,7 @@ def valid_ledger_event(kind: str, value: dict) -> bool:
         ):
             return False
         if "status" in value and (value["item_type"] != "tool_result"
-                or value["status"] not in ("completed", "denied", "failed", "unknown")):
+                or value["status"] not in ("completed", "denied", "failed", "unknown", "approval_feedback_pending")):
             return False
         return value.keys() <= fields | {"channel", "text", "attachment_ids", "descriptor_ref", "call_id",
                                          "status", "part_index", "complete"}

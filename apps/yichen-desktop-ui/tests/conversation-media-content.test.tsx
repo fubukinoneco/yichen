@@ -44,8 +44,12 @@ import {
   conversationFileMessageText,
   selectConversationFiles,
   createConversationFilePreviewPort,
+  createConversationMediaPreviewPort,
+  downloadConversationFile,
   type ConversationFileAttachmentV1,
+  type ConversationFileRefV1,
 } from "../src/platform/conversation-media-runtime.js";
+import { queueConversationImagePreview } from "../src/ai/conversation-preview-visibility.js";
 import { ConversationMessageContent } from "../src/modules/conversation/conversation-message-content.js";
 import { withConversationFileSelection } from "../src/platform/conversation-file-selection.js";
 import {
@@ -92,16 +96,22 @@ const file: ConversationFileAttachmentV1 = {
   file_ref: { version: 1, file_id: "f".repeat(32), sha256: "e".repeat(64), byte_length: 0, mime_type: "text/plain" },
 };
 
-test("ordinary and sticker images render directly without inline save controls", () => {
+test("ordinary images and stickers use the same managed placeholder, without a network URL", () => {
   const image = content.parts[1]!;
   assert.equal(image.kind, "attachment");
   if (image.kind !== "attachment") throw new Error("fixture");
   const ordinary = [{ ...image, attachment: { ...image.attachment, metadata: {} } }];
-  const remote = renderToStaticMarkup(<ConversationContentBody parts={ordinary} legacyText="fallback" ordinaryAttachments="download" />);
-  assert.match(remote, /conversation-content-image/u);
-  assert.doesNotMatch(remote, /下载happy.gif|另存为|<figcaption/u);
+  const previewPort = {
+    open: async () => { throw new Error("rendering alone cannot acquire a lease"); },
+    release: async () => {},
+  };
+  const render = (parts: typeof ordinary | (typeof image)[]) =>
+    renderToStaticMarkup(<ConversationContentBody parts={parts} legacyText="fallback" visibleMedia previewPort={previewPort} />);
+  const managed = render(ordinary);
+  assert.match(managed, /conversation-content-image__media/u);
+  assert.doesNotMatch(managed, /conversation-delivery-card|<img|fallback/u);
   assert.match(renderToStaticMarkup(<ConversationContentBody parts={ordinary} legacyText="fallback" />), /conversation-content-image/u);
-  assert.match(renderToStaticMarkup(<ConversationContentBody parts={[image]} legacyText="fallback" ordinaryAttachments="download" />), /conversation-content-image/u);
+  assert.equal(render([image]), managed);
 });
 
 test("file references render once without changing the image-only content contract", () => {
@@ -119,7 +129,7 @@ test("file references render once without changing the image-only content contra
   for (const projected of [undefined, legacyContent]) {
     const html = renderToStaticMarkup(<ConversationMessageContent files={[file]} legacyText={body}
       {...(projected === undefined ? {} : { content: projected })}
-      workspaceId={"1".repeat(32)} scope="personal" conversationId={"2".repeat(32)} messageId={messageId} remote />);
+      workspaceId={"1".repeat(32)} scope="personal" conversationId={"2".repeat(32)} messageId={messageId} />);
     assert.match(html, /<p>notes<\/p>/u);
     assert.doesNotMatch(html, /\[文件：/u);
     assert.match(html, /conversation-delivery-card/u);
@@ -129,15 +139,16 @@ test("file references render once without changing the image-only content contra
   const writtenBody = conversationFileLegacyBody(writtenText, [file]);
   const written = renderToStaticMarkup(<ConversationMessageContent files={[file]} legacyText={writtenBody}
     content={{ version: 1, parts: [{ kind: "text", part_id: `legacy-${messageId}`, text: writtenBody }] }}
-    workspaceId={"1".repeat(32)} scope="personal" conversationId={"2".repeat(32)} messageId={messageId} remote />);
+    workspaceId={"1".repeat(32)} scope="personal" conversationId={"2".repeat(32)} messageId={messageId} />);
   assert.ok(written.includes(`<p>${writtenText}</p>`));
   assert.equal((written.match(/\[文件：report\.txt\]/gu) ?? []).length, 1);
   const ordered = renderToStaticMarkup(<ConversationMessageContent files={[file]} content={content}
     legacyText={conversationContentLegacyBody(content)} workspaceId={"1".repeat(32)} scope="personal"
-    conversationId={"2".repeat(32)} messageId={messageId} remote />);
+    conversationId={"2".repeat(32)} messageId={messageId} />);
   assert.match(ordered, /conversation-content-image/u);
   assert.ok(ordered.indexOf("Before image") < ordered.indexOf("conversation-content-image"));
-  assert.ok(ordered.indexOf("After image") < ordered.indexOf("conversation-content-image"),"display groups do not mutate the original content order");
+  assert.ok(ordered.indexOf("conversation-content-image") < ordered.indexOf("After image"));
+  assert.ok(ordered.indexOf("After image") < ordered.indexOf("conversation-delivery-card"), "independent file references follow the message body");
   assert.equal(content.parts[1]?.kind,"attachment");
   assert.equal(isConversationContent({ version: 1, parts: [{ kind: "file", part_id: "file", attachment: file }] }), false);
 });
@@ -146,10 +157,13 @@ test("Human opaque previews bind the original message and never save or grant AI
   assert.equal(conversationFilePresentation("image/svg+xml"),"file");
   assert.equal(conversationFilePresentation("image/png"),"image");
   assert.equal(conversationFilePresentation("audio/wav"),"audio");
+  assert.equal(conversationFilePresentation("video/mp4"),"video");
+  assert.equal(conversationFilePresentation("video/webm"),"video");
+  assert.equal(conversationFilePresentation("video/quicktime"),"file");
   assert.equal(conversationFilePresentation("text/html"),"file");
   const context={workspace_id:"1".repeat(32),scope:"server" as const,conversation_id:"2".repeat(32),message_id:"3".repeat(32)};
   const calls:unknown[]=[];
-  const port=createConversationFilePreviewPort(context,file,async <TRequest,TResponse>(tauri:string,command:string,payload:TRequest) => {
+  const port=createConversationFilePreviewPort(context,file.file_ref,async <TRequest,TResponse>(tauri:string,command:string,payload:TRequest) => {
     calls.push({tauri,command,payload});
     return {preview_id:"preview-test",url:"http://yichen-attachment.localhost/preview-test",mime_type:file.file_ref.mime_type,size_bytes:file.file_ref.byte_length} as TResponse;
   });
@@ -161,6 +175,25 @@ test("Human opaque previews bind the original message and never save or grant AI
   await port.releaseAttachmentPreview("preview-test");
   assert.equal(calls.length,2);
   assert(!JSON.stringify(calls).includes("download"));
+});
+
+test("framework original save keeps its 64-character source binding and never saves a file reference", async () => {
+  const context = { workspace_id: "1".repeat(32), scope: "framework" as const,
+    conversation_id: "2".repeat(64), message_id: "3".repeat(64) };
+  const calls: unknown[] = [];
+  const cancelled = { version: 1, status: "cancelled", file_name: null, byte_length: null } as const;
+  const invoke = async <TRequest, TResponse>(name: string, command: string, payload: TRequest) => {
+    calls.push({ name, command, payload });
+    return cancelled as TResponse;
+  };
+  const port = createConversationMediaPreviewPort(context, invoke);
+  assert.equal(calls.length, 0);
+  await assert.rejects(port.download({ ...media, width: 0 }));
+  await assert.rejects(downloadConversationFile(context, { kind: "file", file_ref: file.file_ref }, invoke));
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await port.download(media), cancelled);
+  assert.deepEqual(calls, [{ name: "beichen_conversation_file_download",
+    command: "beichen.conversation_file_download", payload: { ...context, reference: { kind: "image", media_ref: media } } }]);
 });
 
 test("file drafts share the existing send lease and survive an unconfirmed publication", () => {
@@ -273,13 +306,12 @@ test("shared image and metadata bounds are exact and AI content is not reduced t
     parts: [{ kind: "text", part_id: "long", text: "x".repeat(10_000) }],
   };
   assert.equal(isConversationContent(long), true);
-  assert.equal(
-    isConversationContent({
-      ...long,
-      parts: [{ ...long.parts[0], text: "x".repeat(160 * 1024) }],
-    }),
-    false,
-  );
+  const atLimit = { version: 1, parts: [{ kind: "text", part_id: "long", text: "原文" }] };
+  const partText = atLimit.parts[0]!;
+  partText.text += "x".repeat(160_000 - Buffer.byteLength(JSON.stringify(atLimit), "utf8"));
+  assert.equal(isConversationContent(atLimit), true);
+  partText.text += "x";
+  assert.equal(isConversationContent(atLimit), false);
   assert.equal(
     isConversationContent({
       ...content,
@@ -297,15 +329,14 @@ test("shared image and metadata bounds are exact and AI content is not reduced t
   assert.equal(isConversationContent(oversized), false);
 });
 
-test("display groups images after ordered text without changing frozen content or repeating its legacy body", () => {
+test("display preserves ordered parts without changing frozen content or repeating its legacy body", () => {
   const original=canonicalConversationJson(content);
   const legacyText = conversationContentLegacyBody(content);
   const html = renderToStaticMarkup(
     <ConversationContentBody parts={content.parts} legacyText={legacyText} />,
   );
   assert.ok(html.indexOf("Before image") < html.indexOf("happy.gif"));
-  assert.ok(html.indexOf("Before image") < html.indexOf("After image"));
-  assert.ok(html.indexOf("After image") < html.indexOf("happy.gif"));
+  assert.ok(html.indexOf("happy.gif") < html.indexOf("After image"));
   assert.equal(canonicalConversationJson(content),original);
   assert.equal(html.includes("m_1"), false);
   assert.equal((html.match(/Before image/gu) ?? []).length, 1);
@@ -321,6 +352,202 @@ test("display groups images after ordered text without changing frozen content o
     renderToStaticMarkup(<ConversationContentBody legacyText="old message" />),
     "<p>old message</p>",
   );
+});
+
+test("visible network images reuse exact native leases; other media open only on demand", async (t) => {
+  const { JSDOM } = createRequire(import.meta.url)("jsdom");
+  const dom = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true });
+  const doc: Document = dom.window.document;
+  const calls: { name: string; command: string; payload: unknown }[] = [];
+  const regular = { ...media, media_id: "c".repeat(32) };
+  const sticker = { ...media, media_id: "d".repeat(32) };
+  const imageFile = { display_name: "file.png", file_ref: { ...file.file_ref, file_id: "8".repeat(32), byte_length: 100, mime_type: "image/png" } };
+  const audioFile = { display_name: "file.wav", file_ref: { ...file.file_ref, file_id: "9".repeat(32), byte_length: 200, mime_type: "audio/wav" } };
+  const videoFile = { display_name: "file.mp4", file_ref: { ...file.file_ref, file_id: "0".repeat(32), byte_length: 300, mime_type: "video/mp4" } };
+  const files = [file, imageFile, audioFile, videoFile];
+  const remote: ConversationContentV1 = { version: 1, parts: [
+    ...content.parts,
+    { kind: "attachment", part_id: "ordinary", attachment: { media_ref: regular, display_name: "ordinary.gif", metadata: {} } },
+    { kind: "attachment", part_id: "sticker", attachment: { media_ref: sticker, display_name: "sticker.gif", metadata: { sticker: { id: "sticker-1", tags: ["test"] } } } },
+    { kind: "text", part_id: "untrusted", text: "![External](https://example.invalid/unmanaged.png)" },
+  ] };
+  const context = { workspace_id: "1".repeat(32), scope: "server" as const,
+    conversation_id: "2".repeat(32), message_id: "3".repeat(32) };
+  const observers = new Map<Element, IntersectionObserverCallback>();
+  dom.window.IntersectionObserver = class {
+    constructor(private readonly callback: IntersectionObserverCallback) {}
+    observe(element: Element) { observers.set(element, this.callback); }
+    unobserve(element: Element) { observers.delete(element); }
+    takeRecords() { return []; }
+    disconnect() {}
+  };
+  dom.window.HTMLElement.prototype.getClientRects = () => [new dom.window.DOMRect(0, 0, 240, 180)];
+  dom.window.HTMLMediaElement.prototype.pause = () => {};
+  let hidden = false;
+  Object.defineProperty(doc, "visibilityState", { configurable: true, get: () => hidden ? "hidden" : "visible" });
+  let completeSticker: (() => void) | undefined;
+  let stickerPreviewId: string | undefined;
+  dom.window.__TAURI_INTERNALS__ = { invoke: async (name: string, { request }: { request: {
+    protocol_version: unknown; command_id: string; trace: unknown; command: string;
+    payload: { media_ref?: ConversationMediaRefV1; reference?: { file_ref: ConversationFileRefV1 }; preview_id?: string };
+  } }) => {
+    const { protocol_version, command_id, trace, command, payload } = request;
+    calls.push({ name, command, payload });
+    const ref = payload.media_ref ?? (name === "beichen_conversation_file_preview_open" ? payload.reference?.file_ref : undefined);
+    const previewId = `preview-test-${calls.length}`;
+    if (payload.media_ref?.media_id === sticker.media_id) {
+      stickerPreviewId = previewId;
+      await new Promise<void>((resolve) => { completeSticker = resolve; });
+    }
+    const data = ref === undefined ? payload.preview_id === undefined
+      ? { version: 1, status: "cancelled", file_name: null, byte_length: null } : { preview_id: payload.preview_id }
+      : { preview_id: previewId,
+        url: payload.media_ref?.media_id === media.media_id
+          ? `https://example.invalid/${previewId}` : `http://yichen-attachment.localhost/${previewId}`,
+        mime_type: ref.mime_type, size_bytes: ref.byte_length };
+    return { protocol_version, command_id, trace, outcome: { status: "succeeded", data } };
+  } };
+  dom.window.HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+  dom.window.HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) {
+    if (this.open) {
+      this.open = false;
+      this.dispatchEvent(new dom.window.Event("close"));
+    }
+  };
+  const previous = new Map<string, PropertyDescriptor | undefined>();
+  for (const [name, value] of Object.entries({ window: dom.window, document: doc, IS_REACT_ACT_ENVIRONMENT: true })) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(doc.getElementById("root")!);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  });
+  const click = (label: string) => act(async () => {
+    const button = doc.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    assert.ok(button, label);
+    button.click();
+  });
+  const render = (sourceReady = true) => act(async () => root.render(<ConversationMessageContent content={structuredClone(remote)}
+    legacyText={conversationContentLegacyBody(remote)} workspaceId={context.workspace_id} scope={context.scope}
+    conversationId={context.conversation_id} messageId={context.message_id} files={structuredClone(files)} sourceReady={sourceReady} />));
+  const intersect = (names: string[], visible = true) => act(async () => {
+    for (const name of names) {
+      const target = doc.querySelector(`figure[aria-label="${name}"]`);
+      assert.ok(target, name);
+      const callback = observers.get(target);
+      assert.ok(callback, name);
+      callback([{ target, isIntersecting: visible, intersectionRatio: visible ? 1 : 0 } as IntersectionObserverEntry],
+        {} as IntersectionObserver);
+    }
+  });
+  const setHidden = (value: boolean) => act(async () => {
+    hidden = value;
+    doc.dispatchEvent(new dom.window.Event("visibilitychange"));
+  });
+  const save = async (name: string, reference: unknown) => {
+    const prior = calls.length;
+    await click(`另存为${name}`);
+    assert.deepEqual(calls.slice(prior), [{ name: "beichen_conversation_file_download",
+      command: "beichen.conversation_file_download", payload: { ...context, reference } }]);
+  };
+  const names = ["ordinary.gif", imageFile.display_name];
+  await render();
+  assert.equal(calls.length, 0, "mounted history is not a fetch authorization");
+  assert.equal(doc.querySelector("img, audio, video"), null, "external Markdown is not an attachment");
+  assert.deepEqual([...doc.querySelectorAll("[data-attachment-group='file'] button")].map((button) => button.getAttribute("aria-label")),
+    files.map((item) => `查看${item.display_name}`));
+  await intersect(names);
+  assert.deepEqual(calls, [
+    { name: "beichen_conversation_media_preview_open", command: "beichen.conversation_media_preview_open", payload: { ...context, media_ref: regular } },
+    { name: "beichen_conversation_file_preview_open", command: "beichen.conversation_file_preview_open",
+      payload: { ...context, reference: { kind: "file", file_ref: imageFile.file_ref } } },
+  ]);
+  assert.deepEqual([...doc.images].map((image) => image.alt), names);
+  const original = [...doc.images];
+  await render();
+  assert.deepEqual([...doc.images], original, "equivalent history refresh keeps both leases");
+  assert.equal(calls.length, 2);
+  for (const [index, reference] of [
+    { kind: "image", media_ref: regular },
+    { kind: "file", file_ref: imageFile.file_ref },
+  ].entries()) {
+    const name = names[index]!;
+    const prior: number = calls.length;
+    await click(`查看${name}`);
+    assert.equal(doc.querySelector<HTMLImageElement>("dialog[open] img")?.src, original[index]?.src);
+    assert.equal(calls.length, prior, "original-size view uses the existing lease");
+    await save(name, reference);
+    await click("关闭附件详情");
+  }
+  for (const [item, tag] of [[audioFile, "audio"], [videoFile, "video"], [file, null]] as const) {
+    const prior: number = calls.length;
+    await click(`查看${item.display_name}`);
+    assert.ok(doc.querySelector("dialog[open]"));
+    const reference = { kind: "file", file_ref: item.file_ref };
+    if (tag === null) {
+      assert.equal(doc.querySelector("dialog[open] audio, dialog[open] video"), null);
+      assert.equal(calls.length, prior, "ordinary file details do not fetch bytes");
+    } else {
+      assert.ok(doc.querySelector(`dialog[open] ${tag}[controls]:not([autoplay])`));
+      assert.deepEqual(calls.slice(prior), [{ name: "beichen_conversation_file_preview_open",
+        command: "beichen.conversation_file_preview_open", payload: { ...context, reference } }]);
+    }
+    await save(item.display_name, reference);
+    await click("关闭附件详情");
+    if (tag !== null) assert.equal(calls.at(-1)?.name, "beichen_conversation_attachment_preview_release");
+  }
+  await setHidden(true);
+  assert.equal(doc.querySelector("img"), null, "hidden document retires its ready previews");
+  assert.equal(calls.filter((entry) => entry.name.endsWith("preview_release")).length, 4);
+  const held = calls.length;
+  assert.equal(observers.size, 0, "hidden history is no longer observed");
+  await setHidden(false);
+  assert.equal(calls.length, held, "restoring a document needs new viewport evidence");
+  await intersect(["happy.gif"]);
+  assert.ok(doc.querySelector('figure[aria-label="happy.gif"] .conversation-delivery-card'), "foreign URL leaves the original attachment card");
+  assert.equal(doc.querySelector("img"), null);
+  assert.equal(calls.at(-1)?.name, "beichen_conversation_attachment_preview_release");
+  await intersect(["sticker.gif"]);
+  assert.ok(completeSticker);
+  await render(false);
+  const retired = calls.length;
+  await act(async () => completeSticker?.());
+  assert.deepEqual(calls.slice(retired).map(({ payload }) => payload), [{ preview_id: stickerPreviewId }]);
+  assert.equal(doc.querySelector("img"), null, "a late open cannot revive an offline source");
+  await click("查看ordinary.gif");
+  assert.ok(doc.querySelector('dialog[open] button[aria-label="另存为ordinary.gif"]:disabled'));
+  assert.equal(calls.length, retired + 1, "cached metadata alone does not authorize reading or saving");
+});
+
+test("network history can withdraw queued image opens before a native call starts", async () => {
+  const started: string[] = [];
+  const active: (() => void)[] = [];
+  const slot = (name: string) => queueConversationImagePreview(async () => {
+    started.push(name);
+    await new Promise<void>((resolve) => { active.push(resolve); });
+  });
+  slot("first");
+  slot("second");
+  const withdraw = slot("no longer visible");
+  slot("next visible");
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(started, ["first", "second"]);
+    withdraw();
+    active[0]!();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(started, ["first", "second", "next visible"]);
+  } finally {
+    withdraw();
+    active.forEach((finish) => finish());
+  }
 });
 
 test("preview URLs must be exact local leases with matching bytes and MIME", () => {

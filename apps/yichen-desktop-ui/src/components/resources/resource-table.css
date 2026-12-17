@@ -1,0 +1,92 @@
+.resource-table-page {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.resource-table-frame {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-self: stretch;
+  min-inline-size: 0;
+  min-block-size: 0;
+  max-block-size: 72dvh;
+}
+
+.resource-table-frame > .resource-table-viewport {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: 0;
+  height: auto;
+  max-block-size: none;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.resource-table-frame > :not(.resource-table-viewport) {
+  flex: 0 0 auto;
+}
+
+.resource-table-viewport:focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: -2px;
+}
+
+.resource-table-frame > .resource-table-viewport > .resource-table {
+  inline-size: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.resource-table-frame .resource-table > :is(thead, tbody) > tr > :is(th, td) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: none;
+  width: auto;
+  overflow-wrap: anywhere;
+}
+
+.resource-table-frame .resource-table > thead > tr > th {
+  position: sticky;
+  inset-block-start: 0;
+  white-space: normal;
+}
+
+:where(.resource-table-frame .resource-table > thead > tr) > th {
+  z-index: 2;
+  background-color: var(--color-surface-title);
+}
+
+.resource-table-frame .resource-table th[data-resize-edge="end"] { padding-inline-end: 14px; }
+.resource-table-frame .resource-table th[data-resize-edge="start"] { padding-inline-start: 14px; }
+
+.resource-table__resize {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  display: grid;
+  place-items: center;
+  width: 12px;
+  color: var(--color-text-muted);
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.resource-table__resize[data-start] {
+  inset-inline: 0 auto;
+}
+
+.resource-table__resize::before {
+  content: "";
+  height: 14px;
+  border-inline-end: 1px solid currentColor;
+  opacity: .65;
+}
+
+.resource-table__resize:is(:hover, :focus-visible, [data-resizing]) {
+  background: var(--color-surface-hover);
+  color: var(--color-accent-text);
+  outline-offset: -2px;
+}

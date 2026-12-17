@@ -18,8 +18,6 @@ import {
   resourceStage2TaskActions,
 } from "../src/components/resources/resource-control-plane-controller.js";
 import { ResourceControlPlaneView } from "../src/components/resources/resource-control-plane-view.js";
-import { ResourceKnowledgePage } from "../src/components/resources/resource-knowledge-page.js";
-import { ResourceKnowledgePipelinePage } from "../src/components/resources/resource-knowledge-pipeline-page.js";
 import type { ResourceManagerRuntimePort } from "../src/platform/resource-manager-runtime.js";
 
 const summary = {
@@ -186,44 +184,6 @@ test("renders retryable resource failure without reviving the removed task surfa
   assert.match(html, /三阶段资源状态读取失败/);
   assert.doesNotMatch(html, /索引任务投影读取失败/);
   assert.equal((html.match(/>重试</g) ?? []).length, 1);
-});
-
-test("database retrieval page exposes four modes without loading an entries table or settings", () => {
-  const html = renderToStaticMarkup(
-    <ResourceKnowledgePage
-      runtime={{} as ResourceManagerRuntimePort}
-      workspaceId="workspace-main"
-      initialTarget={{
-        display_name: "思想录",
-        resource_id: 41,
-        source_key: null,
-      }}
-    />,
-  );
-
-  assert.match(html, /aria-label="数据库检索测试"/);
-  assert.match(html, /资源范围：思想录/);
-  assert.match(html, /aria-label="直接权重" value="400"/);
-  assert.doesNotMatch(html, /aria-label="数据库条目列表"|数据库切片分类设置/);
-  assert.match(html, /直接/);
-  assert.match(html, /语义/);
-  assert.match(html, /向量/);
-  assert.match(html, /混合/);
-  assert.doesNotMatch(html, /TEST|test-corpus|候选清单|审核状态/);
-});
-
-test("database slice classifications expose a read-only generated canvas", () => {
-  const html = renderToStaticMarkup(
-    <ResourceKnowledgePipelinePage
-      runtime={{} as ResourceManagerRuntimePort}
-      onBack={() => undefined}
-    />,
-  );
-
-  assert.match(html, /数据库切片分类/);
-  assert.match(html, /data-readonly="true"/);
-  assert.match(html, /aria-label="新增分类"/);
-  assert.doesNotMatch(html, /textarea|提示词编辑|工具参数/);
 });
 
 function stage2ControlTask(

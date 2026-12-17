@@ -9,17 +9,21 @@ import secrets
 import threading
 import time
 import weakref
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal, Protocol, Self
 
 from pydantic import Field, JsonValue, ValidationError, model_validator
+from core.web_search.research_policy import PAGE_SIZE, SEARCH_FETCH_LIMIT, SEARCH_STRATEGY_GUIDANCE, SearchPageNotice, SearchPages
+
 from ..generated_digests import create_with_digests
 
 from ...contracts import WebSearchRequest
 from ...search import (
+    WEB_SEARCH_QUERY_CLUSTER_LIMIT,
+    WebSearchDeclarationError,
     WebSearchError,
     WebSearchResearchIntent,
     WebSearchService,
@@ -3146,28 +3150,27 @@ class WebToolExecutionBackend:
         recorder: _WebSubcallMeasurementRecorder,
         control: ToolExecutionControl,
         _dispatch_capability: _WebBackendDispatchCapability,
+        pages: SearchPages | None = None,
+        page_scope: Hashable | None = None,
     ) -> dict[str, Any]:
         control.assert_request(request)
         self._verify_dispatch_capability(_dispatch_capability)
         assert self._search_service is not None
         arguments = request.arguments
         try:
-            search_request = WebSearchRequest.model_validate(
-                {
-                    key: arguments[key]
-                    for key in (
-                        "query",
-                        "limit",
-                        "region",
-                        "safesearch",
-                        "time_range",
-                    )
-                    if key in arguments
-                }
-            )
+            search_arguments = {
+                key: arguments[key]
+                for key in ("query", "limit", "region", "safesearch", "time_range")
+                if key in arguments
+            }
+            if "query" not in search_arguments:
+                raise WebSearchDeclarationError("query", "invalid_query_text", "web.search requires a query")
+            if pages is not None:
+                search_arguments.setdefault("limit", SEARCH_FETCH_LIMIT)
+            search_request = WebSearchRequest.model_validate(search_arguments)
             intent_value = arguments.get("intent")
             if not isinstance(intent_value, Mapping):
-                raise ValueError("web.search requires a structured research intent")
+                raise WebSearchDeclarationError("intent", "invalid_intent", "web.search requires a structured research intent")
             purpose = intent_value.get("purpose")
             unknowns = intent_value.get("unknowns")
             if (
@@ -3176,7 +3179,7 @@ class WebToolExecutionBackend:
                 or isinstance(unknowns, (str, bytes))
                 or not all(isinstance(item, str) for item in unknowns)
             ):
-                raise ValueError("web.search research intent is invalid")
+                raise WebSearchDeclarationError("intent", "invalid_intent", "web.search research intent is invalid")
             cluster = arguments.get("query_cluster")
             prior = arguments.get("prior_source_identity_refs", [])
             if (
@@ -3184,13 +3187,15 @@ class WebToolExecutionBackend:
                 or isinstance(cluster, (str, bytes))
                 or not all(isinstance(item, str) for item in cluster)
             ):
-                raise ValueError("web.search query cluster is invalid")
+                raise WebSearchDeclarationError("query_cluster", "cluster_size_invalid", "web.search query cluster is invalid")
             if (
                 not isinstance(prior, Sequence)
                 or isinstance(prior, (str, bytes))
                 or not all(isinstance(item, str) for item in prior)
             ):
-                raise ValueError("web.search prior source identities are invalid")
+                raise WebSearchDeclarationError(
+                    "prior_source_identity_refs", "invalid_prior_sources", "web.search prior source identities are invalid"
+                )
             intent = WebSearchResearchIntent(
                 purpose=purpose,
                 unknowns=tuple(unknowns),
@@ -3201,12 +3206,17 @@ class WebToolExecutionBackend:
                 query_cluster=tuple(cluster),
                 prior_source_identity_refs=tuple(prior),
             )
-        except (ValidationError, TypeError, ValueError):
-            code = "llm.web_search.request_invalid"
+        except (ValidationError, TypeError, ValueError) as error:
             return self._failure_spec(
                 request,
-                code=code,
+                code="llm.web_search.request_invalid",
+                correction=_search_request_correction(error),
             )
+        if pages is not None:
+            try:
+                search_attempt = pages.begin(page_scope, arguments.get("after_miss"))
+            except SearchPageNotice as notice:
+                return self._failure_spec(request, code=notice.code, feedback=notice.feedback)
         try:
             from ..task_runtime_web import CurrentWebToolBackend
             if type(self) in {WebToolExecutionBackend, CurrentWebToolBackend}:
@@ -3249,6 +3259,11 @@ class WebToolExecutionBackend:
                     if error.retry_after_ms is not None
                     else None
                 ),
+                correction=(
+                    _search_correction("query", "provider_query_too_long")
+                    if error.code == "llm.web_search.query_too_long"
+                    else None
+                ),
             )
         except Exception:
             return self._failure_spec(
@@ -3256,7 +3271,7 @@ class WebToolExecutionBackend:
                 code="llm.web_search.operation_failed",
             )
         try:
-            payload: JsonValue = build_research_search_snapshot(
+            payload = build_research_search_snapshot(
                 raw,
                 intent=declaration.intent,
                 query_cluster=declaration.query_cluster,
@@ -3264,18 +3279,20 @@ class WebToolExecutionBackend:
                     declaration.prior_source_identity_refs
                 ),
             )
-            return {
-                "payload": payload,
-                "retryable": False,
-                "retry_after_unix_ms": None,
-                "state": ToolAttemptState.SUCCEEDED,
-                "error_code": None,
-            }
         except Exception:
             return self._failure_spec(
                 request,
                 code="llm.web_search.response_invalid",
             )
+        if pages is not None:
+            control.raise_if_cancelled()
+            metadata = {
+                key: payload[key]
+                for key in ("query", "query_cluster_ref", "backend", "provider", "retrieved_at_unix_ms", "truncated")
+            }
+            page = pages.first(page_scope, rows=payload["sources"], attempt=search_attempt, metadata=metadata)
+            payload = {**_search_page_payload(page), "intent": payload["intent"], "query_cluster": payload["query_cluster"]}
+        return _search_success_spec(payload)
 
     def _execute_open(
         self,
@@ -3379,17 +3396,21 @@ class WebToolExecutionBackend:
         state: ToolAttemptState = ToolAttemptState.FAILED,
         retryable: bool = False,
         retry_after_unix_ms: int | None = None,
+        correction: dict[str, JsonValue] | None = None,
+        feedback: str | None = None,
     ) -> dict[str, Any]:
         retryable = retryable and retry_after_unix_ms is not None
         if not retryable:
             retry_after_unix_ms = None
+        payload = self._typed_failure_payload(
+            request, code=code, retryable=retryable, retry_after_unix_ms=retry_after_unix_ms,
+        )
+        if correction is not None:
+            payload["correction"] = correction
+        if feedback is not None:
+            payload["feedback"] = feedback
         return {
-            "payload": self._typed_failure_payload(
-                request,
-                code=code,
-                retryable=retryable,
-                retry_after_unix_ms=retry_after_unix_ms,
-            ),
+            "payload": payload,
             "retryable": retryable,
             "retry_after_unix_ms": retry_after_unix_ms,
             "state": state,
@@ -3725,7 +3746,7 @@ class WebArtifactProjector:
                         "evidence_status": "discovery_only",
                     }
                 )
-        return {
+        model = {
             "surface": ProjectionSurface.MODEL.value,
             "kind": "web_search_snapshot",
             "artifact_ref": descriptor.artifact.artifact_ref if descriptor is not None else None,
@@ -3741,6 +3762,21 @@ class WebArtifactProjector:
             "sources": safe_sources,
             "novelty": payload.get("novelty"),
         }
+        for field in ("backend", "provider", "retryable", "retry_after_unix_ms", "correction", "feedback", "pagination"):
+            if field in payload:
+                model[field] = payload[field]
+        if "pagination" in model and len(canonical_json_bytes(model)) > 24 * 1024:
+            # Keep the continuation handle even for very long source strings.
+            # Do not truncate a URL into a different navigable target.
+            model.pop("intent")
+            model.pop("query_cluster")
+            for item in safe_sources:
+                if len(canonical_json_bytes(item)) > 4 * 1024:
+                    item["search_excerpt"] = ""
+                if len(canonical_json_bytes(item)) > 4 * 1024:
+                    item["url"] = None
+                    item["url_omitted"] = True
+        return model
 
 
 _WEB_PRODUCTION_COMPOSER_DORMANT = (
@@ -6425,9 +6461,20 @@ def create_web_tool_descriptors(
             "可由本工具真实回执的backend/provider确认渠道。"
             "只填写本工具原query、limit等参数，不填写API的count、Key、端点或原始用户问题；"
             "Key及渠道不能由搜索词或模型输入选择。过长缩短后重提，不猜结果或静默换渠道。"
+            + (
+                f"首查传query、intent和query_cluster；query必须在同一组内（合并空白后比较，"
+                f"最多{WEB_SEARCH_QUERY_CLUSTER_LIMIT}个不重复查询，通常写[query]即可）。"
+                "续页用pagination.next_call，不传intent或query_cluster；快照仅在当前任务内临时可用。"
+                "Interactive续页还须回显原query供现有授权核对；不是新查询，不访问上游。"
+                "工具失败先看回执状态和error；若有result，查看failure_code、correction或feedback。"
+                "修正后可在同一任务继续，不把失败当未命中。"
+                + SEARCH_STRATEGY_GUIDANCE
+                if production_kernel_managed
+                else ""
+            )
         ),
-        input_schema=_search_input_schema(),
-        output_schema=_search_output_schema(),
+        input_schema=_search_input_schema(paginated=production_kernel_managed),
+        output_schema=_search_output_schema(paginated=production_kernel_managed),
         output_projector_ref=WEB_SEARCH_PROJECTOR_REF,
         **common,
     )
@@ -6747,8 +6794,54 @@ def _stable_open_error_code(code: object) -> str:
     return "llm.web_open.operation_failed"
 
 
-def _search_input_schema() -> dict[str, JsonValue]:
+_SEARCH_CORRECTION_GUIDANCE = {
+    "invalid_query_text": "使用非空、最多512字符的查询词；query_cluster中的条目也不能为空。",
+    "query_not_in_cluster": "把当前query放入query_cluster；比较时会合并空白。只查当前词时可用[query]。",
+    "duplicate_normalized_query": "合并空白后去除query_cluster中的重复项，并保留当前query。",
+    "cluster_size_invalid": f"query_cluster须是1至{WEB_SEARCH_QUERY_CLUSTER_LIMIT}个不重复查询词，并包含当前query。",
+    "invalid_intent": "首查必须填写intent：简短的purpose和非空的unknowns字符串列表。",
+    "invalid_purpose": "intent.purpose须是非空字符串，最多2048字符。",
+    "invalid_unknowns": "intent.unknowns须有1至32个非空条目，每项最多1024字符。",
+    "duplicate_unknown": "去除intent.unknowns中的重复条目。",
+    "invalid_prior_sources": "只传回执中的不同source_identity_ref（最多512项），也可直接省略prior_source_identity_refs。",
+    "invalid_query_parameters": "检查query是否非空且无控制字符；可省略region等筛选参数后修正重提。",
+    "provider_query_too_long": "当前DeepSeek搜索查询最多128个字符；缩短query并把新query写入query_cluster。",
+    "invalid_page_request": "续页用当前快照的pagination.next_call，不传intent或query_cluster；首查不传snapshot_id或page。",
+    "snapshot_query_mismatch": "续页的query只能回显创建该快照时的原查询词；请按当前快照的pagination.next_call重提。",
+}
+
+
+def _search_correction(field: str, reason: str) -> dict[str, JsonValue]:
+    return {"field": field, "reason": reason, "guidance": _SEARCH_CORRECTION_GUIDANCE[reason]}
+
+
+def _search_request_correction(error: Exception) -> dict[str, JsonValue]:
+    if isinstance(error, WebSearchDeclarationError):
+        return _search_correction(error.field, error.reason)
+    return _search_correction("query", "invalid_query_parameters")
+
+
+def _search_success_spec(payload: dict[str, Any]) -> dict[str, Any]:
+    return {"payload": payload, "retryable": False, "retry_after_unix_ms": None,
+            "state": ToolAttemptState.SUCCEEDED, "error_code": None}
+
+
+def _search_page_payload(page: dict[str, Any]) -> dict[str, Any]:
+    sources = page["rows"]
+    new_refs = [row["source_identity_ref"] for row in sources if row["novelty"] == "new_candidate"]
+    duplicate_refs = [row["source_identity_ref"] for row in sources if row["novelty"] == "duplicate_candidate"]
     return {
+        "schema_version": "1.0", "kind": "web_search_snapshot", "evidence_status": "discovery_only",
+        "search_snapshot_is_page_body": False, **page["metadata"], "sources": sources,
+        "pagination": page["pagination"],
+        "novelty": {"new_source_identity_refs": new_refs, "duplicate_source_identity_refs": duplicate_refs,
+                    "new_source_count": len(new_refs), "duplicate_source_count": len(duplicate_refs),
+                    "zero_gain": not new_refs},
+    }
+
+
+def _search_input_schema(*, paginated: bool) -> dict[str, JsonValue]:
+    schema = {
         "type": "object",
         "additionalProperties": False,
         "required": ["query", "intent", "query_cluster"],
@@ -6771,7 +6864,7 @@ def _search_input_schema() -> dict[str, JsonValue]:
             "query_cluster": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": 64,
+                "maxItems": WEB_SEARCH_QUERY_CLUSTER_LIMIT if paginated else 64,
                 "items": {"type": "string", "minLength": 1, "maxLength": 512},
             },
             "prior_source_identity_refs": {
@@ -6786,19 +6879,41 @@ def _search_input_schema() -> dict[str, JsonValue]:
             "time_range": {"enum": ["day", "week", "month", "year"]},
         },
     }
+    if paginated:
+        # Mode-specific requirements stay in the backend, outside the
+        # provider-facing object schema and before any I/O.
+        schema.pop("required")
+        properties = schema["properties"]
+        properties["query"]["description"] = "首查必填。Interactive续页回显快照原词供授权核对，不会重搜；Module续页可省略。"
+        properties["intent"]["description"] = "首查必填；续页省略。"
+        properties["query_cluster"]["description"] = "首查必填，包含当前query，各项合并空白后须唯一；续页省略。"
+        properties["limit"]["description"] = f"首查最多取{SEARCH_FETCH_LIMIT}条，默认{SEARCH_FETCH_LIMIT}；不是页大小。"
+        snapshot_id = {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+        properties.update(
+            snapshot_id={**snapshot_id, "description": "续页必填，来自当前任务最新快照的pagination。"},
+            page={"type": "integer", "minimum": 1, "maximum": SEARCH_FETCH_LIMIT // PAGE_SIZE,
+                  "description": "续页必填，取当前快照的页码。"},
+            after_miss={**snapshot_id, "description": "同一问题无果后换词时，带上上一批的snapshot_id；续页省略。"},
+        )
+    return schema
 
 
-def _search_output_schema() -> dict[str, JsonValue]:
-    return {
+def _search_output_schema(*, paginated: bool) -> dict[str, JsonValue]:
+    schema = {
         "type": "object",
         "required": ["kind", "evidence_status", "sources", "novelty"],
         "properties": {
             "kind": {"const": "web_search_snapshot"},
             "evidence_status": {"const": "discovery_only"},
-            "sources": {"type": "array", "maxItems": 20},
+            "sources": {"type": "array", "maxItems": PAGE_SIZE if paginated else 20},
             "novelty": {"type": "object"},
         },
     }
+    if paginated:
+        schema["properties"].update(
+            pagination={"type": "object"}, correction={"type": "object"}, feedback={"type": "string"},
+        )
+    return schema
 
 
 def _open_input_schema() -> dict[str, JsonValue]:

@@ -1813,6 +1813,7 @@ pub fn server_migration_set() -> Result<MigrationSet, PostgresRuntimeError> {
             MigrationDefinition::new(34, include_str!("conversation_files_migration.sql"))?,
             MigrationDefinition::new(35, include_str!("conversation_display_cache_migration.sql"))?,
             MigrationDefinition::new(36, CONVERSATION_SESSIONS_MIGRATION_SQL)?,
+            MigrationDefinition::new(37, include_str!("conversation_publication_parts_migration.sql"))?,
         ],
     )?
     .with_apply_hooks(vec![MigrationApplyHook::new(

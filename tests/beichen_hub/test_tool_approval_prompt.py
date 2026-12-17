@@ -18,12 +18,12 @@ def test_confirmation_reuses_only_public_speech_for_exact_call(speech):
         ChatMessage(role="assistant", content=[ContentPart(type="text", text=speech)],
                     tool_calls=[ToolCall(call_id="current", name="test_tool", arguments={})]),
     ])
-    assert _tool_confirmation_prompt(session, call, message_event("prompt")) == speech
+    assert _tool_confirmation_prompt(session, call, message_event("prompt"), subject="Write sample file") == speech
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("请整理文件", "这一步需要你确认后才能执行。是否继续？"),
-    ("Please organize the files", "This step needs your confirmation before it can run. Continue?"),
+    ("请整理文件", "接下来这一步是：Write sample file。需要你确认后才能执行，是否继续？"),
+    ("Please organize the files", "The next action is: Write sample file. It needs your confirmation before it can run. Continue?"),
 ])
 def test_missing_speech_does_not_reuse_previous_turn(text, expected):
     call = ToolCallItem(tool_name="test_tool", provider_call_id="current", arguments={})
@@ -33,4 +33,4 @@ def test_missing_speech_does_not_reuse_previous_turn(text, expected):
         ChatMessage(role="assistant", content=[],
                     tool_calls=[ToolCall(call_id="current", name="test_tool", arguments={})]),
     ])
-    assert _tool_confirmation_prompt(session, call, message_event("prompt", text=text)) == expected
+    assert _tool_confirmation_prompt(session, call, message_event("prompt", text=text), subject="Write sample file") == expected

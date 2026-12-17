@@ -3,6 +3,7 @@ export {
   chooseNativeImport,
   closeNotebookSource,
   exportNotebookBytes,
+  getNotebookFileImportPort,
   openNotebookSource,
   openSelectedNotebookSource,
   setNotebookProjectionHost,

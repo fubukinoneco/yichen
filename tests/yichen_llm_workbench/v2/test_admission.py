@@ -441,7 +441,7 @@ def test_runtime_instance_scopes_new_execution_identity(tmp_path: Path) -> None:
     assert first_response.execution_id != second_response.execution_id
 
 
-def test_clean_runtime_discards_all_task_state_and_preserves_configuration(
+def test_clean_runtime_discards_executor_and_preserves_owner_history_and_configuration(
     tmp_path: Path,
 ) -> None:
     data_root = tmp_path / "data"
@@ -452,7 +452,16 @@ def test_clean_runtime_discards_all_task_state_and_preserves_configuration(
     )
     response = controller.submit(_request(), origin=_origin())
     assert response.execution_id is not None
-    (kernel_root / "final_ledger" / "completed.json").write_bytes(b"completed")
+    retained = {
+        kernel_root / "final_ledger" / "completed.json": b"legacy-final",
+        kernel_root / "final_ledger" / "receipts" / "original" / "terminal_report" / "receipt.json": b"legacy-ack",
+        kernel_root / "business-history" / "completed.jsonl": b"original-journal",
+        kernel_root / "business-history" / "completed.tool-images.v2.jsonl": b"original-image-fact",
+        kernel_root / "current-artifacts" / "original.bin": b"opaque-artifact",
+    }
+    for path, content in retained.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
     control = data_root / "v2_control" / "settings.json"
     control.parent.mkdir(parents=True)
     control.write_bytes(b"control")
@@ -468,7 +477,7 @@ def test_clean_runtime_discards_all_task_state_and_preserves_configuration(
 
     assert result == ()
     assert TaskExecutionStore(kernel_root).list_live_execution_ids() == ()
-    assert not (kernel_root / "final_ledger" / "completed.json").exists()
+    assert {path: path.read_bytes() for path in retained} == retained
     assert control.read_bytes() == b"control"
     assert ocr_policy.read_bytes() == b"ocr-policy"
     assert tuple((data_root / "v2_discarded_runtime").iterdir()) == ()
@@ -559,6 +568,9 @@ def test_clean_runtime_restart_finishes_interrupted_discard_transaction(
     old_state = data_root / "v2_kernel" / "task_state_v2" / "old"
     old_state.mkdir(parents=True)
     (old_state / "task.json").write_bytes(b"old")
+    retained = data_root / "v2_kernel" / "business-history" / "completed.jsonl"
+    retained.parent.mkdir()
+    retained.write_bytes(b"history")
     control = data_root / "v2_control" / "settings.json"
     control.parent.mkdir(parents=True)
     control.write_bytes(b"control")
@@ -583,6 +595,7 @@ def test_clean_runtime_restart_finishes_interrupted_discard_transaction(
 
     assert TaskExecutionStore(data_root / "v2_kernel").list_live_execution_ids() == ()
     assert not (data_root / "v2_kernel" / "task_state_v2" / "old").exists()
+    assert retained.read_bytes() == b"history"
     assert control.read_bytes() == b"control"
     assert tuple((data_root / "v2_discarded_runtime").iterdir()) == ()
 
@@ -605,6 +618,60 @@ def test_clean_runtime_does_not_follow_redirected_old_kernel(tmp_path: Path) -> 
     assert sentinel.read_bytes() == b"external"
     assert (data_root / "v2_kernel").is_dir()
     assert not (data_root / "v2_kernel").is_symlink()
+
+
+def test_clean_runtime_does_not_treat_redirect_as_retained_owner_leaf(tmp_path: Path) -> None:
+    data_root = tmp_path / "data"
+    kernel = data_root / "v2_kernel"
+    kernel.mkdir(parents=True)
+    external = tmp_path / "external"
+    external.mkdir()
+    sentinel = external / "not-workbench-history"
+    sentinel.write_bytes(b"external")
+    _create_directory_redirect(kernel / "business-history", external)
+    begin_clean_runtime_instance(data_root, runtime_instance_ref="runtime:redirected-history")
+    assert sentinel.read_bytes() == b"external"
+    assert runtime_instances_module._entry_kind(kernel / "business-history") == "missing"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows owner path case aliases only")
+def test_clean_runtime_keeps_windows_case_alias_of_original_history(tmp_path: Path) -> None:
+    data_root = tmp_path / "data"
+    kernel = data_root / "v2_kernel"
+    spelling = kernel / "Business-History"
+    spelling.mkdir(parents=True)
+    (spelling / "original.jsonl").write_bytes(b"old authority")
+    begin_clean_runtime_instance(data_root, runtime_instance_ref="runtime:case-history")
+    assert (spelling / "original.jsonl").read_bytes() == b"old authority"
+
+
+def test_older_interrupted_payload_holds_history_without_overwriting_active_owner(tmp_path: Path) -> None:
+    data_root = tmp_path / "data"
+    discard_root = data_root / "v2_discarded_runtime"
+    transaction_id = "discard-1777000002000-0123456789ab"
+    payload = discard_root / (transaction_id + ".payload")
+    prior_history = payload / "business-history" / "original.jsonl"
+    prior_history.parent.mkdir(parents=True)
+    prior_history.write_bytes(b"previous evidence")
+    manifest = discard_root / (transaction_id + ".json")
+    manifest.write_text(json.dumps({"schema_version": "workbench-runtime-discard.v1", "transaction_id": transaction_id,
+        "payload_name": payload.name, "created_at_unix_ms": 1777000002000}), encoding="utf-8")
+    current = data_root / "v2_kernel" / "business-history" / prior_history.name
+    current.parent.mkdir(parents=True)
+    current.write_bytes(b"active owner evidence")
+    old_executor = current.parent.parent / "queue"
+    old_executor.write_bytes(b"must not reactivate")
+
+    begin_clean_runtime_instance(data_root, runtime_instance_ref="runtime:review-needed",
+        _cleanup_deadline_ms=10_000, _monotonic_clock=lambda: 1.0)
+
+    assert prior_history.read_bytes() == b"previous evidence"
+    assert current.read_bytes() == b"active owner evidence"
+    assert not old_executor.exists()
+    assert set(discard_root.iterdir()) == {manifest, payload}
+    marker = json.loads((data_root / "v2_runtime_instance.json").read_text(encoding="utf-8"))
+    assert marker["discard_cleanup_error_kind"] == "RetainedHistoryReviewRequired"
+    assert marker["observed_discard_cleanup_gap_count"] == 1
 
 
 def test_clean_runtime_does_not_follow_redirected_discard_root(tmp_path: Path) -> None:

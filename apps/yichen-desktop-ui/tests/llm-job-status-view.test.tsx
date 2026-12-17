@@ -79,6 +79,9 @@ test("model role status describes disabled, failed, ready and running states", (
 
   assert.equal(roleStatusLabel(base), "可用");
   assert.equal(roleStatusLabel({ ...base, enabled: false }), "已关闭");
+  for (const enabled of [true, false]) {
+    assert.equal(roleStatusLabel({ ...base, enabled, availability: "unavailable", channel_id: null, model_id: null }), "配置不可用");
+  }
   assert.equal(
     roleStatusLabel({ ...base, availability: "unavailable" }),
     "无法连接",

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::json;
 use yichen_contracts::{
     BEICHEN_FRONTEND_EMBED_OPERATION, SIDECAR_MAX_FRAME_BYTES, SIDECAR_MAX_HOST_PAYLOAD_BYTES,
-    SIDECAR_MAX_RESULT_BYTES, SIDECAR_PROTOCOL_VERSION, SidecarCancel, SidecarFailure,
+    SIDECAR_MAX_IN_FLIGHT, SIDECAR_MAX_RESULT_BYTES, SIDECAR_PROTOCOL_VERSION, SidecarCancel, SidecarFailure,
     SidecarHello, SidecarHelloAccepted,
     SidecarHostFailure, SidecarHostRequest, SidecarHostResult, SidecarInboundFrame,
     SidecarOutboundFrame, SidecarRequest, SidecarShutdown, SidecarStreamEvent,
@@ -31,6 +31,8 @@ use yichen_process_native::KillOnCloseJob;
 
 mod private_control;
 mod runtime_lifetime;
+#[cfg(all(test, windows))]
+mod ordinary_recovery_tests;
 use private_control::{PRIVATE_CHANNEL_REQUEST_PREFIX, PRIVATE_FURNACE_REQUEST_PREFIX, PRIVATE_SEQUENCE_REQUEST_PREFIX, PriorityInput, PriorityPipe};
 pub use private_control::{
     MANAGED_SIDECAR_CHANNEL_STATE_OPERATION, ManagedSidecarChannelStatePort,
@@ -46,6 +48,7 @@ pub use runtime_lifetime::{
 
 const SESSION_TOKEN_BYTES: usize = 32;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(8);
+const WORKBENCH_COLD_STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(8);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const HEALTH_INTERVAL: Duration = Duration::from_secs(5);
@@ -81,6 +84,10 @@ const CANCEL_RESPONSE_TIMEOUT: Duration = Duration::from_secs(2);
 const BEICHEN_BACKGROUND_REQUEST_PREFIX: &str = "private-beichen-background-";
 const BEICHEN_BACKGROUND_REQUEST_BUSY: &str = "beichen.background_request_busy";
 const BEICHEN_BACKGROUND_DRAIN_LIMIT: usize = 32;
+const BEICHEN_REVALIDATION_HEALTH_PREFIX: &str = "private-beichen-recheck-";
+const BEICHEN_MAX_DRAINED_REQUEST_IDS: usize = 256;
+const BEICHEN_ORDINARY_SLOTS_EXHAUSTED: &str = "beichen.ordinary_request_slots_exhausted";
+const BEICHEN_ORDINARY_STALL_CHECKS: u8 = 3;
 const MAX_DIAGNOSTIC_STDERR_BYTES: usize = 16 * 1024;
 const MAX_DIAGNOSTIC_FAILURE_HISTORY: usize = 8;
 const MAX_DEFERRED_OUTPUT_FRAMES: usize = 4_096;
@@ -107,6 +114,7 @@ fn conversation_session_operation(operation: &str) -> bool {
     matches!(operation,
         "conversation.session_list" | "conversation.session_create" | "conversation.session_rename"
         | "conversation.session_close" | "conversation.session_admit" | "conversation.session_attachment_admit"
+        | "conversation.session_citations"
         | "framework.session.list" | "framework.session.create"
         | "framework.session.rename" | "framework.session.close")
 }
@@ -133,6 +141,26 @@ fn beichen_background_operation(operation: &str) -> bool {
             | "xingshi.formal.health.update"
             | "beichen.xingshi.notice"
     )
+}
+
+/// Exact safe operation names for ordinary-request diagnostics, not a dispatch policy.
+pub fn beichen_ordinary_diagnostic_operation_allowed(operation: &str) -> bool {
+    matches!(operation,
+        "settings.prompt.read" | "settings.notebook.read" | "settings.work_mode.read"
+            | "settings.sequence.monitoring.read" | "framework.live_poll"
+    )
+}
+
+fn beichen_private_response_id(id: &str) -> bool {
+    id.starts_with(BEICHEN_BACKGROUND_REQUEST_PREFIX)
+        || id.starts_with(BEICHEN_REVALIDATION_HEALTH_PREFIX)
+}
+
+fn beichen_preserves_durable_feedback_route(operation: &str, id: &str) -> bool {
+    // These exact host-owned feedback routes carry their own TTL and scope.
+    // Losing the submit receipt does not revoke an already-admitted delivery.
+    id.starts_with("workbench-terminal-")
+        && matches!(operation, "beichen.workbench.terminal" | "beichen.workbench.submission_rejected")
 }
 
 fn shared_service_host_request(request: &SidecarHostRequest) -> bool {
@@ -489,6 +517,16 @@ impl ManagedSidecarProfile {
             .map_or(STARTUP_TIMEOUT, |policy| policy.core_startup_timeout())
     }
 
+    fn workbench_cold_startup_timeout(&self) -> Option<Duration> {
+        if self.process_id.as_str() != "llm.workbench.sidecar"
+            || self.bootstrap_mode != ManagedSidecarBootstrapMode::AuthenticatedRuntimeLoading
+        {
+            return None;
+        }
+        self.runtime_initialization_timeout
+            .map(|initialization| WORKBENCH_COLD_STARTUP_TIMEOUT.min(initialization))
+    }
+
     fn health_timeout(&self) -> Duration {
         self.supervision_policy
             .map_or(HEALTH_TIMEOUT, |policy| policy.health_timeout())
@@ -767,16 +805,7 @@ impl BeichenBackgroundSlot {
         if matches!(self, Self::Disabled) {
             return false;
         }
-        let (id, terminal) = match frame {
-            SidecarOutboundFrame::Event(event) => (event.request_id.as_str(), false),
-            SidecarOutboundFrame::Result(result) => (result.request_id.as_str(), true),
-            SidecarOutboundFrame::Failure(failure) => match failure.request_id.as_deref() {
-                Some(id) => (id, true),
-                None => return false,
-            },
-            SidecarOutboundFrame::CancelAccepted(cancel) => (cancel.request_id.as_str(), false),
-            _ => return false,
-        };
+        let Some((id, terminal)) = response_frame_id(frame) else { return false; };
         if !id.starts_with(BEICHEN_BACKGROUND_REQUEST_PREFIX) || waiting_for == Some(id) {
             return false;
         }
@@ -789,6 +818,85 @@ impl BeichenBackgroundSlot {
     }
 }
 
+fn response_frame_id(frame: &SidecarOutboundFrame) -> Option<(&str, bool)> {
+    match frame {
+        SidecarOutboundFrame::Event(event) => Some((&event.request_id, false)),
+        SidecarOutboundFrame::Result(result) => Some((&result.request_id, true)),
+        SidecarOutboundFrame::Failure(failure) => Some((failure.request_id.as_deref()?, true)),
+        SidecarOutboundFrame::CancelAccepted(cancel) => Some((&cancel.request_id, false)),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct BeichenOrdinaryRecovery {
+    unresolved: HashSet<String>,
+    drained: VecDeque<String>,
+    revalidation: Option<BeichenOrdinaryRevalidation>,
+    protocol_failure: Option<ManagedSidecarErrorKind>,
+    consecutive_saturated_checks: u8,
+}
+
+impl BeichenOrdinaryRecovery {
+    fn contains(&self, id: &str) -> bool {
+        self.unresolved.contains(id) || self.drained.iter().any(|retired| retired == id)
+    }
+
+    fn saturated(&self) -> bool {
+        self.unresolved.len() >= usize::from(SIDECAR_MAX_IN_FLIGHT)
+    }
+
+    fn discard_late_reply(&mut self, frame: &SidecarOutboundFrame) -> bool {
+        let Some((id, terminal)) = response_frame_id(frame) else { return false; };
+        if self.unresolved.contains(id) {
+            if terminal {
+                self.unresolved.remove(id);
+                self.consecutive_saturated_checks = 0;
+                if self.drained.len() == BEICHEN_MAX_DRAINED_REQUEST_IDS {
+                    self.drained.pop_front();
+                }
+                self.drained.push_back(id.to_owned());
+            }
+            return true;
+        }
+        self.drained.iter().any(|retired| retired == id)
+    }
+}
+
+struct BeichenOrdinaryRevalidation {
+    next_at: Instant,
+    diagnostic_observer: Option<ManagedSidecarDiagnosticObserver>,
+    request_sequence: u64,
+    operation_class: &'static str,
+    request_started_at: Instant,
+}
+
+impl BeichenOrdinaryRevalidation {
+    fn observe(&self, generation: u64, error: Option<ManagedSidecarErrorKind>) {
+        ManagedSidecarManager::emit_request_diagnostic(
+            self.diagnostic_observer.as_ref(), generation, self.request_sequence, self.operation_class,
+            "ordinary_revalidation_finished", elapsed_millis(self.request_started_at),
+            Some(if error.is_some() { "failed" } else { "succeeded" }), error, None,
+        );
+    }
+}
+
+fn discard_stale_beichen_frame(
+    background: &mut BeichenBackgroundSlot,
+    ordinary: &mut BeichenOrdinaryRecovery,
+    frame: &SidecarOutboundFrame,
+    active_private_id: Option<&str>,
+) -> bool {
+    if matches!(background, BeichenBackgroundSlot::Disabled) {
+        return false;
+    }
+    background.discard_stale_reply(frame, active_private_id)
+        || ordinary.discard_late_reply(frame)
+        || response_frame_id(frame).is_some_and(|(id, _)| {
+            id.starts_with(BEICHEN_REVALIDATION_HEALTH_PREFIX) && active_private_id != Some(id)
+        })
+}
+
 struct RunningSidecar {
     _job: Option<KillOnCloseJob>,
     child: Child,
@@ -798,6 +906,7 @@ struct RunningSidecar {
     library_requests: HashSet<String>,
     retired_library_requests: HashSet<String>,
     beichen_background: BeichenBackgroundSlot,
+    beichen_ordinary_recovery: BeichenOrdinaryRecovery,
     stderr: Arc<Mutex<BoundedStderr>>,
     stderr_reader: Option<JoinHandle<()>>,
     last_health_check: Instant,
@@ -823,6 +932,7 @@ enum ChildTerminationOutcome {
 enum HealthPoll {
     Heartbeat,
     BootstrapProgress,
+    BeichenOrdinaryRevalidation,
 }
 
 #[derive(Clone, Debug)]
@@ -898,8 +1008,14 @@ type BackgroundHostRequestHandler =
 struct BackgroundHostRequestRoutes {
     handlers: HashMap<String, BackgroundHostRequestHandler>,
     asynchronous: HashSet<String>,
-    pending: Mutex<Vec<Receiver<SidecarInboundFrame>>>,
+    pending: Mutex<Vec<PendingHostResponse>>,
     wakeup: Option<mpsc::SyncSender<()>>,
+}
+
+struct PendingHostResponse {
+    parent_id: String,
+    start_fence: Arc<AtomicBool>,
+    response: Receiver<SidecarInboundFrame>,
 }
 
 impl BackgroundHostRequestRoutes {
@@ -932,13 +1048,34 @@ impl BackgroundHostRequestRoutes {
         self.handlers.remove(parent_request_id).is_some()
     }
 
-    fn clear(&mut self) {
-        self.handlers.clear();
-        self.asynchronous.clear();
+    fn retire_parent(&mut self, parent_request_id: &str) {
+        self.unregister(parent_request_id);
         self.pending
             .get_mut()
             .unwrap_or_else(|error| error.into_inner())
-            .clear();
+            .retain(|pending| {
+                if pending.parent_id != parent_request_id {
+                    return true;
+                }
+                // An already started handler may have effects. Do not start
+                // queued work or deliver a retained response after revocation.
+                pending.start_fence.store(true, Ordering::Release);
+                false
+            });
+    }
+
+    fn clear(&mut self) {
+        self.handlers.clear();
+        self.asynchronous.clear();
+        let pending = self.pending.get_mut().unwrap_or_else(|error| error.into_inner());
+        for exchange in pending.drain(..) {
+            exchange.start_fence.store(true, Ordering::Release);
+        }
+    }
+
+    fn can_dispatch_without_sync(&self, request: &SidecarHostRequest) -> bool {
+        self.asynchronous.contains(&request.parent_request_id)
+            || !self.handlers.contains_key(&request.parent_request_id)
     }
 
     fn dispatch(&self, request: &SidecarHostRequest) -> Option<HostRequestDispatch> {
@@ -957,9 +1094,14 @@ impl BackgroundHostRequestRoutes {
             let owned_request = request.clone();
             let (sender, receiver) = mpsc::channel();
             let wakeup = self.wakeup.clone();
+            let start_fence = Arc::new(AtomicBool::new(false));
+            let handler_fence = Arc::clone(&start_fence);
             match thread::Builder::new()
                 .name("yichen-conversation-host".to_owned())
                 .spawn(move || {
+                    if handler_fence.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
                     let result = invoke_host_request_handler(|| handler(&owned_request));
                     if sender.send(host_response_frame(&owned_request, result).frame).is_ok()
                         && let Some(wakeup) = wakeup
@@ -968,7 +1110,11 @@ impl BackgroundHostRequestRoutes {
                     }
                 }) {
                 Ok(_) => {
-                    pending.push(receiver);
+                    pending.push(PendingHostResponse {
+                        parent_id: request.parent_request_id.clone(),
+                        start_fence,
+                        response: receiver,
+                    });
                     return None;
                 }
                 Err(_) => {
@@ -991,7 +1137,7 @@ impl BackgroundHostRequestRoutes {
         self.pending
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|receiver| match receiver.try_recv() {
+            .retain(|pending| match pending.response.try_recv() {
                 Ok(frame) => {
                     frames.push(frame);
                     false
@@ -1428,7 +1574,10 @@ impl ManagedSidecarManager {
     ) -> Result<(), ManagedSidecarError> {
         let parent_request_id = parent_request_id.into();
         if self.config.is_normal_beichen()
-            && parent_request_id.starts_with(BEICHEN_BACKGROUND_REQUEST_PREFIX)
+            && (beichen_private_response_id(&parent_request_id)
+                || self.running.as_ref().is_some_and(|running| {
+                    running.beichen_ordinary_recovery.contains(&parent_request_id)
+                }))
         {
             return Err(ManagedSidecarError::new(ManagedSidecarErrorKind::ReservedOperation));
         }
@@ -1547,8 +1696,14 @@ impl ManagedSidecarManager {
                 ManagedSidecarErrorKind::NotRunning,
             ));
         }
+        if let Some(kind) = self.beichen_runtime_protocol_failure() {
+            return Err(ManagedSidecarError::new(kind));
+        }
 
         let mut outcome = ManagedSidecarBackgroundHostRequestDrain::default();
+        if let Some(running) = self.running.as_mut() {
+            drain_deferred_stale_beichen_frames(running, None);
+        }
         loop {
             for frame in self.background_host_request_routes.completed() {
                 if let Some(running) = self.running.as_mut() {
@@ -1588,7 +1743,8 @@ impl ManagedSidecarManager {
                     .as_mut()
                     .ok_or_else(|| ManagedSidecarError::new(ManagedSidecarErrorKind::NotRunning))?;
                 if is_private_schedule_cancel_ack(&frame)
-                    || running.beichen_background.discard_stale_reply(&frame, None)
+                    || discard_stale_beichen_frame(&mut running.beichen_background,
+                        &mut running.beichen_ordinary_recovery, &frame, None)
                 {
                     continue;
                 }
@@ -1695,6 +1851,29 @@ impl ManagedSidecarManager {
         };
         let startup_started_at = Instant::now();
         self.supervision.initialization_started_at = Some(startup_started_at);
+        // Every newly spawned Workbench worker shares one transport deadline across hello and
+        // its first health probe. Later health and the overall initialization keep their budgets.
+        let cold_startup_timeout = self.config.profile.workbench_cold_startup_timeout();
+        let cold_startup_budget = cold_startup_timeout
+            .map(|timeout| ReplyBudget::ColdStartup(startup_started_at + timeout));
+        let startup_observer = cold_startup_timeout.zip(self.diagnostic_observer.clone());
+        let startup_generation = self.worker_generation;
+        let startup_caller_sequence = self.diagnostic_caller_sequence;
+        let observe_startup = |phase, outcome, error_kind: Option<ManagedSidecarErrorKind>| {
+            if let Some((timeout, observer)) = &startup_observer {
+                observer(json!({
+                    "source": "managed_sidecar",
+                    "worker_generation": startup_generation,
+                    "caller_request_sequence": startup_caller_sequence,
+                    "operation_class": "startup",
+                    "phase": phase,
+                    "elapsed_ms": elapsed_millis(startup_started_at),
+                    "startup_timeout_ms": timeout.as_millis() as u64,
+                    "outcome": outcome,
+                    "error_kind": error_kind.map(diagnostic_error_kind),
+                }));
+            }
+        };
 
         let token = random_hex(SESSION_TOKEN_BYTES)?;
         let mut command = hidden_command(&self.config.executable);
@@ -1735,9 +1914,15 @@ impl ManagedSidecarManager {
                 .env_remove(TEST_CAPTURE_SESSION_ENVIRONMENT)
                 .env_remove(TEST_CAPTURE_DEADLINE_ENVIRONMENT);
         }
+        observe_startup("startup_spawn_started", None, None);
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
+                observe_startup(
+                    "startup_spawn_finished",
+                    Some("failed"),
+                    Some(ManagedSidecarErrorKind::StartupFailed),
+                );
                 self.record_start_failure(ExitCause::SpawnFailed, "spawn_failed");
                 return Err(ManagedSidecarError::io(
                     ManagedSidecarErrorKind::StartupFailed,
@@ -1745,6 +1930,7 @@ impl ManagedSidecarManager {
                 ));
             }
         };
+        observe_startup("startup_spawn_finished", Some("succeeded"), None);
         self.snapshot.operating_system_pid = Some(child.id());
         let job = match attach_kill_on_close_job(&child) {
             Ok(job) => job,
@@ -1816,14 +2002,21 @@ impl ManagedSidecarManager {
             } else {
                 BeichenBackgroundSlot::Disabled
             },
+            beichen_ordinary_recovery: BeichenOrdinaryRecovery::default(),
             stderr,
             stderr_reader: Some(stderr_reader),
             last_health_check: Instant::now(),
             termination_requested: false,
         };
-        let authentication_timeout =
-            authentication_stage_timeout(&self.config.profile, startup_started_at);
-        if let Err(mut error) = authenticate(&mut running, token, authentication_timeout) {
+        observe_startup("startup_hello_started", None, None);
+        let authentication_budget = cold_startup_budget.unwrap_or_else(|| {
+            ReplyBudget::Response(authentication_stage_timeout(
+                &self.config.profile,
+                startup_started_at,
+            ))
+        });
+        if let Err(mut error) = authenticate(&mut running, token, authentication_budget) {
+            observe_startup("startup_hello_finished", Some("failed"), Some(error.kind()));
             let diagnostic = self.terminate_failed_start(
                 running,
                 ExitCause::HealthFailed,
@@ -1832,8 +2025,14 @@ impl ManagedSidecarManager {
             error.process_diagnostic = Some(Box::new(diagnostic.clone()));
             return Err(error);
         }
-        let initial_health_timeout =
-            startup_stage_timeout(&self.config.profile, startup_started_at);
+        observe_startup("startup_hello_finished", Some("succeeded"), None);
+        observe_startup("startup_initial_health_started", None, None);
+        let initial_health_budget = cold_startup_budget.unwrap_or_else(|| {
+            ReplyBudget::Response(startup_stage_timeout(
+                &self.config.profile,
+                startup_started_at,
+            ))
+        });
         self.diagnostic_request_sequence = self.diagnostic_request_sequence.saturating_add(1);
         let diagnostic_observer = self.next_request_diagnostic_observer();
         let initial_health = match request_health(
@@ -1842,7 +2041,7 @@ impl ManagedSidecarManager {
             self.config.profile.bootstrap_contract(),
             self.config.profile.bootstrap_mode(),
             self.worker_generation,
-            initial_health_timeout,
+            initial_health_budget,
             false,
             &self.background_host_request_routes,
             self.config.profile.bootstrap_mode() == ManagedSidecarBootstrapMode::LegacyRuntimeReady,
@@ -1853,7 +2052,8 @@ impl ManagedSidecarManager {
         ) {
             Ok(snapshot) => snapshot,
             Err(mut error) => {
-                let _ = write_frame(
+                observe_startup("startup_initial_health_finished", Some("failed"), Some(error.kind()));
+                let _ = initial_health_budget.write(
                     &mut running.input,
                     &SidecarInboundFrame::Shutdown(SidecarShutdown {
                         protocol_version: SIDECAR_PROTOCOL_VERSION,
@@ -1872,6 +2072,7 @@ impl ManagedSidecarManager {
             match readiness_from_health(&initial_health, self.config.profile.bootstrap_mode()) {
                 Ok(readiness) => readiness,
                 Err(mut error) => {
+                    observe_startup("startup_initial_health_finished", Some("failed"), Some(error.kind()));
                     let diagnostic = self.terminate_failed_start(
                         running,
                         ExitCause::HealthFailed,
@@ -1894,6 +2095,11 @@ impl ManagedSidecarManager {
             }
         };
         if !valid_initial_readiness {
+            observe_startup(
+                "startup_initial_health_finished",
+                Some("failed"),
+                Some(ManagedSidecarErrorKind::BootstrapStateInvalid),
+            );
             self.terminate_failed_start(
                 running,
                 ExitCause::HealthFailed,
@@ -1904,6 +2110,7 @@ impl ManagedSidecarManager {
             ));
         }
         if let Err(mut error) = self.apply_health_snapshot(initial_health) {
+            observe_startup("startup_initial_health_finished", Some("failed"), Some(error.kind()));
             let diagnostic = self.terminate_failed_start(
                 running,
                 ExitCause::HealthFailed,
@@ -1912,6 +2119,7 @@ impl ManagedSidecarManager {
             error.process_diagnostic = Some(Box::new(diagnostic.clone()));
             return Err(error);
         }
+        observe_startup("startup_initial_health_finished", Some("succeeded"), None);
         self.running = Some(running);
         match initial_readiness {
             ManagedSidecarReadiness::RuntimeReady => {
@@ -1938,6 +2146,9 @@ impl ManagedSidecarManager {
     }
 
     fn health_for(&mut self, poll: HealthPoll) -> Result<ManagedSidecarHealth, ManagedSidecarError> {
+        if let Some(kind) = self.beichen_runtime_protocol_failure() {
+            return Err(ManagedSidecarError::new(kind));
+        }
         if self.pending_startup_child.is_some()
             || self
                 .running
@@ -1957,8 +2168,16 @@ impl ManagedSidecarManager {
         let bootstrap_contract = self.config.profile.bootstrap_contract().map(str::to_owned);
         let bootstrap_mode = self.config.profile.bootstrap_mode();
         let timeout = match poll {
-            HealthPoll::Heartbeat => self.config.profile.health_timeout(),
+            HealthPoll::Heartbeat | HealthPoll::BeichenOrdinaryRevalidation =>
+                self.config.profile.health_timeout(),
             HealthPoll::BootstrapProgress => BOOTSTRAP_HEALTH_SLICE,
+        };
+        let reply_budget = if poll == HealthPoll::BeichenOrdinaryRevalidation {
+            ReplyBudget::BeichenRevalidation(Instant::now().checked_add(timeout).ok_or_else(|| {
+                ManagedSidecarError::new(ManagedSidecarErrorKind::HealthCheckTimedOut)
+            })?)
+        } else {
+            ReplyBudget::Response(timeout)
         };
         let worker_generation = self.worker_generation;
         let allow_host_requests = bootstrap_mode == ManagedSidecarBootstrapMode::LegacyRuntimeReady
@@ -1977,7 +2196,7 @@ impl ManagedSidecarManager {
             bootstrap_contract.as_deref(),
             bootstrap_mode,
             worker_generation,
-            timeout,
+            reply_budget,
             self.supervision.readiness == ManagedSidecarReadiness::RuntimeReady,
             &self.background_host_request_routes,
             allow_host_requests,
@@ -2068,6 +2287,14 @@ impl ManagedSidecarManager {
 
     fn take_health_poll(&mut self, now: Instant) -> Option<HealthPoll> {
         let running = self.running.as_mut()?;
+        if let Some(revalidation) = running.beichen_ordinary_recovery.revalidation.as_mut() {
+            if now < revalidation.next_at {
+                return None;
+            }
+            running.last_health_check = now;
+            revalidation.next_at = now + self.config.profile.heartbeat_interval();
+            return Some(HealthPoll::BeichenOrdinaryRevalidation);
+        }
         let remaining = self.config.profile.heartbeat_interval()
             .saturating_sub(now.saturating_duration_since(running.last_health_check));
         if remaining.is_zero() {
@@ -2097,6 +2324,18 @@ impl ManagedSidecarManager {
         Some(HealthPoll::BootstrapProgress)
     }
 
+    fn beichen_runtime_protocol_failure(&self) -> Option<ManagedSidecarErrorKind> {
+        self.running.as_ref()?.beichen_ordinary_recovery.protocol_failure
+    }
+
+    fn observe_beichen_revalidation(&self, error: Option<ManagedSidecarErrorKind>) {
+        if let Some(revalidation) = self.running.as_ref()
+            .and_then(|running| running.beichen_ordinary_recovery.revalidation.as_ref())
+        {
+            revalidation.observe(self.worker_generation, error);
+        }
+    }
+
     fn retire_bootstrap_health(&mut self) {
         self.supervision.bootstrap_health_polls = None;
         if let Some(id) = self.supervision.pending_bootstrap_health.take()
@@ -2112,6 +2351,7 @@ impl ManagedSidecarManager {
         }
         if self.running.is_some() {
             if self.process_exited()? {
+                self.observe_beichen_revalidation(Some(ManagedSidecarErrorKind::NotRunning));
                 if self.snapshot.desired == DesiredProcessState::Stopped {
                     self.record_stopped_exit();
                 } else {
@@ -2124,6 +2364,12 @@ impl ManagedSidecarManager {
             {
                 return Ok(ManagedSidecarMaintenanceOutcome::NoAction);
             } else {
+                if let Some(kind) = self.beichen_runtime_protocol_failure() {
+                    self.observe_beichen_revalidation(Some(kind));
+                    self.terminate_running_and_capture_diagnostic()?;
+                    self.schedule_failure(ExitCause::HealthFailed, None, diagnostic_for_beichen_revalidation(kind));
+                    return Ok(ManagedSidecarMaintenanceOutcome::WorkerIsolated);
+                }
                 if self.initialization_expired() {
                     self.terminate_running_and_capture_diagnostic()?;
                     self.schedule_failure(
@@ -2133,19 +2379,37 @@ impl ManagedSidecarManager {
                     );
                     return Ok(ManagedSidecarMaintenanceOutcome::WorkerIsolated);
                 }
-                if let Some(poll) = self.take_health_poll(Instant::now())
-                    && let Err(error) = self.health_for(poll)
-                {
-                    let heartbeat_limit_reached = poll == HealthPoll::Heartbeat
-                        && self.supervision.consecutive_health_failures
-                            >= self.config.profile.missed_heartbeat_limit();
-                    if !transient_health_error(error.kind()) || heartbeat_limit_reached {
+                if let Some(poll) = self.take_health_poll(Instant::now()) {
+                    let result = self.health_for(poll);
+                    if poll == HealthPoll::BeichenOrdinaryRevalidation {
+                        self.observe_beichen_revalidation(result.as_ref().err().map(ManagedSidecarError::kind));
+                        if result.is_ok() && let Some(running) = self.running.as_mut() {
+                            running.beichen_ordinary_recovery.revalidation = None;
+                        }
+                    }
+                    if let Err(error) = result {
+                        let heartbeat_limit_reached = poll != HealthPoll::BootstrapProgress
+                            && self.supervision.consecutive_health_failures
+                                >= self.config.profile.missed_heartbeat_limit();
+                        if !transient_health_error(error.kind()) || heartbeat_limit_reached {
+                            self.terminate_running_and_capture_diagnostic()?;
+                            self.schedule_failure(
+                                ExitCause::HealthFailed,
+                                None,
+                                if poll == HealthPoll::BeichenOrdinaryRevalidation {
+                                    diagnostic_for_beichen_revalidation(error.kind())
+                                } else {
+                                    diagnostic_for_error(error.kind())
+                                },
+                            );
+                        }
+                    }
+                    if let Some(running) = self.running.as_mut()
+                        && let Some(diagnostic) = assess_beichen_ordinary_saturation(running)
+                    {
                         self.terminate_running_and_capture_diagnostic()?;
-                        self.schedule_failure(
-                            ExitCause::HealthFailed,
-                            None,
-                            diagnostic_for_error(error.kind()),
-                        );
+                        self.schedule_failure(ExitCause::HealthFailed, None, diagnostic);
+                        return Ok(ManagedSidecarMaintenanceOutcome::WorkerIsolated);
                     }
                 }
                 if self.running.is_some() {
@@ -2403,6 +2667,9 @@ impl ManagedSidecarManager {
         max_output_bytes: u32,
         prefix: &str,
     ) -> Result<ManagedSidecarLibraryRequest, ManagedSidecarError> {
+        if let Some(kind) = self.beichen_runtime_protocol_failure() {
+            return Err(ManagedSidecarError::new(kind));
+        }
         let shared_fence = prefix == SHARED_CHANNEL_FENCE_REQUEST_PREFIX && self.shared_services_ready();
         if prefix == SHARED_CHANNEL_FENCE_REQUEST_PREFIX && !shared_fence {
             return Err(ManagedSidecarError::new(ManagedSidecarErrorKind::RuntimeNotReady));
@@ -2629,7 +2896,7 @@ impl ManagedSidecarManager {
         };
         if !allowed
             || (self.config.is_normal_beichen()
-                && request_id.starts_with(BEICHEN_BACKGROUND_REQUEST_PREFIX))
+                && beichen_private_response_id(&request_id))
         {
             return Err(ManagedSidecarError::new(
                 ManagedSidecarErrorKind::ReservedOperation,
@@ -2639,6 +2906,9 @@ impl ManagedSidecarManager {
             return Err(ManagedSidecarError::new(
                 ManagedSidecarErrorKind::RequestCancelled,
             ));
+        }
+        if let Some(kind) = self.beichen_runtime_protocol_failure() {
+            return Err(ManagedSidecarError::new(kind));
         }
         if self.snapshot.phase != ProcessPhase::Running
             || self.pending_startup_child.is_some()
@@ -2655,6 +2925,9 @@ impl ManagedSidecarManager {
             .as_mut()
             .filter(|running| !running.termination_requested)
             .ok_or_else(|| ManagedSidecarError::new(ManagedSidecarErrorKind::NotRunning))?;
+        if running.beichen_ordinary_recovery.contains(&request_id) {
+            return Err(beichen_ordinary_deadline());
+        }
         let (pending, other_pending) = if frontend {
             (&mut self.pending_frontend_observation, &self.pending_task_observation)
         } else {
@@ -2891,6 +3164,7 @@ impl ManagedSidecarManager {
         policy: RequestPolicy,
     ) -> Result<serde_json::Value, ManagedSidecarError> {
         let normal_beichen = self.config.is_normal_beichen();
+        let normal_beichen_ordinary = normal_beichen && policy == RequestPolicy::Ordinary;
         let beichen_background = policy == RequestPolicy::BeichenBackground;
         let allowed_background_operation = beichen_background_operation(&operation);
         self.diagnostic_request_sequence = self.diagnostic_request_sequence.saturating_add(1);
@@ -2901,10 +3175,14 @@ impl ManagedSidecarManager {
             if !normal_beichen {
                 return observer;
             }
-            let known_operation = allowed_background_operation.then(|| operation.clone());
+            let known_operation = (allowed_background_operation
+                || (normal_beichen_ordinary && beichen_ordinary_diagnostic_operation_allowed(&operation)))
+                .then(|| operation.clone());
             let timeout_ms = u64::try_from(request_timeout.as_millis()).unwrap_or(u64::MAX);
             Arc::new(move |mut evidence: serde_json::Value| {
-                if beichen_background || evidence["phase"] == "ordinary_response_deadline" {
+                if beichen_background
+                    || evidence["phase"].as_str().is_some_and(|phase| phase.starts_with("ordinary_"))
+                {
                     evidence["request_policy"] = json!(if beichen_background {
                         "beichen_background"
                     } else {
@@ -2930,6 +3208,12 @@ impl ManagedSidecarManager {
             None,
             None,
         );
+        let observe_ordinary_failure = |phase, kind| Self::emit_request_diagnostic(
+            diagnostic_observer.as_ref(), diagnostic_worker_generation, diagnostic_request_sequence,
+            diagnostic_operation_class, phase, elapsed_millis(diagnostic_started_at),
+            Some("failed"), Some(kind), None,
+        );
+        let mut broken_protocol = None;
         let result = (|| {
             let (mut on_event, mut on_host_request) = callbacks;
             if (beichen_background && (!normal_beichen || !allowed_background_operation))
@@ -2949,7 +3233,7 @@ impl ManagedSidecarManager {
                 || request_id.starts_with(PRIVATE_SCHEDULE_REQUEST_PREFIX)
                 || request_id.starts_with(PRIVATE_BEICHEN_CONTROL_PREFIX)
                 || request_id.starts_with(PRIVATE_PROJECT_SKILL_PREFIX)
-                || (normal_beichen && request_id.starts_with(BEICHEN_BACKGROUND_REQUEST_PREFIX))
+                || (normal_beichen && beichen_private_response_id(&request_id))
                 || (operation.starts_with("system.")
                     && (policy != RequestPolicy::RepairChannel
                         || operation != MANAGED_SIDECAR_REPAIR_CHANNEL_CONTROL_OPERATION))
@@ -2987,10 +3271,14 @@ impl ManagedSidecarManager {
                 ));
             }
             if self.process_exited()? {
+                self.observe_beichen_revalidation(Some(ManagedSidecarErrorKind::NotRunning));
                 self.record_unexpected_exit();
                 return Err(ManagedSidecarError::new(
                     ManagedSidecarErrorKind::NotRunning,
                 ));
+            }
+            if let Some(kind) = self.beichen_runtime_protocol_failure() {
+                return Err(ManagedSidecarError::new(kind));
             }
             Self::emit_request_diagnostic(
                 diagnostic_observer.as_ref(),
@@ -3003,7 +3291,9 @@ impl ManagedSidecarManager {
                 None,
                 None,
             );
-            let background_host_request_routes = &self.background_host_request_routes;
+            let preserve_feedback_route = normal_beichen_ordinary
+                && beichen_preserves_durable_feedback_route(&operation, &request_id);
+            let background_host_request_routes = &mut self.background_host_request_routes;
             let running = self
                 .running
                 .as_mut()
@@ -3022,9 +3312,35 @@ impl ManagedSidecarManager {
                 }
                 id
             } else {
+                if normal_beichen_ordinary {
+                    let recovery = &running.beichen_ordinary_recovery;
+                    let blocked = if recovery.contains(&request_id) {
+                        Some(("ordinary_request_already_retired", beichen_ordinary_deadline()))
+                    } else if recovery.revalidation.is_some() {
+                        // Do not let a stream of new ordinary calls own the
+                        // manager ahead of its independent supervision check.
+                        Some(("ordinary_revalidation_pending", ManagedSidecarError {
+                            failure_code: Some("beichen.operation_busy".to_owned()),
+                            failure_retryable: Some(true),
+                            ..ManagedSidecarError::new(ManagedSidecarErrorKind::RequestFailed)
+                        }))
+                    } else if recovery.saturated() {
+                        Some(("ordinary_unresolved_limit", ManagedSidecarError {
+                            failure_code: Some(BEICHEN_ORDINARY_SLOTS_EXHAUSTED.to_owned()),
+                            failure_retryable: Some(false),
+                            ..ManagedSidecarError::new(ManagedSidecarErrorKind::RequestFailed)
+                        }))
+                    } else {
+                        None
+                    };
+                    if let Some((phase, error)) = blocked {
+                        observe_ordinary_failure(phase, error.kind());
+                        return Err(error);
+                    }
+                }
                 request_id
             };
-            write_frame(
+            write_ordinary_exchange_frame(
                 &mut running.input,
                 &SidecarInboundFrame::Request(SidecarRequest {
                     protocol_version: SIDECAR_PROTOCOL_VERSION,
@@ -3034,6 +3350,8 @@ impl ManagedSidecarManager {
                     payload,
                     max_output_bytes: SIDECAR_MAX_RESULT_BYTES as u32,
                 }),
+                normal_beichen_ordinary,
+                &mut broken_protocol,
             )?;
             if beichen_background {
                 running.beichen_background = BeichenBackgroundSlot::Unresolved(request_id.clone());
@@ -3064,6 +3382,24 @@ impl ManagedSidecarManager {
                 None,
             );
             loop {
+                if normal_beichen_ordinary && Instant::now() >= deadline
+                    && cancel_deadline.is_none_or(|cancel_deadline| cancel_deadline > deadline)
+                {
+                    observe_ordinary_failure("ordinary_response_deadline", ManagedSidecarErrorKind::RequestTimedOut);
+                    if !preserve_feedback_route {
+                        background_host_request_routes.retire_parent(&request_id);
+                    }
+                    let recovery = &mut running.beichen_ordinary_recovery;
+                    recovery.unresolved.insert(request_id);
+                    recovery.revalidation = Some(BeichenOrdinaryRevalidation {
+                        next_at: Instant::now(),
+                        diagnostic_observer: diagnostic_observer.clone(),
+                        request_sequence: diagnostic_request_sequence,
+                        operation_class: diagnostic_operation_class,
+                        request_started_at: diagnostic_started_at,
+                    });
+                    return Err(beichen_ordinary_deadline());
+                }
                 if beichen_background {
                     let wait_failure = if cancelled.load(Ordering::Acquire) {
                         Some(("background_wait_cancelled", ManagedSidecarErrorKind::RequestCancelled))
@@ -3090,15 +3426,18 @@ impl ManagedSidecarManager {
                     }
                 }
                 for frame in background_host_request_routes.completed() {
-                    write_frame(&mut running.input, &frame)?;
+                    write_ordinary_exchange_frame(&mut running.input, &frame,
+                        normal_beichen_ordinary, &mut broken_protocol)?;
                 }
                 if !beichen_background && cancelled.load(Ordering::Acquire) && !cancel_sent {
-                    write_frame(
+                    write_ordinary_exchange_frame(
                         &mut running.input,
                         &SidecarInboundFrame::Cancel(SidecarCancel {
                             protocol_version: SIDECAR_PROTOCOL_VERSION,
                             request_id: request_id.clone(),
                         }),
+                        normal_beichen_ordinary,
+                        &mut broken_protocol,
                     )?;
                     cancel_sent = true;
                     cancel_deadline = Some(Instant::now() + CANCEL_RESPONSE_TIMEOUT);
@@ -3130,18 +3469,10 @@ impl ManagedSidecarManager {
                     ));
                 }
                 if !beichen_background && Instant::now() >= deadline {
-                    if normal_beichen {
-                        Self::emit_request_diagnostic(
-                            diagnostic_observer.as_ref(),
-                            diagnostic_worker_generation,
-                            diagnostic_request_sequence,
-                            diagnostic_operation_class,
-                            "ordinary_response_deadline",
-                            elapsed_millis(diagnostic_started_at),
-                            Some("failed"),
-                            Some(ManagedSidecarErrorKind::RequestTimedOut),
-                            None,
-                        );
+                    if normal_beichen_ordinary {
+                        // The deadline may have elapsed while a write above
+                        // finished. Retire at the top before doing more I/O.
+                        continue;
                     }
                     let (status, _) = terminate_running_sidecar(running, termination_timeout)?;
                     let diagnostic = finish_process_diagnostic(running, status.code());
@@ -3162,7 +3493,7 @@ impl ManagedSidecarManager {
                 if receive_timeout.is_zero() {
                     continue;
                 }
-                let received = receive_matching_frame_with_background(
+                let received = receive_matching_frame_with_active_id(
                     running,
                     receive_timeout,
                     scan_deferred,
@@ -3174,12 +3505,7 @@ impl ManagedSidecarManager {
                             // The notice path uses an existing async connector
                             // route. Never run a synchronous host route in a
                             // budgeted maintenance exchange.
-                            return background_host_request_routes
-                                .asynchronous
-                                .contains(&callback.parent_request_id)
-                                || !background_host_request_routes
-                                    .handlers
-                                    .contains_key(&callback.parent_request_id);
+                            return background_host_request_routes.can_dispatch_without_sync(callback);
                         }
                         frame_is_relevant_to_request(frame, &request_id)
                     },
@@ -3187,7 +3513,20 @@ impl ManagedSidecarManager {
                 if let Ok((_, scan_deferred_again)) = &received {
                     scan_deferred = *scan_deferred_again;
                 }
-                match received.map(|(frame, _)| frame) {
+                let received = match received {
+                    Ok((frame, _)) if normal_beichen_ordinary && Instant::now() >= deadline => {
+                        // Preserve the boundary frame for its original owner
+                        // (or retirement), but do not authorize it past the deadline.
+                        if running.deferred_output.len() >= MAX_DEFERRED_OUTPUT_FRAMES {
+                            Err(ManagedSidecarError::new(ManagedSidecarErrorKind::ProtocolFailed))
+                        } else {
+                            running.deferred_output.push_front(Ok(frame));
+                            continue;
+                        }
+                    }
+                    other => other.map(|(frame, _)| frame),
+                };
+                match received {
                     Ok(SidecarOutboundFrame::Event(SidecarStreamEvent {
                         request_id: event_request_id,
                         sequence,
@@ -3251,7 +3590,13 @@ impl ManagedSidecarManager {
                             None,
                             Some("foreground"),
                         );
-                        write_frame(&mut running.input, &frame)?;
+                        if normal_beichen_ordinary && !preserve_feedback_route && Instant::now() >= deadline {
+                            // An already invoked callback is not undone. Its
+                            // request-scoped reply no longer conveys authority.
+                            continue;
+                        }
+                        write_ordinary_exchange_frame(&mut running.input, &frame,
+                            normal_beichen_ordinary, &mut broken_protocol)?;
                     }
                     Ok(SidecarOutboundFrame::HostRequest(host_request)) => {
                         Self::emit_request_diagnostic(
@@ -3278,19 +3623,37 @@ impl ManagedSidecarManager {
                             Some("background"),
                         );
                         if let Some(dispatch) = dispatch {
-                            write_frame(&mut running.input, &dispatch.frame)?;
+                            write_ordinary_exchange_frame(&mut running.input, &dispatch.frame,
+                                normal_beichen_ordinary, &mut broken_protocol)?;
                         }
                     }
                     Ok(_) => {
-                        return Err(ManagedSidecarError::new(
-                            ManagedSidecarErrorKind::ProtocolFailed,
-                        ));
+                        broken_protocol = normal_beichen_ordinary.then_some(ManagedSidecarErrorKind::ProtocolFailed);
+                        return Err(ManagedSidecarError {
+                            failure_retryable: normal_beichen_ordinary.then_some(false),
+                            ..ManagedSidecarError::new(ManagedSidecarErrorKind::ProtocolFailed)
+                        });
                     }
                     Err(error) if error.kind() == ManagedSidecarErrorKind::ProtocolTimedOut => {}
-                    Err(error) => return Err(error),
+                    Err(mut error) => {
+                        if normal_beichen_ordinary && matches!(error.kind(),
+                            ManagedSidecarErrorKind::ProtocolFailed
+                            | ManagedSidecarErrorKind::ProtocolDisconnected
+                            | ManagedSidecarErrorKind::ProtocolFrameTooLarge)
+                        {
+                            broken_protocol = Some(error.kind());
+                            error.failure_retryable = Some(false);
+                        }
+                        return Err(error);
+                    }
                 }
             }
         })();
+        if let Some(kind) = broken_protocol && let Some(running) = self.running.as_mut() {
+            running.beichen_ordinary_recovery.protocol_failure = Some(kind);
+            self.runtime_lifetime.invalidate();
+            self.background_host_request_routes.clear();
+        }
         let (outcome, error_kind) = match &result {
             Ok(_) => (Some("succeeded"), None),
             Err(error) => (Some("failed"), Some(error.kind())),
@@ -4712,6 +5075,39 @@ fn startup_stage_timeout(profile: &ManagedSidecarProfile, started_at: Instant) -
         .max(Duration::from_millis(1))
 }
 
+#[derive(Clone, Copy)]
+enum ReplyBudget {
+    Response(Duration),
+    ColdStartup(Instant),
+    BeichenRevalidation(Instant),
+}
+
+impl ReplyBudget {
+    fn remaining(self, now: Instant) -> Duration {
+        match self {
+            Self::Response(timeout) => timeout,
+            Self::ColdStartup(deadline) | Self::BeichenRevalidation(deadline) =>
+                deadline.saturating_duration_since(now),
+        }
+    }
+
+    fn write(
+        self,
+        input: &mut SidecarInput,
+        frame: &SidecarInboundFrame,
+    ) -> Result<(), ManagedSidecarError> {
+        if let Self::ColdStartup(deadline) | Self::BeichenRevalidation(deadline) = self {
+            if Instant::now() >= deadline {
+                return Err(ManagedSidecarError::new(ManagedSidecarErrorKind::ProtocolTimedOut));
+            }
+            if let SidecarInput::Priority(input) = input {
+                return input.write_normal_before(frame, deadline);
+            }
+        }
+        write_frame(input, frame)
+    }
+}
+
 #[cfg(windows)]
 fn attach_kill_on_close_job(child: &Child) -> Result<Option<KillOnCloseJob>, ManagedSidecarError> {
     KillOnCloseJob::assign(child)
@@ -4727,16 +5123,20 @@ fn attach_kill_on_close_job(_child: &Child) -> Result<Option<KillOnCloseJob>, Ma
 fn authenticate(
     running: &mut RunningSidecar,
     token: String,
-    timeout: Duration,
+    budget: ReplyBudget,
 ) -> Result<(), ManagedSidecarError> {
-    write_frame(
+    budget.write(
         &mut running.input,
         &SidecarInboundFrame::Hello(SidecarHello {
             protocol_version: SIDECAR_PROTOCOL_VERSION,
             session_token: token,
         }),
     )?;
-    match receive_frame(running, timeout)? {
+    let remaining = budget.remaining(Instant::now());
+    if remaining.is_zero() {
+        return Err(ManagedSidecarError::new(ManagedSidecarErrorKind::ProtocolTimedOut));
+    }
+    match receive_frame(running, remaining)? {
         SidecarOutboundFrame::HelloAccepted(accepted)
             if accepted == SidecarHelloAccepted::current() =>
         {
@@ -4827,7 +5227,7 @@ fn request_health(
     expected_bootstrap_contract: Option<&str>,
     bootstrap_mode: ManagedSidecarBootstrapMode,
     worker_generation: u64,
-    timeout: Duration,
+    reply_budget: ReplyBudget,
     exclude_sleep: bool,
     background_host_request_routes: &BackgroundHostRequestRoutes,
     allow_host_requests: bool,
@@ -4852,10 +5252,12 @@ fn request_health(
     };
     observe("health_started", None, None);
     let result = (|| {
+        let revalidation = matches!(reply_budget, ReplyBudget::BeichenRevalidation(_));
         let request_id = match pending_bootstrap_request.as_deref().and_then(Option::as_deref) {
             Some(id) => id.to_owned(),
             None => {
-                let id = format!("health-{}", random_hex(8)?);
+                let id_prefix = if revalidation { BEICHEN_REVALIDATION_HEALTH_PREFIX } else { "health-" };
+                let id = format!("{id_prefix}{}", random_hex(8)?);
                 let request = SidecarRequest {
                     protocol_version: SIDECAR_PROTOCOL_VERSION,
                     request_id: id.clone(),
@@ -4867,7 +5269,7 @@ fn request_health(
                     max_output_bytes: 4096,
                 };
                 observe("health_dispatch_started", None, None);
-                write_frame(&mut running.input, &SidecarInboundFrame::Request(request))?;
+                reply_budget.write(&mut running.input, &SidecarInboundFrame::Request(request))?;
                 if let Some(pending) = pending_bootstrap_request.as_deref_mut() {
                     *pending = Some(id.clone());
                 }
@@ -4875,6 +5277,7 @@ fn request_health(
             }
         };
         let wait_started = Instant::now();
+        let timeout = reply_budget.remaining(wait_started);
         wait_started.checked_add(timeout).ok_or_else(|| {
             ManagedSidecarError::new(ManagedSidecarErrorKind::HealthCheckTimedOut)
         })?;
@@ -4888,22 +5291,36 @@ fn request_health(
                 awake_started.is_some(),
                 || budget.remaining(wait_started.elapsed(), read_awake_time()),
                 |remaining| {
-                    receive_matching_frame(running, remaining, scan_deferred, |frame| {
-                        frame_is_relevant_to_request(frame, &request_id)
-                    })
+                    receive_matching_frame_with_active_id(
+                        running, remaining, scan_deferred, revalidation.then_some(&request_id),
+                        |frame| {
+                            if revalidation && let SidecarOutboundFrame::HostRequest(callback) = frame {
+                                // The read-only check cannot wait on an unrelated
+                                // synchronous host operation. The normal drain still owns it.
+                                return background_host_request_routes.can_dispatch_without_sync(callback);
+                            }
+                            frame_is_relevant_to_request(frame, &request_id)
+                        },
+                    )
                 },
             )?;
             scan_deferred = scan_deferred_again;
             match frame {
                 SidecarOutboundFrame::Result(result) if result.request_id == request_id => {
                     observe("health_response_received", None, None);
-                    return parse_health_snapshot(
+                    let snapshot = parse_health_snapshot(
                         result.payload,
                         expected_bootstrap_protocol,
                         expected_bootstrap_contract,
                         bootstrap_mode,
                         worker_generation,
-                    );
+                    )?;
+                    if !matches!(reply_budget, ReplyBudget::Response(_))
+                        && reply_budget.remaining(Instant::now()).is_zero()
+                    {
+                        return Err(ManagedSidecarError::new(ManagedSidecarErrorKind::HealthCheckTimedOut));
+                    }
+                    return Ok(snapshot);
                 }
                 SidecarOutboundFrame::Failure(failure)
                     if failure.request_id.as_deref() == Some(request_id.as_str()) =>
@@ -4925,7 +5342,7 @@ fn request_health(
                         ))
                     };
                     if let Some(dispatch) = dispatch {
-                        write_frame(&mut running.input, &dispatch.frame)?;
+                        reply_budget.write(&mut running.input, &dispatch.frame)?;
                     }
                 }
                 _ => {
@@ -5422,6 +5839,25 @@ fn write_frame(
         .map_err(|error| ManagedSidecarError::io(ManagedSidecarErrorKind::ProtocolFailed, error))
 }
 
+fn write_ordinary_exchange_frame(
+    input: &mut SidecarInput,
+    frame: &SidecarInboundFrame,
+    track_transport_failure: bool,
+    broken_protocol: &mut Option<ManagedSidecarErrorKind>,
+) -> Result<(), ManagedSidecarError> {
+    write_frame(input, frame).map_err(|mut error| {
+        if track_transport_failure
+            && (error.io_kind().is_some() || error.kind() == ManagedSidecarErrorKind::ProtocolDisconnected)
+        {
+            // Encoding/validation never touches the pipe. Write/flush failure
+            // can leave a partial frame (or an already delivered request).
+            *broken_protocol = Some(error.kind());
+            error.failure_retryable = Some(false);
+        }
+        error
+    })
+}
+
 fn spawn_protocol_reader(
     output: ChildStdout,
     priority: Option<Arc<PriorityPipe>>,
@@ -5877,24 +6313,32 @@ fn receive_matching_frame(
     scan_deferred: bool,
     is_relevant: impl FnMut(&SidecarOutboundFrame) -> bool,
 ) -> Result<(SidecarOutboundFrame, bool), ManagedSidecarError> {
-    receive_matching_frame_with_background(running, timeout, scan_deferred, None, is_relevant)
+    receive_matching_frame_with_active_id(running, timeout, scan_deferred, None, is_relevant)
 }
 
-fn receive_matching_frame_with_background(
+fn drain_deferred_stale_beichen_frames(running: &mut RunningSidecar, active_private_id: Option<&str>) {
+    running.deferred_output.retain(|frame| {
+        !matches!(frame, Ok(frame) if discard_stale_beichen_frame(
+            &mut running.beichen_background, &mut running.beichen_ordinary_recovery, frame, active_private_id,
+        ))
+    });
+}
+
+fn receive_matching_frame_with_active_id(
     running: &mut RunningSidecar,
     timeout: Duration,
     scan_deferred: bool,
-    active_background_id: Option<&str>,
+    active_private_id: Option<&str>,
     mut is_relevant: impl FnMut(&SidecarOutboundFrame) -> bool,
 ) -> Result<(SidecarOutboundFrame, bool), ManagedSidecarError> {
     // Inspect each retained frame at most once for this wait. Re-reading the
     // same unrelated front frame would otherwise spin until the caller's
     // deadline and starve the actual correlated response still on stdout.
     if scan_deferred {
+        drain_deferred_stale_beichen_frames(running, active_private_id);
         running.deferred_output.retain(|frame| {
             !matches!(frame, Ok(frame)
-            if running.beichen_background.discard_stale_reply(frame, active_background_id)
-                || is_retired_library_frame(&mut running.retired_library_requests, frame))
+            if is_retired_library_frame(&mut running.retired_library_requests, frame))
         });
         if let Some(frame) =
             take_matching_deferred_frame(&mut running.deferred_output, &mut is_relevant)
@@ -5917,7 +6361,8 @@ fn receive_matching_frame_with_background(
         }
         match running.output.recv_timeout(remaining) {
             Ok(Ok(frame))
-                if running.beichen_background.discard_stale_reply(&frame, active_background_id)
+                if discard_stale_beichen_frame(&mut running.beichen_background,
+                        &mut running.beichen_ordinary_recovery, &frame, active_private_id)
                     || is_retired_library_frame(&mut running.retired_library_requests, &frame) =>
             {
                 continue;
@@ -5953,25 +6398,9 @@ fn ensure_beichen_background_slot_available(
     // bounded number of queued frames without waiting or running host callbacks.
     for _ in 0..BEICHEN_BACKGROUND_DRAIN_LIMIT {
         if !matches!(running.beichen_background, BeichenBackgroundSlot::Unresolved(_))
-            || running.deferred_output.len() >= MAX_DEFERRED_OUTPUT_FRAMES
+            || !harvest_one_beichen_frame(running)?
         {
             break;
-        }
-        match running.output.try_recv() {
-            Ok(Ok(frame)) => {
-                if !running.beichen_background.discard_stale_reply(&frame, None)
-                    && !is_retired_library_frame(&mut running.retired_library_requests, &frame)
-                {
-                    running.deferred_output.push_back(Ok(frame));
-                }
-            }
-            Err(TryRecvError::Empty) => break,
-            Ok(Err(kind)) => return Err(ManagedSidecarError::new(kind)),
-            Err(TryRecvError::Disconnected) => {
-                return Err(ManagedSidecarError::new(
-                    ManagedSidecarErrorKind::ProtocolDisconnected,
-                ));
-            }
         }
     }
     if matches!(running.beichen_background, BeichenBackgroundSlot::Unresolved(_)) {
@@ -5982,6 +6411,52 @@ fn ensure_beichen_background_slot_available(
         });
     }
     Ok(())
+}
+
+fn harvest_one_beichen_frame(running: &mut RunningSidecar) -> Result<bool, ManagedSidecarError> {
+    if running.deferred_output.len() >= MAX_DEFERRED_OUTPUT_FRAMES {
+        return Ok(false);
+    }
+    match running.output.try_recv() {
+        Ok(Ok(frame)) => {
+            if !discard_stale_beichen_frame(&mut running.beichen_background,
+                    &mut running.beichen_ordinary_recovery, &frame, None)
+                && !is_retired_library_frame(&mut running.retired_library_requests, &frame)
+            {
+                running.deferred_output.push_back(Ok(frame));
+            }
+            Ok(true)
+        }
+        Err(TryRecvError::Empty) => Ok(false),
+        Ok(Err(kind)) => Err(ManagedSidecarError::new(kind)),
+        Err(TryRecvError::Disconnected) => Err(ManagedSidecarError::new(ManagedSidecarErrorKind::ProtocolDisconnected)),
+    }
+}
+
+fn assess_beichen_ordinary_saturation(running: &mut RunningSidecar) -> Option<&'static str> {
+    let recovery = &mut running.beichen_ordinary_recovery;
+    if !recovery.saturated() {
+        recovery.consecutive_saturated_checks = 0;
+        return None;
+    }
+    recovery.consecutive_saturated_checks = recovery.consecutive_saturated_checks.saturating_add(1);
+    if recovery.consecutive_saturated_checks < BEICHEN_ORDINARY_STALL_CHECKS {
+        return None;
+    }
+    // The independent health failure threshold has not been reached, but all
+    // ordinary slots are still unconfirmed. Sweep queued terminals once more
+    // without executing any detached host callback before isolating.
+    for _ in 0..BEICHEN_BACKGROUND_DRAIN_LIMIT {
+        if !running.beichen_ordinary_recovery.saturated() {
+            return None;
+        }
+        match harvest_one_beichen_frame(running) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(error) => return Some(diagnostic_for_beichen_revalidation(error.kind())),
+        }
+    }
+    running.beichen_ordinary_recovery.saturated().then_some("ordinary_slots_stalled")
 }
 
 fn is_retired_library_frame(retired: &mut HashSet<String>, frame: &SidecarOutboundFrame) -> bool {
@@ -6325,6 +6800,22 @@ fn diagnostic_for_error(kind: ManagedSidecarErrorKind) -> &'static str {
         }
         ManagedSidecarErrorKind::ProcessContainmentFailed => "process_containment_failed",
         _ => "health_failed",
+    }
+}
+
+fn diagnostic_for_beichen_revalidation(kind: ManagedSidecarErrorKind) -> &'static str {
+    if kind == ManagedSidecarErrorKind::ProtocolFailed {
+        "protocol_failed"
+    } else {
+        diagnostic_for_error(kind)
+    }
+}
+
+fn beichen_ordinary_deadline() -> ManagedSidecarError {
+    ManagedSidecarError {
+        failure_code: Some("beichen.request_timed_out".to_owned()),
+        failure_retryable: Some(false),
+        ..ManagedSidecarError::new(ManagedSidecarErrorKind::RequestTimedOut)
     }
 }
 
@@ -6870,7 +7361,7 @@ mod tests {
             None,
             ManagedSidecarBootstrapMode::LegacyRuntimeReady,
             1,
-            Duration::from_millis(20),
+            ReplyBudget::Response(Duration::from_millis(20)),
             true,
             &manager.background_host_request_routes,
             false,
@@ -7554,10 +8045,10 @@ mod tests {
         assert_eq!(manager.snapshot.restart_attempts_in_window, 1);
     }
 
-    struct TestRoot(PathBuf);
+    pub(super) struct TestRoot(pub(super) PathBuf);
 
     impl TestRoot {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let path = std::env::temp_dir().join(format!(
                 "yichen-beichen-sidecar-{}-{}",
                 std::process::id(),
@@ -7566,6 +8057,35 @@ mod tests {
             fs::create_dir_all(&path).expect("create test root");
             Self(path.canonicalize().expect("canonical test root"))
         }
+    }
+
+    #[test]
+    fn workbench_cold_startup_budget_is_exact_and_never_renews() {
+        let workbench = ManagedSidecarProfile::new(
+            "llm.workbench.sidecar",
+            "YICHEN_WORKBENCH_FIXTURE_TOKEN",
+            "fixture.v1",
+            "llm.workbench",
+        )
+        .unwrap();
+        assert_eq!(workbench.workbench_cold_startup_timeout(), None);
+        let staged = |initialization_timeout| {
+            workbench.clone().with_staged_runtime_startup(initialization_timeout).unwrap()
+        };
+        let initialization_timeout = Duration::from_secs(180);
+        let production = staged(initialization_timeout);
+        assert_eq!(production.runtime_initialization_timeout, Some(initialization_timeout));
+        assert_eq!(production.health_timeout(), Duration::from_secs(8));
+        assert_eq!(REQUEST_TIMEOUT, Duration::from_secs(180));
+        let short = Duration::from_secs(3);
+        assert_eq!(staged(short).workbench_cold_startup_timeout(), Some(short));
+        let cold = production.workbench_cold_startup_timeout().unwrap();
+        assert_eq!(cold, Duration::from_secs(20));
+        let start = Instant::now();
+        let budget = ReplyBudget::ColdStartup(start + cold);
+        assert_eq!(budget.remaining(start + Duration::from_secs(9)), Duration::from_secs(11));
+        assert_eq!(budget.remaining(start + cold), Duration::ZERO);
+        assert_eq!(budget.remaining(start + Duration::from_secs(21)), Duration::ZERO);
     }
 
     impl Drop for TestRoot {
@@ -7694,6 +8214,7 @@ mod tests {
             library_requests: HashSet::new(),
             retired_library_requests: HashSet::new(),
             beichen_background: BeichenBackgroundSlot::Disabled,
+            beichen_ordinary_recovery: BeichenOrdinaryRecovery::default(),
             stderr,
             stderr_reader: Some(stderr_reader),
             last_health_check: Instant::now(),
@@ -7703,7 +8224,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn supervised_probe_test_profile(process_id: &str) -> ManagedSidecarProfile {
+    pub(super) fn supervised_probe_test_profile(process_id: &str) -> ManagedSidecarProfile {
         let policy = ManagedSidecarSupervisionPolicy::new(
             Duration::from_secs(60), HEALTH_TIMEOUT, SHUTDOWN_TIMEOUT, HEALTH_INTERVAL,
             3, Duration::from_secs(180), Duration::from_secs(30), Duration::from_secs(30),
@@ -8098,6 +8619,33 @@ mod tests {
         let running = manager.running.as_ref().expect("same running process");
         assert!(running.library_requests.is_empty() && running.retired_library_requests.is_empty());
         manager.stop(StopReason::UserRequest).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn conversation_session_citations_stays_private() {
+        let root = TestRoot::new();
+        let runtime = root.0.join("runtime");
+        let resources = runtime.join("_internal");
+        fs::create_dir_all(&resources).expect("resources");
+        let executable = runtime.join("beichen-sidecar.exe");
+        fs::write(&executable, b"fixture").expect("executable fixture");
+        let config = beichen_config(executable, resources, root.0.join("data")).expect("managed config");
+        let mut manager = ManagedSidecarManager::new(config).expect("manager");
+        let trace = TraceContext::root("1234567890abcdef1234567890abcdef", "1234567890abcdef")
+            .expect("trace");
+        let operation = "conversation.session_citations";
+        let generic = manager.execute_request("generic-citations".to_owned(), operation.to_owned(),
+            trace.clone(), json!({}), &AtomicBool::new(false), |_| {})
+            .expect_err("ordinary execute cannot access private conversation evidence");
+        assert_eq!(generic.kind(), ManagedSidecarErrorKind::ReservedOperation);
+        let native = manager.submit_conversation_session_request(operation, trace.clone(), json!({}))
+            .err().expect("the private route requires a ready worker");
+        assert_eq!(native.kind(), ManagedSidecarErrorKind::RuntimeNotReady);
+        for operation in ["conversation.session_citations.extra", "beichen.browser.public_read"] {
+            let failure = manager.submit_conversation_session_request(operation, trace.clone(), json!({}))
+                .err().expect("exact private session operation only");
+            assert_eq!(failure.kind(), ManagedSidecarErrorKind::ReservedOperation);
+        }
     }
 
     #[cfg(windows)]
@@ -9038,13 +9586,14 @@ mod tests {
             && second.request_id.starts_with(BEICHEN_BACKGROUND_REQUEST_PREFIX)
             && first.request_id != second.request_id));
 
-        // The same operation is still process-fatal through the ordinary API.
+        // Even if this operation uses the ordinary API, the original caller
+        // deadline is not evidence of a failed normal worker.
         assert_eq!(manager.execute_request_with_timeout(
             "ordinary-held".to_owned(), "framework.responses.claim".to_owned(), trace(),
             json!({"hold": true}), Duration::from_millis(125), &cancelled, |_| {},
-        ).expect_err("ordinary timeout policy is unchanged").kind(), ManagedSidecarErrorKind::RequestTimedOut);
-        assert!(manager.running.is_none());
-        assert_eq!(manager.failure_history().len(), 1);
+        ).expect_err("ordinary client deadline").kind(), ManagedSidecarErrorKind::RequestTimedOut);
+        assert_eq!(manager.snapshot(), &snapshot);
+        assert!(manager.failure_history().is_empty());
 
         let evidence = events.lock().unwrap();
         for (phase, policy) in [
@@ -9199,6 +9748,7 @@ mod tests {
             library_requests: HashSet::new(),
             retired_library_requests: HashSet::new(),
             beichen_background: BeichenBackgroundSlot::Idle,
+            beichen_ordinary_recovery: BeichenOrdinaryRecovery::default(),
             stderr,
             stderr_reader: Some(stderr_reader),
             last_health_check: Instant::now(),
@@ -9458,6 +10008,7 @@ mod tests {
             library_requests: HashSet::new(),
             retired_library_requests: HashSet::new(),
             beichen_background: BeichenBackgroundSlot::Disabled,
+            beichen_ordinary_recovery: BeichenOrdinaryRecovery::default(),
             stderr,
             stderr_reader: Some(stderr_reader),
             last_health_check: Instant::now(),
@@ -9868,6 +10419,7 @@ mod tests {
             library_requests: HashSet::new(),
             retired_library_requests: HashSet::new(),
             beichen_background: BeichenBackgroundSlot::Disabled,
+            beichen_ordinary_recovery: BeichenOrdinaryRecovery::default(),
             stderr,
             stderr_reader: Some(stderr_reader),
             last_health_check: Instant::now(),

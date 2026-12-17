@@ -2,6 +2,7 @@ export type StartupStageStatus =
   | "pending"
   | "loading"
   | "ready"
+  | "configuration_only"
   | "repair"
   | "failed"
   | "unavailable"
@@ -88,6 +89,7 @@ export function parseBackgroundStartupSnapshot(value: unknown): BackgroundStartu
   if (Object.keys(stages).length !== backgroundStartupStages.length) return null;
   for (const [stage] of backgroundStartupStages) {
     const status = stages[stage];
+    if (stage === "workbench" && status === "configuration_only") continue;
     if (status !== "pending" && status !== "loading" && status !== "ready" && status !== "repair" &&
         status !== "failed" && status !== "unavailable" && status !== "unknown" &&
         status !== "not_applicable") return null;
@@ -181,7 +183,9 @@ export function backgroundStartupProgress(observation: BackgroundStartupObservat
       return "unknown";
     }
     return status;
-  });
+  }).map((row) => row.status === "configuration_only" ? {
+    ...row, orderNote: "设置 → 对话工作台 → 默认模型设置 → 对话模型",
+  } : row);
 }
 
 export async function observeStartupRead<T>(

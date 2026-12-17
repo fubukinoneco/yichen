@@ -7550,7 +7550,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-ai-avatar-renderer-probe"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "bytemuck",
  "glam",
@@ -7567,7 +7567,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-beichen-sidecar"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "serde_json",
  "yichen-managed-sidecar",
@@ -7576,7 +7576,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-component-realm"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "raw-window-handle",
  "rcgen",
@@ -7591,7 +7591,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-components"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "semver",
  "serde",
@@ -7603,7 +7603,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-contracts"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "base64ct",
  "http",
@@ -7616,7 +7616,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-data-chart-renderer"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "png 0.17.16",
  "serde",
@@ -7630,7 +7630,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-desktop"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -7666,6 +7666,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-autostart",
  "tauri-plugin-dialog",
+ "tempfile",
  "tokio",
  "winapi-util",
  "yichen-ai-avatar-renderer-probe",
@@ -7692,6 +7693,7 @@ dependencies = [
  "yichen-planning",
  "yichen-platform-windows",
  "yichen-postgres-runtime",
+ "yichen-process-native",
  "yichen-remote-client",
  "yichen-resource",
  "yichen-runtime",
@@ -7711,7 +7713,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-document-native"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -7720,7 +7722,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-file-native"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "rusqlite",
@@ -7730,7 +7732,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-file-worker"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "serde",
@@ -7743,7 +7745,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-files"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "serde",
@@ -7755,7 +7757,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-identity"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "argon2",
  "base64ct",
@@ -7771,14 +7773,14 @@ dependencies = [
 
 [[package]]
 name = "yichen-instance-runtime"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "yichen-contracts",
 ]
 
 [[package]]
 name = "yichen-interconnect"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "bytes",
  "h2",
@@ -7796,7 +7798,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-jobs"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "postgres",
  "serde_json",
@@ -7807,7 +7809,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-journal"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "yichen-postgres-runtime",
  "yichen-runtime",
@@ -7815,11 +7817,11 @@ dependencies = [
 
 [[package]]
 name = "yichen-kernel"
-version = "0.2.3"
+version = "0.2.4"
 
 [[package]]
 name = "yichen-llm-toolbox"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "jsonschema",
  "serde",
@@ -7831,7 +7833,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-local-files"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "hmac 0.12.1",
@@ -7850,7 +7852,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-maintenance"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "base64 0.22.1",
  "blake2",
@@ -7879,7 +7881,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-managed-sidecar"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "serde_json",
@@ -7890,7 +7892,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-mod-store"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "postgres",
  "serde",
@@ -7904,7 +7906,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-notebook"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -7919,7 +7921,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-planning"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -7937,7 +7939,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-platform-credentials"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "keyring",
  "serde_json",
@@ -7947,7 +7949,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-platform-windows"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "sha2 0.10.9",
  "sysinfo",
@@ -7959,7 +7961,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-postgres-runtime"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "postgres",
@@ -7974,14 +7976,14 @@ dependencies = [
 
 [[package]]
 name = "yichen-postgres-win-spawn"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "yichen-process-native"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -7991,7 +7993,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-remote-client"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "base64ct",
  "jsonschema",
@@ -8019,13 +8021,14 @@ dependencies = [
 
 [[package]]
 name = "yichen-resource"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "postgres",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
  "yichen-contracts",
  "yichen-files",
  "yichen-llm-toolbox",
@@ -8036,7 +8039,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-runtime"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "semver",
  "serde",
@@ -8046,7 +8049,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-server"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "base64ct",
  "image",
@@ -8065,14 +8068,14 @@ dependencies = [
 
 [[package]]
 name = "yichen-sqlite-native"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "rusqlite",
 ]
 
 [[package]]
 name = "yichen-standard-tools"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "serde_json",
  "yichen-contracts",
@@ -8080,7 +8083,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-tool-executor"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.3.4",
  "jsonschema",
@@ -8092,7 +8095,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-tool-gateway"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.3.4",
  "jsonschema",
@@ -8104,7 +8107,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-tool-registry"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.3.4",
  "jsonschema",
@@ -8116,7 +8119,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-transfer"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "image",
@@ -8133,7 +8136,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-webview-native"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "png 0.18.1",
  "raw-window-handle",
@@ -8147,7 +8150,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-xingshi-bridge"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "getrandom 0.4.3",
  "postgres",
@@ -8161,7 +8164,7 @@ dependencies = [
 
 [[package]]
 name = "yichen-xingshi-runtime"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "base64 0.22.1",
  "chrono",

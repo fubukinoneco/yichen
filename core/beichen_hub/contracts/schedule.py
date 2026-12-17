@@ -4,7 +4,7 @@ import hashlib
 import json
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
@@ -59,6 +59,18 @@ class ScheduleOccurrenceStatus(StrEnum):
     FAILED = "failed"
 
 
+class ScheduleRegisteredAuthority(ContractModel):
+    """An explicitly approved local identity and a hard-permission ceiling."""
+
+    owner_id: str = Field(min_length=1, max_length=256)
+    native_principal_id: str = Field(min_length=1, max_length=256)
+    workspace_id: str = Field(min_length=1, max_length=256)
+    person_id: str = Field(min_length=5, max_length=256, pattern=r"^PID_")
+    permission_group_id: str = Field(min_length=1, max_length=256)
+    governance_revision: int = Field(strict=True, ge=1)
+    permissions: tuple[Literal["workspace.write"], ...] = Field(min_length=1, max_length=1)
+
+
 class ScheduledTask(ContractModel):
     schedule_id: ScheduleId
     # ``title`` is the old public field.  Keep it as the canonical Chinese
@@ -100,6 +112,7 @@ class ScheduledTask(ContractModel):
     # injected module-three owner port; this model never evaluates it.
     script: Any = None
     script_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    registered_authority: ScheduleRegisteredAuthority | None = None
     pending_make_up: list[datetime] = Field(default_factory=list)
     revision: int = Field(default=0, ge=0)
     last_run_id: RunId | None = None
@@ -231,6 +244,14 @@ class ScheduledTask(ContractModel):
                 raise ValueError(
                     "automation_script schedules require script and script_sha256"
                 )
+        if self.registered_authority is not None and (
+            self.ownership != ScheduleOwnership.FREE_PLAN
+            or self.execution_mode != ScheduleExecutionMode.NON_AUTOMATION_SCRIPT
+            or self.script is not None
+            or self.script_sha256 is not None
+            or self.notify_beichen
+        ):
+            raise ValueError("registered authority belongs only to a free-plan wakeup, not a script or notification")
         if self.updated_at < self.created_at:
             raise ValueError("schedule update time cannot move backwards")
         return self

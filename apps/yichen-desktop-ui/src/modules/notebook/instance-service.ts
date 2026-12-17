@@ -661,6 +661,9 @@ export async function openSelectedNotebookSource(): Promise<NotebookSourceOpenOu
 export function chooseNativeImport(): Promise<NativeImportSelection | null> {
   return ports.chooseNativeImport();
 }
+export function getNotebookFileImportPort(): NotebookRuntimePorts["fileImport"] {
+  return ports.fileImport;
+}
 export function exportNotebookBytes(
   bytes: Uint8Array,
   name: string,

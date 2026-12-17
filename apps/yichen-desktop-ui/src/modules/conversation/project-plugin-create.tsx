@@ -13,16 +13,17 @@ export function ProjectPluginCreate({ runtime, onCreated, onClose }: Readonly<{
 }>) {
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
+  const [generateNavigation, setGenerateNavigation] = useState(false);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [prepared, setPrepared] = useState<string | null>(null);
-  const [original, setOriginal] = useState<ProjectPluginCreateRequest | null>(null);
+  const [original, setOriginal] = useState<Readonly<{ request: ProjectPluginCreateRequest; generateNavigation: boolean }> | null>(null);
   const active = useRef(false), running = useRef(false);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   const locked = busy || original !== null;
   const invalid = !runtime.projectPlugins?.create || !name.trim() || !purpose.trim() || !folders.length ||
-    folders.some((f) => !f.access) || name.includes("\0") || purpose.includes("\0");
+    (generateNavigation && folders.some((f) => !f.access)) || name.includes("\0") || purpose.includes("\0");
   async function pick() {
     if (locked || running.current || folders.length >= interactiveProjectDirectoryLimit) return;
     running.current = true; setBusy(true); setError(null);
@@ -39,18 +40,22 @@ export function ProjectPluginCreate({ runtime, onCreated, onClose }: Readonly<{
     if (prepared) { onCreated(prepared); return; }
     const owner = runtime.projectPlugins;
     if (invalid || running.current || !owner?.create) return;
-    const request = original ?? { mutation_id: conversationSessionMutationId(), title: name.trim(), purpose: purpose.trim(),
-      directory_selections: Object.fromEntries(folders.map((f) => [f.ref, f.access as ProjectPluginAccess])) };
-    running.current = true; setBusy(true); setOriginal(request); setError(null);
+    const intent = original ?? { generateNavigation, request: {
+      mutation_id: conversationSessionMutationId(), title: name.trim(), purpose: purpose.trim(),
+      directory_selections: Object.fromEntries(folders.map((f) => [f.ref, f.access || "read"] as const)),
+      ...(folders.length > 1 ? { directory_order: folders.map((f) => f.ref) } : {}),
+    } };
+    running.current = true; setBusy(true); setOriginal(intent); setError(null);
     try {
-      const publish = await owner.create(request);
+      const publish = await owner.create(intent.request);
       if (!active.current) return;
       const id = publish.request.project_id;
+      if (!intent.generateNavigation) { onCreated(id); return; }
       setPrepared(id);
       try { await owner.mutate(publish); }
       catch (cause) {
         if (!active.current) return;
-        const status = await owner.receipt(publish).catch(() => "unknown");
+        const status = await owner.receipt(publish).then((receipt) => receipt.status, () => "unknown");
         if (status !== "committed") {
           const reason = interactiveErrorCode(cause);
           const message = reason.endsWith(".project_plugin_model_unavailable") ? "工作台没有可用的生成模型。请配置模型后在原项目中重试。" :
@@ -82,9 +87,16 @@ export function ProjectPluginCreate({ runtime, onCreated, onClose }: Readonly<{
       onChange={(event) => setName(event.currentTarget.value)} /></label>
     <label className="interactive-dialog-field">用途<textarea rows={3} maxLength={1024} value={purpose} disabled={locked}
       onChange={(event) => setPurpose(event.currentTarget.value)} /></label>
-    <fieldset className="interactive-project-plugin-folders"><legend>Skill 文件夹权限</legend>
-      {folders.map((f) => <div key={f.ref}><label className="interactive-dialog-field"><span>{f.path}</span>
-        <select value={f.access} disabled={locked} onChange={(event) => {
+    <fieldset className="interactive-project-plugin-folders"><legend>创建方式</legend>
+      <label><input type="radio" name="project-plugin-create-mode" checked={!generateNavigation} disabled={locked}
+        onChange={() => setGenerateNavigation(false)} /> 从空白创建</label>
+      <label><input type="radio" name="project-plugin-create-mode" checked={generateNavigation} disabled={locked}
+        onChange={() => setGenerateNavigation(true)} /> 生成旧版导航 Skill</label>
+    </fieldset>
+    <fieldset className="interactive-project-plugin-folders"><legend>{generateNavigation ? "项目文件夹与旧导航 Skill 权限" : "项目文件夹"}</legend>
+      {folders.map((f, index) => <div key={f.ref}><label className="interactive-dialog-field">
+        <small>{index === 0 ? "项目根目录" : "附加目录"}</small><span>{f.path}</span>
+        <select value={f.access || (generateNavigation ? "" : "read")} disabled={locked} onChange={(event) => {
           const access = event.currentTarget.value;
           if (access === "read" || access === "read_write") setFolders(folders.map((row) => row === f ? { ...row, access } : row));
         }}><option disabled value="">选择权限</option><option value="read">只读</option><option value="read_write">读写</option></select>

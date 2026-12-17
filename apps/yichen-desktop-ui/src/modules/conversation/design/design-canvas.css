@@ -1,0 +1,253 @@
+.design-canvas {
+  --design-canvas-scale: 1;
+  --design-canvas-font: 15px;
+  --design-canvas-gutter: 16px;
+  --design-canvas-paper: var(--color-surface-content, Canvas);
+  position: relative;
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  background: var(--design-canvas-paper);
+  color: var(--color-text-primary, CanvasText);
+  letter-spacing: 0;
+}
+
+.design-canvas[data-format="docx"] {
+  background: color-mix(
+    in srgb,
+    var(--color-surface-panel, #f1f4f2) 78%,
+    var(--color-border-default, #b9c3bd)
+  );
+}
+
+.design-canvas[data-format="pptx"] {
+  --design-canvas-font: 17px;
+  --design-canvas-gutter: 12px;
+  background: #252b29;
+}
+
+.design-canvas[data-presenting="true"] {
+  --design-canvas-font: 18px;
+  --design-canvas-gutter: 20px;
+}
+
+.design-canvas[data-format="pptx"][data-presenting="true"] {
+  --design-canvas-font: 21px;
+  --design-canvas-gutter: 8px;
+}
+
+.design-canvas__viewport {
+  position: relative;
+  min-inline-size: 0;
+  min-block-size: 0;
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: calc(var(--design-canvas-font) * var(--design-canvas-scale));
+}
+
+.design-canvas__viewport:focus-visible {
+  outline: 2px solid var(--color-accent-focus, #247c74);
+  outline-offset: -2px;
+}
+
+.design-canvas__flow {
+  box-sizing: border-box;
+  padding: var(--design-canvas-gutter);
+}
+
+.design-canvas[data-format="chat"] .design-canvas__flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.85em;
+  inline-size: min(100%, calc(1152px * var(--design-canvas-scale)));
+  margin-inline: auto;
+  padding-block: 1.55em 2.5em;
+}
+
+.design-canvas[data-format="docx"] .design-canvas__flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--design-canvas-gutter);
+  inline-size: min(
+    100%,
+    calc(720px * var(--design-canvas-scale) + 2 * var(--design-canvas-gutter))
+  );
+  margin-inline: auto;
+  container-type: inline-size;
+}
+
+.design-canvas[data-format="docx"] .design-canvas__page {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-block-size: 141.428571cqw;
+  padding: min(7%, 2.6em);
+  border: 1px solid var(--color-border-default, #b9c3bd);
+  background: var(--design-canvas-paper);
+  box-shadow: 0 2px 5px #18271f1a;
+}
+
+.design-canvas[data-format="chat"] .design-canvas__page + .design-canvas__page {
+  padding-block-start: 1.4em;
+  border-block-start: 1px solid var(--color-border-subtle, #c8d1cb);
+}
+
+.design-canvas__sheet-number {
+  margin-block-start: auto;
+  padding-block-start: 1.65em;
+  text-align: center;
+  color: var(--color-text-secondary, #46524b);
+  font-size: 0.8em;
+  font-variant-numeric: tabular-nums;
+}
+
+.design-canvas__stage {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  box-sizing: border-box;
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: var(--design-canvas-gutter);
+  container-type: size;
+}
+
+.design-canvas__slide {
+  inline-size: min(100cqw, 177.777778cqh);
+  aspect-ratio: 16 / 9;
+  padding: min(4%, 2em);
+  border-block-start: 4px solid var(--color-accent-fill, #286d68);
+  background: var(--design-canvas-paper);
+}
+
+.design-canvas__title {
+  margin: 0 0 0.7em;
+  color: var(--color-text-strong, CanvasText);
+  font-size: 1.55em;
+  font-weight: 650;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.design-canvas__title:last-child {
+  margin-block-end: 0;
+}
+.design-canvas[data-format="docx"] .design-canvas__title {
+  font-size: 1.38em;
+}
+.design-canvas[data-format="pptx"] .design-canvas__title {
+  margin-block-end: 0.55em;
+  font-size: 1.6em;
+}
+
+.design-canvas__body {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.design-canvas[data-format="chat"] .conversation-markdown {
+  line-height: 1.72;
+}
+.design-canvas[data-format="pptx"] .conversation-markdown {
+  line-height: 1.5;
+}
+.design-canvas__body .conversation-markdown > * + * {
+  margin-block-start: 0.85em;
+}
+.design-canvas__body .conversation-markdown > .yc-expression:has(.yc-widget--quiz):not(:first-child),
+.design-canvas__body .conversation-markdown > .yc-expression:has(.yc-widget--quiz) + * {
+  margin-block-start: 1.4em;
+}
+.design-canvas__body .yc-widget--quiz .yc-widget__options legend {
+  padding-block-end: 0.55em;
+  font-weight: 600;
+}
+.design-canvas__body .yc-widget--quiz .yc-widget__options label {
+  padding-block: 0.2em;
+}
+.design-canvas__body .yc-widget--quiz .yc-widget__feedback:not(:empty) {
+  padding-block-start: 0.5em;
+}
+.design-canvas__body .conversation-markdown :is(h1, h2) {
+  font-size: 1.18em;
+}
+.design-canvas__body
+  .conversation-markdown
+  > :is(h1, h2, h3):not(:first-child) {
+  margin-block-start: 1.25em;
+}
+
+.design-canvas__bar {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  min-inline-size: 0;
+  padding: 4px 8px;
+  border-block-start: 1px solid var(--color-border-subtle, #c8d1cb);
+  background: var(--color-surface-panel, #f1f4f2);
+  color: var(--color-text-secondary, #46524b);
+  font-size: 12px;
+}
+
+.design-canvas__control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.design-canvas__control-group > button {
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  inline-size: 28px;
+  block-size: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.design-canvas__control-group > button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.design-canvas__control-group
+  > button:not(:disabled):is(:hover, :focus-visible) {
+  border-color: var(--color-border-control, #9daaa2);
+  background: var(--color-surface-control-hover, #e8ede9);
+  color: var(--color-text-primary, CanvasText);
+}
+
+.design-canvas__control-group > button:focus-visible {
+  outline: 2px solid var(--color-accent-focus, #247c74);
+  outline-offset: -2px;
+}
+
+.design-canvas__counter,
+.design-canvas__control-group > .design-canvas__zoom {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 62px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}

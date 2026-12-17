@@ -1,0 +1,56 @@
+.yc-application__preview {
+  margin-block: 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.yc-application__commands {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+
+.yc-application__status {
+  color: var(--color-text-secondary);
+}
+
+.yc-application__controls {
+  border-block-start: 1px solid var(--color-border-subtle);
+  margin-block-start: 8px;
+  padding-block-start: 8px;
+  align-items: center;
+}
+
+.yc-application__check {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-inline-size: 0;
+}
+
+.yc-application__check input {
+  flex: none;
+}
+
+.yc-application__action {
+  justify-self: start;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+.yc-application select {
+  min-inline-size: 0;
+  min-block-size: 30px;
+  padding-inline: 6px 18px;
+  border: 1px solid var(--color-border-control);
+  border-radius: 4px;
+  font: inherit;
+  color: inherit;
+  background: var(--color-surface-control);
+}
+
+.yc-application select:focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: 1px;
+}

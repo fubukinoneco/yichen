@@ -29,9 +29,10 @@ from .engineering_files import (
 )
 from .engineering_host_commands import HostCommandLaunch, HostCommands
 from .engineering_tools import (
-    BROWSER_PAGE_OFFER_REF, ENGINEERING_TOOLS, PRESENT_HTML_REF, RUN_UNSANDBOXED_COMMAND_REF,
+    BROWSER_PAGE_OFFER_REF, ENGINEERING_TOOLS, NOTE_ENGINEERING_OPERATIONS, PRESENT_HTML_REF, RUN_UNSANDBOXED_COMMAND_REF,
     BrowserOfferDispatch, EngineeringUnavailable, HostCommandAuthorization,
 )
+from .note_tools import execute_notes, plan_notes, policy_notes
 from .storage import STORAGE_FAILURES, digest
 
 
@@ -123,6 +124,9 @@ class EngineeringResult:
 class EngineeringEffects:
     def __init__(self, host, roots):
         self.host = host
+        from .note_tools import workbench_note_preferences
+
+        self.note_preferences = workbench_note_preferences(roots.data_root / "conversation_framework")
         self._managed_project_root = roots.data_root / "project_directories" / "workspaces"
         self.backups = EngineeringBackups(roots.data_root / "conversation_engineering_backups")
         resource_root = getattr(roots, "resource_root", None)
@@ -244,10 +248,10 @@ class EngineeringEffects:
         with host._guard:
             project, _ = self._assert_current(context)
             scope = context.scope
-            refs = ((scope.directory_grant_ref,) if access == "process" and scope.directory_grant_ref is not None
-                    else scope.directory_grant_refs if access != "process" else ())
-            if access != "process":
-                refs = tuple(dict.fromkeys((*refs, *host._additional_directory_refs(context, access=access))))
+            if access == "process":
+                refs = () if scope.directory_grant_ref is None else (scope.directory_grant_ref,)
+            else:
+                refs = host._additional_directories.file_grant_refs(context, access=access)
             roots = []
             for ref in refs:
                 path, device, inode = host.directory_authority.grant_identity(context.actor, ref)
@@ -338,6 +342,8 @@ class EngineeringEffects:
         spec = ENGINEERING_TOOLS[ref]
         if not Draft202012Validator(spec.schema).is_valid(arguments):
             raise EngineeringUnavailable("engineering_arguments_invalid")
+        if ref in NOTE_ENGINEERING_OPERATIONS:
+            return plan_notes(self, context, NOTE_ENGINEERING_OPERATIONS[ref], arguments)
         if ref == BROWSER_PAGE_OFFER_REF:
             if any(type(value) is not int for value in (arguments["lease"]["generation"],
                     arguments["page"]["generation"], arguments["document_generation"])):
@@ -355,9 +361,7 @@ class EngineeringEffects:
                     raise EngineeringUnavailable("engineering_denied")
                 project, _ = self._assert_current(context)
                 path, device, inode = self.host._additional_directories._target(context.actor, project, arguments["path"])
-                refs = self.host._additional_directory_refs(context, access=arguments["access"])
-                if any(path.is_relative_to(self.host.directory_authority.grant_identity(context.actor, ref)[0]) for ref in refs):
-                    raise EngineeringUnavailable("engineering_directory_already_granted")
+                self.host._additional_directories.require_new_access(context, path, access=arguments["access"])
             return _Plan(spec.action, path, None, (device, inode))
         host_command = ref == RUN_UNSANDBOXED_COMMAND_REF
         if host_command:
@@ -450,6 +454,8 @@ class EngineeringEffects:
             reason = {"conversation.framework.engineering_protected_path": "protected_path",
                       "conversation.framework.engineering_backup_required": "backup_required"}.get(getattr(error, "code", None))
             return ToolCapability("denied", hard_deny_reason=reason), None
+        if ref in NOTE_ENGINEERING_OPERATIONS:
+            return policy_notes(plan, arguments), plan
         spec = ENGINEERING_TOOLS[ref]
         revision = plan.revision()
         if ref == BROWSER_PAGE_OFFER_REF:
@@ -535,6 +541,11 @@ class EngineeringEffects:
     def execute(self, binding, *, turn_id, ref, arguments, plan, approved_mode, effect_id, is_cancelled,
                 approval_revision=None, risk_revision=None, sequence_revision=None, sequence_observation=None,
                 host_command_authorization=None, browser_offer=None):
+        if ref in NOTE_ENGINEERING_OPERATIONS:
+            return execute_notes(self, EngineeringResult, binding, turn_id=turn_id, ref=ref, arguments=arguments,
+                plan=plan, approved_mode=approved_mode, effect_id=effect_id, is_cancelled=is_cancelled,
+                approval_revision=approval_revision, risk_revision=risk_revision, sequence_revision=sequence_revision,
+                sequence_observation=sequence_observation)
         offer_page = ref == BROWSER_PAGE_OFFER_REF
         if (type(plan) is not (_BrowserOfferPlan if offer_page else _Plan)
                 or approved_mode not in {"allow", "user_approval", "auto_review"}):
@@ -650,7 +661,8 @@ class EngineeringEffects:
                     effect_id=effect_id, expected_identity=(plan.path, *plan.target), is_current=may_grant)
             except FrameworkError as error:
                 if error.code in {"conversation.framework.directory_access_denied", "conversation.framework.directory_selection_changed",
-                                  "conversation.framework.directory_selection_busy", "conversation.framework.directory_access_capacity"}:
+                                  "conversation.framework.directory_selection_busy", "conversation.framework.directory_access_capacity",
+                                  "conversation.framework.engineering_directory_already_granted"}:
                     raise EngineeringUnavailable(error.code.removeprefix("conversation.framework.")) from error
                 raise
             return EngineeringResult(value, "engineering-directory:" + value["grant_ref"] if value["status"] == "granted" else None)

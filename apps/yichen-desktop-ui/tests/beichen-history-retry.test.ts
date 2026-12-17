@@ -20,7 +20,7 @@ test("busy history defers initialization without displaying a failure", async ()
       }
     },
     errorCode: stableBeichenErrorCode,
-    reportFailure: (code) => failures.push(code),
+    reportRetry: (code) => failures.push(code),
     pause: async () => {},
   });
   assert.equal(attempts, 2);
@@ -39,7 +39,7 @@ test("history load retries with bounded backoff and reports one stable failure",
       if (attempts < 3) throw new Error("same failure");
     },
     errorCode: () => "beichen.history_store_unavailable",
-    reportFailure: (code) => failures.push(code),
+    reportRetry: (code) => failures.push(code),
     pause: async (delayMs) => {
       pauses.push(delayMs);
     },
@@ -62,7 +62,7 @@ test("history retry cancels when the authenticated identity scope changes", asyn
       throw new Error("scope changed");
     },
     errorCode: () => "beichen.history_store_unavailable",
-    reportFailure: (code) => failures.push(code),
+    reportRetry: (code) => failures.push(code),
     pause: async () => {
       current = false;
     },
@@ -70,4 +70,24 @@ test("history retry cancels when the authenticated identity scope changes", asyn
 
   assert.equal(attempts, 1);
   assert.deepEqual(failures, ["beichen.history_store_unavailable"]);
+});
+
+test("a sustained busy history reports once without ending the initial load", async () => {
+  const pauses: number[] = [];
+  const notifications: string[] = [];
+  const busy = "beichen.conversation_history_busy";
+  await retryBeichenHistoryLoad({
+    isCurrent: () => true,
+    load: async () => {
+      if (pauses.length < 6) throw new Error(busy);
+    },
+    errorCode: () => busy,
+    reportRetry: (code) => {
+      assert.equal(pauses.length, 4);
+      notifications.push(code);
+    },
+    pause: async (delayMs) => { pauses.push(delayMs); },
+  });
+  assert.deepEqual(pauses, [500, 1000, 2000, 4000, 5000, 5000]);
+  assert.deepEqual(notifications, [busy]);
 });

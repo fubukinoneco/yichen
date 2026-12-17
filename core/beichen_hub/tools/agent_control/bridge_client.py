@@ -27,6 +27,10 @@ Usage:
     python bridge_client.py --endpoint-file <path> xingshi-formal-business-query --dataset <dataset>
     python bridge_client.py --endpoint-file <path> personal-link-diagnostics --link-ref <link_ref>
     python bridge_client.py --endpoint-file <path> beichen-runtime-status
+    python bridge_client.py --endpoint-file <path> beichen-conversation-sessions-list [--session-state open|closed] [--cursor <cursor>]
+    python bridge_client.py --endpoint-file <path> beichen-conversation-sessions-create --mutation-id <id> --title <title>
+    python bridge_client.py --endpoint-file <path> beichen-conversation-sessions-rename --mutation-id <id> --session-id <id> --source-workspace-id <id> --expected-revision <revision> --title <title>
+    python bridge_client.py --endpoint-file <path> beichen-conversation-sessions-close --mutation-id <id> --session-id <id> --source-workspace-id <id> --expected-revision <revision>
     python bridge_client.py --endpoint-file <path> beichen-conversation-send --request-id conversation-<id> --session-id <id> --text-file <path>
     python bridge_client.py --endpoint-file <path> beichen-conversation-terminal-pull --request-id <id>
     python bridge_client.py --endpoint-file <path> beichen-conversation-terminal-ack --delivery-id <id>
@@ -47,18 +51,19 @@ Usage:
     python bridge_client.py --endpoint-file <path> external-login-start --module-id netmusic_music --provider netease
     python bridge_client.py --endpoint-file <path> external-login-poll --module-id netmusic_music --provider netease --login-session-id <id>
     python bridge_client.py --endpoint-file <path> external-login-cancel --module-id netmusic_music --provider netease --login-session-id <id>
-    python bridge_client.py --endpoint-file <path> start --request-json '{"...": ...}'
-    python bridge_client.py --endpoint-file <path> force --request-json '{"selections": [...], "execution_mode": "automatic"}'
+    python bridge_client.py --endpoint-file <path> start --request-json '<revision-fenced structure-only request>'
     python bridge_client.py --endpoint-file <path> cancel --batch-id <batch_id>
     python bridge_client.py --endpoint-file <path> stage3-settings
     python bridge_client.py --endpoint-file <path> stage3-targets --entry-id <entry_id>
     python bridge_client.py --endpoint-file <path> stage3-classifications
     python bridge_client.py --endpoint-file <path> stage3-bindings
     python bridge_client.py --endpoint-file <path> stage3-binding-set --entry-id <entry_id> --item-id <item_id> (--classification-id <id> | --clear-classification)
-    python bridge_client.py --endpoint-file <path> stage3-knowledge-start --request-json '{"selections": [...], "reindex": false}'
     python bridge_client.py --endpoint-file <path> stage3-ocr-capabilities
 
-Stage 3 knowledge batches use the shared ``activity`` and ``cancel --batch-id``
+Only structure judgment starts new resource AI work (stage1_structure_only=true,
+execution_mode=facts_only). Use force=true on that same request to rejudge structure.
+The legacy force, fact, information, and database build entry points are inactive.
+Existing Stage 3 knowledge batches use the shared ``activity`` and ``cancel --batch-id``
 commands for observation and cancellation. The obsolete direct-text TEST-corpus
 ``stage3-start/status/cancel/review-detail/test-query`` commands are not exposed.
     python bridge_client.py --endpoint-file <path> resource-control-plane-list --request-json '{"review_states": [], "review_slots": [], "task_states": [], "task_stages": [], "page_size": 20}'
@@ -99,6 +104,21 @@ MAX_STAGE1_REVIEW_SAVE_BODY_BYTES = 512 * 1024
 MAX_RESOURCE_FILE_IMPORT_BYTES = 64 * 1024 * 1024
 MAX_BEICHEN_CONVERSATION_TEXT_BYTES = 32_768
 SAFE_ERROR_CODE = re.compile(r"^[a-z][a-z0-9_.-]{1,127}$")
+BEICHEN_SESSION_OPTIONS = {
+    "beichen-conversation-sessions-list": {"session_state", "cursor"},
+    "beichen-conversation-sessions-create": {"mutation_id", "title"},
+    "beichen-conversation-sessions-rename": {
+        "mutation_id", "session_id", "source_workspace_id", "expected_revision", "title",
+    },
+    "beichen-conversation-sessions-close": {
+        "mutation_id", "session_id", "source_workspace_id", "expected_revision",
+    },
+}
+# Unicode White_Space, matching the native owner and Rust str::trim.
+BEICHEN_SESSION_TITLE_TRIM = (
+    "\t\n\v\f\r \u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
 XINGSHI_FORMAL_TASK_KINDS = (
     "daily_event",
     "daily_cognition_and_temporary_knowledge",
@@ -207,6 +227,49 @@ def _require_control_id(parser: argparse.ArgumentParser, label: str, value: str 
     ):
         parser.error(f"{label} is invalid")
     return value
+
+
+def _beichen_session_request_body(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, action: str,
+) -> dict[str, Any]:
+    allowed = BEICHEN_SESSION_OPTIONS[args.operation] | {"operation", "endpoint_file"}
+    for field, value in vars(args).items():
+        if field not in allowed and value != parser.get_default(field):
+            parser.error(f"{args.operation} does not accept --{field.replace('_', '-')}")
+
+    if action == "list":
+        return {"state": args.session_state or "open", "cursor": args.cursor}
+
+    if args.mutation_id is None or re.fullmatch(r"[0-9a-f]{32}", args.mutation_id) is None:
+        parser.error(f"{args.operation} requires --mutation-id with 32 lowercase hexadecimal digits")
+    body: dict[str, Any] = {"mutation_id": args.mutation_id}
+
+    if action in {"create", "rename"}:
+        title = (args.title or "").strip(BEICHEN_SESSION_TITLE_TRIM)
+        if not 1 <= len(title) <= 128 or any(
+            ch == "\0" or "\ud800" <= ch <= "\udfff" for ch in title
+        ):
+            parser.error(f"{args.operation} requires --title with 1..128 characters and no NUL")
+        body["title"] = title
+
+    if action == "create":
+        body["target"] = {"kind": "beichen"}
+    else:
+        for flag, value in (
+            ("--session-id", args.session_id),
+            ("--source-workspace-id", args.source_workspace_id),
+        ):
+            if value is None or re.fullmatch(r"[!-~]{1,128}", value) is None:
+                parser.error(f"{args.operation} requires the returned native {flag}")
+        if args.expected_revision is None or args.expected_revision >= (1 << 63):
+            parser.error(f"{args.operation} requires --expected-revision in 1..9223372036854775807")
+        body["session"] = {
+            "authority": "native",
+            "source_workspace_id": args.source_workspace_id,
+            "conversation_id": args.session_id,
+        }
+        body["expected_revision"] = args.expected_revision
+    return body
 
 
 def _require_workbench_task_ref(
@@ -738,6 +801,7 @@ def _main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--endpoint-file", required=True, type=Path)
     parser.add_argument("operation", choices=[
+        *BEICHEN_SESSION_OPTIONS,
         "status", "diagnostics", "component-instances", "tasks", "task", "workbench-task-cancel", "beichen-workbench-delivery", "workbench-thread-release", "capability-registry-diagnostics", "cognition-diagnostics", "cognition-chain-capture", "cognition-chain", "xingshi-formal-run-once", "xingshi-formal-get", "xingshi-formal-failure-diagnostic", "xingshi-organizer-schedule-status", "xingshi-formal-integrity", "personal-link-diagnostics", "beichen-runtime-status", "beichen-conversation-send", "beichen-conversation-terminal-pull", "beichen-conversation-terminal-ack", "desktop-exit-plan", "desktop-exit-confirm", "beichen-conversation-diagnostics", "beichen-conversation-trace", "workbench-diagnostics",
         "workbench-timing-capture", "workbench-timing", "workbench-request-failures",
         "network-timing-capture", "network-timing",
@@ -803,6 +867,10 @@ def _main() -> int:
     parser.add_argument("--resource-id", type=_positive_int)
     parser.add_argument("--item-id")
     parser.add_argument("--session-id")
+    parser.add_argument("--session-state", choices=["open", "closed"], help="native session list filter (default: open)")
+    parser.add_argument("--mutation-id", help="native session mutation ID (32 lowercase hexadecimal digits)")
+    parser.add_argument("--source-workspace-id", help="source workspace from the returned native session reference")
+    parser.add_argument("--title", help="display title for native session create or rename")
     parser.add_argument("--target-id")
     parser.add_argument("--node-id")
     parser.add_argument("--expected-revision", type=_positive_int)
@@ -831,8 +899,19 @@ def _main() -> int:
         and not args.request_id.startswith("conversation-")
     ):
         parser.error("beichen-conversation-send --request-id must start with conversation-")
+    session_action = None
+    session_body = None
+    if args.operation in BEICHEN_SESSION_OPTIONS:
+        session_action = args.operation.rsplit("-", 1)[-1]
+        session_body = _beichen_session_request_body(parser, args, session_action)
+    elif any(value is not None for value in (args.session_state, args.mutation_id, args.source_workspace_id, args.title)):
+        parser.error("native session directory options require a beichen-conversation-sessions operation")
     endpoint = _read_endpoint(args.endpoint_file)
-    if args.operation == "status":
+    if session_action is not None:
+        result = _request(
+            endpoint, "POST", f"/api/agent/v1/beichen/conversation/sessions/{session_action}", session_body,
+        )
+    elif args.operation == "status":
         result = _request(endpoint, "GET", "/api/agent/v1/status")
     elif args.operation == "component-instances":
         query = urlencode({

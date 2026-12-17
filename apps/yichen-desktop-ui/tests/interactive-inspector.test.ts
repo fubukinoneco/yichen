@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { checkedInteractiveEventPage, createInteractiveConversationRuntime } from "../src/platform/interactive-conversation-runtime.js";
+import { checkedInteractiveEventPage, createInteractiveConversationRuntime, type InteractiveHistoryPage } from "../src/platform/interactive-conversation-runtime.js";
 import { backupExportUnconfirmed, checkedBackupExport, checkedBackupPage, checkedProjectUsage } from "../src/platform/interactive-inspector-runtime.js";
 import { checkedInteractiveTiming } from "../src/platform/interactive-timing.js";
 import { checkedInteractiveUsage, summarizeInteractiveUsage } from "../src/platform/interactive-usage.js";
 import { DesktopRuntimeError } from "../src/platform/ipc-client.js";
 import { interactiveTimelineBar, interactiveTimelineRange, interactiveTimelineRounds } from "../src/modules/conversation/interactive-timeline-data.js";
 import { InteractiveTimeline } from "../src/modules/conversation/interactive-timeline.js";
-import { displayInteractiveRows, emptyInteractiveTranscript, mergeInteractiveEventPages, mergeInteractiveEvents } from "../src/modules/conversation/interactive-transcript.js";
+import { displayInteractiveRows, emptyInteractiveTranscript, hasNoInteractiveReceiptAtTail, mergeInteractiveEventPages, mergeInteractiveEvents } from "../src/modules/conversation/interactive-transcript.js";
 import { publicInteractivePlan } from "../src/modules/conversation/interactive-plan.js";
 import { interactiveMessageWindow, interactiveRecordWindow } from "../src/modules/conversation/interactive-message-window.js";
 import { createInteractiveEventReader } from "../src/modules/conversation/interactive-event-reader.js";
@@ -102,6 +102,60 @@ test("an incomplete tail does not hide verified earlier pages or restart the act
     assert.equal(projected.usage.size, 1);
     await new Promise((settle) => setTimeout(settle, 280));
     assert.deepEqual(requests, [{ cursor: 0, wait: 0 }, { cursor: 1, wait: 0 }]);
+  } finally {
+    reader.close();
+    if (previous === undefined) Reflect.deleteProperty(globalThis, "window");
+    else Object.defineProperty(globalThis, "window", previous);
+  }
+});
+
+test("a new truncation found while reading older rows withdraws receipt proof and ignores a stale follow", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: globalThis });
+  let projected = emptyInteractiveTranscript();
+  const requestId = id(88);
+  const state = { activeTurns: [], approvals: [], compacting: false, receipts: new Map([[requestId, { receipt: null, missing: true }]]) };
+  const latestPage = page(1, event(2, "model.usage", review));
+  let release: ((value: InteractiveHistoryPage) => void) | undefined;
+  const reader = createInteractiveEventReader({
+    scope, ownerEpoch: 1, read: () => projected, readReceiptIds: () => [requestId],
+    runtime: {
+      readEvents() { return assert.fail("native reader used the legacy cursor"); },
+      async readHistory(_scope, _epoch, request) {
+        if (request.mode === "preview") return { startSequence: 1, page: latestPage };
+        if (request.mode === "current") return { startSequence: 1, page: { ...latestPage, canContinue: true }, state };
+        if (request.mode === "before") {
+          assert.equal(request.sequence, 2);
+          return { startSequence: 0, page: { ...page(0, event(1, "turn.state", { ...turn, state: "waiting_tool" })), tailIncomplete: true } };
+        }
+        return new Promise((resolve) => { release = resolve; });
+      },
+    },
+    onBatch(next) { projected = next; },
+    onOlder(next) { projected = next; },
+    onError: (code) => assert.fail(code),
+    onStart() {},
+  });
+  try {
+    reader.setVisible(true);
+    await Promise.resolve();
+    context.mock.timers.tick(16);
+    await Promise.resolve();
+    assert.equal(projected.canContinue, true);
+    assert.equal(hasNoInteractiveReceiptAtTail(projected, requestId), true);
+    reader.refresh();
+    await reader.readOlder();
+    assert.equal(projected.history?.startSequence, 0);
+    assert.equal(projected.tailIncomplete, true);
+    assert.equal(projected.canContinue, false);
+    assert.equal(hasNoInteractiveReceiptAtTail(projected, requestId), false);
+    assert(release !== undefined);
+    release({ startSequence: 2, page: { ...page(2), canContinue: true }, state });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(projected.tailIncomplete, true);
+    assert.equal(hasNoInteractiveReceiptAtTail(projected, requestId), false);
   } finally {
     reader.close();
     if (previous === undefined) Reflect.deleteProperty(globalThis, "window");

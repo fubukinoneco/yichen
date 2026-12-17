@@ -37,7 +37,10 @@ from .local_deploy.llama_cpp import LocalLlamaPaths
 from .local_deploy.sovits_contract import SovitsPaths
 from .ocr.furnace import FurnaceOcrOwner
 from .queue_manager import QueueManager
-from .remote_call.base import ProviderError, ProviderEvent, own_tool_continuation, private_model_invocation
+from .remote_call.base import (
+    ProviderError, ProviderEvent, own_native_chat_stream, own_tool_continuation, private_design_preview_tools,
+    private_model_invocation,
+)
 from .remote_call.providers.deepseek.continuation import DeepSeekToolContinuation
 from .remote_call.http_transport import provider_request_timeout
 from .retry import RetryDecision, classify_exception, retry_decision
@@ -68,6 +71,8 @@ class CoreExecution:
     tool_continuation: DeepSeekToolContinuation | None = field(default=None, repr=False, compare=False)
     interactive_chat: bool = False
     approval_review: bool = False
+    native_chat_stream: bool = False
+    design_preview_tools: frozenset[str] = frozenset()
 
 
 class LLMCoreInFlightError(RuntimeError):
@@ -194,6 +199,30 @@ class LLMCoreRuntime:
         with self._lifecycle_lock:
             self.refresh_channel_catalog()
             return self.manager.capture_routes(routes, approval=approval)
+
+    def native_chat_stream_authority(self, snapshot: RouteSnapshot, request: LLMRequest) -> Callable[[], bool] | None:
+        """Admit only a route with the shared typed text/tool stream assembler."""
+        if request.operation != Operation.CHAT or not request.stream:
+            return None
+        with self._lifecycle_lock:
+            manager, generation = self.manager, self._generation
+            try:
+                version = manager.bound_channel(snapshot, request)
+            except ProviderError:
+                return None
+            if not version.adapter.streams_tools:
+                return None
+
+        def still_authorized() -> bool:
+            if generation != self._generation or manager.live_channel(version) is None:
+                return False
+            try:
+                manager.require_registered_authority(version)
+            except ProviderError:
+                return False
+            return generation == self._generation
+
+        return still_authorized
 
     def task_active(self, task_id: str) -> bool:
         with self._worker_lock, self._physical_lock:
@@ -737,11 +766,18 @@ class LLMCoreRuntime:
             collector = (ownership.model_observation if ownership is not None
                          and ownership.generation == record.generation else None)
         execution = ownership.execution if ownership is not None else None
+        # This optional observation must not occupy slots in a configured
+        # bounded queue used for ordinary stream events and terminal results.
+        preview_tools = (execution.design_preview_tools if execution is not None and execution.interactive_chat
+                         and record.request.operation is Operation.CHAT and record.request.stream
+                         and not self._output_queue.maxsize else frozenset())
         with (capture_model_requests(collector),
               own_temporary_outputs(execution.temporary_output if execution else None),
               own_tool_continuation(execution.tool_continuation if execution else None),
+              own_native_chat_stream(bool(execution and execution.native_chat_stream and not execution.private)),
               private_model_invocation(bool(execution and execution.private),
-                                       approval_review=bool(execution and execution.approval_review))):
+                                       approval_review=bool(execution and execution.approval_review),
+                                       design_preview_tools=preview_tools)):
             self._run_task_with_transport(record, ownership)
 
     def _run_task_with_transport(self, record: TaskRecord, ownership: _TaskOwnership | None) -> None:
@@ -854,6 +890,8 @@ class LLMCoreRuntime:
                                         emitted_stream_content = True
                                         self._emit(record, EventType.STREAM_DELTA if provider_event.kind == "delta"
                                                    else EventType.STREAM_ITEM_ADDED, provider_event=provider_event)
+                                    elif provider_event.kind == "design_preview" and private_design_preview_tools():
+                                        self._emit(record, EventType.STREAM_DELTA, data=provider_event.data)
                                     elif provider_event.kind == "progress":
                                         self._handle_progress(record, provider_event)
                                     elif provider_event.kind == "completed":

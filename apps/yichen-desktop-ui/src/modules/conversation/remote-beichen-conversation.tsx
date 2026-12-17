@@ -30,7 +30,9 @@ import type {
   WorkspaceCapabilityRuntimePort,
 } from "../../platform/remote-capability-runtime.js";
 import { useConversationComposer } from "./conversation-authority.js";
-import { ConversationMessageContent } from "./conversation-message-content.js";
+import { ConversationMarkdownTools, useConversationMarkdownInput } from "./conversation-markdown-input.js";
+import { ConversationMessageContent, ConversationMessageCopy } from "./conversation-message-content.js";
+import { ConversationMessageAuthor } from "./conversation-message-author.js";
 import {
   needsEarlierFrameworkOutput,
   presentFrameworkOutputs,
@@ -120,6 +122,12 @@ function RemoteBeichenConversationSession({
     commitRevision,
   } = useConversationComposer(sourceRuntime, workspaceId, conversationId === undefined ? "framework.beichen" : `framework.beichen:${conversationId}`);
   const [busy, setBusy] = useState(false);
+  const markdownInput = useConversationMarkdownInput({
+    scopeKey: JSON.stringify([workspaceId, conversationId]),
+    draft,
+    setDraft,
+    disabled: !active || readOnly || busy || sending || !profile?.enabled,
+  });
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
   const refreshInFlight = useRef<Promise<void> | null>(null);
@@ -130,6 +138,9 @@ function RemoteBeichenConversationSession({
         messages,
         (message) => message.text,
         (message) => message.role === "assistant",
+        (message) => message.session_id === undefined
+          ? JSON.stringify([null, message.message_id])
+          : JSON.stringify([message.session_id]),
       ),
     [messages],
   );
@@ -433,39 +444,35 @@ function RemoteBeichenConversationSession({
             查看更早消息
           </button>
         )}
-        {presentedMessages.map(({ message, text, responseId, segments, ...delivery }) => (
-          <article
+        {presentedMessages.map(({ message, text, responseId, segments, ...delivery }) => {
+          return <article
             className="conversation-module__message"
             data-self={message.role === "user"}
             data-assistant={message.role === "assistant"}
             key={
               responseId === null
                 ? frameworkMessageKey(message)
-                : `response:${responseId}`
+                : JSON.stringify([message.session_id ?? null, responseId, message.session_id === undefined ? message.message_id : null])
             }
           >
-            <header>
-              <strong>
-                {message.role === "user"
-                  ? "我"
-                  : (profile?.display_name ?? "北辰")}
-              </strong>
-              <time>
-                {new Date(message.created_at_unix_ms).toLocaleTimeString()}
-              </time>
-            </header>
-            {segments.some((segment) => segment.content !== undefined)
-              ? segments.map((segment) => <ConversationMessageContent
-                  key={frameworkMessageKey(segment)}
-                  {...(segment.content === undefined ? {} : { content: segment.content })}
-                  legacyText={segment.text}
-                  workspaceId={workspaceId}
-                  scope="framework"
-                  conversationId={segment.session_id ?? ""}
-                  messageId={segment.message_id}
-                />)
-              : <p>{text}</p>}
+            <ConversationMessageAuthor
+              identityKey={JSON.stringify(["framework", workspaceId, message.role])}
+              displayName={message.role === "user" ? "我" : (profile?.display_name ?? "北辰")}
+              avatarDataUrl={message.role === "assistant" && profile?.enabled === true ? profile.avatar_data_url : null}
+              createdAtMs={message.created_at_unix_ms}
+            />
+            <ConversationMessageContent workspaceId={workspaceId} scope="framework" assistant={message.role === "assistant"}
+              contentComplete={delivery.contentComplete} segments={segments.map((segment) => ({
+                content: segment.content,
+                legacyText: segment.text,
+                conversationId: segment.session_id ?? "",
+                messageId: segment.message_id,
+                sourceReady: active && profile?.enabled === true && segment.session_id !== undefined &&
+                  (conversationId === undefined || conversationId === segment.session_id),
+              }))} />
             <FrameworkOutputDeliveryNotice {...delivery} />
+            <footer><ConversationMessageCopy partial={!delivery.contentComplete}
+              text={delivery.contentComplete ? text : segments.map((segment) => segment.text).join("\n")} /></footer>
             {(message.role === "user" && message.request_id !== undefined
               ? (runsByRequest.get(message.request_id) ?? [])
               : []
@@ -477,8 +484,8 @@ function RemoteBeichenConversationSession({
                 {...runHandlers}
               />
             ))}
-          </article>
-        ))}
+          </article>;
+        })}
         {unattachedRuns.map((run) => (
           <FrameworkRunControls
             key={`${run.run_id}:${run.interaction?.interaction_id ?? "none"}`}
@@ -493,6 +500,7 @@ function RemoteBeichenConversationSession({
         onSubmit={(event) => void send(event)}
       >
         <div className="conversation-module__composer-toolbar" role="toolbar" aria-label="消息工具">
+          <ConversationMarkdownTools key={markdownInput.scopeKey} {...markdownInput.tools} />
           <button type="button" className="conversation-module__composer-button" disabled
             aria-label="添加附件" title="此远端北辰对话暂不支持附件">
             <Paperclip size={16} aria-hidden="true" />
@@ -508,18 +516,15 @@ function RemoteBeichenConversationSession({
         </div>
         <div className="conversation-module__composer-input">
           <textarea
+            key={markdownInput.scopeKey}
+            {...markdownInput.textarea}
             aria-label="发送给远端北辰"
             value={draft}
             maxLength={4000}
             rows={2}
             disabled={busy || sending || !profile?.enabled}
-            onChange={(event) => setDraft(event.currentTarget.value)}
             onKeyDown={(event) => {
-              if (
-                event.key === "Enter" &&
-                !event.shiftKey &&
-                !event.nativeEvent.isComposing
-              ) {
+              if (!markdownInput.handleKeyDown(event) && event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 event.currentTarget.form?.requestSubmit();
               }

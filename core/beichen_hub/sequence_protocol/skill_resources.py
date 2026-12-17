@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from core.shared.project_bound_skill_wire import bound_skill_package
+
 from ..capabilities.provider import CapabilityRegistration, ToolExecutionContext
+from ..capabilities.tool_package_contracts import ToolBindingKind
 from ..capabilities.tool_package_storage import load_tool_candidate
 from ..contracts import CapabilityDefinition, CapabilitySideEffect
 from ..errors import HubRuntimeError
@@ -61,7 +64,15 @@ class SkillResourceReader:
             definition, manifest, _ = load_tool_candidate(self.author.store, request.skill_candidate_id)
             if not self._current(definition, request, context):
                 raise ValueError("The current Skill cannot read this resource")
-            definition, _, files = read_material(self.author, material_execution_ref(definition, manifest))
+            if bound_skill_package(definition.package_id):
+                # A project attachment can read its current registered tree, never a generic material address.
+                head = self.author.read_current_owned_head(definition.package_id, ToolBindingKind.SKILL)
+                if (head is None or head.candidate_id != request.skill_candidate_id
+                        or head.manifest != manifest or not manifest.content_complete or head.definition != definition):
+                    raise ValueError("The original project Skill is no longer current")
+                files = head.materials
+            else:
+                definition, _, files = read_material(self.author, material_execution_ref(definition, manifest))
             skill = read_owned_standard_skill(definition, files)
             if skill is None:
                 raise ValueError("Original Skill resource is not a standard package")

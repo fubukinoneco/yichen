@@ -49,7 +49,8 @@ test("compact queue exposes an exact authorized original on hover and focus with
   };
   const onChanged = () => { changes += 1; };
   const render = (next?: InteractiveQueue) => act(async () => root.render(<InteractiveQueuePanel
-    runtime={runtime} scope={scope} state={state} canManage idle={false} onChanged={onChanged}
+    runtime={runtime} scope={scope} state={state} canManage canReadReceipt onChanged={onChanged}
+    sendTarget={{ kind: "blocked", reason: "尚未确认可接收插话的轮次" }}
     {...(next === undefined ? {} : { projection: next })} />));
   const queue = () => document.querySelector(".interactive-queue");
   const excerpt = () => required(document.querySelector<HTMLElement>(".interactive-queue__excerpt"));
@@ -76,8 +77,12 @@ test("compact queue exposes an exact authorized original on hover and focus with
     await act(async () => message().dispatchEvent(new dom.window.MouseEvent("pointerover", { bubbles: true })));
     assert.equal(required(tooltip()?.querySelector(".interactive-queue__original")).textContent, text);
     assert.match(required(tooltip()?.textContent), /默认模型 · 1 个附件/u);
+    assert.equal(required(tooltip()).style.width, "180px", "the tooltip must not widen a narrow message column into the row controls");
     assert.equal(reads, 1);
-    await act(async () => message().dispatchEvent(new dom.window.MouseEvent("pointerout", { bubbles: true })));
+    await act(async () => {
+      message().dispatchEvent(new dom.window.MouseEvent("pointerout", { bubbles: true, relatedTarget: document.body }));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
     assert.equal(tooltip(), null);
     await act(async () => excerpt().focus());
     assert.equal(document.activeElement, excerpt());
@@ -86,6 +91,11 @@ test("compact queue exposes an exact authorized original on hover and focus with
     assert.equal(reads, 1, "The revision-bound queue cache covers both activators");
     await dismiss();
     assert.equal(tooltip(), null);
+    await act(async () => excerpt().click());
+    assert.equal(excerpt().getAttribute("aria-expanded"), "true");
+    await act(async () => document.body.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true })));
+    assert.equal(tooltip(), null, "an outside pointer press closes the preview without writing");
+    assert.equal(excerpt().getAttribute("aria-expanded"), "false");
 
     readable = { ...original, revision: 5, entries: [{ ...item, text: "Newer private body" }] };
     await render({ ...projection, revision: 4 });

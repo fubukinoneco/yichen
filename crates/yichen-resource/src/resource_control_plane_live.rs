@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use yichen_contracts::ResourceStage3Subject;
 use yichen_contracts::{
     RESOURCE_CONTROL_PLANE_MAX_TASKS_PER_RESOURCE, RESOURCE_MANAGER_INDEX_MAX_ATTEMPTS,
+    RESOURCE_STRUCTURE_TASK_ENGINE_ID,
     ResourceAttentionDisposition, ResourceBoundaryKind, ResourceControlPlaneCursor,
     ResourceControlPlaneDetail, ResourceControlPlaneListFilter, ResourceControlPlanePage,
     ResourceControlPlaneSummary, ResourceControlPlaneTaskCursor,
@@ -37,6 +38,7 @@ use crate::resource_control_plane::{
     Stage1RosterItemSnapshot, Stage1TaskProjectionInput, Stage2ItemReviewSnapshot,
     Stage2PackageTaskProjectionInput, Stage3KnowledgeRollupInput,
     build_resource_control_plane_detail, project_stage1_facts_slot, project_stage1_task,
+    project_stage1_task_with_structure_publication,
     project_stage2_information_slot, project_stage2_package_task, project_stage3_knowledge_slot,
 };
 use crate::resource_review::resource_review_payload_sha256;
@@ -701,12 +703,22 @@ impl ResourceControlPlaneLiveProjector {
                         p.revision AS progress_revision,
                         p.updated_at_unix_ms AS progress_updated_at,
                         s.generation AS session_generation,
-                        s.source_fence_sha256 AS session_source_fence
+                        s.source_fence_sha256 AS session_source_fence,
+                        CASE WHEN b.payload->'stage1_structure_only' = 'true'::jsonb
+                             AND b.payload->'execution_snapshot'->>'route_state' = 'workbench_managed'
+                             THEN COALESCE(s.engine_id = $4 AND s.stage = 'publishing'
+                                 AND s.status = 'published' AND EXISTS (
+                                     SELECT 1 FROM yichen_resource.resource_stage1_admission_heads h
+                                     WHERE h.owner_id = b.owner_id AND h.resource_id = $3
+                                       AND h.entry_id = r.entry_id AND h.batch_id = r.batch_id
+                                       AND h.run_id = r.run_id
+                                 ), false)
+                        END AS structure_publication_recorded
                  FROM yichen_resource.index_runs r
                  JOIN yichen_resource.index_batches b ON b.batch_id = r.batch_id
                  LEFT JOIN yichen_resource.index_run_progress p ON p.run_id = r.run_id
                  LEFT JOIN LATERAL (
-                     SELECT generation, source_fence_sha256
+                     SELECT generation, source_fence_sha256, engine_id, stage, status
                      FROM yichen_resource.resource_stage1_sessions
                      WHERE owner_id = b.owner_id AND batch_id = b.batch_id
                        AND resource_id = $3
@@ -720,6 +732,7 @@ impl ResourceControlPlaneLiveProjector {
                     &owner_id,
                     &resource.entry_id,
                     &to_i64(resource.resource_id)?,
+                    &RESOURCE_STRUCTURE_TASK_ENGINE_ID,
                 ],
             )
             .map_err(|_| live_error(ResourceControlPlaneErrorKind::StorageUnavailable))?;
@@ -785,6 +798,7 @@ impl ResourceControlPlaneLiveProjector {
             progress,
             generation,
             direct_session_generation,
+            structure_publication_recorded: row.get("structure_publication_recorded"),
             run_last_feedback_code,
             run_next_retry_at_unix_ms,
             source_fence_sha256,
@@ -1096,6 +1110,8 @@ struct StoredStage1Run {
     progress: Option<ResourceManagerIndexRunProgress>,
     generation: u64,
     direct_session_generation: Option<u64>,
+    // None denotes a legacy/facts parent, not missing structure evidence.
+    structure_publication_recorded: Option<bool>,
     run_last_feedback_code: Option<String>,
     run_next_retry_at_unix_ms: Option<u64>,
     source_fence_sha256: String,
@@ -1151,32 +1167,34 @@ fn project_live_stage1(
     snapshot: &LiveResourceSnapshot,
 ) -> Result<(ResourceFactsReviewSlot, Option<ResourceTaskProjection>), ResourceControlPlaneError> {
     let active_review = !snapshot.stage1_review_units.is_empty();
+    let stage1 = snapshot.stage1.as_ref().map(|stage| {
+        let current_fence = current_stage1_source_fence(CurrentStage1SourceFenceInput {
+            direct_session_generation: stage.direct_session_generation,
+            structure_publication_recorded: stage.structure_publication_recorded,
+            run_expected_revision: stage.run.expected_revision,
+            run_status: stage.run.status,
+            run_last_feedback_code: stage.run_last_feedback_code.as_deref(),
+            run_next_retry_at_unix_ms: stage.run_next_retry_at_unix_ms,
+            resource_record_revision: snapshot.resource.record_revision,
+            resource_status: snapshot.resource.status,
+            resource_indexed_at_unix_ms: snapshot.resource.indexed_at_unix_ms,
+            resource_last_feedback_code: snapshot
+                .resource
+                .index_execution
+                .last_feedback_code
+                .as_deref(),
+            resource_next_retry_at_unix_ms: snapshot.resource.index_execution.next_retry_at_unix_ms,
+            active_review,
+            observed_source_fence_sha256: &stage.source_fence_sha256,
+            catalog_source_fence_sha256: &snapshot.catalog_source_fence_sha256,
+        });
+        (stage, current_fence)
+    });
     let (observed_fence, current_fence, generation, required, publications, run_status) =
-        match (&snapshot.roster, &snapshot.stage1, active_review) {
-            (_, Some(stage1), true) => (
+        match (&snapshot.roster, stage1, active_review) {
+            (_, Some((stage1, current_fence)), true) => (
                 stage1.source_fence_sha256.as_str(),
-                current_stage1_source_fence(CurrentStage1SourceFenceInput {
-                    direct_session_generation: stage1.direct_session_generation,
-                    run_expected_revision: stage1.run.expected_revision,
-                    run_status: stage1.run.status,
-                    run_last_feedback_code: stage1.run_last_feedback_code.as_deref(),
-                    run_next_retry_at_unix_ms: stage1.run_next_retry_at_unix_ms,
-                    resource_record_revision: snapshot.resource.record_revision,
-                    resource_status: snapshot.resource.status,
-                    resource_indexed_at_unix_ms: snapshot.resource.indexed_at_unix_ms,
-                    resource_last_feedback_code: snapshot
-                        .resource
-                        .index_execution
-                        .last_feedback_code
-                        .as_deref(),
-                    resource_next_retry_at_unix_ms: snapshot
-                        .resource
-                        .index_execution
-                        .next_retry_at_unix_ms,
-                    active_review: true,
-                    observed_source_fence_sha256: &stage1.source_fence_sha256,
-                    catalog_source_fence_sha256: &snapshot.catalog_source_fence_sha256,
-                }),
+                current_fence,
                 stage1.generation,
                 snapshot
                     .stage1_review_units
@@ -1199,30 +1217,9 @@ fn project_live_stage1(
                 snapshot.stage1_publications.clone(),
                 yichen_contracts::ResourceManagerIndexRunStatus::Completed,
             ),
-            (RosterSnapshot::Missing, Some(stage1), false) => (
+            (RosterSnapshot::Missing, Some((stage1, current_fence)), false) => (
                 stage1.source_fence_sha256.as_str(),
-                current_stage1_source_fence(CurrentStage1SourceFenceInput {
-                    direct_session_generation: stage1.direct_session_generation,
-                    run_expected_revision: stage1.run.expected_revision,
-                    run_status: stage1.run.status,
-                    run_last_feedback_code: stage1.run_last_feedback_code.as_deref(),
-                    run_next_retry_at_unix_ms: stage1.run_next_retry_at_unix_ms,
-                    resource_record_revision: snapshot.resource.record_revision,
-                    resource_status: snapshot.resource.status,
-                    resource_indexed_at_unix_ms: snapshot.resource.indexed_at_unix_ms,
-                    resource_last_feedback_code: snapshot
-                        .resource
-                        .index_execution
-                        .last_feedback_code
-                        .as_deref(),
-                    resource_next_retry_at_unix_ms: snapshot
-                        .resource
-                        .index_execution
-                        .next_retry_at_unix_ms,
-                    active_review: false,
-                    observed_source_fence_sha256: &stage1.source_fence_sha256,
-                    catalog_source_fence_sha256: &snapshot.catalog_source_fence_sha256,
-                }),
+                current_fence,
                 stage1.generation,
                 Vec::new(),
                 Vec::new(),
@@ -1238,7 +1235,7 @@ fn project_live_stage1(
                 return Ok((facts, None));
             }
             (RosterSnapshot::IntegrityBlocked, stage1, false) => {
-                let stage1 = stage1.as_ref();
+                let stage1 = stage1.map(|(stage, _)| stage);
                 let observed = stage1
                     .map(|stage| stage.source_fence_sha256.as_str())
                     .unwrap_or(snapshot.catalog_source_fence_sha256.as_str());
@@ -1300,22 +1297,29 @@ fn project_live_stage1(
         publications: &publications,
         updated_at_unix_ms: snapshot.updated_at_unix_ms,
     })?;
-    let task = snapshot
-        .stage1
-        .as_ref()
-        .map(|stage| {
-            project_stage1_task(Stage1TaskProjectionInput {
-                owner_id: &snapshot.owner_id,
-                resource_id: snapshot.resource.resource_id,
-                generation: stage.generation,
-                subject: ResourceTaskSubject::Resource,
-                run: &stage.run,
-                progress: stage.progress.as_ref(),
-                observed_source_fence_sha256: observed_fence,
-                current_source_fence_sha256: current_fence,
-                review_state: Some(facts.basis.state),
-                publication: facts.basis.publication.as_ref(),
-            })
+    let task = stage1
+        .map(|(stage, current_run_fence)| {
+            let (observed_task_fence, current_task_fence) =
+                if stage.structure_publication_recorded.is_some() {
+                    (stage.source_fence_sha256.as_str(), current_run_fence)
+                } else {
+                    (observed_fence, current_fence)
+                };
+            project_stage1_task_with_structure_publication(
+                Stage1TaskProjectionInput {
+                    owner_id: &snapshot.owner_id,
+                    resource_id: snapshot.resource.resource_id,
+                    generation: stage.generation,
+                    subject: ResourceTaskSubject::Resource,
+                    run: &stage.run,
+                    progress: stage.progress.as_ref(),
+                    observed_source_fence_sha256: observed_task_fence,
+                    current_source_fence_sha256: current_task_fence,
+                    review_state: Some(facts.basis.state),
+                    publication: facts.basis.publication.as_ref(),
+                },
+                stage.structure_publication_recorded,
+            )
         })
         .transpose()?;
     Ok((facts, task))
@@ -1323,6 +1327,7 @@ fn project_live_stage1(
 
 struct CurrentStage1SourceFenceInput<'a> {
     direct_session_generation: Option<u64>,
+    structure_publication_recorded: Option<bool>,
     run_expected_revision: u64,
     run_status: ResourceManagerIndexRunStatus,
     run_last_feedback_code: Option<&'a str>,
@@ -1338,19 +1343,15 @@ struct CurrentStage1SourceFenceInput<'a> {
 }
 
 fn current_stage1_source_fence<'a>(input: CurrentStage1SourceFenceInput<'a>) -> &'a str {
-    // The direct session generation is the claimed resource revision. The
-    // only catalog revision owned after that claim is the single ReviewReady
-    // projection; every other revision remains an external-change fence.
+    // ReviewReady and a committed structure each own exactly one catalog
+    // revision after their claim. A later catalog revision is not theirs.
     let revision_is_current = match input.direct_session_generation {
         Some(generation) if input.run_status == ResourceManagerIndexRunStatus::Running => {
             input.resource_record_revision == generation
         }
         Some(generation)
-            if input.active_review
-                && input.run_status == ResourceManagerIndexRunStatus::Completed
-                && input.run_last_feedback_code == Some(STAGE1_REVIEW_PENDING_CODE)
+            if input.run_status == ResourceManagerIndexRunStatus::Completed
                 && input.run_next_retry_at_unix_ms.is_none()
-                && input.resource_last_feedback_code == Some(STAGE1_REVIEW_PENDING_CODE)
                 && input.resource_next_retry_at_unix_ms.is_none()
                 && input.resource_status
                     == if input.resource_indexed_at_unix_ms.is_some() {
@@ -1359,9 +1360,22 @@ fn current_stage1_source_fence<'a>(input: CurrentStage1SourceFenceInput<'a>) -> 
                         ResourceManagerIndexStatus::Unindexed
                     } =>
         {
-            generation
-                .checked_add(1)
-                .is_some_and(|review_revision| input.resource_record_revision == review_revision)
+            let owns_terminal_revision = match (
+                input.active_review,
+                input.structure_publication_recorded,
+            ) {
+                (true, None) => {
+                    input.run_last_feedback_code == Some(STAGE1_REVIEW_PENDING_CODE)
+                        && input.resource_last_feedback_code == Some(STAGE1_REVIEW_PENDING_CODE)
+                }
+                (false, Some(true)) => {
+                    input.run_last_feedback_code == Some(STAGE1_STRUCTURE_COMPLETED_CODE)
+                        && input.resource_last_feedback_code.is_none()
+                }
+                _ => false,
+            };
+            owns_terminal_revision
+                && generation.checked_add(1) == Some(input.resource_record_revision)
         }
         Some(_) => false,
         None => input.resource_record_revision == input.run_expected_revision,
@@ -1374,6 +1388,7 @@ fn current_stage1_source_fence<'a>(input: CurrentStage1SourceFenceInput<'a>) -> 
 }
 
 const STAGE1_REVIEW_PENDING_CODE: &str = "resource.index_review_pending";
+const STAGE1_STRUCTURE_COMPLETED_CODE: &str = "resource.index_completed";
 
 fn published_stage1_roster_is_current(
     resource: &ResourceManagerResourceInfo,
@@ -2626,6 +2641,7 @@ mod tests {
                              active_review| {
             current_stage1_source_fence(CurrentStage1SourceFenceInput {
                 direct_session_generation: Some(4),
+                structure_publication_recorded: None,
                 run_expected_revision: 1,
                 run_status,
                 run_last_feedback_code: run_feedback,
@@ -2690,6 +2706,7 @@ mod tests {
         assert_eq!(
             current_stage1_source_fence(CurrentStage1SourceFenceInput {
                 direct_session_generation: None,
+                structure_publication_recorded: None,
                 run_expected_revision: 7,
                 run_status: ResourceManagerIndexRunStatus::Completed,
                 run_last_feedback_code: None,
@@ -2786,6 +2803,136 @@ mod tests {
                 "an incomplete terminal review profile must fail closed"
             );
         }
+    }
+
+    fn completed_structure_snapshot(
+        record_revision: u64,
+        publication_recorded: bool,
+    ) -> LiveResourceSnapshot {
+        let resource = serde_json::from_value(json!({
+            "entry_id": "entry-structure",
+            "resource_id": 1,
+            "record_revision": record_revision,
+            "package_name": "Example",
+            "absolute_folder_path": "C:/fixture/example",
+            "credential_absolute_path": "C:/fixture/example/example.ycr",
+            "credential_file_name": "example.ycr",
+            "credential_revision": 2,
+            "credential_updated_at_unix_ms": 10,
+            "status": 0,
+            "total_size_bytes": 8,
+            "keywords": [],
+            "item_count": 1,
+            "item_summary": [],
+            "script_facts": {
+                "boundary_kind": "single_file",
+                "primary_entry_ref": "example.txt",
+                "total_size_bytes": 8,
+                "observed_at_unix_ms": 10,
+                "extractor_id": "resource.test",
+                "extractor_version": "1",
+                "completeness": "complete"
+            },
+            "llm_semantics": {},
+            "items": [{
+                "item_id": "item-structure",
+                "source_labels": ["example.txt"],
+                "boundary_kind": "single_file",
+                "script_facts": {
+                    "total_size_bytes": 8,
+                    "inspected_at_unix_ms": 10,
+                    "detected_formats": ["txt"],
+                    "facets": [],
+                    "completeness": "complete"
+                },
+                "llm_semantics": {}
+            }]
+        }))
+        .expect("single-file formal structure without facts");
+        let catalog_fence = catalog_resource_source_fence(&resource).expect("catalog fence");
+        LiveResourceSnapshot {
+            owner_id: "owner-structure".to_owned(),
+            resource,
+            updated_at_unix_ms: 11,
+            catalog_source_fence_sha256: catalog_fence.clone(),
+            stage1_published_source_fence_sha256: catalog_fence.clone(),
+            stage1_current_source_fence_sha256: catalog_fence,
+            roster: RosterSnapshot::Missing,
+            stage1: Some(StoredStage1Run {
+                run: ResourceManagerIndexRun {
+                    run_id: "run-structure".to_owned(),
+                    batch_id: "batch-structure".to_owned(),
+                    entry_id: "entry-structure".to_owned(),
+                    expected_revision: 2,
+                    status: ResourceManagerIndexRunStatus::Completed,
+                    error_code: None,
+                    llm_invocation: None,
+                    stage1_direct_target_plan: None,
+                    created_at_unix_ms: 1,
+                    updated_at_unix_ms: 11,
+                },
+                progress: None,
+                generation: 3,
+                direct_session_generation: Some(3),
+                structure_publication_recorded: Some(publication_recorded),
+                run_last_feedback_code: Some(STAGE1_STRUCTURE_COMPLETED_CODE.to_owned()),
+                run_next_retry_at_unix_ms: None,
+                source_fence_sha256: digest('a'),
+            }),
+            stage1_review_units: Vec::new(),
+            stage1_publications: Vec::new(),
+            stage2_completion_evidence: Vec::new(),
+            stage2_sessions: Vec::new(),
+            stage2_package_runs: Vec::new(),
+            stage3_sessions: Vec::new(),
+            reviews: BTreeMap::new(),
+            active_stage3_corpora: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn completed_structure_run_projects_published_without_publishing_facts() {
+        let detail = project_live_resource(completed_structure_snapshot(4, true), 1)
+            .expect("current structure projection");
+        let [task] = detail.tasks.as_slice() else {
+            panic!("expected one Stage1 task");
+        };
+        assert_eq!(task.task_id, "stage1-run:run-structure");
+        assert_eq!(task.state, ResourceTaskState::Published);
+        assert_eq!(task.attention, ResourceAttentionDisposition::None);
+        assert_eq!(task.progress.basis_points, 10_000);
+        assert_eq!(
+            task.source_fence.verification,
+            ResourceSourceFenceVerification::Current
+        );
+        assert_eq!(
+            detail.rollup.facts.basis.state,
+            ResourceReviewSlotState::Missing
+        );
+        assert!(detail.rollup.facts.basis.publication.is_none());
+        assert!(!detail.summary.complete);
+    }
+
+    #[test]
+    fn completed_structure_run_must_prove_its_own_terminal_revision() {
+        for (revision, publication) in [(3, true), (4, false), (5, true)] {
+            let detail = project_live_resource(completed_structure_snapshot(revision, publication), 1)
+                .expect("unproved or changed source projection");
+            assert_eq!(detail.tasks[0].state, ResourceTaskState::Stale);
+            assert_eq!(
+                detail.tasks[0].source_fence.verification,
+                ResourceSourceFenceVerification::Stale
+            );
+        }
+
+        let mut snapshot = completed_structure_snapshot(4, true);
+        snapshot.roster = RosterSnapshot::IntegrityBlocked;
+        let detail = project_live_resource(snapshot, 1).expect("integrity-blocked projection");
+        assert_ne!(detail.tasks[0].state, ResourceTaskState::Published);
+        assert_eq!(
+            detail.rollup.facts.basis.state,
+            ResourceReviewSlotState::IntegrityBlocked
+        );
     }
 
     #[test]

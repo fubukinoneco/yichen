@@ -695,32 +695,21 @@ pub fn scan_resource_boundary_stage1_snapshot(
     ignored_root_entry_names: &[String],
 ) -> Result<ResourceStage1BoundarySnapshot, ResourceBoundaryIndexError> {
     let ignored_root_entry_names = normalize_ignored_root_entry_names(ignored_root_entry_names)?;
-    let package_name = authoritative_package_name(package_root)?;
-    let canonical_root = package_root
-        .canonicalize()
-        .map_err(|_| boundary_error(ResourceBoundaryIndexErrorKind::InvalidRoot))?;
-    if !canonical_root.is_dir() {
-        return Err(boundary_error(ResourceBoundaryIndexErrorKind::InvalidRoot));
-    }
+    let package_name = package_root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| valid_entry_name(name))
+        .ok_or_else(|| boundary_error(ResourceBoundaryIndexErrorKind::InvalidRoot))?
+        .to_owned();
+    let canonical_root = canonical_stage1_structure_root(package_root)?;
     let (normalized_boundary, boundary_ref, depth) =
         normalize_boundary_relative_path(boundary_relative_path)?;
-    let unresolved_boundary = canonical_root.join(&normalized_boundary);
-    let boundary_metadata = fs::symlink_metadata(&unresolved_boundary)
-        .map_err(|_| boundary_error(ResourceBoundaryIndexErrorKind::BoundaryUnavailable))?;
-    if boundary_metadata.file_type().is_symlink() {
-        return Err(boundary_error(
-            ResourceBoundaryIndexErrorKind::InvalidBoundary,
-        ));
-    }
-    let canonical_boundary = unresolved_boundary
-        .canonicalize()
-        .map_err(|_| boundary_error(ResourceBoundaryIndexErrorKind::BoundaryUnavailable))?;
-    if !canonical_boundary.starts_with(&canonical_root) {
-        return Err(boundary_error(
-            ResourceBoundaryIndexErrorKind::BoundaryOutsideRoot,
-        ));
-    }
-    if !canonical_boundary.is_dir() {
+    let (canonical_boundary, boundary_metadata) = resolve_stage1_structure_entry(
+        &canonical_root,
+        &normalized_boundary,
+        &ignored_root_entry_names,
+    )?;
+    if !boundary_metadata.is_dir() {
         return Err(boundary_error(
             ResourceBoundaryIndexErrorKind::BoundaryUnavailable,
         ));
@@ -741,23 +730,17 @@ pub fn scan_resource_boundary_stage1_snapshot(
             .filter(|name| valid_entry_name(name))
             .ok_or_else(|| boundary_error(ResourceBoundaryIndexErrorKind::UnsupportedEntryName))?
             .to_owned();
-        if clearly_excluded_entry_name(
+        if stage1_structure_entry_name_is_excluded(
             &name,
             boundary_ref == ROOT_BOUNDARY_REF,
             &ignored_root_entry_names,
         ) {
             continue;
         }
-        let file_type = entry
-            .file_type()
-            .map_err(|_| boundary_error(ResourceBoundaryIndexErrorKind::MetadataUnavailable))?;
-        if file_type.is_symlink() || (!file_type.is_file() && !file_type.is_dir()) {
-            continue;
-        }
         let metadata = entry
             .metadata()
             .map_err(|_| boundary_error(ResourceBoundaryIndexErrorKind::MetadataUnavailable))?;
-        if windows_hidden_or_system(&metadata) {
+        if !stage1_structure_entry_metadata_is_selectable(&metadata) {
             continue;
         }
         total_entry_count = total_entry_count
@@ -774,12 +757,12 @@ pub fn scan_resource_boundary_stage1_snapshot(
         let shallow_entry = ResourceBoundaryShallowEntry {
             relative_path: child_relative_ref(&boundary_ref, &name),
             name,
-            kind: if file_type.is_file() {
+            kind: if metadata.is_file() {
                 ResourceBoundaryEntryKind::File
             } else {
                 ResourceBoundaryEntryKind::Directory
             },
-            size_bytes: file_type.is_file().then_some(metadata.len()),
+            size_bytes: metadata.is_file().then_some(metadata.len()),
             modified_at_unix_ms: metadata.modified().ok().and_then(system_time_unix_ms),
         };
         let entry_digest = stage1_preview_member_digest(&shallow_entry)?;
@@ -2395,6 +2378,84 @@ fn clearly_excluded_entry_name(
             || ignored_root_entry_names
                 .iter()
                 .any(|ignored| ignored.eq_ignore_ascii_case(name)))
+}
+
+pub(crate) fn stage1_structure_entry_name_is_excluded(
+    name: &str,
+    is_package_root: bool,
+    ignored_root_entry_names: &[String],
+) -> bool {
+    name.contains(':')
+        || Path::new(name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ycr"))
+        || clearly_excluded_entry_name(name, is_package_root, ignored_root_entry_names)
+}
+
+pub(crate) fn stage1_structure_entry_metadata_is_selectable(metadata: &fs::Metadata) -> bool {
+    !crate::metadata_is_link_like(metadata)
+        && !windows_hidden_or_system(metadata)
+        && (metadata.is_file() || metadata.is_dir())
+}
+
+pub(crate) fn canonical_stage1_structure_root(
+    package_root: &Path,
+) -> Result<PathBuf, ResourceBoundaryIndexError> {
+    let metadata = fs::symlink_metadata(package_root)
+        .map_err(|_| boundary_error(ResourceBoundaryIndexErrorKind::InvalidRoot))?;
+    if !metadata.is_dir() || crate::metadata_is_link_like(&metadata) {
+        return Err(boundary_error(
+            ResourceBoundaryIndexErrorKind::BoundaryOutsideRoot,
+        ));
+    }
+    package_root
+        .canonicalize()
+        .map_err(|_| boundary_error(ResourceBoundaryIndexErrorKind::InvalidRoot))
+}
+
+pub(crate) fn resolve_stage1_structure_entry(
+    canonical_root: &Path,
+    relative_path: &Path,
+    ignored_root_entry_names: &[String],
+) -> Result<(PathBuf, fs::Metadata), ResourceBoundaryIndexError> {
+    let mut path = canonical_root.to_path_buf();
+    let mut components = relative_path.components().peekable();
+    let mut metadata = None;
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return Err(boundary_error(ResourceBoundaryIndexErrorKind::InvalidBoundary));
+        };
+        let name = name
+            .to_str()
+            .filter(|name| valid_entry_name(name))
+            .ok_or_else(|| boundary_error(ResourceBoundaryIndexErrorKind::UnsupportedEntryName))?;
+        if stage1_structure_entry_name_is_excluded(name, metadata.is_none(), ignored_root_entry_names)
+        {
+            return Err(boundary_error(ResourceBoundaryIndexErrorKind::InvalidBoundary));
+        }
+        path.push(name);
+        let current = fs::symlink_metadata(&path)
+            .map_err(|_| boundary_error(ResourceBoundaryIndexErrorKind::BoundaryUnavailable))?;
+        if !stage1_structure_entry_metadata_is_selectable(&current)
+            || (components.peek().is_some() && !current.is_dir())
+        {
+            return Err(boundary_error(ResourceBoundaryIndexErrorKind::InvalidBoundary));
+        }
+        metadata = Some(current);
+    }
+    let Some(metadata) = metadata else {
+        let metadata = fs::symlink_metadata(canonical_root)
+            .map_err(|_| boundary_error(ResourceBoundaryIndexErrorKind::InvalidRoot))?;
+        return Ok((path, metadata));
+    };
+    let canonical_path = path
+        .canonicalize()
+        .map_err(|_| boundary_error(ResourceBoundaryIndexErrorKind::BoundaryUnavailable))?;
+    if !canonical_path.starts_with(canonical_root) {
+        return Err(boundary_error(ResourceBoundaryIndexErrorKind::BoundaryOutsideRoot));
+    }
+    Ok((canonical_path, metadata))
 }
 
 fn observed_fence_for_scan(

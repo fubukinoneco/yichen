@@ -7,11 +7,19 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core.llm_core import ChatMessage, ContentPart as CoreContentPart, ToolDefinition
+from core.shared.conversation_expression import EXPRESSION_HINT, SHARED_EXPRESSION_HINT
 
 from ..capabilities.packages import visible_packages
 from ..capabilities.disclosure_repository import CapabilityDisclosureRepository
 from ..capabilities.scoped_disclosure import ScopedDefinitionDisclosure, contextual_definitions_allowed
-from ..capture_evidence import PAGE_CAPTURE_ONCE_MARKER, VISION_CAPTURE_MODE_METADATA
+from ..capture_evidence import trusted_desktop_capture_scope
+from ..connectors.napcat import NAPCAT_CONNECTOR_ID, qq_reply_mention_actor
+from ..connectors.native import native_expression_reply_supported
+from ..conversation_expression import SHARED_SILENT_FINAL, shared_expression_reply_supported
+from ..public_web import PUBLIC_WEB_CAPABILITY, PUBLIC_WEB_TOOL, native_public_web_scope
+from ..sequence_protocol.guidance import YICHEN_OPERATING_GUIDE_ID
+from ..sequence_protocol.guidance_reader import LOCAL_EXPRESSION_GUIDE_PURPOSE
+from ..vision_observer import VISION_OBSERVER_CAPABILITY_IDS, is_vision_observer_event, vision_observer_event_scope
 from ..contracts import (
     AbilityProtocolCatalogSnapshot,
     ActorKind,
@@ -49,7 +57,7 @@ from ..contracts import (
     new_invocation_id,
     utc_now,
 )
-from ..contracts.agent import CadenceHint
+from ..contracts.agent import AgentToolResultDelivery, CadenceHint
 from ..contracts.capability import (
     MAX_TYPED_INVOCATION_SCHEMA_BYTES,
     build_protocol_invocation_projection,
@@ -71,7 +79,8 @@ from ..recovery.self_repair_policy import (
     self_repair_event_activation,
 )
 from .config import PromptConfigStore, PromptingConfig
-from .content_adapter import CurrentContentAdapter, project_tool_model_attachments
+from .computer_use import computer_use_result_projection
+from .content_adapter import CurrentContentAdapter, project_history_documents, project_tool_model_attachments
 from .context import CompositeContextProvider, ContextRetriever
 from .formal_profile import (
     FORMAL_MODULE_CONTENT,
@@ -307,8 +316,9 @@ class PromptManager:
         *,
         run_id: RunId,
         invocation_id: InvocationId,
+        include_document_material: bool = True,
     ) -> ChatMessage:
-        message = self.content_adapter.to_user_message(event)
+        message = self.content_adapter.to_user_message(event, include_document_material=include_document_material)
         if self._image_captioner is not None and any(part.type == "image" for part in message.content):
             message = self._image_captioner(
                 message,
@@ -325,12 +335,14 @@ class PromptManager:
         source_event: InboundEvent,
         run_id: RunId,
         invocation_id: InvocationId,
+        include_document_material: bool = True,
     ) -> ChatMessage:
         """Render only the already-approved model projection of an input."""
 
         message = self.content_adapter.to_projected_user_message(
             information,
             source_event=source_event,
+            include_document_material=include_document_material,
         )
         if self._image_captioner is not None and any(part.type == "image" for part in message.content):
             message = self._image_captioner(
@@ -434,6 +446,10 @@ class PromptManager:
         handoff_source_run_id: RunId | None = None,
         handoff_receipt_ids: tuple[str, ...] = (),
         lifecycle_budget_status: str | None = None,
+        pending_tool_result_deliveries: Sequence[AgentToolResultDelivery] = (),
+        include_root_document_material: bool = True,
+        current_interaction_input: ChatMessage | None = None,
+        resumed_root_information: ModelVisibleInformation | None = None,
     ) -> FrozenPromptContext:
         frozen_at = utc_now()
         (
@@ -446,8 +462,10 @@ class PromptManager:
             root_event=root_event,
             trigger_event=trigger_event,
             apply_requested_work_mode=apply_requested_work_mode,
+            background=auxiliary_attention or managed_child,
         )
         unfiltered_capability_catalog = capability_catalog
+        vision_observer = is_vision_observer_event(root_event)
         self_repair = active_self_repair_state(self._recovery_state_provider)
         event_activation = self_repair_event_activation(root_event)
         stale_self_repair = event_activation is not None and (
@@ -483,6 +501,9 @@ class PromptManager:
                 protocols=[],
                 groups=[],
             )
+        from core.resource_knowledge.tasks import knowledge_event_kind, task_capabilities
+
+        knowledge_kind = knowledge_event_kind(root_event)
         formal_input_only = (
             trigger_event.source.metadata.get("context_policy") == "formal_input_only"
         )
@@ -496,7 +517,34 @@ class PromptManager:
         )
         contextual_capability_ids: frozenset[str] = frozenset()
         observed_tool_receipts: list[CapabilityDefinitionReceipt] = []
-        if formal_no_tools:
+        if knowledge_kind is not None:
+            allowed_ids = task_capabilities(knowledge_kind) if (
+                self_repair is None and not stale_self_repair and not auxiliary_attention
+            ) else frozenset()
+            allowed = [item for item in unfiltered_capability_catalog.capabilities
+                       if item.enabled and item.llm_callable and item.capability_id in allowed_ids]
+            capability_catalog = self._bind_host_scoped_d3_tools(
+                catalog=CapabilityCatalogSnapshot.create(
+                    generation=unfiltered_capability_catalog.generation,
+                    work_mode_id=unfiltered_capability_catalog.work_mode_id,
+                    control_mode=unfiltered_capability_catalog.control_mode,
+                    capabilities=allowed,
+                    packages=visible_packages(allowed, unfiltered_capability_catalog.packages),
+                    provider_capability_ids=[item.capability_id for item in allowed],
+                ),
+                run_id=run_id,
+                invocation_id=invocation_id,
+                logical_work_thread=logical_work_thread,
+                work_mode=work_mode,
+                control_mode=control_mode,
+                model_binding=model_binding,
+                runtime_generation=runtime_generation,
+            )
+            if sequence_protocol_catalog is not None:
+                sequence_protocol_catalog = AbilityProtocolCatalogSnapshot.create(
+                    generation=sequence_protocol_catalog.generation, protocols=[], groups=[],
+                )
+        elif formal_no_tools:
             capability_catalog = CapabilityCatalogSnapshot.create(
                 generation=capability_catalog.generation,
                 work_mode_id=capability_catalog.work_mode_id,
@@ -536,7 +584,7 @@ class PromptManager:
                     disclosure_directory=unfiltered_capability_catalog.disclosure_directory,
                     provider_capability_ids=[item.capability_id for item in allowed],
                 )
-                capability_catalog = self._bind_formal_task_d3_tools(
+                capability_catalog = self._bind_host_scoped_d3_tools(
                     catalog=capability_catalog,
                     run_id=run_id,
                     invocation_id=invocation_id,
@@ -563,6 +611,18 @@ class PromptManager:
                     generation=sequence_protocol_catalog.generation,
                     protocols=[],
                     groups=[],
+                )
+        elif vision_observer:
+            if self_repair is None and not stale_self_repair:
+                capability_catalog = self._bind_host_scoped_d3_tools(
+                    catalog=capability_catalog,
+                    run_id=run_id,
+                    invocation_id=invocation_id,
+                    logical_work_thread=logical_work_thread,
+                    work_mode=work_mode,
+                    control_mode=control_mode,
+                    model_binding=model_binding,
+                    runtime_generation=runtime_generation,
                 )
         elif self_repair is None and not stale_self_repair:
             if not auxiliary_attention:
@@ -696,48 +756,60 @@ class PromptManager:
             sources = FORMAL_MODULE_SOURCES
             module_order = FORMAL_MODULE_ORDER
         else:
+            cu_projection = None
+            if (pending_tool_result_deliveries and not formal_no_tools and not auxiliary_attention and not managed_child
+                    and self_repair is None and not stale_self_repair
+                    and trusted_desktop_capture_scope(root_event.source.metadata.get("beichen_trusted_host_scope"))):
+                cu_projection = computer_use_result_projection(
+                    continuation_messages, pending_tool_result_deliveries, run_id=run_id,
+                )
+
             def project_history(message: ChatMessage, *, continuing: bool = False) -> ChatMessage:
+                if continuing and cu_projection is not None and message is cu_projection[0]:
+                    history_projections[id(message)] = cu_projection
+                    return cu_projection[1]
                 if message.role != "user":
                     return message
-                projected = project_tool_model_attachments(message, run_id=run_id)
+                active_interaction = continuing and message is current_interaction_input
+                projected = message if active_interaction else project_history_documents(message)
+                projected = project_tool_model_attachments(projected, run_id=run_id)
                 if self._image_captioner is not None:
-                    goal = None
-                    if continuing and any(
-                        part.media is not None
-                        and part.media.metadata.get(PAGE_CAPTURE_ONCE_MARKER) is True
-                        and VISION_CAPTURE_MODE_METADATA in part.media.metadata
-                        for part in projected.content
-                    ):
-                        goal = self.content_adapter.caption_observation_goal(trigger_event, current_information)
                     projected = self._image_captioner(
-                        projected, run_id=run_id, invocation_id=invocation_id, observation_goal=goal,
+                        projected, run_id=run_id, invocation_id=invocation_id, observation_goal=None,
                     )
-                if projected is not message:
+                if projected is not message or active_interaction:
                     history_projections[id(message)] = (message, projected)
                 return projected
 
             model_priors = tuple(map(project_history, prior_messages))
             model_continuations = tuple(project_history(message, continuing=True) for message in continuation_messages)
-            context = self.context_retriever.retrieve(query)
-            if not auxiliary_attention and self_repair is None:
+            context = (CompositeContextProvider(max_fragments=0, max_characters=0).retrieve(query)
+                       if vision_observer or knowledge_kind is not None else self.context_retriever.retrieve(query))
+            if not vision_observer and knowledge_kind is None and not auxiliary_attention and self_repair is None:
                 context = self._with_task_boundaries(context, root_event)
-            if current_information is not None:
+            include_document_material = include_root_document_material and root_event.event_id == trigger_event.event_id
+            # The trigger still owns retrieval and governance. Its answer is already
+            # in the continuation; it must not replace the original user request.
+            root_information = resumed_root_information if resumed_root_information is not None else current_information
+            if root_information is not None:
                 user_message = self.to_model_information_message(
-                    current_information,
+                    root_information,
                     source_event=root_event,
                     run_id=run_id,
                     invocation_id=invocation_id,
+                    include_document_material=include_document_material,
                 )
             else:
                 user_message = self.to_model_user_message(
                     root_event,
                     run_id=run_id,
                     invocation_id=invocation_id,
+                    include_document_material=include_document_material,
                 )
             persona_state = self.persona_store.snapshot()
             resources_access = getattr(self, 'sequence_resources_access', None)
             default_tools, default_protocols, monitoring_text = capability_catalog, sequence_protocol_catalog, ''
-            if resources_access is not None:
+            if resources_access is not None and not vision_observer and knowledge_kind is None:
                 from ..governance import HardPermission
 
                 def empty_navigation():
@@ -747,7 +819,8 @@ class PromptManager:
 
                 try:
                     revision = resources_access.visibility_revision()
-                    default_tools = resources_access.default_tools(capability_catalog)
+                    default_tools = resources_access.default_tools(
+                        capability_catalog, contextual_capability_ids=contextual_capability_ids)
                     default_protocols = resources_access.default_protocols(sequence_protocol_catalog)
                 except Exception:
                     revision = None
@@ -861,6 +934,12 @@ class PromptManager:
                     "本自修复任务对应的恢复激活已结束或已被替代。停止此任务，不执行任何恢复"
                     "或普通能力，不得将过期任务当作新的授权。"
                 )
+            if vision_observer and self_repair is None and not stale_self_repair:
+                rendered[PromptModuleId.TOOL_NAVIGATION] = (
+                    "本轮是只读观察，不是用户对话。只依据当前图像或有效转述判断目标；证据不足时保持静默。"
+                    "确需提醒时，先用 beichen_outbound_list_routes 查询本次本机桌面路由，"
+                    "再用 beichen_outbound_send_text 提醒一次；不要改发其他渠道。普通回复不会通知用户。"
+                ) if capability_catalog.tools else "本轮是只读观察，通知能力不可用，保持静默。"
             sources = {
                 PromptModuleId.PERSONALITY: [
                     "runtime:persona_state.personality",
@@ -885,6 +964,55 @@ class PromptManager:
                 sources[PromptModuleId.TOOL_NAVIGATION].append(
                     "runtime:authorized_self_repair"
                 )
+            if (
+                not formal_input_only and not formal_no_tools and not auxiliary_attention and not managed_child
+                and self_repair is None and not stale_self_repair
+            ):
+                local_expression = (
+                    native_expression_reply_supported(root_event, target=trigger_event.reply_target)
+                    and _is_public_human_conversation(root_event, trigger_event, run_id, current_information)
+                )
+                if local_expression or shared_expression_reply_supported(root_event, trigger_event, run_id=run_id):
+                    expression = (EXPRESSION_HINT if local_expression else SHARED_EXPRESSION_HINT) + (
+                        "\n只写在此易辰会话的公开终稿，不用于进度、工具参数或其他渠道消息。"
+                        "简单内联图不必走作图序轨；需要实际 PNG 或附件时仍走原交付链。"
+                    )
+                    if not local_expression:
+                        expression += (
+                            "\n收到消息后按语境决定是否发言。只读不回时，最终正文只写 "
+                            + SHARED_SILENT_FINAL + "，这会在内部结束本次处理。"
+                        )
+                        if root_event.session.scope == SessionScope.GROUP:
+                            expression += "确需点名时用 @群内准确显示名 后接空格。"
+                    if local_expression and any(
+                        item.capability_id == PUBLIC_WEB_CAPABILITY and item.enabled and item.llm_callable
+                        for item in capability_catalog.capabilities
+                    ):
+                        expression += (
+                            f"\n需引用公开网页时，按需精读 {PUBLIC_WEB_CAPABILITY}，用 {PUBLIC_WEB_TOOL} 读取。"
+                            "只引用本轮读到的正文，相关句末写 [[cite:原样的source_identity_ref]]；没有回执不标注。"
+                        )
+                    if "beichen.sequence.read_guide" in capability_catalog.provider_capability_ids:
+                        expression += (
+                            "\n确需其他表达类型的示例时，可用 beichen_sequence_read_guide 读取 "
+                            f"guide_id={YICHEN_OPERATING_GUIDE_ID}、purpose={LOCAL_EXPRESSION_GUIDE_PURPOSE}；"
+                            "简单表达不用先读。"
+                        )
+                    rendered[PromptModuleId.OUTPUT_PROTOCOL] += "\n\n" + expression
+                    surface = "native" if local_expression else "shared"
+                    sources[PromptModuleId.OUTPUT_PROTOCOL].append(f"runtime:channel:{surface}_conversation_expression")
+            if (
+                root_event.source.adapter == root_event.source.module_id == NAPCAT_CONNECTOR_ID
+                and (qq_actor := qq_reply_mention_actor(trigger_event.reply_target)) is not None
+                and not formal_input_only and not formal_no_tools and not auxiliary_attention and not managed_child
+                and self_repair is None and not stale_self_repair
+            ):
+                rendered[PromptModuleId.OUTPUT_PROTOCOL] += (
+                    "\n\n仅当确实需要通知当前发言人时，在本 QQ 群公开终稿开头写 "
+                    f"[[@qq:{qq_actor}]]，接一个空格和正文。无须每次点名。"
+                    "不用昵称、其他号码、全体、普通 @ 或 CQ 码冒充点名，不在引用、代码或进度中使用指令。"
+                )
+                sources[PromptModuleId.OUTPUT_PROTOCOL].append("runtime:channel:qq_group_mention")
             if monitoring_text:
                 rendered[PromptModuleId.TOOL_NAVIGATION] += "\n\n" + monitoring_text
                 sources[PromptModuleId.TOOL_NAVIGATION].append('runtime:sequence_monitoring')
@@ -910,6 +1038,7 @@ class PromptManager:
         meme_profile = None
         if (
             self._meme_library is not None
+            and not vision_observer
             and not formal_input_only
             and not auxiliary_attention
             and self_repair is None
@@ -997,7 +1126,8 @@ class PromptManager:
             # Compaction keeps whole source messages. Keep the projection of
             # each retained message, not the uncaptioned attachment it replaced.
             original = frozen._history_projections.get(id(message))
-            return original[1] if original is not None and original[0] is message else message
+            return (original[1] if original is not None and original[0] is message
+                    else project_history_documents(message))
 
         model_priors = [retain_projection(message) for message in prior_messages]
         model_continuations = [retain_projection(message) for message in continuation_messages]
@@ -1324,6 +1454,7 @@ class PromptManager:
         root_event: InboundEvent,
         trigger_event: InboundEvent,
         apply_requested_work_mode: bool = True,
+        background: bool = False,
     ) -> tuple[
         str,
         ResolvedWorkMode,
@@ -1358,6 +1489,49 @@ class PromptManager:
             control_mode,
         )
         sequence_protocol_catalog = self.sequence_protocol_provider.snapshot()
+        from core.resource_knowledge.tasks import (
+            CAPABILITY_PREFIX, CONVERSATION_STORE_OPERATIONS, STORAGE_PREFIX,
+            knowledge_conversation_workspace, knowledge_event_kind,
+        )
+
+        if knowledge_event_kind(root_event) is None:
+            conversation = (knowledge_conversation_workspace(root_event) is not None
+                            and trigger_event.metadata.get("beichen_agent_task_feedback") is not True)
+            allowed = [
+                item for item in capability_catalog.capabilities
+                if not item.capability_id.startswith(CAPABILITY_PREFIX)
+                and (not item.capability_id.startswith(STORAGE_PREFIX)
+                     or conversation and item.capability_id.removeprefix(STORAGE_PREFIX) in CONVERSATION_STORE_OPERATIONS)
+            ]
+        else:
+            allowed = capability_catalog.capabilities
+        # Apply the same channel projection on initial disclosure and approval resume.
+        if (any(item.capability_id == PUBLIC_WEB_CAPABILITY for item in allowed)
+                and (background or native_public_web_scope(root_event, trigger_event) is None)):
+            allowed = [item for item in allowed if item.capability_id != PUBLIC_WEB_CAPABILITY]
+        if allowed != capability_catalog.capabilities:
+            kept_ids = {item.capability_id for item in allowed}
+            capability_catalog = CapabilityCatalogSnapshot.create(
+                generation=capability_catalog.generation, work_mode_id=capability_catalog.work_mode_id,
+                control_mode=capability_catalog.control_mode, capabilities=allowed,
+                packages=visible_packages(allowed, capability_catalog.packages),
+                disclosure_directory=capability_catalog.disclosure_directory,
+                provider_capability_ids=[item for item in capability_catalog.provider_capability_ids if item in kept_ids],
+            )
+        if is_vision_observer_event(root_event):
+            allowed = [item for item in capability_catalog.capabilities if item.enabled and item.llm_callable
+                       and item.capability_id in VISION_OBSERVER_CAPABILITY_IDS] if vision_observer_event_scope(root_event) is not None else []
+            capability_catalog = CapabilityCatalogSnapshot.create(
+                generation=capability_catalog.generation,
+                work_mode_id=capability_catalog.work_mode_id,
+                control_mode=capability_catalog.control_mode,
+                capabilities=allowed,
+                packages=visible_packages(allowed, capability_catalog.packages),
+            )
+            if sequence_protocol_catalog is not None:
+                sequence_protocol_catalog = AbilityProtocolCatalogSnapshot.create(
+                    generation=sequence_protocol_catalog.generation, protocols=[], groups=[],
+                )
         return (
             scope_key,
             work_mode,
@@ -2099,7 +2273,7 @@ class PromptManager:
             and grant.expires_at > utc_now()
         )
 
-    def _bind_formal_task_d3_tools(
+    def _bind_host_scoped_d3_tools(
         self,
         *,
         catalog: CapabilityCatalogSnapshot,
@@ -2140,7 +2314,7 @@ class PromptManager:
                         model_binding=model_binding,
                         runtime_generation=runtime_generation,
                     ):
-                        raise ValueError("formal task invocation grant scope drifted")
+                        raise ValueError("host-scoped invocation grant scope drifted")
                     continue
                 receipt = repository.issue_definition_receipt(
                     definition=definition,
@@ -2149,7 +2323,7 @@ class PromptManager:
                     work_mode=work_mode,
                     control_mode=control_mode,
                     run_id=run_id,
-                    # The fixed host task policy is a separate internal
+                    # The fixed host policy is a separate internal
                     # disclosure stage, never model-authored or model-visible;
                     # the provider invocation remains the later D3 consumer.
                     invocation_id=new_invocation_id(),

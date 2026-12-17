@@ -1,5 +1,5 @@
-import { Check, Copy, GitBranch, LoaderCircle, Square, Volume2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Check, Copy, GitBranchPlus, LoaderCircle, Square, Volume2 } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { InteractiveConversationRef } from "../../platform/interactive-conversation-runtime.js";
 import type { InteractiveVoiceRuntime } from "../../platform/interactive-voice-runtime.js";
 import { voiceErrorCode } from "../../speech/automatic-voice-controller.js";
@@ -21,8 +21,8 @@ export type InteractiveBranchAction = Readonly<{
   disabledReason?: string;
 }>;
 
-export function InteractiveMessageActions({ text, readAloud, branch }: Readonly<{
-  text: string; readAloud?: InteractiveReadAloudAction | undefined; branch?: InteractiveBranchAction | undefined;
+export function InteractiveMessageActions({ text, readAloud, branch, children }: Readonly<{
+  text: string; readAloud?: InteractiveReadAloudAction | undefined; branch?: InteractiveBranchAction | undefined; children?: ReactNode;
 }>) {
   const [copyResult, setCopyResult] = useState<"copied" | "failed" | null>(null);
   useEffect(() => {
@@ -57,8 +57,9 @@ export function InteractiveMessageActions({ text, readAloud, branch }: Readonly<
     {branch === undefined ? null : <button type="button" aria-label={branchLabel}
       aria-busy={branch.pending} aria-disabled={branch.pending || branch.disabledReason !== undefined}
       title={branch.disabledReason ?? branchLabel} onClick={branch.pending || branch.disabledReason !== undefined ? undefined : branch.create}>
-      {branch.pending ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <GitBranch size={15} aria-hidden="true" />}
+      {branch.pending ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <GitBranchPlus size={15} aria-hidden="true" />}
     </button>}
+    {children}
     <span className="visually-hidden" role="status">{copyResult === "copied" ? "已复制" : ""}</span>
     {copyResult === "failed" ? <span className="interactive-message__action-error" role="alert">无法写入剪贴板。</span> : null}
     {readAloud?.error === undefined ? null : <span className="interactive-message__action-error" role="alert">{readAloud.error}</span>}

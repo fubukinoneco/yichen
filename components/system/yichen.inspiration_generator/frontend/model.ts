@@ -1,5 +1,7 @@
 import type { ComponentWorkbenchAssetBinding } from "../../../../apps/yichen-desktop-ui/src/components/component-standard-tools/llm-workbench.js";
 
+export const SESSION_CACHE_LIMIT_BYTES = 4 * 1024 * 1024;
+
 export type ComponentPhase =
   | "setup"
   | "generating"
@@ -89,9 +91,6 @@ export interface ValidationIssue {
     | "missing_field"
     | "unknown_field"
     | "value_type"
-    | "required_empty"
-    | "value_too_long"
-    | "control_character"
     | "combination_invalid"
     | "result_too_large";
   message: string;

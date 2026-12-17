@@ -6,6 +6,7 @@
     "interactive-conversation.test.ts",
     "interactive-conversation-composer.test.tsx",
     "interactive-transcript-presentation.test.tsx",
+    "interactive-tool-labels.test.tsx",
     "interactive-items.test.ts",
     "interactive-inspector.test.ts",
     "interactive-plugins.test.tsx",
@@ -19,8 +20,11 @@
     "interactive-voice-view.test.tsx",
     "interactive-session-sidebar.test.tsx",
     "interactive-workbench.test.tsx",
+    "interactive-branch-navigation.test.tsx",
     "interactive-first-message.test.tsx",
+    "private-composer.test.ts",
     "workbench-permissions.test.tsx",
-    "fixtures/interactive-codex-browser.tsx"
+    "fixtures/interactive-codex-browser.tsx",
+    "fixtures/private-composer-browser.tsx"
   ]
 }

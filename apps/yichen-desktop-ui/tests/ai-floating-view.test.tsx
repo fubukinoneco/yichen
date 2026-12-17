@@ -137,7 +137,7 @@ test("durable system history is labeled as the system, not assistant speech", ()
   assert.doesNotMatch(html, /class="ai-message-avatar"/u);
 });
 
-test("assistant bubbles omit leading blank lines without changing transcript or body formatting", () => {
+test("assistant bubbles omit leading blank lines, render code, and keep the original transcript", () => {
   for (const prefix of ["\n\n", " \t\r\n\t\r\n"]) {
     const body =
       "  Checking the next record.\n\n    indented body\n```\n  code\n```\n";
@@ -182,7 +182,10 @@ test("assistant bubbles omit leading blank lines without changing transcript or 
         }}
       />,
     );
-    assert.ok(html.includes(`<p>${body}</p>`));
+    assert.match(html, /<p> *Checking the next record\.<\/p>/u);
+    assert.match(html, /<code>indented body<\/code>/u);
+    assert.match(html, /<code> {2}code<\/code>/u);
+    assert.equal((html.match(/class="conversation-markdown"/gu) ?? []).length, 1);
     assert.doesNotMatch(html, /<p>[ \t\r\n]*<\/p>/u);
     assert.doesNotMatch(html, /<p>[ \t]*\r?\n/u);
     assert.equal(JSON.stringify(message), original);
@@ -239,6 +242,31 @@ test("AI composer renders staged attachments without sending them", () => {
   assert.match(html, /design\.png/);
   assert.match(html, /可补充说明，或直接发送附件/);
   assert.match(html, /aria-label="发送消息"/);
+});
+
+test("an older Run leaves the next draft's add, remove and send controls enabled", () => {
+  const state = aiFloatingReducer({
+    ...initialAiFloatingState,
+    open: true,
+    activeSessionId: "session",
+    activeRequestId: "older",
+    conversationView: "conversation",
+  }, {
+    type: "ai.attachments_staged",
+    attachments: [{
+      attachmentId: "next", transferId: "next-receipt", displayName: "clipboard.png",
+      mediaKind: "image", mimeType: "image/png", sizeBytes: 128, temporary: true, capabilities: [],
+    }],
+  });
+  for (const draftAttachmentsLocked of [false, true]) {
+    const html = renderToStaticMarkup(<AiConversationSurface {...noopProps} state={state} draftAttachmentsLocked={draftAttachmentsLocked} />);
+    for (const control of ["添加附件", "移除 clipboard.png", "发送消息"]) {
+      const button = html.match(new RegExp(`<button[^>]*aria-label="${control}"[^>]*>`, "u"))?.[0];
+      assert.ok(button, control);
+      assert.equal(button.includes(' disabled=""'), draftAttachmentsLocked, control);
+    }
+    assert.match(html, /aria-label="停止生成"/u);
+  }
 });
 
 test("an older request's waiting approval remains visible without locking the newer composer", () => {

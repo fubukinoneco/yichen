@@ -3,18 +3,18 @@
   margin-block-start: 20px;
 }
 
-.component-activation-settings h2 {
+.component-activation-settings > header > h2 {
   font-size: 1rem;
   margin: 0 0 8px;
 }
 
-.component-activation-settings ul {
+.component-activation-settings > ul {
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
-.component-activation-settings li {
+.component-activation-settings > ul > li {
   align-items: center;
   border-block-start: 1px solid color-mix(in srgb, currentColor 18%, transparent);
   display: grid;
@@ -23,11 +23,11 @@
   padding: 8px 0;
 }
 
-.component-activation-settings li > div {
+.component-activation-settings > ul > li > div {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.component-activation-settings small {
+.component-activation-settings > ul > li small {
   display: block;
 }

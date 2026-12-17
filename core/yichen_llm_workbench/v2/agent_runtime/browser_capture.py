@@ -6,8 +6,10 @@ from dataclasses import dataclass
 
 from ..browser_service_transport import is_conversation_browser_capture as _is_http_browser_capture
 from ..contracts import ArtifactRef
-from ..provider_media import MaterializedProviderInputs
+from ..provider_media import MaterializedProviderInputs, ProviderInputMaterializationError
+from .attachments import can_transfer_chat_image, interactive_provider_inputs
 from .contracts import InteractiveError
+from .tool_attachments import merge_followup_media
 
 
 CAPTURE_MAX_BYTES = 8 * 1_048_576
@@ -21,11 +23,8 @@ def is_conversation_browser_capture(descriptor_ref: str) -> bool:
     return _is_http_browser_capture(descriptor_ref) or local_document_capture_ref(descriptor_ref)
 
 
-def supports_browser_capture(channel, model_id: str) -> bool:
-    return channel.adapter != "llama_cpp" and any(
-        item.model_id == model_id and "vision_input" in item.capabilities
-        for item in channel.models
-    )
+def supports_browser_capture(channel, model_id: str, *, furnace: bool) -> bool:
+    return can_transfer_chat_image(channel, furnace=furnace) and any(item.model_id == model_id for item in channel.models)
 
 
 def checked_capture(artifacts: tuple) -> ArtifactRef:
@@ -54,17 +53,10 @@ def followup_inputs(
             {"type": "asset_ref", "asset_id": capture.asset_ids[0]},
         ],
     }
-    if baseline is None:
-        return capture, evidence
-    if capture.asset_ids[0] in baseline.asset_ids:
-        raise InteractiveError(CAPTURE_UNAVAILABLE)
-    return MaterializedProviderInputs(
-        asset_ids=baseline.asset_ids + capture.asset_ids,
-        asset_bindings=baseline.asset_bindings + capture.asset_bindings,
-        resolved_asset_bindings=baseline.resolved_asset_bindings + capture.resolved_asset_bindings,
-        required_capabilities=tuple(sorted(set(baseline.required_capabilities + capture.required_capabilities))),
-        model_safe_text_inputs=baseline.model_safe_text_inputs,
-    ), evidence
+    try:
+        return merge_followup_media(baseline, interactive_provider_inputs(capture)), evidence
+    except ProviderInputMaterializationError:
+        raise InteractiveError(CAPTURE_UNAVAILABLE) from None
 
 
 __all__ = [

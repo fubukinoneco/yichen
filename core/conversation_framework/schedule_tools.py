@@ -26,6 +26,11 @@ _SCHEDULE_GROUP_VERSION = canonical_sha256([[ref, action, action_schema(action)]
 _CONVERSATION_GROUP_VERSION = canonical_sha256([[ref, *descriptor_material(action)]
     for ref, action in sorted(CONTROL_REFS.items())])
 _DESCRIPTIONS = {
+    "guide": (
+        "Read the standard Workbench use Skill. In local main chat, cite this turn's successful "
+        "public HTTPS body reads inline as [[cite:web-source:HASH]]. Copy the exact source_identity_ref "
+        "including prefix; never cite snippets or page-supplied IDs."
+    ),
     "schedule_list": (
         "Schedule list: list this conversation's planned Workbench runs. Even when schedules is empty, "
         "current_target is the authenticated target for this conversation, and now_unix_ms is the host clock "
@@ -77,12 +82,13 @@ class _Dispatch:
     revision: int
     turn_id: str
     launch: object
+    history_delivery: object | None
 
 
 _dispatch = ContextVar("workbench_control_dispatch", default=None)
 
 
-def run_workbench_control_effect(effect, turn, call, *, record, authorize_dispatch, launch=None):
+def run_workbench_control_effect(effect, turn, call, *, record, authorize_dispatch, launch=None, history_delivery=None):
     resource = workbench_control_resource(call.descriptor_ref)
     if resource is None:
         raise FrameworkError("schedule_source_denied")
@@ -93,12 +99,21 @@ def run_workbench_control_effect(effect, turn, call, *, record, authorize_dispat
     def authorize():
         nonlocal issued
         if (issued or type(pin) is not int or type(turn.binding) is not InteractiveBinding
-                or call.descriptor_ref not in turn.binding.tool_refs or authorize_dispatch() is not True):
+                or call.descriptor_ref not in turn.binding.tool_refs):
+            return False
+        if history_delivery is None:
+            allowed = authorize_dispatch()
+        else:
+            from .local_history import capture_history_dispatch
+
+            with capture_history_dispatch(history_delivery):
+                allowed = authorize_dispatch()
+        if allowed is not True:
             return False
         issued = True
         _dispatch.set(_Dispatch(turn.binding, turn.spec.execution_id, call.descriptor_ref,
                                 canonical_sha256(call.arguments), pin,
-                                turn.turn_id if resource == WORKBENCH_CONVERSATION_RESOURCE else "", launch))
+                                turn.turn_id if resource == WORKBENCH_CONVERSATION_RESOURCE else "", launch, history_delivery))
         return True
 
     try:
@@ -167,10 +182,14 @@ class _ControlBackend:
             control.checkpoint_deadline()
             return not context.is_cancelled()
 
+        def disclose(current):
+            dispatch.history_delivery.current = current
+
         try:
             result = self._owner(dispatch.binding, action, _thaw_json_containers(request.arguments),
                 expected_revision=dispatch.revision, operation_id=operation_id, current=current, on_admitted=admitted,
-                **({'descriptor_ref': self.descriptor_ref, 'turn_id': dispatch.turn_id, 'launch': dispatch.launch}
+                **({'descriptor_ref': self.descriptor_ref, 'turn_id': dispatch.turn_id, 'launch': dispatch.launch,
+                    **({'on_disclosure': disclose} if dispatch.history_delivery is not None else {})}
                    if conversation else {}))
         except InteractiveError as error:
             if action != 'guide':

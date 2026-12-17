@@ -7,8 +7,8 @@ import test from "node:test";
 import { build } from "esbuild";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
-const output = resolve(root, ".tmp/interaction-question-history-browser");
-const evidence = resolve(root, process.env.YICHEN_INTERACTION_EVIDENCE_ROOT || ".tmp/task13-interaction-history-dom");
+const output = resolve(root, process.env.YICHEN_ARTIFACT_OUTPUT || ".tmp/interaction-question-history-browser");
+const evidence = resolve(root, process.env.YICHEN_INTERACTION_EVIDENCE_ROOT || process.env.YICHEN_ARTIFACT_EVIDENCE || ".tmp/task13-interaction-history-dom");
 const prompt = "请指定本次处理的目标文件";
 
 test("real conversation DOM retains assistant questions after input, approval, history reload and replay, without duplicate controls", { timeout: 100_000 }, async () => {
@@ -47,34 +47,74 @@ test("real conversation DOM retains assistant questions after input, approval, h
     page = await browser.newPage(); page.setDefaultTimeout(10_000);
     page.on("pageerror", error => errors.push(error.message));
     const url = `http://127.0.0.1:${server.address().port}`;
-    for (const kind of ["input", "confirmation"]) for (const surface of ["native", "remote"]) {
-      await page.setViewportSize({ width: kind === "input" ? 1200 : 390, height: 844 });
-      await page.goto(`${url}/?surface=${surface}&kind=${kind}`);
+    for (const [surface, kind, scenario] of [
+      ["native", "input", "free"], ["native", "input", "choice"],
+      ["native", "confirmation", "approve"], ["native", "confirmation", "reject"],
+      ["native", "confirmation", "retry-approval"], ["remote", "input", "free"], ["remote", "confirmation", "approve"],
+    ]) {
+      await page.setViewportSize({ width: kind === "input" && scenario !== "choice" ? 1200 : 390, height: 844 });
+      await page.goto(`${url}/?surface=${surface}&kind=${kind}&case=${scenario}`);
       await page.waitForFunction(text => document.body.textContent.includes(text), prompt);
       assert.equal(await countQuestion(), 1);
       const assistant = page.locator(surface === "native" ? '.ai-message[data-role="assistant"]' : '.conversation-module__message[data-self="false"]').filter({ hasText: prompt });
       assert.equal(await assistant.count(), 1, "question is normal assistant speech rather than a temporary control caption");
-      await page.screenshot({ path: resolve(evidence, `${surface}-${kind}-waiting.png`), fullPage: true });
-      if (kind === "confirmation") await (surface === "native" ? page.getByTitle("确认执行", { exact: true }) : page.getByRole("button", { name: "批准", exact: true })).click();
-      else {
+      let expectedNativeAnswer;
+      if (surface === "native") {
+        const system = page.locator(".ai-interaction-system");
+        assert.equal(await system.textContent(), kind === "confirmation" ? "系统 · 等待审批" : "系统 · 等待补充");
+        const bounds = await page.locator(".ai-interaction-request").boundingBox();
+        const cancel = await page.getByTitle("取消当前任务", { exact: true }).boundingBox();
+        assert.ok(bounds && cancel && cancel.y + cancel.height <= bounds.y + bounds.height, "ordinary controls fit without clipping");
+      }
+      await page.screenshot({ path: resolve(evidence, `${surface}-${kind}-${scenario}-waiting.png`), fullPage: true });
+      if (surface === "native" && kind === "confirmation") {
+        const decision = scenario === "reject" ? "rejected" : "accepted";
+        const feedback = decision === "accepted" ? "请说明执行结果" : "选错了目录";
+        const field = page.getByRole("textbox", { name: "理由或附言（可选）", exact: true });
+        await field.fill(feedback);
+        const button = page.getByTitle(decision === "accepted" ? "确认执行" : "拒绝本次操作", { exact: true });
+        await button.click();
+        if (scenario === "retry-approval") {
+          await page.waitForSelector(".ai-conversation-error");
+          assert.equal(await field.inputValue(), feedback, "known submit failure keeps the reason for an explicit retry");
+          assert.equal(await button.isEnabled(), true);
+          await button.click();
+        }
+        expectedNativeAnswer = { decision, feedback, text: `${decision === "accepted" ? "确认执行" : "拒绝执行"}：${feedback}` };
+      } else if (kind === "confirmation") await page.getByRole("button", { name: "批准", exact: true }).click();
+      else if (scenario === "choice") {
+        await page.getByRole("textbox", { name: "对话输入", exact: true }).fill("稍后发送的草稿");
+        await page.getByRole("button", { name: "B. 改用 Markdown", exact: true }).click();
+        assert.equal(await page.getByRole("textbox", { name: "对话输入", exact: true }).inputValue(), "稍后发送的草稿");
+        expectedNativeAnswer = { text: "改用 Markdown" };
+      } else {
+        if (surface === "native") assert.equal(await page.getByText("D. 自行填写", { exact: true }).count(), 1);
         await page.getByRole("textbox", { name: surface === "native" ? "对话输入" : "本次请求的补充信息", exact: true }).fill("报告.txt");
         await page.getByRole("button", { name: surface === "native" ? "发送消息" : "提交补充信息", exact: true }).click();
+        expectedNativeAnswer = { text: "报告.txt" };
       }
       await page.waitForFunction(() => document.body.textContent.includes("已按回答继续"));
       assert.equal(await countQuestion(), 1);
       assert.equal(await page.locator(surface === "native" ? ".ai-interaction-request" : ".conversation-module__interaction").count(), 0);
       if (surface === "native") {
         assert.equal(await page.locator('.ai-message[data-role="user"][data-request-id="answer"]').count(), 1);
+        assert.deepEqual(await page.evaluate(() => window.questionFixture.trace.at(-1)),
+          { runId: "fixture-run", interactionId: "fixture-ask", ...expectedNativeAnswer });
         await page.evaluate(() => window.questionFixture.replay());
         assert.equal(await countQuestion(), 1);
         assert.equal(await page.locator(".ai-interaction-request").count(), 0);
       }
-      await page.screenshot({ path: resolve(evidence, `${surface}-${kind}-answered.png`), fullPage: true });
+      await page.screenshot({ path: resolve(evidence, `${surface}-${kind}-${scenario}-answered.png`), fullPage: true });
       await page.reload();
       await page.waitForFunction(() => document.body.textContent.includes("已按回答继续"));
       assert.equal(await countQuestion(), 1);
       assert.equal(await page.locator(surface === "native" ? ".ai-interaction-request" : ".conversation-module__interaction").count(), 0);
-      scenarios.push({ surface, kind, questionAfterAnswer: true, reloaded: true });
+      if (surface === "native") {
+        const userMessage = page.locator('.ai-message[data-role="user"][data-request-id="answer"]');
+        assert.ok((await userMessage.innerText()).includes(expectedNativeAnswer.text));
+        assert.equal(await page.locator(".ai-interaction-system").count(), 0);
+      }
+      scenarios.push({ surface, kind, scenario, questionAfterAnswer: true, reloaded: true });
     }
     await page.goto(`${url}/?surface=remote&kind=input&legacy=1`);
     await page.waitForSelector(".conversation-module__interaction");

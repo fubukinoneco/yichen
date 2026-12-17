@@ -6,7 +6,9 @@ import queue
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from .connectors.native import native_expression_reply_supported
 from .contracts import HubResponse, HubResponseKind, ResponseTextItem
+from .conversation_expression import native_expression_as_plain_text
 from .prompting.ai_avatar import AiAvatarActionOutputFilter
 from .run_repository import RunRecord, is_native_default_run
 
@@ -86,7 +88,11 @@ class LiveConversationProjection:
             return
         if not isinstance(workspace_id, str) or not isinstance(conversation_id, str):
             return
-        raw_text = "\n".join(item.text for item in response.items if isinstance(item, ResponseTextItem))
+        expressions = native_expression_reply_supported(record.root_event, target=target)
+        raw_text = "\n".join(
+            native_expression_as_plain_text(item.text) if expressions else item.text
+            for item in response.items if isinstance(item, ResponseTextItem)
+        )
         output_filter = AiAvatarActionOutputFilter(None, None)
         segments = (*output_filter.feed(raw_text), *output_filter.flush())
         text = "".join(segment.value for segment in segments if segment.kind == "text").strip()

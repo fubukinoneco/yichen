@@ -8,7 +8,9 @@ import {
   type AiFloatingState,
   aiFloatingReducer,
   initialAiFloatingState,
+  messageText,
 } from "../src/ai/ai-floating-state.js";
+import { reduceNativeConversation, selectNativeConversation } from "../src/ai/native-conversation-sessions.js";
 
 function update(
   requestId: string,
@@ -98,6 +100,39 @@ test("terminal replay retains the same old confirmation without changing the act
   assert.equal(replay.activeRequestId, "next");
   assert.equal(replay.pendingInteraction, null);
   assert.equal(replay.statusText, live.statusText);
+});
+
+test("reopening after an approved continuation restores the exact terminal, not the old approval or preview", () => {
+  const awaiting = aiFloatingReducer(initialAiFloatingState, {
+    type: "ai.terminal_delivery_received", delivery: delivery(interaction()),
+  });
+  const pending = aiFloatingReducer(awaiting, {
+    type: "ai.request_started", requestId: "resume", sessionId: "session", text: "Confirm",
+    attachments: [], interactionId: "old-confirmation",
+  });
+  assert.equal(pending.interactionResponseRequestId, "resume");
+  // The renderer misses immediate Started and terminal events while away.
+  const away = selectNativeConversation(pending, new Map(), "another-session");
+  const final = `F32 渡口92 [[cite:web-source:${"a".repeat(64)}]]`;
+  const receipt = { ...delivery(update("resume", "completed")), updates: [
+    update("resume", "started"), update("resume", "delta", { sidecar_sequence: 10, text: final }),
+    update("resume", "completed"),
+  ] };
+  const stored = reduceNativeConversation(away.aiFloating, away.aiSessions,
+    { type: "ai.terminal_delivery_received", delivery: receipt });
+  assert.equal(stored.aiFloating.activeSessionId, "another-session");
+  assert.deepEqual(stored.aiFloating.messages, []);
+  const opened = selectNativeConversation(stored.aiFloating, stored.aiSessions, "session").aiFloating;
+  const replayed = aiFloatingReducer(opened, { type: "ai.terminal_delivery_received", delivery: delivery(interaction()) });
+  assert.deepEqual(replayed.requestInteractions, []);
+  assert.equal(replayed.pendingInteraction, null);
+  assert.equal(replayed.interactionResponseRequestId, null);
+  assert.equal(replayed.activeRequestId, null);
+  assert.deepEqual(replayed.pendingRequestIds, []);
+  const response = replayed.messages.filter((message) => message.requestId === "resume" && message.role === "assistant");
+  assert.equal(response.length, 1);
+  assert.equal(messageText(response[0]!), final);
+  assert.equal(response[0]?.nativePublicBody, true);
 });
 
 test("late old failures are visible on their own message without replacing the new request error", () => {

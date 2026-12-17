@@ -492,6 +492,54 @@ fn file_task(
 }
 
 #[test]
+fn conversation_file_preview_respects_video_container_range_and_lease() {
+    use crate::ConversationAttachmentStore;
+    use std::sync::Arc;
+    use yichen_files::ControlledFileRegistry;
+
+    let mp4 = b"\0\0\0\x18ftypisom\0\0\x02\0isommp42\0\0\0\x0cmdat\x01\x02\x03\x04";
+    let webm = b"\x1a\x45\xdf\xa3\x87\x42\x82\x84webm\x18\x53\x80\x67\xff";
+    for (mime, bytes, supported) in [
+        ("video/mp4", mp4.as_slice(), true),
+        ("video/webm", webm.as_slice(), true),
+        ("video/webm", mp4.as_slice(), false),
+        ("video/mp4", &mp4[..16], false),
+        ("video/mp4", b"<html>renamed file</html>", false),
+        ("video/webm", b"\x1a\x45\xdf\xa3\x8b\x42\x82\x88matroska", false),
+        ("application/octet-stream", webm.as_slice(), false),
+    ] {
+        let root = Fixture::new();
+        let store = ConversationMediaSnapshotStore::new(root.0.join("snapshots")).unwrap();
+        let (mut binding, mut descriptor, actor) = file_task(bytes, TransferDirection::Upload);
+        let ConversationMediaTransferBindingV1::FileUpload { binding: upload } = &mut binding else {
+            unreachable!()
+        };
+        upload.file_ref.mime_type = mime.into();
+        descriptor.source = binding.object().unwrap();
+        descriptor.sink = descriptor.source.clone();
+        let stage = store.prepare_upload("scope", "actor", &binding, &descriptor, "video-stage", &actor).unwrap();
+        store.write_chunk(&stage, 0, bytes).unwrap();
+        let file = binding.file_ref().unwrap();
+        store.commit_upload(&stage, &file.sha256).unwrap();
+        let snapshot = store.verified_file_snapshot("scope", file).unwrap();
+        let previews = ConversationAttachmentStore::new(
+            root.0.join("previews"), Arc::new(ControlledFileRegistry::default()),
+        ).unwrap();
+        let owner = "1".repeat(64);
+        let result = previews.open_file_snapshot_preview(&owner, snapshot, 100);
+        if !supported {
+            assert_eq!(result.unwrap_err().kind(), crate::TransferErrorKind::InvalidRequest);
+            continue;
+        }
+        let lease = result.unwrap();
+        let part = previews.read_preview(&lease.preview_id, Some((4, Some(10))), 101).unwrap();
+        assert_eq!((part.mime_type.as_str(), part.bytes.as_slice()), (mime, &bytes[4..11]));
+        previews.release_preview(&owner, &lease.preview_id).unwrap();
+        assert!(previews.read_preview(&lease.preview_id, None, 102).is_err());
+    }
+}
+
+#[test]
 fn opaque_files_keep_the_original_stage_receipt_and_scope_without_image_decoding() {
     let root = Fixture::new();
     let bytes = b"ordinary file bytes\0not an image";

@@ -11,7 +11,6 @@ import { createAuthenticatedServerRuntimeBundle } from "../src/platform/authenti
 import { nativeConversationDirectory, type ConversationSessionSummary } from "../src/platform/conversation-session-runtime.js";
 import {
   createPersonalConversationRuntime,
-  personalConversationError,
   type PersonalConversationContact,
   type PersonalConversationProfile,
   type PersonalConversationRuntimePort,
@@ -85,6 +84,87 @@ async function mountedFixture(clipboard?: Pick<Clipboard, "writeText">) {
   };
 }
 
+test("a slow previous connection cannot block the new server directory, identity or refresh", async () => {
+  const fixture = await mountedFixture();
+  const base = createAuthenticatedServerRuntimeBundle("directory-switch", async () => {
+    throw new Error("No live IPC in the fixture");
+  });
+  const server: WorkspacePageDeclaration = {
+    ...page, kind: "server", fixed_modules: [{
+      module_id: "server.conversation", display_name: "对话", kind: "conversation",
+      availability: "available", service_mode: "workspace_service",
+    }],
+  };
+  let resume: () => void = () => {};
+  const slow = new Promise<void>((resolve) => { resume = resolve; });
+  const reads: string[] = [];
+  const guests: string[] = [];
+  function connection(id: string, slowAt: number) {
+    let count = 0;
+    const remoteConversation: typeof base.remoteConversation = {
+      ...base.remoteConversation,
+      listDisplayCache: async () => [],
+      contentCapabilities: async () => null,
+      fileCapabilities: async () => null,
+      async directory() {
+        reads.push(id);
+        const held = ++count === slowAt;
+        if (held) await slow;
+        return {
+          public_history_visibility: "all_active_members", current_business_account_id: id.repeat(64),
+          members: held ? [{ member_id: "f".repeat(32), display_name: "旧访客", role_id: "guest_framework",
+            role_label: "访客", is_self: false, presence: null }] : [],
+          next_after_member_id: null,
+        };
+      },
+      async threads() {
+        return { threads: [], snapshot_workspace_event_sequence: 0,
+          next_before_workspace_event_sequence: null, next_before_thread_id: null };
+      },
+      async guestActors() { guests.push(id); return []; },
+    };
+    return { ...base, remoteConversation, remotePresence: {
+      ...base.remotePresence, acquireOnline: () => () => {},
+    } };
+  }
+  const show = async (serverRuntimes: typeof base, active = false, presentation: "split" | "contacts" = "contacts") =>
+    act(async () => fixture.root.render(
+    <ConversationSurface active={active} presentation={presentation} workspacePage={server}
+      serverRuntimes={serverRuntimes} beichenEnabled={false} assistantName="北辰"
+      assistantAvatar={null} beichenConversation={null} />,
+  ));
+  const refresh = () => {
+    const button = fixture.host.querySelector<HTMLButtonElement>('button[aria-label="刷新服务器对话"]');
+    assert.ok(button);
+    return button;
+  };
+  try {
+    const first = connection("a", 1);
+    await show(first);
+    await show(first, false, "split");
+    assert.deepEqual(reads, ["a"]);
+    assert.equal(refresh().disabled, true);
+    await show(connection("b", 2));
+    assert.deepEqual(reads, ["a", "b"]);
+    assert.equal(fixture.host.querySelector("code")?.textContent, "b".repeat(64));
+    assert.equal(refresh().disabled, false);
+    await act(async () => refresh().click());
+    assert.equal(refresh().disabled, true);
+    const last = connection("c", 0);
+    conversationThreadAuthority(last.remoteConversation, workspaceId, "server:directory").notifyAcceptedMutation();
+    await show(last, true);
+    assert.equal(refresh().disabled, false);
+    assert.equal(fixture.host.querySelector("code")?.textContent, "c".repeat(64));
+    await act(async () => resume());
+    assert.deepEqual(reads, ["a", "b", "b", "c"]);
+    assert.deepEqual(guests, []);
+    assert.equal(fixture.host.querySelector("code")?.textContent, "c".repeat(64));
+    assert.equal(refresh().disabled, false);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("local conversation refresh updates the existing persona name and avatar without leaking them to trusted pages", async () => {
   const fixture = await mountedFixture();
   const runtime = { ...runtimeFixture(() => []), listDisplayCache: async () => [] };
@@ -113,7 +193,7 @@ test("local conversation refresh updates the existing persona name and avatar wi
     assert.equal(fixture.host.querySelector(".conversation-module__contact-avatar"), null);
     failRefresh = true;
     await fixture.refresh();
-    assert.equal(fixture.host.querySelector('[role="alert"]')?.textContent, personalConversationError(new Error("appearance fixture failed")));
+    assert.equal(fixture.host.querySelector('[role="alert"]')?.textContent, "暂时无法读取共享对话。");
     await act(async () => fixture.root.render(<Harness trusted />));
     await fixture.refresh();
     assert.equal(appearanceReads, 2, "trusted refresh must never read this device's persona");
@@ -139,7 +219,7 @@ test("native Beichen copies only the displayed message's exact request number, i
     { id: "one:user", requestId: firstId, role: "user", blocks: [{ kind: "text", text: "Private fixture text" }], attachments: [] },
     { id: "two:assistant", requestId: secondId, role: "assistant", blocks: [{ kind: "text", text: "Private fixture reply" }], attachments: [] },
     { id: "three:system", requestId: "system-notice", role: "system", blocks: [], attachments: [] },
-    { id: "bad:user", requestId: "not-a-single-line\n", role: "user", blocks: [], attachments: [] },
+    { id: "bad:user", requestId: "not-a-single-line\n", role: "user", blocks: [{ kind: "text", text: "Copyable body without a valid diagnostic number" }], attachments: [] },
   ];
   const base = {
     ...initialAiFloatingState, activeSessionId: sessionId, conversationView: "conversation" as const,
@@ -169,6 +249,8 @@ test("native Beichen copies only the displayed message's exact request number, i
       onCancel: noop, onPickAttachments: noop, onDropPaths: noop, onRemoveAttachment: noop, onSaveAttachment: noop },
   };
   const action = 'button[aria-label="复制请求编号"]';
+  const copyBody = 'button[aria-label="复制消息正文"]';
+  const noNativeCopy = () => assert.equal(fixture.host.querySelector(`${action}, ${copyBody}`), null);
   const render = async (next: Partial<ConversationWindowSurfaceProps> = {}) =>
     act(async () => fixture.root.render(<ConversationWindowSurface {...props} {...next} />));
   const click = async (selector: string) => {
@@ -179,6 +261,9 @@ test("native Beichen copies only the displayed message's exact request number, i
   try {
     await render();
     assert.equal(fixture.host.querySelectorAll(action).length, 2);
+    assert.equal(fixture.host.querySelectorAll(copyBody).length, 3);
+    assert.ok(fixture.host.querySelector('[data-message-id="bad:user"] ' + copyBody));
+    assert.equal(fixture.host.querySelector('[data-message-id="bad:user"] ' + action), null);
     await click('[data-message-id="one:user"] ' + action);
     await click('[data-message-id="two:assistant"] ' + action);
     assert.deepEqual(writes, [firstId, secondId]);
@@ -208,16 +293,16 @@ test("native Beichen copies only the displayed message's exact request number, i
       assert.equal(fixture.host.querySelector(".ai-conversation-error + span " + action), null);
     }
     await render({ aiConversation: { ...props.aiConversation, nativeDirectoryReadyWorkspaceId: "another-workspace" } });
-    assert.equal(fixture.host.querySelector(action), null);
+    noNativeCopy();
     assert.match(fixture.host.textContent ?? "", /Private fixture text/u);
     await render({ active: false });
-    assert.equal(fixture.host.querySelector(action), null);
+    noNativeCopy();
     await render({ workspacePage: { ...page, kind: "trusted_device" } });
-    assert.equal(fixture.host.querySelector(action), null);
+    noNativeCopy();
     await render({ aiConversation: { ...props.aiConversation, repairMode: true } });
-    assert.equal(fixture.host.querySelector(action), null);
+    noNativeCopy();
     await act(async () => fixture.root.render(<AiConversationSurface displayOnly state={base} />));
-    assert.equal(fixture.host.querySelector(action), null);
+    noNativeCopy();
     assert.match(fixture.host.textContent ?? "", /Private fixture text/u);
     await render({ presentation: "split" });
     await click('.conversation-module__contact[title="北辰中枢"]');

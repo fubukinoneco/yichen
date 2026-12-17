@@ -33,8 +33,10 @@ const session: InteractiveSession = {
 const messages = ["梳理今天需要确认的工作项。", "有两项待确认：校对资料目录，以及核对发布前的验收记录。"].map((text, index) => ({
   sequence: index + 1, eventId: id(index + 3), kind: "item.completed" as const,
   payload: { turn_id: id(5), turn_epoch: id(6), item_id: id(index + 7), item_type: index === 0 ? "user_message" as const : "assistant_message" as const,
-    text, part_index: 0, complete: true },
+    ...(index === 1 ? { channel: "final_answer" as const } : {}), text, part_index: 0, complete: true },
 }));
+const terminal = { turn_id: id(5), turn_epoch: id(6), final_item_id: id(8), state: "completed" as const, code: null };
+const history = [...messages, { sequence: 3, eventId: id(9), kind: "turn.state" as const, payload: terminal }];
 const ordinaryConversation: AiFloatingState = {
   ...initialAiFloatingState,
   messages: messages.map((event, index) => ({
@@ -49,8 +51,12 @@ const runtime: typeof interactiveConversationRuntime = {
   ...interactiveConversationRuntime,
   listProjects: async () => ({ projects: [], nextCursor: null }),
   listSessions: async () => ({ sessions: [session], nextCursor: null }),
-  readEvents: async (_scope, after) => ({ events: messages.slice(after), nextSequence: messages.length,
-    hasMore: false, tailIncomplete: false, retryAfterMs: null }),
+  readHistory: async (_scope, _epoch, request) => {
+    const startSequence = request.mode === "follow" ? request.sequence : 0;
+    return { startSequence, page: { events: history.slice(startSequence), nextSequence: history.length,
+      hasMore: false, tailIncomplete: false, retryAfterMs: null },
+      state: { activeTurns: [], approvals: [], terminal, compacting: false, receipts: new Map() } };
+  },
   modelOptions: async () => ({ default_model_option_ref: null, options: [], settings_revision: 0, catalog_revision: 0 }),
   readAgents: async () => ({ self: { agent_uid: id(10), role: "general", state: "idle", turn_id: null },
     managerUid: null, children: [], peers: [], remaining: 0, nextCursor: null }),

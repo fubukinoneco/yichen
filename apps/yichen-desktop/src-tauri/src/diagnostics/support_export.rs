@@ -8,7 +8,8 @@ use serde_json::{Map, Value};
 use yichen_contracts::YichenDiagnosticCode;
 
 use super::support_log::{
-    beichen_observation_allowed, beichen_request_operation_allowed,
+    BEICHEN_ORDINARY_SLOTS_EXHAUSTED, beichen_observation_allowed,
+    beichen_request_error_kind_allowed, beichen_request_operation_allowed,
     known_workbench_observation_code, open_support_file,
 };
 use super::{
@@ -518,10 +519,23 @@ fn project_desktop(row: &Fields, out: &mut Fields, domain: Domain) {
         (Domain::Yichen, "beichen_request_failure") => {
             keep_label(row, out, "phase", &[
                 "background_response_deadline", "ordinary_response_deadline", "health_finished",
+                "ordinary_revalidation_finished", "ordinary_unresolved_limit",
             ]);
             keep_str(row, out, "operation", beichen_request_operation_allowed);
             if !out.contains_key("phase") || !out.contains_key("operation") {
                 return;
+            }
+            if out["phase"] == "ordinary_revalidation_finished" {
+                keep_label(row, out, "outcome", &["succeeded", "failed"]);
+                if !out.contains_key("outcome") {
+                    return;
+                }
+            }
+            if out.get("outcome").and_then(Value::as_str) != Some("succeeded") {
+                keep_str(row, out, "error_kind", beichen_request_error_kind_allowed);
+            }
+            if out["phase"] == "ordinary_unresolved_limit" {
+                keep_label(row, out, "error_code", &[BEICHEN_ORDINARY_SLOTS_EXHAUSTED]);
             }
             for field in ["worker_generation", "request_sequence", "elapsed_ms", "request_timeout_ms"] {
                 keep(row, out, field, Value::is_u64);
@@ -995,6 +1009,54 @@ mod tests {
         assert_eq!(ipc.as_object().unwrap().len(), 7);
         assert!(ipc.get("path").is_none());
         assert!(ipc.get("directory").is_none());
+    }
+
+    #[test]
+    fn bc01_beichen_request_export_preserves_only_safe_timeout_and_revalidation_fields() {
+        const PRIVATE: &str = "private.sentinel";
+        let mut row = json!({
+            "event": "beichen_request_failure", "phase": "ordinary_revalidation_finished",
+            "outcome": "failed", "operation": "settings.work_mode.read", "error_kind": "protocol_failed",
+            "worker_generation": 1, "request_sequence": 9, "elapsed_ms": 51, "request_timeout_ms": 5000,
+            "request_id": PRIVATE, "payload": {"work_mode": PRIVATE}, "stderr": PRIVATE,
+        });
+        let mut out = Fields::new();
+        project_desktop(row.as_object().unwrap(), &mut out, Domain::Yichen);
+        assert_eq!(Value::Object(out), json!({
+            "event": "beichen_request_failure", "phase": "ordinary_revalidation_finished",
+            "outcome": "failed", "operation": "settings.work_mode.read", "error_kind": "protocol_failed",
+            "worker_generation": 1, "request_sequence": 9, "elapsed_ms": 51, "request_timeout_ms": 5000,
+        }));
+
+        row["error_kind"] = json!(PRIVATE);
+        let mut out = Fields::new();
+        project_desktop(row.as_object().unwrap(), &mut out, Domain::Yichen);
+        assert_eq!(out["operation"], "settings.work_mode.read");
+        assert!(!out.contains_key("error_kind"));
+        assert!(!serde_json::to_string(&out).unwrap().contains(PRIVATE));
+
+        row["operation"] = json!("settings.work_mode.switch");
+        let mut out = Fields::new();
+        project_desktop(row.as_object().unwrap(), &mut out, Domain::Yichen);
+        assert!(!out.contains_key("operation"));
+        assert!(!out.contains_key("event"));
+
+        // Reports written before BC-01 have no outcome or error kind.
+        row["phase"] = json!("ordinary_response_deadline");
+        row["operation"] = json!("other");
+        let mut out = Fields::new();
+        project_desktop(row.as_object().unwrap(), &mut out, Domain::Yichen);
+        assert_eq!(out["event"], "beichen_request_failure");
+        assert_eq!(out["operation"], "other");
+        assert_eq!(out["request_sequence"], 9);
+        assert!(!out.contains_key("outcome"));
+
+        row["phase"] = json!("ordinary_unresolved_limit");
+        row["error_code"] = json!(BEICHEN_ORDINARY_SLOTS_EXHAUSTED);
+        let mut out = Fields::new();
+        project_desktop(row.as_object().unwrap(), &mut out, Domain::Yichen);
+        assert_eq!(out["error_code"], BEICHEN_ORDINARY_SLOTS_EXHAUSTED);
+        assert!(!serde_json::to_string(&out).unwrap().contains(PRIVATE));
     }
 
     #[test]

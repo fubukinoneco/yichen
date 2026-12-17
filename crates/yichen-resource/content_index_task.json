@@ -1,0 +1,18 @@
+{
+  "module_id": "system.resource_manager",
+  "module_version": "1.0.0",
+  "declaration_ref": "declaration:resource-content-index:v1",
+  "task_type_id": "yichen.resource_manager.content_index",
+  "feature_slices": [
+    "llm.task.submit",
+    "llm.task.get",
+    "llm.task.terminal_report.pull",
+    "llm.task.terminal_report.ack"
+  ],
+  "acceptance_contract": {
+    "summary": "One resource item, one structured table as the terminal value.",
+    "criteria": [
+      "The terminal summary is one JSON object with a values object and, when supplied, sources as an array of records. Optional content may be omitted; a cell may explicitly say 暂无. Do not return Markdown fences."
+    ]
+  }
+}

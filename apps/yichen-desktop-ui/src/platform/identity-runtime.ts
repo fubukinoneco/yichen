@@ -17,7 +17,10 @@ const CREATE_COMMAND = "identity.create";
 const IMPORT_COMMAND = "identity.import";
 const LOGIN_COMMAND = "identity.login";
 const CONFIRM_BACKUP_COMMAND = "identity.confirm_backup";
+const EXPORT_CREDENTIAL_COMMAND = "identity.export_credential";
 const LOGOUT_COMMAND = "identity.logout";
+
+export type IdentityCredentialExportStatus = "saved" | "cancelled";
 
 export interface IdentityRuntimePort {
   status(): Promise<IdentityAuthStatus>;
@@ -25,6 +28,7 @@ export interface IdentityRuntimePort {
   import(payload: IdentityImportRequest): Promise<IdentityAuthResult>;
   login(payload: IdentityLoginRequest): Promise<IdentityAuthResult>;
   confirmBackup(): Promise<IdentityAuthResult>;
+  exportCredential(): Promise<IdentityCredentialExportStatus>;
   logout(): Promise<IdentityAuthStatus>;
   selectFormalPackage(): Promise<string | null>;
 }
@@ -67,6 +71,14 @@ export const identityRuntime: IdentityRuntimePort = {
       IdentityBackupConfirmRequest,
       IdentityAuthResult
     >("identity_confirm_backup", CONFIRM_BACKUP_COMMAND, {});
+  },
+
+  exportCredential() {
+    return invokeDesktopCommand<Record<string, never>, IdentityCredentialExportStatus>(
+      "identity_export_credential",
+      EXPORT_CREDENTIAL_COMMAND,
+      {},
+    );
   },
 
   logout() {

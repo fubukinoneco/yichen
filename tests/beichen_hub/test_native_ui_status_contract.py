@@ -151,6 +151,18 @@ const xingshiFormalHostRequest=async()=>{throw new Error('unexpected bridge call
   const row=freePlanRow(item);
   if(!row.includes('管理员')||!row.includes('通知北辰'))
     throw new Error('free plan row ignored planner or notification fields: '+row);
+  const denied = {status:'failed',run_id:null,summary:'do-not-echo'};
+  const ended = freePlanRow({...item,status:'completed',last_result:denied});
+  if(!ended.includes('已结束')||!ended.includes('执行失败')||ended.includes(item.next_fire_at)
+      ||ended.includes('do-not-echo')||ended.includes('已完成'))
+    throw new Error('plan expiry hid a denied wakeup or advertised a stale next trigger: '+ended);
+  const active = freePlanRow({...item,last_result:denied});
+  if(!active.includes('启用中')||!active.includes('执行失败')||active.split(item.next_fire_at).length!==2)
+    throw new Error('a failed occurrence should not retire an active plan or repeat its next time');
+  const uncertain = {status:'failed',receipt:{status:'effect_unknown'}};
+  if(!freePlanRow({...item,last_result:uncertain}).includes('执行结果未确认')
+      ||!freePlanRow({...item,last_result:null}).includes('暂无记录'))
+    throw new Error('unknown receipt and no occurrence must not be reported as success or failure');
   await loadAutomation();
   if(app.innerHTML.includes('allowNonCorePlanRequests')||app.innerHTML.includes('计划请求门禁'))
     throw new Error('free plan UI retained a second authorization switch');

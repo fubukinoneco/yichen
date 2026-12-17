@@ -5,6 +5,7 @@ import { clipboardImageFromPaste, listenForConversationFileDrops, type Conversat
 import { INTERACTIVE_ATTACHMENT_LIMIT, type InteractiveAttachmentSelectionSource } from "../../platform/interactive-attachment-runtime.js";
 import type { PermissionMode } from "../../platform/workbench-permissions.js";
 import { ConversationDraftFiles, type ConversationDraftFile } from "./conversation-file-drafts.js";
+import { ConversationMarkdownTools, useConversationMarkdownInput } from "./conversation-markdown-input.js";
 import {
   ConversationModelPicker,
   resolveWorkbenchModel,
@@ -31,6 +32,8 @@ type PermissionControl = Readonly<{ mode: PermissionMode; onChange?: () => void 
 type FollowupMode = "queue" | "steer";
 type FollowupControl = Readonly<{
   canSteer: boolean;
+  steerUnavailable?: string;
+  queueMode?: "queue" | "start" | "continue";
   canStop: boolean;
   onSelect?: (mode: FollowupMode) => void;
   onStop: () => void;
@@ -51,10 +54,13 @@ export function InteractiveConversationComposer({
   value,
   onChange,
   catalog,
+  displayOnlyCatalog = null,
   choice,
   onSelectModel,
   contextIndicator,
+  modelOptions,
   files,
+  filesUnavailableText = "当前会话暂不能添加附件。",
   permission,
   dictation,
   liveVoice,
@@ -65,16 +71,20 @@ export function InteractiveConversationComposer({
   unavailableText,
   onSend,
   autoFocus = false,
+  readOnly = false,
   dropTarget,
   shortcutActive = true,
 }: Readonly<{
   value: string;
   onChange: (value: string) => void;
   catalog: ConversationModelCatalog | null;
+  displayOnlyCatalog?: ConversationModelCatalog | null;
   choice: ConversationModelChoice;
   onSelectModel: (choice: ConversationModelChoice) => void;
   contextIndicator?: ReactNode;
+  modelOptions?: ReactNode;
   files?: InteractiveComposerFiles;
+  filesUnavailableText?: string;
   permission?: PermissionControl;
   dictation?: InteractiveComposerVoice;
   liveVoice?: InteractiveComposerVoice;
@@ -85,6 +95,7 @@ export function InteractiveConversationComposer({
   unavailableText?: string | null;
   onSend?: (input: InteractiveConversationInput) => void;
   autoFocus?: boolean;
+  readOnly?: boolean;
   dropTarget?: RefObject<HTMLElement | null>;
   shortcutActive?: boolean;
 }>) {
@@ -103,6 +114,8 @@ export function InteractiveConversationComposer({
   const textError = interactiveMessageTextError(text);
   const hasDraft = text !== "" || fileCount > 0;
   const voiceBusy = dictation?.active === true || dictation?.busy === true || liveVoice?.active === true || liveVoice?.busy === true;
+  const markdownInput = useConversationMarkdownInput({ scopeKey: statusId, draft: value,
+    setDraft: (text) => { if (!readOnly) onChange(text); }, disabled: !shortcutActive || readOnly || sending || voiceBusy });
   const attachmentUnavailable = files === undefined || files.canChoose === false || fileCount >= INTERACTIVE_ATTACHMENT_LIMIT ||
     sending || files.choosing || voiceBusy || steer;
   const [shortcutError, setShortcutError] = useState<string | null>(null);
@@ -110,7 +123,7 @@ export function InteractiveConversationComposer({
   function ingestShortcut(source: InteractiveAttachmentSelectionSource) {
     if (!shortcutActive) return;
     if (attachmentUnavailable || files?.onShortcut === undefined) {
-      setShortcutError(files === undefined ? "请先选择或创建对话，再添加附件。"
+      setShortcutError(files === undefined ? filesUnavailableText
         : fileCount >= INTERACTIVE_ATTACHMENT_LIMIT ? `每条消息最多添加 ${INTERACTIVE_ATTACHMENT_LIMIT} 个附件。`
           : "当前会话暂不能添加附件。");
       return;
@@ -137,7 +150,7 @@ export function InteractiveConversationComposer({
   const dictationStops = dictation?.active || dictationCancels;
   const dictationLabel = dictationCancels ? "取消语音输入" : dictation?.active ? "停止录音"
     : dictation?.mode === "reconcile" ? "核对语音输入" : "语音输入";
-  const blocked = onSend === undefined || (!steer && target === null) || sending ||
+  const blocked = readOnly || onSend === undefined || (!steer && target === null) || sending ||
     files?.choosing === true || steer && fileCount > 0 || !hasDraft || textError !== null || voiceBusy;
   const activeMode = followup === undefined ? undefined : followupModes.find((mode) => mode.value === submission);
   const SendIcon = activeMode?.icon ?? ArrowUp;
@@ -156,6 +169,7 @@ export function InteractiveConversationComposer({
     {shortcutError === null ? null : <p role="alert" className="conversation-interactive-compose__note">{shortcutError}</p>}
     {textError === null ? null : <p id={textErrorId} role="alert" className="conversation-interactive-compose__note">{textError}</p>}
     <form ref={composer} className="conversation-module__composer conversation-interactive-compose" aria-label="新对话输入"
+      data-model-options={modelOptions == null ? undefined : ""}
       onSubmit={(event) => {
         event.preventDefault();
         if (blocked || onSend === undefined) return;
@@ -166,24 +180,26 @@ export function InteractiveConversationComposer({
       <label className="conversation-module__composer-input">
         <span className="visually-hidden">消息内容</span>
         <textarea rows={3} value={value} placeholder="输入消息" autoFocus={autoFocus}
+          {...markdownInput.textarea}
           aria-invalid={textError !== null || undefined} aria-describedby={textError === null ? undefined : textErrorId}
-          disabled={sending || liveVoice?.active === true} onChange={(event) => onChange(event.currentTarget.value)}
+          disabled={sending || liveVoice?.active === true} readOnly={readOnly}
           onPaste={(event) => {
             const image = clipboardImageFromPaste(event.nativeEvent);
-            if (image === null || !shortcutActive) return;
+            if (image === null || !shortcutActive || readOnly) return;
             event.preventDefault();
             ingestShortcut({ kind: "clipboard", image });
           }}
           onKeyDown={(event) => {
-            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+            if (markdownInput.handleKeyDown(event) || event.key !== "Enter" || event.shiftKey) return;
             event.preventDefault();
             if (!blocked) event.currentTarget.form?.requestSubmit();
           }} />
       </label>
       <div className="conversation-module__composer-footer">
         <div className="conversation-interactive-compose__controls">
+          <ConversationMarkdownTools {...markdownInput.tools} />
           <button type="button" className="conversation-module__composer-button"
-            aria-label="添加附件" title={files === undefined ? "当前没有可用的附件端口" : "添加附件"}
+            aria-label="添加附件" title={files === undefined ? filesUnavailableText : "添加附件"}
             onClick={() => { setShortcutError(null); files?.onChoose(); }} disabled={attachmentUnavailable}>
             <Plus size={18} aria-hidden="true" />
           </button>
@@ -196,8 +212,9 @@ export function InteractiveConversationComposer({
         <div className="conversation-module__composer-actions">
           <div className="conversation-interactive-compose__model">
             {contextIndicator == null ? null : <div className="conversation-interactive-compose__context-slot">{contextIndicator}</div>}
-            <ConversationModelPicker catalog={catalog} choice={choice}
-              onChange={onSelectModel} disabled={sending || voiceBusy || steer} />
+            <ConversationModelPicker catalog={catalog ?? displayOnlyCatalog} choice={choice}
+              onChange={onSelectModel} disabled={catalog === null || sending || voiceBusy || steer} />
+            {modelOptions}
           </div>
           <button type="button" className="conversation-module__composer-button" aria-label={dictationLabel}
             title={dictation === undefined ? "语音输入暂不可用" : dictationLabel} onClick={dictation?.toggle}
@@ -211,7 +228,8 @@ export function InteractiveConversationComposer({
             aria-label="丢弃本次录音" title="丢弃本次录音" onClick={dictation.discard}><X size={16} aria-hidden="true" /></button>}
           {(hasDraft || sending) && !liveVoice?.active ? (
             activeMode === undefined || followup?.onSelect === undefined ? sendButton :
-              <FollowupSendGroup mode={activeMode.value} canSteer={followup.canSteer} disabled={sending} onSelect={followup.onSelect}>
+              <FollowupSendGroup mode={activeMode.value} canSteer={followup.canSteer} disabled={sending} onSelect={followup.onSelect}
+                queueMode={followup.queueMode ?? "queue"} steerUnavailable={followup.steerUnavailable ?? null}>
                 {sendButton}
               </FollowupSendGroup>
           ) : followup !== undefined && !liveVoice?.active ? <button type="button"
@@ -232,10 +250,12 @@ export function InteractiveConversationComposer({
   </>;
 }
 
-function FollowupSendGroup({ children, mode, canSteer, disabled, onSelect }: Readonly<{
+function FollowupSendGroup({ children, mode, canSteer, steerUnavailable, queueMode, disabled, onSelect }: Readonly<{
   children: ReactNode;
   mode: FollowupMode;
   canSteer: boolean;
+  steerUnavailable: string | null;
+  queueMode: "queue" | "start" | "continue";
   disabled: boolean;
   onSelect: (mode: FollowupMode) => void;
 }>) {
@@ -298,12 +318,18 @@ function FollowupSendGroup({ children, mode, canSteer, disabled, onSelect }: Rea
           : (current + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
         items[next]?.focus();
       }}>
-      {followupModes.map(({ value, label, icon: Icon }) => <button key={value} type="button" role="menuitemradio"
-        aria-checked={mode === value} tabIndex={-1} disabled={value === "steer" && !canSteer}
-        onClick={() => { onSelect(value); close(true); }}>
-        <Icon size={14} aria-hidden="true" /><span>{label}</span>
-        {mode === value ? <Check size={14} aria-hidden="true" /> : null}
-      </button>)}
+      {followupModes.map(({ value, label, icon }) => {
+        const starts = value === "queue" && queueMode !== "queue";
+        const unavailable = value === "steer" && !canSteer;
+        const Icon = starts ? ArrowUp : icon;
+        return <button key={value} type="button" role="menuitemradio" aria-checked={mode === value} tabIndex={-1}
+          disabled={unavailable} title={unavailable ? steerUnavailable ?? undefined : undefined}
+          aria-description={unavailable ? steerUnavailable ?? undefined : undefined}
+          onClick={() => { onSelect(value); close(true); }}>
+          <Icon size={14} aria-hidden="true" /><span>{starts ? queueMode === "continue" ? "接续" : "新一轮" : label}</span>
+          {mode === value ? <Check size={14} aria-hidden="true" /> : null}
+        </button>;
+      })}
     </div>}
   </div>;
 }

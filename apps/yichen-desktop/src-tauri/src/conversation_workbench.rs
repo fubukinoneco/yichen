@@ -23,6 +23,8 @@ mod engineering_backup;
 mod engineering_original;
 #[path = "conversation_project_plugin.rs"]
 mod project_plugin;
+#[path = "conversation_computer_use.rs"]
+mod computer_use;
 pub(crate) use project_plugin::ProjectPluginTaskState;
 
 pub(crate) const NATIVE_ROUTE: &str = "conversation-framework-native";
@@ -37,6 +39,31 @@ static ATTACHMENT_PICKER_DIALOG: Mutex<()> = Mutex::new(());
 const BUILTIN_INSPIRATION_PLUGIN: &str = include_str!("../../../../components/system/yichen.inspiration_generator/workbench-plugin/yichen-plugin.json");
 pub(crate) const DIRECTORY_MUTATION_RECEIPT: &str = "conversation.framework.mutation.receipt";
 pub(crate) const SESSION_BRANCH: &str = "conversation.framework.session.branch";
+const COPY_SESSION_LINK: &str = "conversation.framework.session.link.copy";
+const RESOLVE_SESSION_LINK: &str = "conversation.framework.session.link.resolve";
+const LIST_CITATIONS: &str = "conversation.framework.citations.list";
+const OPEN_ORIGINAL: &str = "conversation.framework.engineering.original.open";
+const DESIGN_MATERIALS_LIST: &str = "conversation.framework.design.materials.list";
+const DESIGN_MATERIALS_SELECT: &str = "conversation.framework.design.materials.select";
+const DESIGN_MATERIALS_REMOVE: &str = "conversation.framework.design.materials.remove";
+const DESIGN_MATERIALS_READ: &str = "conversation.framework.design.materials.read";
+const DESIGN_VIDEO_PICKER: &str = "design.materials.select";
+const DESIGN_VIDEO_CURRENT: &str = "design.materials.current";
+const DESIGN_VIDEO_PICKER_BUSY: &str = "conversation.framework.design_material_picker_busy";
+const DESIGN_VIDEO_INVALID: &str = "conversation.framework.design_material_invalid";
+
+pub(crate) fn is_design_material_operation(operation: &str) -> bool {
+    matches!(operation, DESIGN_MATERIALS_LIST | DESIGN_MATERIALS_SELECT | DESIGN_MATERIALS_REMOVE | DESIGN_MATERIALS_READ)
+}
+
+pub(crate) fn design_material_failure_code(is_design_material: bool, code: &str) -> Option<&'static str> {
+    if !is_design_material {
+        return None;
+    }
+    [DESIGN_VIDEO_INVALID, DESIGN_VIDEO_PICKER_BUSY, "conversation.framework.design_material_limit",
+        "conversation.framework.design_material_unavailable", "conversation.framework.design_material_picker_timed_out"]
+        .into_iter().find(|known| *known == code)
+}
 
 pub(crate) fn plugin_failure_code(code: &str) -> Option<&'static str> {
     const KNOWN: &[&str] = &[
@@ -116,6 +143,7 @@ pub(crate) fn plugin_failure_code(code: &str) -> Option<&'static str> {
         "conversation.framework.project_plugin_directory_mismatch",
         "conversation.framework.project_plugin_skill_unavailable",
         "conversation.framework.project_plugin_skill_conflict",
+        "conversation.framework.project_plugin_skill_kind_conflict",
         "conversation.framework.project_plugin_skill_not_applied",
         "conversation.framework.project_plugin_operation_pending",
         "conversation.framework.project_plugin_task_pending",
@@ -125,8 +153,24 @@ pub(crate) fn plugin_failure_code(code: &str) -> Option<&'static str> {
         "conversation.framework.project_plugin_channel_unavailable",
         "conversation.framework.project_plugin_source_changed",
         "conversation.framework.project_plugin_source_unavailable",
+        "conversation.framework.project_plugin_page_invalid",
+        "conversation.framework.project_plugin_page_conflict",
+        "conversation.framework.project_plugin_page_source_unavailable",
+        "conversation.framework.project_plugin_page_picker_busy",
+        "conversation.framework.project_plugin_pages_unavailable",
+        "conversation.framework.project_plugin_page_result_unknown",
         PROJECT_ARCHIVE_DIALOG_BUSY,
         "conversation.framework.project_plugin_archive_dialog_timed_out",
+        "conversation.framework.project_plugin_archive_busy",
+        "conversation.framework.project_plugin_archive_invalid",
+        "conversation.framework.project_plugin_archive_partial_retained",
+        "conversation.framework.project_plugin_archive_complete_selection_required",
+        "conversation.framework.project_plugin_archive_complete_material_unavailable",
+        "conversation.framework.project_plugin_archive_legacy_material_conflict",
+        "conversation.framework.project_plugin_archive_preview_changed",
+        "conversation.framework.project_plugin_archive_skill_limit_exceeded",
+        "conversation.framework.project_plugin_archive_skill_not_applied",
+        "conversation.framework.project_plugin_archive_skill_result_unknown",
     ];
     KNOWN.iter().copied().find(|known| *known == code)
 }
@@ -195,11 +239,14 @@ pub(crate) fn control_failure_code(code: &str) -> Option<&'static str> {
         "llm.interactive.queue_entry_interrupted",
         "llm.interactive.queue_entry_missing",
         "llm.interactive.queue_full",
+        "llm.interactive.queue_steer_has_attachments",
+        "llm.interactive.queue_steer_incompatible",
+        "llm.interactive.queue_steer_policy_changed",
         "llm.interactive.request_conflict",
         "llm.interactive.request_invalid",
         "llm.interactive.runtime_unavailable",
         "llm.interactive.scope_denied",
-        // queue.start and context.compact also reject while a turn is active.
+        // A regular queue.start and context.compact still reject a live turn.
         "llm.interactive.turn_busy",
         "llm.interactive.turn_compacting",
         "llm.interactive.turn_stale",
@@ -233,6 +280,8 @@ pub(crate) fn permission_failure_code(code: &str) -> Option<&'static str> {
         "conversation.framework.project_denied",
         "conversation.framework.project_usage_unavailable",
         "conversation.framework.session_denied",
+        "conversation.framework.session_link_invalid",
+        "conversation.framework.session_link_unavailable",
         "conversation.framework.directory_access_request_invalid",
         "conversation.framework.directory_access_denied",
         "conversation.framework.directory_access_conflict",
@@ -258,6 +307,7 @@ pub(crate) fn permission_failure_code(code: &str) -> Option<&'static str> {
         "conversation.framework.engineering_original_denied",
         "conversation.framework.engineering_original_request_invalid",
         "conversation.framework.engineering_original_reveal_unknown",
+        "conversation.framework.engineering_original_open_unknown",
         "conversation.framework.engineering_original_unavailable",
     ];
     KNOWN.iter().copied().find(|known| *known == code)
@@ -300,20 +350,82 @@ pub(crate) fn identity_payload(scope: &AuthenticatedInterconnectScope, operation
     })
 }
 
+/// A private feature may verify one exact session without making a design
+/// discoverable in the ordinary sidebar. Never fall back between these routes.
+pub(crate) struct LocalSessionPin<'a> {
+    pub workspace: &'a str,
+    pub project: &'a str,
+    pub conversation: &'a str,
+    pub owner_epoch: u64,
+    pub design: bool,
+}
+
+impl LocalSessionPin<'_> {
+    pub fn lookup(&self) -> (&'static str, Value) {
+        let target = json!({
+            "project_id": self.project,
+            "conversation_id": self.conversation,
+            "owner_epoch": self.owner_epoch,
+        });
+        if self.design {
+            ("conversation.framework.design.session", target)
+        } else {
+            ("conversation.framework.session.sidebar", json!({"pins":[target]}))
+        }
+    }
+
+    pub fn verified<'r>(&self, response: &'r Value) -> Option<&'r Value> {
+        let row = if self.design {
+            if response["logical_project"] != true || response["target"]["kind"] != "workbench" {
+                return None;
+            }
+            response
+        } else {
+            if response["workspace_id"] != self.workspace {
+                return None;
+            }
+            let [row] = response["pinned"].as_array()?.as_slice() else { return None; };
+            row
+        };
+        (row["state"] == "open"
+            && row["session"]["authority"] == "workbench"
+            && row["session"]["source_workspace_id"] == self.workspace
+            && row["project_id"] == self.project
+            && row["session"]["conversation_id"] == self.conversation
+            && row["owner_epoch"] == self.owner_epoch)
+            .then_some(row)
+    }
+}
+
 async fn invoke(
     app: AppHandle,
     webview: tauri::Webview,
     request: CommandEnvelope<Value>,
     operation: &'static str,
 ) -> Result<CommandResponseEnvelope<Value>, &'static str> {
-    if webview.label() != "main" {
+    if webview.label() != "main" || (operation.starts_with("conversation.framework.project.plugin.pages.")
+        || operation.starts_with("conversation.framework.design.")
+        || operation == LIST_CITATIONS) && !crate::ipc_caller::is_main_renderer(&webview) {
         return Err("conversation.framework.local_owner_required");
     }
     request.validate().map_err(|_| "desktop.invalid_command_envelope")?;
     if request.command != operation || !request.payload.is_object() {
         return Err("desktop.invalid_command_name");
     }
+    let design_materials = is_design_material_operation(operation);
+    if design_materials {
+        crate::standard_tasks::require_local_owner_webview(&webview, "conversation.framework.local_owner_required")
+            .map_err(|_| "conversation.framework.local_owner_required")?;
+    }
+    if operation == RESOLVE_SESSION_LINK && !request.payload.get("link").and_then(Value::as_str)
+        .is_some_and(|link| !link.is_empty() && link.len() <= 4096)
+    {
+        return Err("conversation.framework.session_link_invalid");
+    }
     tauri::async_runtime::spawn_blocking(move || {
+        if design_materials {
+            crate::ensure_personal_beichen_available(&app.state::<crate::DesktopModeState>())?;
+        }
         let identity = app.state::<DesktopIdentityState>();
         let scope = identity.authenticated_interconnect_scope()?
             .ok_or("identity.authentication_required")?;
@@ -333,19 +445,34 @@ async fn invoke(
             } else { None }
         } else { None };
         let mut native = identity_payload(&scope, operation, payload);
-        if operation != "conversation.framework.session.sidebar" {
+        if !matches!(operation, "conversation.framework.session.sidebar" | "conversation.framework.session.history.read"
+            | COPY_SESSION_LINK | RESOLVE_SESSION_LINK | LIST_CITATIONS)
+            && !operation.starts_with("conversation.framework.design.") {
             native["local_document_available"] = json!(crate::browser::local_document::can_accept_document(&app) == Ok(true));
+            native["computer_use_capture_available"] = json!(computer_use::is_local_available(&app));
         }
         if matches!(operation, "conversation.framework.project.list" | "conversation.framework.session.sidebar") {
             native["project_plugin_coordinator"] = json!(true);
         }
+        let page_effect = if matches!(operation, "conversation.framework.project.plugin.pages.commit" | "conversation.framework.project.plugin.pages.remove"
+            | "conversation.framework.project.plugin.release" | "conversation.framework.project.plugin.delete" | "conversation.framework.project.delete")
+        {
+            native.pointer("/payload/project_id").and_then(Value::as_str).filter(|id| object_id(id)).map(str::to_owned)
+        } else { None };
         let value = if project_plugin::handles(operation) {
-            project_plugin::coordinate(&app, &scope, operation, &native)?
+            project_plugin::coordinate(&app, &scope, operation, &native)
         } else { workbench.native_conversation_request(
             &scope.native.owner_person_id, trace.clone(),
             native,
-        )? };
+        ) };
+        if let Some(project) = page_effect {
+            crate::conversation_project_pages::invalidate_project(&app, project);
+        }
+        let value = value?;
         identity.check_interconnect_scope(&scope)?;
+        if design_materials {
+            crate::ensure_personal_beichen_available(&app.state::<crate::DesktopModeState>())?;
+        }
         CommandResponseEnvelope::succeeded(trace, request.command_id, value)
             .map_err(|_| "desktop.response_envelope_unavailable")
     }).await.map_err(|_| "conversation.framework.worker_unavailable")?
@@ -377,6 +504,16 @@ conversation_command!(conversation_framework_project_plugin_update, "conversatio
 conversation_command!(conversation_framework_project_plugin_release, "conversation.framework.project.plugin.release");
 conversation_command!(conversation_framework_project_plugin_delete, "conversation.framework.project.plugin.delete");
 conversation_command!(conversation_framework_project_plugin_receipt, "conversation.framework.project.plugin.receipt");
+conversation_command!(conversation_framework_project_plugin_skill_limit_get, "conversation.framework.project.plugin.skill_limit.get");
+conversation_command!(conversation_framework_project_plugin_skill_limit_set, "conversation.framework.project.plugin.skill_limit.set");
+conversation_command!(conversation_framework_project_plugin_skill_add, "conversation.framework.project.plugin.skill.add");
+conversation_command!(conversation_framework_project_plugin_skill_remove, "conversation.framework.project.plugin.skill.remove");
+conversation_command!(conversation_framework_project_plugin_skill_receipt, "conversation.framework.project.plugin.skill.receipt");
+conversation_command!(conversation_framework_project_plugin_pages_list, "conversation.framework.project.plugin.pages.list");
+conversation_command!(conversation_framework_project_plugin_pages_preview, "conversation.framework.project.plugin.pages.preview");
+conversation_command!(conversation_framework_project_plugin_pages_commit, "conversation.framework.project.plugin.pages.commit");
+conversation_command!(conversation_framework_project_plugin_pages_reorder, "conversation.framework.project.plugin.pages.reorder");
+conversation_command!(conversation_framework_project_plugin_pages_remove, "conversation.framework.project.plugin.pages.remove");
 conversation_command!(conversation_framework_project_plugin_archive_preview_export, "conversation.framework.project.plugin.archive.preview_export");
 conversation_command!(conversation_framework_project_plugin_archive_inspect_skill, "conversation.framework.project.plugin.archive.inspect_skill");
 conversation_command!(conversation_framework_project_plugin_archive_export, "conversation.framework.project.plugin.archive.export");
@@ -389,7 +526,24 @@ conversation_command!(conversation_framework_schedule_update, "conversation.fram
 conversation_command!(conversation_framework_schedule_set_enabled, "conversation.framework.schedule.set_enabled");
 conversation_command!(conversation_framework_schedule_remove, "conversation.framework.schedule.remove");
 conversation_command!(conversation_framework_session_list, "conversation.framework.session.list");
+conversation_command!(conversation_framework_session_link_copy, COPY_SESSION_LINK);
+conversation_command!(conversation_framework_session_link_resolve, RESOLVE_SESSION_LINK);
 conversation_command!(conversation_framework_session_sidebar, "conversation.framework.session.sidebar");
+conversation_command!(conversation_framework_session_history_read, "conversation.framework.session.history.read");
+conversation_command!(conversation_framework_citations_list, LIST_CITATIONS);
+conversation_command!(conversation_framework_design_list, "conversation.framework.design.list");
+conversation_command!(conversation_framework_design_create, "conversation.framework.design.create");
+conversation_command!(conversation_framework_design_view, "conversation.framework.design.view");
+conversation_command!(conversation_framework_design_select, "conversation.framework.design.select");
+conversation_command!(conversation_framework_design_session, "conversation.framework.design.session");
+conversation_command!(conversation_framework_design_sessions_list, "conversation.framework.design.sessions.list");
+conversation_command!(conversation_framework_design_sessions_create, "conversation.framework.design.sessions.create");
+conversation_command!(conversation_framework_design_settings_get, "conversation.framework.design.settings.get");
+conversation_command!(conversation_framework_design_settings_save, "conversation.framework.design.settings.save");
+conversation_command!(conversation_framework_design_materials_list, DESIGN_MATERIALS_LIST);
+conversation_command!(conversation_framework_design_materials_select, DESIGN_MATERIALS_SELECT);
+conversation_command!(conversation_framework_design_materials_remove, DESIGN_MATERIALS_REMOVE);
+conversation_command!(conversation_framework_design_materials_read, DESIGN_MATERIALS_READ);
 conversation_command!(conversation_framework_session_create, "conversation.framework.session.create");
 conversation_command!(conversation_framework_session_branch, SESSION_BRANCH);
 conversation_command!(conversation_framework_session_rename, "conversation.framework.session.rename");
@@ -445,6 +599,22 @@ conversation_command!(conversation_framework_engineering_backups_list, "conversa
 conversation_command!(conversation_framework_engineering_backup_export, "conversation.framework.engineering.backup.export");
 conversation_command!(conversation_framework_engineering_originals_list, "conversation.framework.engineering.originals.list");
 conversation_command!(conversation_framework_engineering_original_reveal, "conversation.framework.engineering.original.reveal");
+
+#[tauri::command]
+pub(crate) async fn conversation_framework_engineering_original_open(
+    app: AppHandle,
+    caller: tauri::Webview,
+    request: CommandEnvelope<engineering_original::OpenTarget>,
+) -> Result<CommandResponseEnvelope<Value>, &'static str> {
+    crate::conversation_desktop_targets::dispatch(app, caller, request, OPEN_ORIGINAL, |app, _, scope, trace, target| {
+        let workbench = app.state::<DesktopLlmWorkbenchState>();
+        workbench.ensure_person_active(&scope.native.owner_person_id)?;
+        let (_admission, payload) = engineering_original::admit_open(&scope.epoch, target)?;
+        workbench.native_conversation_request(&scope.native.owner_person_id, trace,
+            identity_payload(scope, OPEN_ORIGINAL, payload))
+    }).await
+}
+
 conversation_command!(conversation_framework_engineering_command_status, "conversation.framework.engineering.command.status");
 conversation_command!(llm_interactive_model_options, "llm.interactive.model_options");
 conversation_command!(llm_interactive_turn_start, "llm.interactive.turn.start");
@@ -795,10 +965,25 @@ fn native_dialog_busy_code(action: &str) -> Option<&'static str> {
 fn native_callback_route(action: &str, payload: &Value) -> &'static str {
     match action {
         "project.archive.open" | "project.archive.save" | "project.archive.parent"
-        | "project.archive.bind" | "project.archive.confirm" => PROJECT_ARCHIVE_DIALOG_ROUTE,
+        | "project.archive.bind" | "project.archive.confirm" | "project.archive.skill_open" => PROJECT_ARCHIVE_DIALOG_ROUTE,
+        DESIGN_VIDEO_PICKER if payload.as_object().is_some_and(|object| object.is_empty()) => ATTACHMENT_PICKER_ROUTE,
         "attachment.select" if conversation_attachment_ingress::uses_workbench_picker(payload) => ATTACHMENT_PICKER_ROUTE,
         action if native_dialog_busy_code(action).is_some() => NATIVE_DIALOG_ROUTE,
         _ => NATIVE_ROUTE,
+    }
+}
+
+fn bound_skill_packet(value: &Value) -> bool {
+    let Some(object) = value.as_object() else { return false };
+    let exact = |extra: &[&str]| {
+        object.len() == 3 + extra.len() && ["action", "plugin_id", "project_id"].into_iter()
+            .chain(extra.iter().copied()).all(|key| object.contains_key(key))
+    };
+    match value["action"].as_str() {
+        Some("bound_stage" | "bound_register" | "bound_receipt") => exact(&["origin_ref", "sources"]),
+        Some("bound_status") => exact(&["skills"]),
+        Some("bound_withdraw" | "bound_withdraw_receipt") => exact(&["mutation_ref", "skills"]),
+        _ => false,
     }
 }
 
@@ -1028,7 +1213,11 @@ pub(crate) fn dispatch_native_callback(
     let dialog = match route {
         NATIVE_DIALOG_ROUTE => native_dialog_busy_code(&value.action).map(|busy| (&NATIVE_DIALOG, busy)),
         PROJECT_ARCHIVE_DIALOG_ROUTE => Some((&PROJECT_ARCHIVE_DIALOG, PROJECT_ARCHIVE_DIALOG_BUSY)),
-        ATTACHMENT_PICKER_ROUTE => Some((&ATTACHMENT_PICKER_DIALOG, conversation_attachment_ingress::SELECTION_BUSY)),
+        ATTACHMENT_PICKER_ROUTE => Some((&ATTACHMENT_PICKER_DIALOG, if value.action == DESIGN_VIDEO_PICKER {
+            DESIGN_VIDEO_PICKER_BUSY
+        } else {
+            conversation_attachment_ingress::SELECTION_BUSY
+        })),
         _ => None,
     };
     let _dialog_guard = if let Some((gate, busy)) = dialog {
@@ -1044,11 +1233,17 @@ pub(crate) fn dispatch_native_callback(
             packet["action"] = json!("archive_material");
             app.state::<crate::beichen::DesktopBeichenState>().project_navigation_request(&identity, &scope, packet)?
         }
+        "project.archive.bound_skills" if witness.is_current() && bound_skill_packet(&value.payload) => {
+            app.state::<crate::beichen::DesktopBeichenState>().project_navigation_request(&identity, &scope, value.payload)?
+        }
         "project.archive.current" if value.payload == json!({}) && witness.is_current() => json!({"current":true}),
-        "project.archive.open" | "project.archive.save" | "project.archive.parent" if value.payload == json!({}) => {
+        "project.pages.current" if value.payload == json!({}) && witness.is_current() => json!({"current":true}),
+        "project.archive.open" | "project.archive.save" | "project.archive.parent" | "project.archive.skill_open"
+            if value.payload == json!({}) => {
             let file = app.dialog().file();
             let selected = match value.action.as_str() {
                 "project.archive.open" => file.set_title("导入易辰项目插件").add_filter("项目 ZIP", &["zip"]).blocking_pick_file(),
+                "project.archive.skill_open" => file.set_title("选择完整 Agent Skill 包").add_filter("Skill ZIP", &["zip"]).blocking_pick_file(),
                 "project.archive.save" => file.set_title("仅新建易辰项目插件 ZIP").set_file_name("yichen-project.zip")
                     .add_filter("项目 ZIP", &["zip"]).blocking_save_file(),
                 _ => file.set_title("选择新项目文件夹的父目录").blocking_pick_folder(),
@@ -1254,11 +1449,23 @@ pub(crate) fn dispatch_native_callback(
             json!({})
         }
         "attachment.select" => conversation_attachment_ingress::select_from_workbench(app, &scope, value.payload)?,
+        DESIGN_VIDEO_PICKER if value.payload == json!({}) => {
+            crate::ensure_personal_beichen_available(&app.state::<crate::DesktopModeState>())?;
+            let selected = app.dialog().file().set_title("选择设计视频（保存本地副本）")
+                .add_filter("MP4", &["mp4"]).blocking_pick_file();
+            let path = selected.map(|file| file.into_path()).transpose().map_err(|_| DESIGN_VIDEO_INVALID)?;
+            json!({"path": path})
+        }
+        DESIGN_VIDEO_CURRENT if value.payload == json!({}) && witness.is_current() => {
+            crate::ensure_personal_beichen_available(&app.state::<crate::DesktopModeState>())?;
+            json!({"current": true})
+        }
         "attachment.desktop" => crate::conversation_desktop_targets::workbench_action_callback(app, &scope, value.payload, || {
             identity.check_interconnect_scope(&scope)?;
             crate::ensure_personal_beichen_available(&app.state::<crate::DesktopModeState>())?;
             witness.is_current().then_some(()).ok_or("conversation.framework.native_identity_changed")
         })?,
+        computer_use::CAPTURE_ACTION => computer_use::capture(app, &scope, witness, value.payload)?,
         "engineering.backup.save" => engineering_backup::save(app, &scope, value.payload)?,
         "engineering.original.reveal" => {
             let current = || {
@@ -1268,6 +1475,15 @@ pub(crate) fn dispatch_native_callback(
             current()?;
             engineering_original::reveal(value.payload, current)?
         }
+        "engineering.original.open" => {
+            let current = || {
+                identity.check_interconnect_scope(&scope)?;
+                crate::ensure_personal_beichen_available(&app.state::<crate::DesktopModeState>())?;
+                witness.is_current().then_some(()).ok_or("conversation.framework.native_identity_changed")
+            };
+            current()?;
+            engineering_original::open(app, &scope.epoch, value.payload, current)?
+        }
         "browser.document.status" if value.payload == json!({}) =>
             json!({"available": crate::browser::local_document::can_accept_document(app)?}),
         "browser.document.offer" => {
@@ -1276,6 +1492,11 @@ pub(crate) fn dispatch_native_callback(
             json!(crate::browser::local_document::offer_workbench(app, &scope, witness, offer)?)
         }
         "browser.page.offer" => offer_browser_page(app, &scope, witness, value.payload)?,
+        "browser.public_media_policy" if witness.is_current() => {
+            let policy = crate::browser_service::public_read::public_media_policy(app, &scope, value.payload)?;
+            if !witness.is_current() { return Err("conversation.framework.native_identity_changed".into()); }
+            policy
+        }
         "browser.document.offer_receipt" => {
             let lookup = serde_json::from_value(value.payload)
                 .map_err(|_| "browser.document_manifest_invalid")?;
@@ -1397,6 +1618,17 @@ mod tests {
         assert_eq!(native_callback_route("attachment.select", &selection), NATIVE_ROUTE);
         selection["shortcut_ref"] = Value::Null;
         assert_eq!(native_callback_route("attachment.select", &selection), NATIVE_ROUTE);
+    }
+
+    #[test]
+    fn design_video_picker_and_errors_are_private_and_exact() {
+        let empty = json!({});
+        assert_eq!(native_callback_route(DESIGN_VIDEO_PICKER, &empty), ATTACHMENT_PICKER_ROUTE);
+        assert_eq!(native_callback_route(DESIGN_VIDEO_PICKER, &json!({"path":"local.mp4"})), NATIVE_ROUTE);
+        assert_eq!(native_callback_route(DESIGN_VIDEO_CURRENT, &empty), NATIVE_ROUTE);
+        assert_eq!(design_material_failure_code(is_design_material_operation(DESIGN_MATERIALS_SELECT), DESIGN_VIDEO_PICKER_BUSY), Some(DESIGN_VIDEO_PICKER_BUSY));
+        assert_eq!(design_material_failure_code(is_design_material_operation(WORKBENCH_SELECT), DESIGN_VIDEO_PICKER_BUSY), None);
+        assert_eq!(design_material_failure_code(is_design_material_operation(DESIGN_MATERIALS_READ), "conversation.framework.design_material_unavailable: private"), None);
     }
 
     #[test]

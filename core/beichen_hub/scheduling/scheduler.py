@@ -9,6 +9,7 @@ from typing import Any, Protocol
 
 from core.automation.free_plan_script_port import FreePlanScriptRequest
 
+from ..automation_event_policy import is_registered_automation_trigger_event
 from ..contracts import (
     ExecutionContext,
     HubRunState,
@@ -63,6 +64,8 @@ class ScheduleEventSource:
         recorder: SchedulerRecorder | None = None,
         script_runner: FreePlanScriptRunner | None = None,
         find_run_by_deduplication_key: Callable[[str], RunRecord | None] | None = None,
+        registered_wakeup_is_current: Callable[[ScheduledTask], bool] | None = None,
+        registered_wakeup_ready: Callable[[], bool] | None = None,
         execution_context_provider: (
             Callable[[ScheduledTask], ExecutionContext] | None
         ) = None,
@@ -72,6 +75,8 @@ class ScheduleEventSource:
         self._recorder = recorder
         self._script_runner = script_runner
         self._find_run_by_deduplication_key = find_run_by_deduplication_key
+        self._registered_wakeup_is_current = registered_wakeup_is_current
+        self._registered_wakeup_ready = registered_wakeup_ready
         self._execution_context_provider = execution_context_provider
         self._lock = threading.RLock()
         self._stop = threading.Event()
@@ -256,6 +261,8 @@ class ScheduleEventSource:
             now,
             limit=self.config.due_batch_size,
         ):
+            if not self._ready_for_registered_wakeup(task):
+                continue
             active = self._run_active(task, get_run)
             occurrence: ScheduleOccurrence | None
             if task.pending_coalesced:
@@ -364,6 +371,17 @@ class ScheduleEventSource:
         if admitted is not None:
             run_id = admitted.state.run_id
         else:
+            if not self._ready_for_registered_wakeup(task):
+                return  # Keep an existing claim on its original occurrence until the host is ready.
+            if task.registered_authority is not None and (
+                self._registered_wakeup_is_current is None
+                or self._registered_wakeup_is_current(task) is not True
+            ):
+                failed = self._repository.mark_submission_failed(
+                    occurrence, "Could not verify the registered identity and permission; no Run was submitted.",
+                )
+                self._record_occurrence("schedule.registered_authority_denied", task, failed)
+                return
             try:
                 result = submit(event)
             except Exception as exc:
@@ -404,12 +422,23 @@ class ScheduleEventSource:
             }
         )
 
+    def _ready_for_registered_wakeup(self, task: ScheduledTask) -> bool:
+        return (task.registered_authority is None or self._registered_wakeup_ready is None
+                or self._registered_wakeup_ready() is True)
+
     def _find_admitted_run(self, event: InboundEvent) -> RunRecord | None:
         find_run = self._find_run_by_deduplication_key
         if find_run is None:
             return None
         record = find_run(event.deduplication_key)
-        if record is not None and record.root_event.event_id != event.event_id:
+        if record is not None and (
+            record.root_event.event_id != event.event_id
+            or (is_registered_automation_trigger_event(event) and (
+                record.root_event.source != event.source
+                or record.root_event.payload != event.payload
+                or record.root_event.session != event.session
+            ))
+        ):
             raise HubRuntimeError(
                 HUB_SCHEDULE_CONFLICT,
                 "The occurrence identity does not match the stored Run.",

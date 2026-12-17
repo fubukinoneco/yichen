@@ -90,6 +90,28 @@ test("every registered lazy factory resolves to a React component", async () => 
   }
 });
 
+test("a remote slot cannot mount a local package or borrow another component's renderer", () => {
+  for (const target of [
+    { kind: "trusted_local_bundle", bundle_id: "test", export_id: "probe" },
+    { kind: "host_builtin", renderer_id: "renderer.yichen_research_reader_main" },
+  ] as const) {
+    const source = componentWindow(target);
+    assert.equal(source.kind, "component_view");
+    const html = renderToStaticMarkup(<WindowContentHost
+      window={{ ...source, instanceId: "network-instance-123", componentId: "future.canvas" }}
+      workspacePage={{ schema_version: 1, workspace_id: "d".repeat(32), kind: "server", display_name: "Test",
+        channels: [], fixed_modules: [], missing_components: [], components: [{
+          availability: "available", component_id: "future.canvas", service_mode: "workspace_service",
+          display_name: "Canvas", required_version: "3.2.1", default_view_id: "main",
+        }] }}
+      auth={auth} modeStatus={modeStatus} serverRuntimes={serverRuntimes}
+      browserOpacityPercent={100} onActivitySelectionChange={() => {}}
+    />);
+    assert.match(html, /此设备不支持该远程视图/);
+    assert.doesNotMatch(html, /组件视图加载中/);
+  }
+});
+
 test("every registered component renderer can enter its initial render", async () => {
   for (const registration of registeredComponentRenderers()) {
     const module = await registration.load();

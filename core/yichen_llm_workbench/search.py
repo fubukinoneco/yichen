@@ -247,6 +247,18 @@ def _build_v2_web_search_service_broker():
 del _build_v2_web_search_service_broker
 
 
+WEB_SEARCH_QUERY_CLUSTER_LIMIT = 32
+
+
+class WebSearchDeclarationError(ValueError):
+    """A safe field and reason for a rejected discovery declaration."""
+
+    def __init__(self, field: str, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
+        self.reason = reason
+
+
 @dataclass(frozen=True, slots=True)
 class WebSearchResearchIntent:
     """Controller-declared unknowns for one discovery-only search operation."""
@@ -256,11 +268,17 @@ class WebSearchResearchIntent:
 
     def __post_init__(self) -> None:
         if not self.purpose.strip() or len(self.purpose) > 2048:
-            raise ValueError("web search research purpose is invalid")
+            raise WebSearchDeclarationError(
+                "intent.purpose", "invalid_purpose", "web search research purpose is invalid"
+            )
         if not self.unknowns or len(self.unknowns) > 32:
-            raise ValueError("web search research unknowns are invalid")
+            raise WebSearchDeclarationError(
+                "intent.unknowns", "invalid_unknowns", "web search research unknowns are invalid"
+            )
         if any(not item.strip() or len(item) > 1024 for item in self.unknowns):
-            raise ValueError("web search research unknown is invalid")
+            raise WebSearchDeclarationError(
+                "intent.unknowns", "invalid_unknowns", "web search research unknown is invalid"
+            )
 
 
 class WebSearchMeasurementRecorder(Protocol):
@@ -316,28 +334,38 @@ def validate_research_search_declaration(
 ) -> ValidatedWebSearchResearchDeclaration:
     """Validate and canonicalize all research-only search relationships."""
 
-    normalized_query = _normalized_research_query(query)
-    if not query_cluster or len(query_cluster) > 32:
-        raise ValueError("web search query cluster is invalid")
+    normalized_query = _normalized_research_query(query, field="query")
+    if not 1 <= len(query_cluster) <= WEB_SEARCH_QUERY_CLUSTER_LIMIT:
+        raise WebSearchDeclarationError(
+            "query_cluster", "cluster_size_invalid", "web search query cluster is invalid"
+        )
     normalized_items = tuple(
-        _normalized_research_query(item) for item in query_cluster
+        _normalized_research_query(item, field="query_cluster") for item in query_cluster
     )
     if len(set(normalized_items)) != len(normalized_items):
-        raise ValueError("web search query cluster must be unique")
+        raise WebSearchDeclarationError(
+            "query_cluster", "duplicate_normalized_query", "web search query cluster must be unique"
+        )
     normalized_cluster = tuple(sorted(normalized_items))
     if normalized_query not in normalized_cluster:
-        raise ValueError("search query is outside its declared query cluster")
+        raise WebSearchDeclarationError(
+            "query_cluster", "query_not_in_cluster", "search query is outside its declared query cluster"
+        )
 
     normalized_unknowns = tuple(item.strip() for item in intent.unknowns)
     if len(set(normalized_unknowns)) != len(normalized_unknowns):
-        raise ValueError("web search research unknowns must be unique")
+        raise WebSearchDeclarationError(
+            "intent.unknowns", "duplicate_unknown", "web search research unknowns must be unique"
+        )
     normalized_intent = WebSearchResearchIntent(
         purpose=intent.purpose.strip(),
         unknowns=normalized_unknowns,
     )
 
     if len(prior_source_identity_refs) > 512:
-        raise ValueError("too many prior source identities")
+        raise WebSearchDeclarationError(
+            "prior_source_identity_refs", "invalid_prior_sources", "too many prior source identities"
+        )
     if any(
         not isinstance(item, str)
         or not item
@@ -345,9 +373,13 @@ def validate_research_search_declaration(
         or len(item) > 192
         for item in prior_source_identity_refs
     ):
-        raise ValueError("prior source identity is invalid")
+        raise WebSearchDeclarationError(
+            "prior_source_identity_refs", "invalid_prior_sources", "prior source identity is invalid"
+        )
     if len(set(prior_source_identity_refs)) != len(prior_source_identity_refs):
-        raise ValueError("prior source identities must be unique")
+        raise WebSearchDeclarationError(
+            "prior_source_identity_refs", "invalid_prior_sources", "prior source identities must be unique"
+        )
     return ValidatedWebSearchResearchDeclaration(
         query=normalized_query,
         intent=normalized_intent,
@@ -433,10 +465,10 @@ def build_research_search_snapshot(
     }
 
 
-def _normalized_research_query(value: str) -> str:
+def _normalized_research_query(value: str, *, field: str) -> str:
     normalized = re.sub(r"\s+", " ", value).strip()
     if not normalized or len(normalized) > 512:
-        raise ValueError("research query is invalid")
+        raise WebSearchDeclarationError(field, "invalid_query_text", "research query is invalid")
     return normalized
 
 

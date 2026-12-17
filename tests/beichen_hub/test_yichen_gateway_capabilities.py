@@ -858,7 +858,6 @@ def invoke_registration(
         bridge,
         agent_task_registry_provider=lambda: tasks,
     ).load()
-    assert len(registrations) == 28
     assert [item.definition.llm_name for item in registrations] == [
         "yichen_current_capabilities",
         "yichen_search_tools",
@@ -881,6 +880,9 @@ def invoke_registration(
         "xingshi_repair_catalog",
         "xingshi_repair_probe",
         "xingshi_repair_current_memory",
+        "xingshi_repair_memory_inspect",
+        "xingshi_repair_memory_restore_propose",
+        "xingshi_repair_memory_restore_status",
         "xingshi_repair_current_row",
         "xingshi_repair_maintenance_propose",
         "xingshi_repair_proposal_status",
@@ -2889,6 +2891,71 @@ def test_formal_recall_cursor_and_dialogue_read_are_round_trippable() -> None:
             query.handler.execute(arguments, SimpleNamespace(run_id=RUN_ID))
 
 
+_RECALL_PATH = {
+    "ingress_domain": "external_channel",
+    "stable_endpoint": "qq:source-bot",
+    "activity_scope": "group:source-session",
+}
+
+
+class _RecallSourcePathBridge(XingshiContractBridge):
+    def __init__(self, source_path):
+        super().__init__()
+        self.source_path = source_path
+
+    def request(self, run_id, operation, payload):
+        self.calls.append((run_id, operation, payload))
+        row = {"record_id": "memory-1", "content_preview": "Historical text"}
+        if self.source_path is not None:
+            row["source_path"] = self.source_path
+        response = self._page(str(payload["dataset"]), [row], payload)
+        response.update(next_cursor=None, snapshot_high_watermark=42, restore_error_count=0)
+        return response
+
+
+@pytest.mark.parametrize("origin", ["native", "qq.direct", "qq.group"])
+def test_explicit_recall_is_read_only_with_no_trigger_identity_in_the_request(origin) -> None:
+    bridge = _RecallSourcePathBridge(_RECALL_PATH)
+    query = next(item for item in YichenGatewayCapabilityProvider(bridge).load()
+                 if item.definition.llm_name == "xingshi_query")
+    args = {"dataset": "formal_memory_dialogue", "source_path": _RECALL_PATH, "cursor": "existing-snapshot"}
+    Draft202012Validator(query.definition.input_schema).validate(args)
+    result = query.handler.execute(args, SimpleNamespace(run_id=RUN_ID, source=origin, actor="unprivileged"))
+    assert isinstance(result, dict)
+    assert result["records"][0]["source_path"] == _RECALL_PATH
+    assert len(bridge.calls) == 1
+    run, operation, payload = bridge.calls[0]
+    assert (run, operation) == (RUN_ID, XINGSHI_BUSINESS_QUERY_OPERATION)
+    assert set(payload) == {"dataset", "query_text", "limit", "offset", "max_output_bytes", "source_path", "cursor"}
+    assert payload["source_path"] == _RECALL_PATH
+    assert payload["cursor"] == "existing-snapshot"
+    assert query.definition.side_effect.value == "read"
+
+
+@pytest.mark.parametrize("path", [None, {**_RECALL_PATH, "stable_endpoint": "qq:other"}])
+def test_scoped_recall_refuses_a_host_result_without_matching_provenance(path) -> None:
+    query = next(item for item in YichenGatewayCapabilityProvider(_RecallSourcePathBridge(path)).load()
+                 if item.definition.llm_name == "xingshi_query")
+    with pytest.raises(ValueError):
+        query.handler.execute({"dataset": "formal_memory", "source_path": _RECALL_PATH}, SimpleNamespace(run_id=RUN_ID))
+
+
+@pytest.mark.parametrize("args", [
+    {"dataset": "event_records", "source_path": _RECALL_PATH},
+    {"dataset": "formal_memory", "source_path": None},
+    {"dataset": "formal_memory", "source_path": {"ingress_domain": "external_channel", "activity_scope": "group:source"}},
+    {"dataset": "formal_memory", "source_path": {**_RECALL_PATH, "workspace_id": "other-workspace"}},
+    {"dataset": "formal_memory", "source_path": {**_RECALL_PATH, "stable_endpoint": " qq:ambiguous"}},
+])
+def test_invalid_formal_memory_path_never_reaches_host(args) -> None:
+    bridge = _RecallSourcePathBridge(_RECALL_PATH)
+    query = next(item for item in YichenGatewayCapabilityProvider(bridge).load()
+                 if item.definition.llm_name == "xingshi_query")
+    with pytest.raises(HubRuntimeError):
+        query.handler.execute(args, SimpleNamespace(run_id=RUN_ID))
+    assert bridge.calls == []
+
+
 def test_formal_recall_cursor_cannot_silently_fall_back_to_live_offsets() -> None:
     query = next(item for item in YichenGatewayCapabilityProvider(XingshiContractBridge()).load()
                  if item.definition.llm_name == "xingshi_query")
@@ -3540,17 +3607,22 @@ def test_routine_tool_is_prepared_then_invoked_without_model_confirmation_fields
     [
         ("browser.service.browser_navigate", INVOKE_OPERATION, True),
         ("browser.service.browser_navigate", PREPARE_OPERATION, False),
-        ("yichen.vision_control.pointer_click", INVOKE_OPERATION, True),
-        ("yichen.vision_control.pointer_move", INVOKE_OPERATION, True),
-        ("yichen.vision_control.scroll", INVOKE_OPERATION, True),
-        ("yichen.vision_control.text_input", INVOKE_OPERATION, True),
-        ("yichen.vision_control.hotkey", INVOKE_OPERATION, True),
-        ("yichen.vision_control.pointer_click", PREPARE_OPERATION, False),
-        ("yichen.vision_control.capture", INVOKE_OPERATION, False),
+        ("yichen.computer_use.pointer_click", INVOKE_OPERATION, True),
+        ("yichen.computer_use.pointer_move", INVOKE_OPERATION, True),
+        ("yichen.computer_use.scroll", INVOKE_OPERATION, True),
+        ("yichen.computer_use.text_input", INVOKE_OPERATION, True),
+        ("yichen.computer_use.hotkey", INVOKE_OPERATION, True),
+        ("yichen.computer_use.pointer_click", PREPARE_OPERATION, False),
+        ("yichen.computer_use.request_access", INVOKE_OPERATION, True),
+        ("yichen.computer_use.enter", INVOKE_OPERATION, True),
+        ("yichen.computer_use.stop", INVOKE_OPERATION, True),
+        ("yichen.computer_use.status", INVOKE_OPERATION, False),
+        ("yichen.computer_use.capture", INVOKE_OPERATION, False),
+        ("yichen.vision_control.pointer_click", INVOKE_OPERATION, False),
         ("yichen.resource.read", INVOKE_OPERATION, False),
     ],
 )
-def test_dispatched_browser_or_vision_input_timeout_requires_reconciliation(
+def test_dispatched_browser_or_computer_use_mutation_timeout_requires_reconciliation(
     tool_id, failed_operation, outcome_uncertain,
 ) -> None:
     class TimedOutBridge(FakeBridge):
@@ -3576,6 +3648,8 @@ def test_dispatched_browser_or_vision_input_timeout_requires_reconciliation(
     expected = {"dependency_code": "sidecar.host_request_timed_out"}
     if outcome_uncertain:
         expected["operation_ref"] = hashlib.sha256(TOOL_CALL_ID.encode()).hexdigest()[:32]
+        if tool_id.startswith("yichen.computer_use."):
+            expected["call_id"] = TOOL_CALL_ID
         assert error.code == HUB_CAPABILITY_EXECUTION_UNCERTAIN
         with pytest.raises(HubRuntimeError) as replay:
             registration.handler.execute(arguments, context)
@@ -3587,6 +3661,41 @@ def test_dispatched_browser_or_vision_input_timeout_requires_reconciliation(
     assert sum(operation == INVOKE_OPERATION for _, operation, _ in bridge.calls) == int(
         failed_operation == INVOKE_OPERATION
     )
+
+
+@pytest.mark.parametrize("defect", ["uncertain", "timed_out", "wrong_tool", "wrong_call", "empty_success"])
+def test_computer_use_unconfirmed_result_is_not_replayed_or_reported_as_success(defect):
+    tool = "yichen.computer_use.pointer_click"
+
+    class Unconfirmed(FakeBridge):
+        def request(self, run_id, operation, payload):
+            result = super().request(run_id, operation, payload)
+            if operation == INVOKE_OPERATION:
+                result.update(tool_id=tool, call_id=TOOL_CALL_ID)
+                if defect in ("uncertain", "timed_out"):
+                    result.update(status=defect, error={"safe_params": {"call_id": "untrusted"}})
+                elif defect == "wrong_call":
+                    result["call_id"] = "call_" + "f" * 32
+                elif defect == "empty_success":
+                    result["output"] = None
+                else:
+                    result["tool_id"] = "yichen.computer_use.stop"
+            return result
+
+    bridge = Unconfirmed("ready")
+    registration = next(item for item in YichenGatewayCapabilityProvider(bridge).load()
+                        if item.definition.llm_name == "yichen_invoke_tool")
+    args = {"call": {"tool_id": tool, "arguments": {}}}
+    context = invoke_context(tool_id=tool)
+    assert registration.guard.evaluate(request(args), registration.definition, context).outcome == CapabilityPolicyOutcome.ALLOW
+    with pytest.raises(HubRuntimeError) as error:
+        registration.handler.execute(args, context)
+    assert error.value.code == HUB_CAPABILITY_EXECUTION_UNCERTAIN and not error.value.retryable
+    assert error.value.details["call_id"] == TOOL_CALL_ID
+    assert error.value.details["dependency_code"] == "computer_use.outcome_unconfirmed"
+    with pytest.raises(HubRuntimeError):
+        registration.handler.execute(args, context)
+    assert sum(operation == INVOKE_OPERATION for _, operation, _ in bridge.calls) == 1
 
 
 class NestedArgumentSchemaBridge(FakeBridge):
@@ -3944,3 +4053,42 @@ def test_consequential_tool_requires_beichen_confirmation_grant_to_invoke(automa
         "preparation_id": "preparation-01",
         "user_confirmed": True,
     }
+
+
+@pytest.mark.parametrize("original", ["available", "expired", "missing", "replaced"])
+def test_annotated_gateway_confirmation_cannot_inherit_a_different_preparation(monkeypatch, original) -> None:
+    from core.beichen_hub.capabilities import yichen_gateway
+    from core.beichen_hub.contracts import new_tool_call_id
+
+    bridge = FakeBridge("confirmation_required")
+    registration = invoke_registration(bridge)
+    arguments = invoke_arguments()
+    initial = request(arguments)
+    followup = initial.model_copy(update={"tool_call_id": new_tool_call_id()})
+    guard = registration.guard
+    assert guard.evaluate(initial, registration.definition, invoke_context()).outcome == CapabilityPolicyOutcome.REQUIRE_CONFIRMATION
+
+    if original == "expired":
+        after_expiry = time.time() + 120
+        monkeypatch.setattr(yichen_gateway, "time", SimpleNamespace(time=lambda: after_expiry))
+    elif original in {"missing", "replaced"}:
+        guard._prepared.clear()
+        if original == "replaced":
+            assert guard.evaluate(followup, registration.definition, invoke_context()).outcome == CapabilityPolicyOutcome.REQUIRE_CONFIRMATION
+
+    observed = list(bridge.calls)
+    consumed = []
+    context = invoke_context(confirmation_grant=object())
+    context.confirmation_followup_call_id = initial.tool_call_id
+    context.authorize_confirmation = lambda proposal: consumed.append(proposal) or True
+    if original == "available":
+        assert guard.evaluate(followup, registration.definition, context).outcome == CapabilityPolicyOutcome.REQUIRE_CONFIRMATION
+        assert bridge.calls == observed
+        assert registration.handler.execute(arguments, context)["status"] == "succeeded"
+        assert bridge.calls[-1][1:] == (INVOKE_OPERATION, {"preparation_id": "preparation-01", "user_confirmed": True})
+        assert not consumed
+    else:
+        with pytest.raises(HubRuntimeError, match="original YiChen preparation is no longer available"):
+            guard.evaluate(followup, registration.definition, context)
+        assert consumed == [followup]
+        assert bridge.calls == observed

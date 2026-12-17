@@ -114,6 +114,7 @@ pub fn invoke(
         && request.payload.action == CONVERSATION_CONTENT_SEND_ACTION;
     let file_send=request.payload.content_id=="server.conversation"&&request.payload.action==yichen_contracts::CONVERSATION_FILE_SEND_ACTION;
     let mut send_dispatched = false;
+    let mut confirmed_by_receipt = false;
     let retained_publication=request.payload.clone();
     let outcome = if (content_send||file_send) && known.kind == WorkspaceEntryKind::Server {
         let mut projection_update = None;
@@ -148,6 +149,7 @@ pub fn invoke(
             },
         );
         send_dispatched = invocation.send_dispatched;
+        confirmed_by_receipt = invocation.confirmed_by_receipt;
         if let Ok(result)=&invocation.result {
             complete_attachment_send_retention(app,&scope,&retained_publication,result);
         }
@@ -197,6 +199,11 @@ pub fn invoke(
     match result {
         Ok(result) => {
             complete_attachment_receipt_retention(app,&scope,&retained_publication,&result);
+            if known.kind == WorkspaceEntryKind::Server {
+                crate::interconnect_debug::record_server_conversation_result(
+                    false, &retained_publication, &result, confirmed_by_receipt, &trace.trace_id,
+                );
+            }
             CommandResponseEnvelope::succeeded(trace, request.command_id, result).and_then(|response|
                 match idempotency { Some(result) => response.with_idempotency(result), None => Ok(response) })
         },
@@ -222,6 +229,7 @@ pub(crate) struct ContentSendArguments {
 pub(crate) struct ContentSendInvocation {
     pub(crate) result: Result<WorkspaceRemoteCapabilityInvokeResult, &'static str>,
     pub(crate) send_dispatched: bool,
+    pub(crate) confirmed_by_receipt: bool,
 }
 
 pub(crate) fn complete_attachment_send_retention(app:&tauri::AppHandle,scope:&crate::auth::AuthenticatedInterconnectScope,
@@ -597,6 +605,7 @@ pub(crate) fn invoke_attachment_send(
     mut check_scope: impl FnMut() -> Result<(), &'static str>,
 ) -> ContentSendInvocation {
     let mut send_dispatched = false;
+    let mut confirmed_by_receipt = false;
     let result = (|| {
         let args=if invocation.action==yichen_contracts::CONVERSATION_FILE_SEND_ACTION {
             let args:yichen_contracts::ServerConversationFileSendArgumentsV1=serde_json::from_value(invocation.arguments.clone()).map_err(|_|"conversation.file_invalid")?;
@@ -634,6 +643,7 @@ pub(crate) fn invoke_attachment_send(
         if let Some(result) = receipt_result {
             send_dispatched = true;
             validate_attachment_result(&result, &args, member_id, None)?;
+            confirmed_by_receipt = true;
             return Ok(WorkspaceRemoteCapabilityInvokeResult {
                 content_id: invocation.content_id,
                 action: invocation.action,
@@ -675,6 +685,7 @@ pub(crate) fn invoke_attachment_send(
     ContentSendInvocation {
         result,
         send_dispatched,
+        confirmed_by_receipt,
     }
 }
 
@@ -1021,6 +1032,7 @@ mod tests {
         );
         assert_eq!(calls, 1);
         assert!(outcome.send_dispatched);
+        assert!(outcome.confirmed_by_receipt);
         let result = outcome.result.unwrap();
         assert_eq!(result.action, CONVERSATION_CONTENT_SEND_ACTION);
         assert_eq!(
@@ -1081,6 +1093,7 @@ mod tests {
         );
         assert!(outcome.result.is_ok());
         assert!(outcome.send_dispatched);
+        assert!(!outcome.confirmed_by_receipt);
         assert_eq!(
             *order.borrow(),
             vec![

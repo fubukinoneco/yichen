@@ -190,7 +190,7 @@ export function renderCombinationBounded(
     if (estimatedBytes > maxBytes) return { ok: false };
     pieces.push(piece);
   }
-  const text = pieces.join("").replace(/\r\n?/gu, "\n").trim();
+  const text = pieces.join("");
   const bytes = encoder.encode(text).byteLength;
   return bytes <= maxBytes ? { ok: true, text, bytes } : { ok: false };
 }

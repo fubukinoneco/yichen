@@ -25,6 +25,7 @@ if __name__ == "__main__":
 
 from verify_internal_maintenance import verify_candidate_receipt
 from release_archive_io import VolumeReader, open_asset
+from release_source_inputs import private_release_member
 from tools.release.builtin_model_assets import local_sealed_model_rows, split_version
 from tools.release.formal_upgrade_policy import load_policy, targets as is_formal_target
 from tools.release.furnace_release_assets import (
@@ -84,6 +85,8 @@ def admit_layout(manifest: dict, catalog: dict, *, signing: bool = False, model_
         raise ValueError("release.model_split_required_for_new_embedded_candidate")
     program_files = {entry["path"]: entry for entry in manifest["program_files"]}
     files = program_files | {entry["path"]: entry for entry in model_rows}
+    if any(private_release_member(path.replace("\\", "/").split("/")) for path in files):
+        raise ValueError("release.private_program_member")
     if len({path.casefold() for path in files}) != len(manifest["program_files"]) + len(model_rows):
         raise ValueError("release.duplicate_sealed_program_path")
     legacy = LEGACY_DEPENDENCY_ENTRYPOINTS if any(path.casefold() in LEGACY_DEPENDENCY_ENTRYPOINTS for path in program_files) else ()

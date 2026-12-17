@@ -329,7 +329,7 @@ impl ConversationMediaTransferService {
         }
         self.drop_cached_upload(&retired.descriptor.identity)?;
         lease.check_connection()?;
-        self.store.retire_task_staging(&retired)?;
+        self.snapshots()?.retire_task_staging(&retired)?;
         lease.check_connection()?;
         self.journal.mark_canonical_cache_retired(
             &retired.descriptor.identity,

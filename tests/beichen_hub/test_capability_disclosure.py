@@ -496,7 +496,10 @@ def test_memory_guides_are_visible_in_direct_and_exact_tools(tmp_path) -> None:
         query, read, audit = (disclosed[name] for name in exact_names)
         assert all(hint in query.description for hint in ("整串子串匹配", "不是多关键词 OR", "固定入库高水位"))
         cursor = query.parameters["properties"]["cursor"]["description"]
-        assert all(hint in cursor for hint in ("next_cursor", "dataset/query_text 不变", "offset=0"))
+        assert all(
+            hint in cursor
+            for hint in ("next_cursor", "dataset/query_text/source_path 不变", "offset=0", "省略则显式追新")
+        )
         for tool in (query, read):
             assert all(field in tool.description for field in ("read_dataset", "record_id", "modified_at"))
         assert {"dataset", "record_id", "modified_at"} <= set(read.parameters["required"])

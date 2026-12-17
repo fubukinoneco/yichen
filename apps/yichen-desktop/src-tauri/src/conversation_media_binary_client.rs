@@ -279,7 +279,7 @@ fn upload_server_publication_content(
                     &binding,
                 )
                 .map_err(core_error)?;
-            upload_task(
+            let receipt = upload_task(
                 app,
                 scope,
                 &binding,
@@ -288,6 +288,7 @@ fn upload_server_publication_content(
                 &mut source,
                 &mut control,
             )?;
+            crate::interconnect_debug::record_server_upload_confirmation(&binding, &receipt);
         }
         Ok(())
     };
@@ -346,7 +347,8 @@ pub(crate) fn upload_server_files(app:&AppHandle,scope:&AuthenticatedInterconnec
             let enqueue=upload_request(operation,&binding)?;
             let expected=ConversationMediaTransferExpectation::from_enqueue(context.clone(),binding.clone(),&enqueue)?;
             let mut source=super::conversation_files_native::PreparedConversationFileSource::new(app,scope,file,&binding).map_err(core_error)?;
-            upload_task(app,scope,&binding,enqueue,&expected,&mut source,&mut control)?;
+            let receipt = upload_task(app,scope,&binding,enqueue,&expected,&mut source,&mut control)?;
+            crate::interconnect_debug::record_server_upload_confirmation(&binding, &receipt);
         }
         Ok(())
     };

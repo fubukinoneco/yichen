@@ -57,7 +57,7 @@ function harness(view, scripts, api) {
   };
 }
 
-function modelHarness(view = "model-home", { channelOverrides, saveChannel, readChannel, ocrChannels, existing = true } = {}) {
+function modelHarness(view = "model-home", { channelOverrides, saveChannel, readChannel, ocrChannels, settingsOverrides, existing = true } = {}) {
   let channel = {
     channel_id: "saved-chat", provider_id: "openai", adapter: "openai", channel_role: "chat", enabled: true,
     base_url: "https://models.invalid/v1", auth_kind: "bearer", api_key_present: true, credential_ref_present: false,
@@ -68,7 +68,7 @@ function modelHarness(view = "model-home", { channelOverrides, saveChannel, read
   const template = { ...channel, enabled: false, models: [], api_key_present: false };
   const route = { channel_id: channel.channel_id, model_id: "m1", selectable: true, credential_ready: true };
   let module = { personality_model: { status: "ready", revision: 1, user_max_concurrency: 1, binding: route } };
-  let settings = { roles: { primary_chat: route }, role_routes: { primary_chat: [route] }, selected: route };
+  let settings = { roles: { primary_chat: route }, role_routes: { primary_chat: [route] }, selected: route, ...settingsOverrides };
   let ocrDefault = "pp";
   const calls = [];
   let pause = null, wroteChannel = false;
@@ -84,7 +84,10 @@ function modelHarness(view = "model-home", { channelOverrides, saveChannel, read
       return { channels: existing ? [plain(observed)] : [], operations: ["chat"], templates: [plain(template)], ocr_channels: ocrChannels };
     }
     if (path === "/api/settings") {
-      if (body) settings = { ...settings, roles: { ...settings.roles, ...body.roles } };
+      if (body) {
+        settings = { ...settings, roles: { ...settings.roles, ...body.roles } };
+        if ("vision" in body.roles) delete settings.vision_binding_problem;
+      }
       return plain(settings);
     }
     if (path === "/api/llm/ocr/settings") {
@@ -109,9 +112,61 @@ function modelHarness(view = "model-home", { channelOverrides, saveChannel, read
     };
     throw new Error("unexpected test API " + path);
   };
-  const h = harness(view, ["model-connection.js", "model-local-speech.js", "model.js", "search-channels.js"], api);
+  const h = harness(view, ["model-connection.js", "model-local-speech.js", "model-channel-editor.js", "model.js", "search-channels.js"], api);
   return { ...h, calls, pauseWrite: () => { pause = deferred(); return pause; }, mount: () => h.win.loadForgeChannels() };
 }
+
+test("a broken vision binding is not shown or saved as off; clearing and rebinding are explicit", async () => {
+  const vision = { channel_id: "vision-channel", model_id: "eye", selectable: true, credential_ready: true };
+  for (const view of ["model-home", ""]) {
+    const home = view === "model-home", suffix = home ? "Home" : "";
+    const h = modelHarness(view, { settingsOverrides: {
+      vision_binding_problem: "binding_unavailable", role_routes: { vision: [vision] },
+    } });
+    try {
+      await h.mount();
+      if (!home) h.win.document.querySelector('button[data-tab="vision"]').click();
+      const check = h.byId("visionRoleEnabled" + suffix);
+      assert.equal(check.checked, true);
+      assert.equal(h.byId("roleVision" + suffix).value, "");
+      assert.match(h.byId("visionBindingNotice" + suffix).textContent, /原图不会改发/);
+      const writes = () => h.calls.filter(([path, body]) => path === "/api/settings" && body);
+      if (home) {
+        await h.click("saveSpecialistModels");
+        assert.equal("vision" in writes().at(-1)[1].roles, false);
+        assert.match(h.byId("modelHomeSummary").textContent, /已启用，模型绑定失效/);
+        check.checked = false;
+        await h.click("saveSpecialistModels");
+        assert.equal(writes().at(-1)[1].roles.vision, null);
+        assert.ok(h.byId("visionBindingNoticeHome").hidden);
+        check.checked = true;
+        await h.click("saveSpecialistModels");
+        assert.equal(writes().length, 2);
+        assert.match(h.byId("specialistModelAction").textContent, /请选择视觉转述模型/);
+      } else {
+        await h.click("saveRole");
+        assert.equal(writes().length, 0);
+        assert.match(h.byId("roleState").textContent, /请选择视觉转述模型/);
+      }
+      h.byId("roleVision" + suffix).value = JSON.stringify([vision.channel_id, vision.model_id]);
+      await h.click(home ? "saveSpecialistModels" : "saveRole");
+      assert.deepEqual(writes().at(-1)[1].roles.vision, { channel_id: vision.channel_id, model_id: vision.model_id, enabled: true });
+      assert.ok(h.byId("visionBindingNotice" + suffix).hidden);
+    } finally { h.close(); }
+  }
+});
+
+test("unknown role configuration shows an indeterminate switch and cannot be overwritten by specialist save", async () => {
+  const h = modelHarness("model-home", { settingsOverrides: { vision_binding_problem: "settings_unreadable" } });
+  try {
+    await h.mount();
+    assert.ok(h.byId("visionRoleEnabledHome").indeterminate);
+    assert.ok(h.byId("visionRoleEnabledHome").disabled);
+    await h.click("saveSpecialistModels");
+    assert.match(h.byId("specialistModelAction").textContent, /无法读取模型角色配置/);
+    assert.ok(!h.calls.some(([path, body]) => path === "/api/settings" && body));
+  } finally { h.close(); }
+});
 
 function channelSaveProjection({ api_key, original_channel_id, ...submitted }, previous) {
   return {
@@ -329,6 +384,8 @@ test("Forge chat edits context and structured output across pages without mutati
     assert.match(controls(".modelWindowHint").textContent, /继承渠道配置：384,000 token/u);
     edit(".modelCaps", "tool_calling;structured_output");
     controls(".modelCaps").dispatchEvent(new h.win.Event("change", { bubbles: true }));
+    assert.equal(controls(".modelStructuredOutput").checked, false);
+    controls(".modelStructuredOutput").click();
     assert.equal(controls(".modelStructuredOutput").checked, true);
     page(3);
     controls(".removeRoleChannelModel").click();
@@ -356,16 +413,294 @@ test("Forge vision edit does not invent a chat model or drop operations of an ex
   const model = (model_id, operations) => ({
     model_id, provider_model: "model-" + model_id, operations, capabilities: ["vision_input"], default_parameters: {},
   });
-  const models = [model("plain", ["image_understanding"]), model("mixed", ["image_understanding", "chat"])];
-  const h = modelHarness("model-vision", { channelOverrides: { channel_role: "vision", models }, saveChannel: channelSaveProjection });
+  const models = [model("plain", ["image_understanding"]), {
+    ...model("mixed", ["image_understanding", "chat"]), capabilities: ["vision_input", "streaming"],
+  }];
+  const options = { api_variant: "responses", workbench_interactive_responses_sse: true };
+  const h = modelHarness("model-vision", { channelOverrides: { channel_role: "vision", models, options }, saveChannel: channelSaveProjection });
   try {
     await h.mount();
-    assert.equal(h.byId("roleChannelModels").querySelector(".modelWindow, .modelStructuredOutput"), null);
+    assert.equal(h.byId("roleChannelModels").querySelector(".modelWindow, .modelStructuredOutput, .modelStreaming"), null);
+    assert.equal(h.win.document.getElementById("channelInteractiveSse"), null);
     await h.click("saveRoleChannel");
     const payload = h.calls.find(([, body]) => body)[1];
     assert.deepEqual(payload.models, models);
-    assert.equal(payload.options.model_context_window_tokens, undefined);
+    assert.deepEqual(payload.options, options);
     assert.match(h.byId("roleChannelState").textContent, /回读确认/u);
+  } finally { h.close(); }
+});
+
+const streamTestModel = (model_id, capabilities) => ({
+  model_id, provider_model: "model-" + model_id, operations: ["chat"], capabilities, default_parameters: {},
+});
+
+test("Forge keeps model streaming opt-in separate from the shared channel across pages", async () => {
+  const options = { api_variant: "responses", workbench_interactive_chat_sse: "true", custom: { nested: [false] } };
+  const models = [streamTestModel("chosen", ["tool_calling", "structured_output", "custom"]),
+    streamTestModel("already-streaming", ["streaming", "other"]), streamTestModel("untouched", ["tool_calling"])];
+  const h = modelHarness("model-chat", { channelOverrides: { options, models }, saveChannel: channelSaveProjection });
+  const control = selector => h.byId("roleChannelModels").querySelector(selector);
+  const page = page => h.pagers.get("roleModelPager").onChange({ page, pageSize: 1 });
+  try {
+    await h.mount();
+    page(1);
+    const sse = h.byId("channelInteractiveSse");
+    assert.match(sse.labels[0].textContent, /对话工作台渠道流式输出/u);
+    assert.match(h.byId("channelInteractiveSseState").textContent, /作用于本渠道已勾选流式输出的模型/u);
+    control(".modelStreaming").click();
+    assert.equal(sse.checked, false);
+    assert.deepEqual(JSON.parse(h.byId("optionsJson").value), options);
+    assert.match(control(".modelStreamingState").textContent, /北辰本机：已配置.*工作台：渠道未开启/u);
+    page(2);
+    assert.equal(control(".modelStreaming").checked, true);
+    assert.equal(control(".modelCaps").value, "other");
+    assert.match(control(".modelStreamingState").textContent, /渠道未开启/u);
+    sse.click();
+    assert.match(control(".modelStreamingState").textContent, /北辰本机：已配置.*工作台：已配置/u);
+    page(3);
+    assert.equal(control(".modelStreaming").checked, false);
+    assert.match(control(".modelStreamingState").textContent, /未开启/u);
+    page(1);
+    assert.equal(control(".modelStreaming").checked, true);
+    assert.equal(control(".modelStructuredOutput").checked, true);
+    assert.match(control(".modelStreamingState").textContent, /已配置/u);
+    await h.click("saveRoleChannel");
+    assert.match(h.byId("roleChannelState").textContent, /回读确认/u, h.byId("roleChannelActionState").textContent);
+    const [write] = h.calls.filter(([, body]) => body);
+    assert.deepEqual(write[1].options, { ...options, workbench_interactive_responses_sse: true });
+    assert.deepEqual(new Set(write[1].models[0].capabilities), new Set([...models[0].capabilities, "streaming"]));
+    assert.deepEqual(write[1].models.slice(1), models.slice(1));
+    assert.equal(h.byId("channelInteractiveSse").checked, true);
+    assert.equal(control(".modelStreaming").checked, true);
+  } finally { h.close(); }
+});
+
+test("Forge persists model streaming only from the checkbox, even with duplicate advanced tags", async () => {
+  const models = [streamTestModel("use-stream", ["tool_calling", "streaming"])];
+  const options = { api_variant: "responses", workbench_interactive_responses_sse: true };
+  const h = modelHarness("model-chat", { channelOverrides: { options, models }, saveChannel: channelSaveProjection });
+  const control = selector => h.byId("roleChannelModels").querySelector(selector);
+  try {
+    await h.mount();
+    const caps = control(".modelCaps");
+    const tags = " tool_calling ; streaming ; custom ; custom ; structured_output ; streaming ";
+    caps.value = tags;
+    caps.dispatchEvent(new h.win.Event("input", { bubbles: true }));
+    control(".modelStreaming").click();
+    assert.match(control(".modelStreamingState").textContent, /北辰本机和工作台：未开启/u);
+    caps.dispatchEvent(new h.win.Event("change", { bubbles: true }));
+    assert.equal(caps.value, "tool_calling;custom");
+    assert.equal(control(".modelStreaming").checked, false);
+    assert.equal(control(".modelStructuredOutput").checked, false);
+    caps.value = tags; // Submit without relying on blur or change normalization.
+    await h.click("saveRoleChannel");
+    const write = h.calls.find(([, body]) => body)[1];
+    assert.deepEqual(write.models[0].capabilities, ["tool_calling", "custom"]);
+    assert.deepEqual(write.options, options);
+    assert.equal(control(".modelStreaming").checked, false);
+    assert.equal(control(".modelCaps").value, "tool_calling;custom");
+    assert.match(h.byId("roleChannelState").textContent, /回读确认/u);
+  } finally { h.close(); }
+});
+
+test("Forge enables both streaming switches for a new model without losing its existing default tools", async () => {
+  const h = modelHarness("model-chat", { existing: false, saveChannel: channelSaveProjection });
+  try {
+    await h.mount();
+    await h.click("roleNewChannel");
+    h.input("newChannelName", "new-streaming");
+    await h.click("confirmNewChannel");
+    h.input("apiKey", "fixture-key");
+    await h.click("addRoleChannelModel");
+    const row = h.byId("roleChannelModels").querySelector(".modelRow");
+    row.querySelector(".modelId").value = "new-model";
+    row.querySelector(".providerModel").value = "provider-model";
+    row.querySelector(".modelStreaming").click();
+    h.byId("channelInteractiveSse").click();
+    assert.match(row.querySelector(".modelStreamingState").textContent, /已配置/u);
+    await h.click("saveRoleChannel");
+    const write = h.calls.find(([, body]) => body)[1];
+    assert.deepEqual(write.models[0].capabilities, ["tool_calling", "streaming"]);
+    assert.deepEqual(write.options, { api_variant: "responses", workbench_interactive_responses_sse: true });
+    assert.match(h.byId("roleChannelState").textContent, /回读确认/u, h.byId("roleChannelActionState").textContent);
+  } finally { h.close(); }
+});
+
+test("Forge routes the switch by API variant and preserves other and custom options", async () => {
+  const models = [streamTestModel("use-stream", ["tool_calling", "streaming"])];
+  const options = { api_variant: "responses", custom: ["preserve"],
+    workbench_interactive_responses_sse: "true", workbench_interactive_chat_sse: true };
+  const h = modelHarness("model-chat", { channelOverrides: { options, models }, saveChannel: channelSaveProjection });
+  const change = (target, value) => {
+    target.value = value;
+    target.dispatchEvent(new h.win.Event("change", { bubbles: true }));
+  };
+  try {
+    await h.mount();
+    const sse = h.byId("channelInteractiveSse"), protocol = h.byId("openaiApiVariant");
+    assert.equal(sse.checked, false, "string true is not an SSE opt-in");
+    assert.equal(JSON.parse(h.byId("optionsJson").value).workbench_interactive_responses_sse, "true");
+    sse.click();
+    change(protocol, "openai_chat_completions");
+    assert.match(h.byId("channelInteractiveSseState").textContent, /Chat Completions API/u);
+    assert.equal(sse.checked, true);
+    sse.click();
+    change(protocol, "responses");
+    assert.match(h.byId("channelInteractiveSseState").textContent, /Responses API/u);
+    assert.equal(sse.checked, true);
+    const draft = h.byId("optionsJson").value;
+    h.input("optionsJson", "{");
+    assert.equal(sse.disabled, true);
+    assert.match(h.byId("channelInteractiveSseState").textContent, /待修正/u);
+    const invalid = JSON.stringify({ ...JSON.parse(draft), api_variant: "future" });
+    h.input("optionsJson", invalid);
+    assert.equal(sse.disabled, true);
+    assert.equal(protocol.value, "future");
+    assert.equal(JSON.parse(h.byId("optionsJson").value).api_variant, "future");
+    h.input("baseUrl", "https://ark.cn-beijing.volces.com/api/coding/v3/");
+    assert.equal(sse.disabled, true, "the OPENAI Coding pin does not bypass save-time validation");
+    assert.equal(protocol.value, "future");
+    h.input("optionsJson", draft);
+    assert.equal(protocol.value, "openai_chat_completions");
+    assert.equal(protocol.disabled, true);
+    assert.equal(sse.checked, false);
+    assert.equal(h.byId("optionsJson").value, draft);
+    h.input("baseUrl", "https://models.invalid/v1");
+    assert.equal(protocol.disabled, false);
+    assert.equal(protocol.value, "responses");
+    assert.equal(sse.checked, true);
+    await h.click("saveRoleChannel");
+    const write = h.calls.find(([, body]) => body)[1];
+    assert.deepEqual(write.options, { ...options, workbench_interactive_responses_sse: true, workbench_interactive_chat_sse: false });
+    assert.deepEqual(write.models, models);
+    assert.match(h.byId("roleChannelState").textContent, /回读确认/u, h.byId("roleChannelActionState").textContent);
+  } finally { h.close(); }
+});
+
+test("native Volcengine Coding surfaces a Responses conflict without changing the stored protocol", async () => {
+  const base_url = "https://ark.cn-beijing.volces.com/api/coding/v3/";
+  const models = [streamTestModel("use-stream", ["tool_calling", "streaming"])];
+  const options = { api_variant: "responses", workbench_interactive_responses_sse: true,
+    workbench_interactive_chat_sse: false };
+  const h = modelHarness("model-chat", { channelOverrides: { provider_id: "volcengine", adapter: "volcengine",
+    base_url, options, models }, saveChannel: channelSaveProjection });
+  try {
+    await h.mount();
+    const sse = h.byId("channelInteractiveSse"), state = h.byId("channelInteractiveSseState");
+    assert.equal(sse.checked, false);
+    assert.equal(sse.disabled, true);
+    assert.match(state.textContent, /火山 Coding 当前配置会使用 Responses API/u);
+    sse.click();
+    assert.deepEqual(JSON.parse(h.byId("optionsJson").value), options);
+    h.input("baseUrl", "https://models.invalid/v1");
+    assert.equal(sse.checked, true);
+    assert.equal(sse.disabled, false);
+    assert.match(state.textContent, /Responses API/u);
+    h.input("baseUrl", base_url);
+    assert.equal(sse.disabled, true);
+    const corrected = { ...options, api_variant: "openai_chat_completions" };
+    h.input("optionsJson", JSON.stringify(corrected));
+    assert.equal(sse.checked, false);
+    assert.equal(sse.disabled, false);
+    assert.match(state.textContent, /Chat Completions API/u);
+    sse.click();
+    await h.click("saveRoleChannel");
+    const write = h.calls.find(([, body]) => body)[1];
+    assert.deepEqual(write.options, { ...corrected, workbench_interactive_chat_sse: true });
+    assert.match(h.byId("roleChannelState").textContent, /回读确认/u);
+  } finally { h.close(); }
+});
+
+test("Forge shows official automatic SSE, and does not opt in unsupported or managed channels", async t => {
+  const models = [streamTestModel("use-stream", ["tool_calling", "streaming"])];
+  for (const [adapter, base_url] of [["openai", "https://api.openai.com/v1/"], ["deepseek", "https://api.deepseek.com/v1"]])
+    await t.test(adapter, async () => {
+      const options = { ...(adapter === "deepseek" ? { api_variant: "responses" } : {}),
+        workbench_interactive_responses_sse: false, workbench_interactive_chat_sse: false };
+      const h = modelHarness("model-chat", { channelOverrides: { adapter, provider_id: adapter, base_url, options, models } });
+      try {
+        await h.mount();
+        const sse = h.byId("channelInteractiveSse");
+        assert.equal(sse.checked, true);
+        assert.equal(sse.disabled, true);
+        assert.match(h.byId("channelInteractiveSseState").textContent, /官方默认开启/u);
+        assert.match(h.byId("channelInteractiveSseState").textContent, adapter === "openai" ? /Responses API/u : /Chat Completions API/u);
+        assert.deepEqual(JSON.parse(h.byId("optionsJson").value), options);
+        h.input("providerId", "custom");
+        assert.equal(sse.checked, false);
+        if (adapter === "deepseek") {
+          assert.equal(sse.disabled, true);
+          assert.match(h.byId("channelInteractiveSseState").textContent, /实际使用 Chat Completions API.*读取 Responses/u);
+          const streaming = h.byId("roleChannelModels").querySelector(".modelStreamingState");
+          assert.match(streaming.textContent, /北辰本机：已配置.*工作台：实际使用 Chat Completions API/u);
+          assert.deepEqual(JSON.parse(h.byId("optionsJson").value), options);
+          const { api_variant, ...fixedOptions } = options;
+          h.input("optionsJson", JSON.stringify(fixedOptions));
+        }
+        assert.equal(sse.disabled, false);
+      } finally { h.close(); }
+    });
+  for (const [adapter, system_managed] of [["ollama", false], ["openai", true]])
+    await t.test(system_managed ? "managed" : "unsupported", async () => {
+      const options = { workbench_interactive_chat_sse: true };
+      const h = modelHarness("model-chat", { channelOverrides: { adapter, provider_id: adapter, options, models, system_managed } });
+      try {
+        await h.mount();
+        const sse = h.byId("channelInteractiveSse"), stream = h.byId("roleChannelModels").querySelector(".modelStreaming");
+        assert.equal(sse.disabled, true);
+        assert.equal(stream.matches(":disabled"), system_managed);
+        if (!system_managed) {
+          assert.equal(sse.checked, false);
+          assert.match(h.byId("channelInteractiveSseState").textContent, /未登记/u);
+        } else await h.click("saveRoleChannel");
+        assert.equal(h.calls.filter(([, body]) => body).length, 0);
+        assert.deepEqual(JSON.parse(h.byId("optionsJson").value), options);
+      } finally { h.close(); }
+    });
+});
+
+test("Forge requires explicit capability choices for legacy empty and streaming-only models", async () => {
+  const models = [streamTestModel("stream-only", ["streaming"]), streamTestModel("legacy-empty", [])];
+  const h = modelHarness("model-chat", { channelOverrides: { models }, saveChannel: channelSaveProjection });
+  const control = selector => h.byId("roleChannelModels").querySelector(selector);
+  const page = page => h.pagers.get("roleModelPager").onChange({ page, pageSize: 1 });
+  try {
+    await h.mount();
+    page(1);
+    h.byId("channelInteractiveSse").click();
+    await h.click("saveRoleChannel");
+    assert.equal(h.calls.filter(([, body]) => body).length, 0, "untouched empty row off page must block the whole write");
+    assert.match(h.byId("roleChannelActionState").textContent, /模型 2（legacy-empty）.*默认登记为支持工具调用/u);
+    assert.equal(h.byId("channelInteractiveSse").checked, true);
+    control(".modelStreaming").click();
+    assert.equal(control(".modelStreaming").getAttribute("aria-invalid"), "true");
+    assert.match(control(".modelStreamingState").textContent, /默认登记为支持工具调用/u);
+    assert.throws(() => page(2), /默认登记为支持工具调用/u);
+    assert.equal(control(".modelId").value, "stream-only");
+    await h.click("saveRoleChannel");
+    assert.equal(h.calls.filter(([, body]) => body).length, 0);
+    control(".modelStructuredOutput").click();
+    page(2);
+    assert.equal(control(".modelId").value, "legacy-empty");
+    assert.equal(control(".modelStreaming").checked, false);
+    await h.click("saveRoleChannel");
+    assert.equal(h.calls.filter(([, body]) => body).length, 0, "an empty row on this page must not be silently normalized");
+    control(".modelStreaming").click();
+    assert.match(control(".modelStreamingState").textContent, /旧模型未登记能力/u);
+    await h.click("saveRoleChannel");
+    assert.equal(h.calls.filter(([, body]) => body).length, 0);
+    const caps = control(".modelCaps");
+    caps.value = "custom;streaming;structured_output";
+    caps.dispatchEvent(new h.win.Event("change", { bubbles: true }));
+    assert.equal(caps.value, "custom");
+    assert.equal(control(".modelStreaming").checked, true);
+    assert.equal(control(".modelStructuredOutput").checked, false);
+    control(".modelStructuredOutput").click();
+    await h.click("saveRoleChannel");
+    const write = h.calls.find(([, body]) => body)[1];
+    assert.deepEqual(write.models[0].capabilities, ["structured_output"]);
+    assert.deepEqual(write.models[1].capabilities, ["custom", "structured_output", "streaming"]);
+    assert.match(h.byId("roleChannelState").textContent, /回读确认/u, h.byId("roleChannelActionState").textContent);
   } finally { h.close(); }
 });
 
@@ -413,6 +748,8 @@ test("save confirmation rejects an agreed-on stale write and mismatches after th
   const cases = [
     { name: "both snapshots lose an option", saved: channel => ({ ...channel, options: { api_variant: "responses" } }) },
     { name: "both snapshots lose a header", saved: channel => ({ ...channel, headers: {} }) },
+    { name: "both snapshots re-add unchecked streaming", saved: channel => ({ ...channel,
+      models: channel.models.map(model => ({ ...model, capabilities: [...model.capabilities, "streaming"] })) }) },
     { name: "readback loses a credential", confirmed: channel => ({ ...channel, api_key_present: false }) },
     { name: "readback changes an ordered parameter", confirmed: channel => ({ ...channel,
       models: channel.models.map(model => ({ ...model, default_parameters: { stop: ["b", "a"] } })) }) },
@@ -499,7 +836,7 @@ test("model pages start only their required reads concurrently and discard stale
   for (const [view, expected] of cases) {
     const pending = deferred();
     const calls = [];
-    const h = harness(view, ["model-connection.js", "model-local-speech.js", "model.js"], path => { calls.push(path); return pending.promise; });
+    const h = harness(view, ["model-connection.js", "model-local-speech.js", "model-channel-editor.js", "model.js"], path => { calls.push(path); return pending.promise; });
     try {
       const load = h.win.loadForgeChannels();
       assert.deepEqual(calls, expected, view);
@@ -513,7 +850,7 @@ test("model pages start only their required reads concurrently and discard stale
 });
 
 test("a saved channel must read back its edited URL and models before the draft is cleared", async () => {
-  const h = modelHarness("model-chat");
+  const h = modelHarness("model-chat", { channelOverrides: { models: [streamTestModel("m1", ["tool_calling"])] } });
   try {
     await h.mount();
     h.input("baseUrl", "https://draft.invalid/v1");

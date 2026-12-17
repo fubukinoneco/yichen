@@ -5,8 +5,10 @@ import { createHash } from "node:crypto";
 import { act } from "react";
 import { classifyConversationPreview } from "../src/modules/conversation/conversation-bounded-preview.js";
 import { interactiveAttachmentActions } from "../src/modules/conversation/interactive-attachment-actions.js";
+import { InteractiveDeliveredAttachments, useInteractiveDeliveredAttachments, type readInteractiveDeliveries } from "../src/modules/conversation/interactive-original-outputs.js";
 import { InteractiveSession as SessionView } from "../src/modules/conversation/interactive-session.js";
 import { createInteractiveSessionState } from "../src/modules/conversation/interactive-session-state.js";
+import { interactiveTurnKey, type InteractiveTranscriptRow } from "../src/modules/conversation/interactive-transcript.js";
 import { InteractiveConversationProvider, InteractiveWorkbenchPage, InteractiveWorkbenchSidebar } from "../src/modules/conversation/interactive-workbench.js";
 import {
   checkedConversationPreview, CONVERSATION_PREVIEW_BYTE_LIMIT, createInteractiveAttachmentRuntime, type InteractiveAttachment, type InteractiveAttachmentRuntime,
@@ -26,6 +28,7 @@ const selection = [{ selection_ref: id(8), name: "report.txt", size: 6 }];
 const utf8 = (text: string) => new TextEncoder().encode(text);
 const turnRef = { turn_id: id(17), turn_epoch: id(18) };
 const receiptBase = { ...turnRef, request_sha256: "f".repeat(64), action: "start" as const, disposition: "accepted" as const, model_option_ref: "main" };
+const { readHistory: _nativeHistory, ...eventFixtureRuntime } = interactiveConversationRuntime;
 
 function required<T>(value: T | null | undefined): T { assert.ok(value !== null && value !== undefined); return value; }
 
@@ -152,7 +155,8 @@ test("attachment receipt ordering and UTF-8/finite raster previews are fail-clos
     { kind: "long-image", width: 1, height: 17_000 });
 });
 
-test("a plain final reply gets its owning long image, and opens or saves the original after preview rejects decoding", async () => {
+test("a plain final reply gets its owning long image, and opens or saves the original after preview rejects decoding", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
   const { JSDOM } = createRequire(import.meta.url)("jsdom");
   const dom = new JSDOM("<!doctype html><div id='root'></div>", { url: "https://validation.invalid/", pretendToBeVisual: true });
   const doc = dom.window.document as Document;
@@ -175,6 +179,7 @@ test("a plain final reply gets its owning long image, and opens or saves the ori
   const openCalls: unknown[] = [];
   const saveCalls: unknown[] = [];
   let fullReads = 0;
+  let previewReads = 0;
   Object.defineProperty(dom.window, "__TAURI_INTERNALS__", { value: {
     async invoke(command: string, { request }: { request: { payload: unknown } }) {
       let data: unknown;
@@ -197,26 +202,33 @@ test("a plain final reply gets its owning long image, and opens or saves the ori
     target: { kind: "workbench" }, title: "Delivery fixture", state: "open", revision: 1, created_at_unix_ms: 1, updated_at_unix_ms: 1,
     capabilities: { send: true, rename: true, close: true },
   };
-  const runtime = {
+  const terminal = { ...turnRef, state: "completed" as const, final_item_id: final, code: null };
+  const runtime: typeof interactiveConversationRuntime = {
     ...interactiveConversationRuntime,
     modelOptions: async () => ({ default_model_option_ref: null, settings_revision: 1, catalog_revision: 1, options: [] }),
-    readEvents: async (target: typeof scope, after: number) => {
+    readEvents: async () => assert.fail("native history must read the verified tail"),
+    readHistory: async (target, ownerEpoch, request) => {
       assert.deepEqual(target, scope);
-      return checkedInteractiveEventPage({ events: after !== 0 ? [] : [
+      assert.equal(ownerEpoch, entry.owner_epoch);
+      const startSequence = request.mode === "follow" ? request.sequence : 0;
+      const page = checkedInteractiveEventPage({ events: startSequence !== 0 ? [] : [
         { version: 1, sequence: 1, event_id: earlier, kind: "message",
           payload: { ...turnRef, message_id: earlier, role: "assistant", channel: "commentary", text: "阶段消息", part_index: 0, complete: true } },
         { version: 1, sequence: 2, event_id: final, kind: "message",
           payload: { ...turnRef, message_id: final, item_id: final, role: "assistant", channel: "final_answer",
             text: "报告已完成。", part_index: 0, complete: true } },
-        { version: 1, sequence: 3, event_id: terminalId, kind: "turn.state",
-          payload: { ...turnRef, state: "completed", final_item_id: final } },
-      ], next_sequence: 3, has_more: false, tail_incomplete: false }, after, 50);
+        { version: 1, sequence: 3, event_id: terminalId, kind: "turn.state", payload: terminal },
+      ], next_sequence: 3, has_more: false, tail_incomplete: false }, startSequence, 50);
+      return { startSequence, page, ...(request.mode === "current" || request.mode === "follow" ? {
+        state: { activeTurns: [], approvals: [], terminal, compacting: false, receipts: new Map() },
+      } : {}) };
     },
   };
   const files: InteractiveAttachmentRuntime = {
     ...createInteractiveAttachmentRuntime(async () => assert.fail("Unexpected attachment read")),
     preview: async (target, id) => {
       assert.deepEqual([target, id], [scope, attachment.id]);
+      previewReads += 1;
       return { bytes: bytes.slice(0, CONVERSATION_PREVIEW_BYTE_LIMIT), truncated: true };
     },
     previewVisual: async (target, id) => {
@@ -230,14 +242,18 @@ test("a plain final reply gets its owning long image, and opens or saves the ori
   try {
     await act(async () => react.render(<SessionView active session={entry} state={createInteractiveSessionState()}
       runtime={runtime} attachmentRuntime={files} />));
+    await act(async () => context.mock.timers.tick(100));
     assert.deepEqual(listCalls, [{ ...scope, delivery_anchors: [{ ...turnRef, item_id: final, terminal_event_id: terminalId }] }]);
     const card = required(doc.querySelector('[aria-label="交付附件"]'));
     assert.match(card.textContent ?? "", /长图 · 2000 × 7000/u);
     assert.ok(card.closest("article")?.textContent?.includes("报告已完成。"));
     assert.equal(doc.querySelector(".interactive-attachment-files"), null);
+    assert.equal(doc.querySelector("dialog"), null);
+    assert.equal(previewReads, 0);
     await act(async () => button("预览：chart.png").click());
     assert.match(doc.querySelector("dialog")?.textContent ?? "", /无法内嵌预览这张长图/u);
     assert.equal(doc.querySelector("dialog img"), null);
+    assert.equal(previewReads, 1);
     assert.equal(fullReads, 0);
     await act(async () => button("打开原图").click());
     assert.deepEqual(openCalls, [{ ...scope, attachment_id: attachment.id, action: "open" }]);
@@ -249,6 +265,193 @@ test("a plain final reply gets its owning long image, and opens or saves the ori
     await act(async () => button("关闭附件预览").click());
     assert.equal(doc.querySelector("dialog"), null);
     assert.equal(doc.querySelector('[aria-label="交付附件"]'), card);
+  } finally {
+    await act(async () => react.unmount());
+    dom.window.close();
+    for (const [key, value] of previous) {
+      if (value === undefined) Reflect.deleteProperty(globalThis, key);
+      else Object.defineProperty(globalThis, key, value);
+    }
+  }
+});
+
+test("independent delivered media appears in place, only enlarges on request, and falls back to the original file", async (context) => {
+  const { JSDOM } = createRequire(import.meta.url)("jsdom");
+  const dom = new JSDOM("<!doctype html><div id='root'></div>", { url: "https://validation.invalid/", pretendToBeVisual: true });
+  const doc = dom.window.document as Document;
+  const node = required(doc.getElementById("root"));
+  const globals = { window: dom.window, document: doc, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  const waiting = new Set<(entries: readonly { isIntersecting: boolean }[]) => void>();
+  Object.defineProperty(dom.window, "IntersectionObserver", { value: class {
+    constructor(private readonly callback: (entries: readonly { isIntersecting: boolean }[]) => void) {}
+    observe() { waiting.add(this.callback); }
+    disconnect() { waiting.delete(this.callback); }
+  } });
+  const { createRoot } = await import("react-dom/client");
+  const react = createRoot(node);
+  const png = Uint8Array.from(Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aUTcAAAAASUVORK5CYII=", "base64"));
+  const long = Uint8Array.from(png);
+  new DataView(long.buffer).setUint32(16, 1000);
+  new DataView(long.buffer).setUint32(20, 6000);
+  const wave = utf8("RIFF1234WAVE");
+  const movie = Uint8Array.of(0, 0, 0, 20, ...utf8("ftypisom"), 0, 0, 0, 1);
+  const largeMovie = new Uint8Array(CONVERSATION_PREVIEW_BYTE_LIMIT + 257);
+  largeMovie.set(movie);
+  const assets = [
+    ["photo.png", png], ["sound.wav", wave], ["clip.mp4", largeMovie], ["wrong.jpg", png],
+    ["unsupported.webp", png], ["tall.png", long], ["bad-media.mp4", movie], ["wrong.m4a", movie],
+  ] as const;
+  const files = assets.map(([name, bytes], index) => ({ id: id(140 + index), name, size: bytes.length }));
+  const bytesById = new Map(files.map((file, index) => [file.id, assets[index]![1]]));
+  const reads: string[] = [];
+  const fullReads: string[] = [];
+  const saves: unknown[] = [];
+  const mimeByUrl = new Map<string, string>();
+  context.mock.method(URL, "createObjectURL", (blob: Blob) => {
+    const url = `blob:https://validation.invalid/${mimeByUrl.size + 1}`;
+    mimeByUrl.set(url, blob.type);
+    return url;
+  });
+  const revoke = context.mock.method(URL, "revokeObjectURL", (_url: string) => {});
+  Object.defineProperty(dom.window, "__TAURI_INTERNALS__", { value: {
+    async invoke(command: string, { request }: { request: { payload: unknown } }) {
+      assert.equal(command, "system_file_picker_save_file");
+      saves.push(request.payload);
+      return { ...request, outcome: { status: "succeeded", data: {
+        status: "saved", display_name: assets[0][0], size_bytes: png.length,
+      } } };
+    },
+  } });
+  const runtime = {
+    async preview(target: typeof scope, ref: string) {
+      assert.deepEqual(target, scope);
+      reads.push(ref);
+      const bytes = required(bytesById.get(ref));
+      return { bytes: bytes.slice(0, CONVERSATION_PREVIEW_BYTE_LIMIT), truncated: bytes.length > CONVERSATION_PREVIEW_BYTE_LIMIT };
+    },
+    async previewVisual(target: typeof scope, ref: string) {
+      assert.deepEqual(target, scope);
+      fullReads.push(ref);
+      return { bytes: required(bytesById.get(ref)), truncated: false };
+    },
+  };
+  const button = (label: string) => required([...doc.querySelectorAll<HTMLButtonElement>("button")]
+    .find((element) => (element.getAttribute("aria-label") ?? element.textContent) === label));
+  try {
+    await act(async () => react.render(<InteractiveDeliveredAttachments files={files} scope={scope} runtime={runtime} />));
+    assert.deepEqual(reads, []);
+    assert.equal(waiting.size, files.length - 1); // WebP is not part of the bounded inline formats.
+    await act(async () => { for (const callback of [...waiting]) callback([{ isIntersecting: false }]); });
+    assert.deepEqual(reads, []);
+    await act(async () => { for (const callback of [...waiting]) callback([{ isIntersecting: true }]); });
+    assert.deepEqual(reads, files.filter(file => file.name !== "unsupported.webp").map(file => file.id));
+    assert.deepEqual(fullReads, [files[2]?.id]);
+    assert.equal(node.querySelector("dialog"), null);
+    const image = required(node.querySelector<HTMLImageElement>('img[alt="photo.png"]'));
+    const audio = required(node.querySelector<HTMLAudioElement>('audio[aria-label="sound.wav"]'));
+    const video = required(node.querySelector<HTMLVideoElement>('video[aria-label="clip.mp4"]'));
+    const bad = required(node.querySelector<HTMLVideoElement>('video[aria-label="bad-media.mp4"]'));
+    assert.ok(image.closest("figure")?.hidden);
+    assert.equal(node.querySelectorAll("figure").length, 4); // No guessed, unsupported, or long image becomes a media node.
+    assert.deepEqual([image, audio, video].map(element => mimeByUrl.get(element.getAttribute("src") ?? "")),
+      ["image/png", "audio/wav", "video/mp4"]);
+    assert.ok(audio.controls && video.controls && video.playsInline && !audio.autoplay && !video.autoplay);
+    Object.defineProperties(video, { videoWidth: { value: 640 }, videoHeight: { value: 360 } });
+    const badUrl = required(bad.getAttribute("src"));
+    await act(async () => {
+      image.dispatchEvent(new dom.window.Event("load"));
+      audio.dispatchEvent(new dom.window.Event("loadedmetadata"));
+      video.dispatchEvent(new dom.window.Event("loadedmetadata"));
+      bad.dispatchEvent(new dom.window.Event("loadedmetadata")); // Container has no video track.
+    });
+    assert.ok([image, audio, video].every(element => element.closest("figure")?.hidden === false));
+    assert.equal(node.querySelector('[aria-label="交付附件"]')?.querySelectorAll(":scope > li").length, files.length);
+    assert.deepEqual([...node.querySelectorAll(".conversation-delivery-card")].map(card => card.getAttribute("aria-label")),
+      ["预览：wrong.jpg", "预览：unsupported.webp", "预览：tall.png", "预览：bad-media.mp4", "预览：wrong.m4a"]);
+    assert.ok(revoke.mock.calls.some(call => call.arguments[0] === badUrl));
+
+    for (const [name, element] of [["photo.png", image], ["sound.wav", audio], ["clip.mp4", video]] as const) {
+      assert.equal(node.querySelector("dialog"), null);
+      await act(async () => button(`放大：${name}`).click());
+      assert.equal(node.querySelector("dialog")?.getAttribute("aria-label"), `放大：${name}`);
+      assert.equal(node.querySelector(`dialog ${element.localName}`)?.getAttribute("src"), element.getAttribute("src"));
+      await act(async () => button("关闭附件预览").click());
+    }
+    assert.equal(mimeByUrl.size, 4);
+    assert.deepEqual(fullReads, [files[2]?.id]);
+    await act(async () => { image.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    assert.equal(doc.querySelector('[role="menu"]')?.getAttribute("aria-label"), "photo.png");
+    const save = required([...doc.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === "另存为"));
+    await act(async () => save.click());
+    assert.deepEqual(fullReads, [files[2]?.id, files[0]?.id]);
+    assert.deepEqual(saves, [{ component_scope: null, file: {
+      suggested_name: "photo.png", format: "png", mime_type: "image/png", bytes: Array.from(png),
+    } }]);
+    const audioUrl = required(audio.getAttribute("src"));
+    await act(async () => { audio.dispatchEvent(new dom.window.Event("error")); });
+    assert.equal(node.querySelector("audio"), null);
+    assert.ok(button("预览：sound.wav"));
+    assert.ok(revoke.mock.calls.some(call => call.arguments[0] === audioUrl));
+    assert.equal(node.querySelector("dialog"), null);
+  } finally {
+    await act(async () => react.unmount());
+    dom.window.close();
+    for (const [key, value] of previous) {
+      if (value === undefined) Reflect.deleteProperty(globalThis, key);
+      else Object.defineProperty(globalThis, key, value);
+    }
+  }
+  assert.deepEqual(new Set(revoke.mock.calls.map(call => call.arguments[0])), new Set(mimeByUrl.keys()));
+});
+
+test("delivery projection drops old readers and lists before confirming new attachments, and skips incomplete messages", async () => {
+  const { JSDOM } = createRequire(import.meta.url)("jsdom");
+  const dom = new JSDOM("<!doctype html><div id='root'></div>");
+  const doc = dom.window.document as Document;
+  const node = required(doc.getElementById("root"));
+  const globals = { window: dom.window, document: doc, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  const { createRoot } = await import("react-dom/client");
+  const react = createRoot(node);
+  const terminal = { ...turnRef, state: "completed" as const, code: null, final_item_id: id(188) };
+  const turns = new Map([[interactiveTurnKey(terminal), terminal]]);
+  const eventIds = new WeakMap([[terminal, id(189)]]);
+  const runtime = createInteractiveAttachmentRuntime(async () => assert.fail("No file read requested"));
+  const nextRuntime = { ...runtime };
+  const project = (name: string) => [{ anchor: 0, attachments: [{ id: id(190), name, size: 3 }] }];
+  const list: typeof readInteractiveDeliveries = async (owner, anchors) => {
+    assert.deepEqual(owner, scope);
+    assert.deepEqual(anchors, [{ ...turnRef, item_id: terminal.final_item_id, terminal_event_id: id(189) }]);
+    return project("first.txt");
+  };
+  const pending: ((value: ReturnType<typeof project>) => void)[] = [];
+  const nextList: typeof readInteractiveDeliveries = () => new Promise(resolve => { pending.push(resolve); });
+  function View({ read, listDeliveries, missingStart = false }: { read: InteractiveAttachmentRuntime;
+    listDeliveries: typeof readInteractiveDeliveries; missingStart?: boolean }) {
+    const row: InteractiveTranscriptRow = { kind: "message", key: "final", message: { ...turnRef,
+      role: "assistant", text: "Final", complete: true, nextPart: 2, attachmentIds: [], ...(missingStart ? { missingStart: true as const } : {}),
+      message_id: terminal.final_item_id, item_id: terminal.final_item_id,
+    } };
+    return useInteractiveDeliveredAttachments(read, scope, [row], turns, eventIds, "revision", listDeliveries)(row.key);
+  }
+  try {
+    await act(async () => react.render(<View listDeliveries={list} read={runtime} />));
+    assert.match(node.textContent ?? "", /first\.txt/u);
+    await act(async () => react.render(<View listDeliveries={nextList} read={runtime} />));
+    assert.equal(node.textContent, "");
+    await act(async () => react.render(<View listDeliveries={nextList} read={nextRuntime} />));
+    assert.equal(pending.length, 2);
+    await act(async () => { pending[0]!(project("stale.txt")); });
+    assert.equal(node.textContent, "");
+    await act(async () => { pending[1]!(project("current.txt")); });
+    assert.match(node.textContent ?? "", /current\.txt/u);
+    await act(async () => react.render(<View listDeliveries={nextList} read={nextRuntime} missingStart />));
+    assert.equal(node.textContent, "");
+    assert.equal(pending.length, 2);
   } finally {
     await act(async () => react.unmount());
     dom.window.close();
@@ -278,7 +481,7 @@ test("an open conversation unlocks its attachment picker after an unchanged read
     payload: { ...turnRef, item_id: id(44), item_type: "assistant_message", text: "original reply", part_index: 0, complete: true } };
   const readCursors: number[] = [];
   const effects: string[] = [];
-  const runtime: typeof interactiveConversationRuntime = { ...interactiveConversationRuntime,
+  const runtime: typeof interactiveConversationRuntime = { ...eventFixtureRuntime,
     modelOptions: async () => ({ default_model_option_ref: null, settings_revision: 1, catalog_revision: 1, options: [] }),
     turn: async () => assert.fail("a recovery read must not replay work"),
     readEvents: async (target, cursor) => {
@@ -301,10 +504,10 @@ test("an open conversation unlocks its attachment picker after an unchanged read
     assert.equal(picker().disabled, false);
     await act(async () => context.mock.timers.tick(2_000));
     assert.equal(picker().disabled, true);
-    assert.match(doc.body.textContent ?? "", /llm\.workbench\.not_ready/u);
+    assert.match(doc.body.textContent ?? "", /记录暂时无法读取/u);
     await act(async () => context.mock.timers.tick(500));
     assert.equal(picker().disabled, false);
-    assert.doesNotMatch(doc.body.textContent ?? "", /llm\.workbench\.not_ready/u);
+    assert.doesNotMatch(doc.body.textContent ?? "", /记录暂时无法读取/u);
     assert.deepEqual(readCursors, [0, 1, 1]);
     assert.equal((doc.body.textContent ?? "").match(/original reply/gu)?.length, 1);
     assert.deepEqual(effects, []);
@@ -342,7 +545,7 @@ test("draft capacity, known attachment rejection, and lost replies preserve admi
   let holdReply = false;
   let rejectReply: () => void = () => assert.fail("turn reply was not held");
   const events: object[] = [];
-  const runtime: typeof interactiveConversationRuntime = { ...interactiveConversationRuntime,
+  const runtime: typeof interactiveConversationRuntime = { ...eventFixtureRuntime,
     modelOptions: async () => ({ default_model_option_ref: "main", settings_revision: 1, catalog_revision: 1, options: [
       { model_option_ref: "main", display_name: "Model", operations: ["chat"], capabilities: [], health: "healthy", selectable: true, enabled: true }] }),
     turn: async (command: InteractiveTurnCommand) => {
@@ -373,15 +576,22 @@ test("draft capacity, known attachment rejection, and lost replies preserve admi
     let releaseSave: () => void = () => assert.fail("save did not start");
     let releaseDraftSave: () => void = () => assert.fail("draft save did not start");
     let draftSaveStarted = false;
+    const login = "a".repeat(64);
+    let saveRevision = 170;
+    let savedDraft: { login: string; revision: string; record: string | null } = {
+      login, revision: id(saveRevision), record: JSON.stringify({ text: "draft before switching", revision: 1, pending: null }),
+    };
     const leaving = createInteractiveSessionState({
-      read: async () => ({ login: "local", revision: null, record: JSON.stringify({ text: "draft before switching", revision: 1, pending: null }) }),
-      replace: async (_login, _revision, record) => {
+      read: async () => savedDraft,
+      replace: async (identity, revision, record) => {
+        assert.deepEqual([identity, revision], [login, savedDraft.revision]);
         if (record && JSON.parse(record).pending) await new Promise<void>((done) => { releaseSave = done; });
         else if (!draftSaveStarted) {
           draftSaveStarted = true;
           await new Promise<void>((done) => { releaseDraftSave = done; });
         }
-        return { revision: "saved" };
+        savedDraft = { login, revision: id(++saveRevision), record };
+        return { revision: savedDraft.revision };
       },
     });
     await render(leaving, "before-switch");
@@ -425,9 +635,9 @@ test("draft capacity, known attachment rejection, and lost replies preserve admi
 
     let pendingSaves = 0;
     const unsaved = createInteractiveSessionState({
-      read: async () => ({ login: "local", revision: "original", record: JSON.stringify({ text: "unsent draft", revision: 1, pending: null }) }),
-      replace: async (_login, revision, record) => {
-        assert.equal(revision, "original");
+      read: async () => ({ login, revision: id(180), record: JSON.stringify({ text: "unsent draft", revision: 1, pending: null }) }),
+      replace: async (identity, revision, record) => {
+        assert.deepEqual([identity, revision], [login, id(180)]);
         assert.ok(record);
         assert.equal(JSON.parse(record).pending.state, "unknown");
         pendingSaves++;
@@ -713,7 +923,7 @@ test("Workbench opens persisted files and links in its inspector with exact desk
     },
   };
   const runtime: typeof interactiveConversationRuntime = {
-    ...interactiveConversationRuntime,
+    ...eventFixtureRuntime,
     presentation: {
       async read(projection) { checkProjection(projection); const intent = sidebarIntent; sidebarIntent = null; return intent; },
       async ack(projection, intent, state) { checkProjection(projection); sidebarAcks.push([intent, state]); },
@@ -755,7 +965,7 @@ test("Workbench opens persisted files and links in its inspector with exact desk
       <InteractiveWorkbenchSidebar /><InteractiveWorkbenchPage localAvailable />
     </InteractiveConversationProvider>));
     await drop(required(doc.querySelector(".next-workbench-body")));
-    assert.match(doc.querySelector('[role="alert"]')?.textContent ?? "", /选择或创建对话/u);
+    assert.match(doc.querySelector('[role="alert"]')?.textContent ?? "", /选择会话.*新对话.*创建会话/u);
     assert.equal(selects, 0);
     await click(button(entry.title));
     await drop(doc.body);

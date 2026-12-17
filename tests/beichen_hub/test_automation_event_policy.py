@@ -81,7 +81,7 @@ def test_exact_automation_failure_event_reaches_normal_agent_routing() -> None:
 
     assert is_trusted_automation_system_event(event) is True
     assert CommandRoutingProcessor._is_silent_event(
-        SimpleNamespace(trigger_event=event)
+        SimpleNamespace(trigger_event=event, model_visible_information=None)
     ) is False
 
 
@@ -92,5 +92,5 @@ def test_copied_automation_markers_do_not_wake_the_agent() -> None:
 
     assert is_trusted_automation_system_event(event) is False
     assert CommandRoutingProcessor._is_silent_event(
-        SimpleNamespace(trigger_event=event)
+        SimpleNamespace(trigger_event=event, model_visible_information=None)
     ) is True

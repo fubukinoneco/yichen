@@ -10,18 +10,19 @@ from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import RLock
 from time import monotonic, time_ns
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 from urllib.parse import urlsplit
+from weakref import ReferenceType, ref
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter
 
 from core.browser_security.local_document import LocalDocumentError, presentation_status
 from core.shared.sequence_external_contract import CHART_DESIGN_ID, MEDIA_PLAN_ID
-from core.shared.sequence_skill_wire import SKILL_READ_DESCRIPTOR_REF
+from core.shared.sequence_skill_wire import SKILL_MATERIAL_DESCRIPTOR_REF, SKILL_READ_DESCRIPTOR_REF
 from core.shared.sequence_tool_groups import DATA_CHART_PACKAGE_ID, WORKBENCH_BROWSER_GROUP, WORKBENCH_ENGINEERING_GROUP
 from core.shared.workbench_control_wire import (
     SEQUENCE_CONTROL_ACCESS, WORKBENCH_CONVERSATION_RESOURCE, WORKBENCH_CONTROL_GUIDE_ID, WORKBENCH_SCHEDULE_GROUP,
@@ -41,9 +42,17 @@ from core.yichen_llm_workbench.v2.tools.data_chart import DATA_CHART_DESCRIPTOR_
 
 from .contracts import FrameworkActor, FrameworkError, ToolCapability
 from .compaction_preference import COMPACTION_PREFERENCE_OPERATIONS, GET_COMPACTION_PREFERENCE, CompactionPreference
+from .design_documents import (
+    DESIGN_REFS, OPERATIONS as DESIGN_OPERATIONS, READ_OPERATIONS as DESIGN_READS, DesignDocuments,
+    design_tool_arguments,
+)
+from .design_materials import PICK_VIDEO as DESIGN_VIDEO_PICKER
+from .design_settings import SETTINGS_SAVE as DESIGN_SETTINGS_SAVE
+from .design_tools import DESIGN_WRITES, create_design_tool_bundle
 from .agents import ACTIVE, AGENT_DESCRIPTOR_REF, AgentState
 from .attachment_port import AttachmentPort, OPERATIONS as ATTACHMENT_OPERATIONS
 from .attachments import AttachmentError, GeneratedAttachmentOrigin
+from .citations import LIST_CITATIONS, PRIVATE_CITATIONS, ConversationCitations
 from .presentation import PRESENTATION_OPERATIONS, WorkbenchPresentation
 from .additional_directories import ADDITIONAL_DIRECTORY_OPERATIONS, AdditionalDirectories, REVOKE_ADDITIONAL_DIRECTORY
 from .directory_grants import ProjectDirectoryAuthority
@@ -53,7 +62,7 @@ from .original_outputs import (
     LIST_OUTPUTS, OPERATIONS as ORIGINAL_OUTPUT_OPERATIONS, ORIGINAL_ATTACHMENT_OPERATIONS, OriginalOutputs,
 )
 from .engineering_tools import (
-    BROWSER_OBSERVE_REF, BROWSER_PAGE_OFFER_REF, RUN_UNSANDBOXED_COMMAND_REF, EngineeringUnavailable,
+    BROWSER_OBSERVE_REF, BROWSER_PAGE_OFFER_REF, NOTE_ENGINEERING_OPERATIONS, RUN_UNSANDBOXED_COMMAND_REF, EngineeringUnavailable,
     capture_browser_offer_approval, capture_engineering_plan, capture_host_command_authorization,
     create_engineering_tool_bundle, is_engineering_tool_ref,
 )
@@ -63,15 +72,22 @@ from core.shared.project_skill_file_wire import (
     CHECK as PROJECT_SKILL_CHECK, OPERATION as PROJECT_SKILL_FILES, PREFIX as PROJECT_SKILL_PREFIX, NativeRead,
 )
 from .project_plugin_files import read_admitted_native
-from .project_archive import OPERATIONS as PROJECT_ARCHIVE_OPERATIONS, ProjectArchive
+from .project_archive import OPERATIONS as PROJECT_ARCHIVE_OPERATIONS, READ_ONLY as PROJECT_ARCHIVE_READS, ProjectArchive
+from .project_bound_skills import OPERATIONS as PROJECT_BOUND_SKILL_OPERATIONS, READ_ONLY as PROJECT_BOUND_SKILL_READS
+from .project_bound_skills import dispatch as dispatch_project_bound_skills
+from .project_plugin_pages import OPERATIONS as PROJECT_PAGE_OPERATIONS, READ_OPERATIONS as PROJECT_PAGE_READS, ProjectPluginPages
 from .permission_settings import PERMISSION_OPERATIONS, PermissionSettings
+from .public_media_tools import PUBLIC_MEDIA_REF, PublicMediaTools, capture_public_media_approval, create_public_media_bundle
+from .public_web_consent import WEB_OPERATIONS, PublicWebConsent
 from .plugin_delivery import PLUGIN_REPOSITORY_COMMIT, PLUGIN_REPOSITORY_PREVIEW, PLUGIN_REPOSITORY_RECEIPT
 from .plugin_environment import GET as GET_PLUGIN_ENVIRONMENT, OPERATIONS as PLUGIN_ENVIRONMENTS, dispatch_environment
 from .sequence_preference import SEQUENCE_PREFERENCE_OPERATIONS, SequencePreference
 from .schedule_control import SCHEDULE_OPERATIONS, SCHEDULE_READ_ONLY_OPERATIONS, ScheduleControl
+from .session_history import READ_SESSION_HISTORY, SessionHistory
+from .session_links import SESSION_LINK_OPERATIONS, SessionLinks
 from .session_sidebar import READ_SESSION_SIDEBAR, SessionSidebar
 from .beichen_control import BeichenConversationControl
-from .workbench_conversation_control import CONTROL_REFS, CROSS_PROJECT_REVISION, WorkbenchConversationControl
+from .workbench_conversation_control import CONTROL_REFS, WorkbenchConversationControl
 from .schedule_dispatch import (
     SCHEDULE_AUTHORIZE, SCHEDULE_EFFECT_CURRENT, SCHEDULE_EFFECT_ROUTE, SCHEDULE_POLL, ScheduleDispatch,
 )
@@ -84,8 +100,13 @@ from .wire import (
     PluginImportPreview, STATUS_ONLY_RECEIPTS,
 )
 
+if TYPE_CHECKING:
+    from core.yichen_llm_workbench.v2.agent_runtime.contracts import InteractiveBinding
+    from core.yichen_llm_workbench.v2.sequence_skill_transport import SkillOffer
+
 
 NATIVE_INVOKE = "host.conversation.invoke"
+_LOCAL_APPROVAL_RESOLVE = "conversation.framework.approval.resolve"
 NATIVE_ROUTE = "conversation-framework-native"
 NATIVE_DIALOG_ROUTE = "conversation-native-dialog"
 NATIVE_DIALOG_ACTIONS = frozenset({
@@ -95,27 +116,33 @@ NATIVE_DIALOG_ACTIONS = frozenset({
 PROJECT_ARCHIVE_DIALOG_ROUTE = "conversation-project-archive-dialog"
 PROJECT_ARCHIVE_DIALOG_ACTIONS = frozenset({
     "project.archive.open", "project.archive.save", "project.archive.parent",
-    "project.archive.bind", "project.archive.confirm",
+    "project.archive.bind", "project.archive.confirm", "project.archive.skill_open",
 })
 ATTACHMENT_PICKER_ROUTE = "conversation-attachment-picker"
 NATIVE_CALLBACK = "conversation.framework.native"
 PLUGIN_BUILTIN_PREVIEW = "conversation.framework.plugin.builtin.preview"
 NATIVE_OPERATIONS = frozenset({
-    *COMMANDS, *NATIVE_COMMANDS, *PROJECT_PLUGIN_NATIVE_COMMANDS, *PROJECT_ARCHIVE_OPERATIONS,
+    *COMMANDS, *NATIVE_COMMANDS, *PROJECT_PLUGIN_NATIVE_COMMANDS, *PROJECT_ARCHIVE_OPERATIONS, *PROJECT_PAGE_OPERATIONS,
+    *PROJECT_BOUND_SKILL_OPERATIONS,
     *ATTACHMENT_OPERATIONS, *ENGINEERING_RECOVERY_OPERATIONS, *SEQUENCE_PREFERENCE_OPERATIONS,
     *COMPACTION_PREFERENCE_OPERATIONS, *ORIGINAL_OUTPUT_OPERATIONS,
     MODEL_OPTIONS, READ_EVENTS, *TURN_OPERATIONS,
     PLUGIN_REPOSITORY_PREVIEW, PLUGIN_REPOSITORY_COMMIT, PLUGIN_REPOSITORY_RECEIPT, *MCP_OPERATIONS,
     PLUGIN_BUILTIN_PREVIEW, PLUGIN_GENERIC_CREATE, *PLUGIN_ENVIRONMENTS,
     *VOICE_OPERATIONS, *VOICE_SETTINGS_OPERATIONS, *PERMISSION_OPERATIONS, *ADDITIONAL_DIRECTORY_OPERATIONS, *SCHEDULE_OPERATIONS,
-    SCHEDULE_POLL, PROJECT_SKILL_FILES, READ_SESSION_SIDEBAR, *PRESENTATION_OPERATIONS,
+    SCHEDULE_POLL, PROJECT_SKILL_FILES, READ_SESSION_SIDEBAR, READ_SESSION_HISTORY, LIST_CITATIONS,
+    *SESSION_LINK_OPERATIONS, *PRESENTATION_OPERATIONS, *DESIGN_OPERATIONS,
 })
 _READ_ONLY_NATIVE_OPERATIONS = STATUS_ONLY_RECEIPTS | INTERACTIVE_RECEIPT_OPERATIONS | SCHEDULE_READ_ONLY_OPERATIONS | {
     ENGINEERING_COMMAND_STATUS, PLUGIN_REPOSITORY_RECEIPT, GET_PLUGIN_ENVIRONMENT, "conversation.framework.agent.view", GET_VOICE_SETTINGS,
     GET_COMPACTION_PREFERENCE, LIST_OUTPUTS, "conversation.framework.project.plugin.view",
-    "conversation.framework.project.plugin.receipt", PROJECT_SKILL_FILES, READ_SESSION_SIDEBAR, *PRESENTATION_OPERATIONS,
+    "conversation.framework.project.plugin.receipt", PROJECT_SKILL_FILES, READ_SESSION_SIDEBAR, READ_SESSION_HISTORY, LIST_CITATIONS,
+    *SESSION_LINK_OPERATIONS, *PRESENTATION_OPERATIONS, *PROJECT_ARCHIVE_READS, *PROJECT_PAGE_READS, *PROJECT_BOUND_SKILL_READS,
+    *DESIGN_READS,
 }
 _Identity = Annotated[str, StringConstraints(min_length=1, max_length=256, strip_whitespace=False)]
+_MAX_SEQUENCE_SKILL_DISCLOSURES = 64
+_DESIGN_PREVIEW_READER = ContextVar("conversation_native_design_preview_reader", default=None)
 
 
 class NativeInvocation(BaseModel):
@@ -128,6 +155,7 @@ class NativeInvocation(BaseModel):
     operation: str
     payload: dict
     local_document_available: bool = False
+    computer_use_capture_available: bool = False
     host_version: Version | None = None
     project_plugin_phase: NativeProjectPluginPhase | None = None
     project_plugin_coordinator: bool = False
@@ -154,6 +182,13 @@ class _AttachmentDeliveries(ConversationRequest):
     delivery_anchors: list[_DeliveryAnchor] = Field(max_length=96)
 
 
+@dataclass(frozen=True, slots=True)
+class _SequenceSkillDisclosure:
+    binding: ReferenceType[InteractiveBinding]
+    scope: dict
+    offers: tuple[SkillOffer, ...]
+
+
 class NativeConversationHost(ConversationFramework):
     def __init__(self, *, roots, model_options, tool_options, gateway,
                  approval_model_ref=None, review_action=None, enable_plugin_mcp: bool = True,
@@ -167,9 +202,15 @@ class NativeConversationHost(ConversationFramework):
         self._native_identity = None
         self._native_actor = None
         self._native_document_available = False
+        self._native_computer_use_capture_available = False
         self._native_cleanup_scanned = False
         self._native_context = ContextVar("conversation_native_actor", default=None)
+        self._local_approval_resolver = ContextVar("conversation_local_approval_resolver", default=None)
+        self._public_web_consent = PublicWebConsent(self)
+        self._public_media_tools = PublicMediaTools(self)
+        self._ordinary_session_listing = ContextVar("conversation_ordinary_session_listing", default=False)
         self._project_archive = ProjectArchive(self, roots.data_root)
+        self._project_pages = ProjectPluginPages(self)
         self._project_plugin_context = ContextVar("native_project_plugin", default=None)
         self._project_plugin_projection = ContextVar("native_project_plugin_projection", default=None)
         self._project_plugin_phase = ContextVar("native_project_plugin_phase", default=None)
@@ -186,15 +227,23 @@ class NativeConversationHost(ConversationFramework):
         self._document_grants: dict[tuple[str, str, int, str], float] = {}
         self._schedule_control = ScheduleControl(self)
         self._session_sidebar = SessionSidebar(self)
+        self._session_history = SessionHistory(self)
+        self._citations = ConversationCitations(self)
+        self._session_links = SessionLinks(self)
         self.presentation = WorkbenchPresentation(self)
         self.beichen_control = BeichenConversationControl(self)
         self._workbench_conversations = WorkbenchConversationControl(self)
+        from .local_history import LocalWorkbenchHistory
+
+        self._local_workbench_history = LocalWorkbenchHistory(self)
+        self._local_history_context = ContextVar("conversation_local_history_context", default=None)
         self._schedule_dispatch = ScheduleDispatch(self)
         self._sequence_preference = SequencePreference(roots.data_root / "conversation_framework")
         self._compaction_preference = CompactionPreference(roots.data_root / "conversation_framework")
-        self._sequence_skill_offers = {}
+        self._sequence_skill_offers: dict[str, _SequenceSkillDisclosure] = {}
         from core.yichen_llm_workbench.v2.sequence_mcp_transport import SharedMcpTransport
         self._shared_mcp = SharedMcpTransport(gateway, scope=self.native_sequence_scope,
+                                             turn_scope=self._active_shared_mcp_scope,
                                              preference=self.sequence_preference)
         self._permissions = PermissionSettings(
             self, roster=lambda: self._native_request("permission.roster", {}),
@@ -234,6 +283,7 @@ class NativeConversationHost(ConversationFramework):
             self.directory_authority.close()
             raise
         try:
+            self._design_documents = DesignDocuments(self)
             self._window_notes = WindowNoteStore(self)
             self.attachments = AttachmentPort(self, roots.data_root / "conversation_attachments")
             self._engineering = EngineeringEffects(self, roots)
@@ -254,14 +304,30 @@ class NativeConversationHost(ConversationFramework):
                 pass
 
     def dispatch(self, operation, payload):
-        if operation == READ_SESSION_SIDEBAR:
-            return self._session_sidebar.read(payload)
+        if operation in DESIGN_OPERATIONS:
+            return self._design_documents.dispatch(operation, payload)
+        if operation in {READ_SESSION_SIDEBAR, "conversation.framework.session.list", *SESSION_LINK_OPERATIONS}:
+            token = self._ordinary_session_listing.set(True)
+            try:
+                if operation == READ_SESSION_SIDEBAR:
+                    return self._session_sidebar.read(payload)
+                if operation in SESSION_LINK_OPERATIONS:
+                    return self._session_links.dispatch(operation, payload)
+                return super().dispatch(operation, payload)
+            finally:
+                self._ordinary_session_listing.reset(token)
+        if operation == LIST_CITATIONS:
+            return self._citations.read(payload)
         if operation in PRESENTATION_OPERATIONS:
             return self.presentation.dispatch(operation, payload)
         if operation == PROJECT_SKILL_FILES:
             return read_admitted_native(self, payload)
         if operation in PROJECT_ARCHIVE_OPERATIONS:
             return self._project_archive.dispatch(operation, payload)
+        if operation in PROJECT_BOUND_SKILL_OPERATIONS:
+            return dispatch_project_bound_skills(self, operation, payload)
+        if operation in PROJECT_PAGE_OPERATIONS:
+            return self._project_pages.dispatch(operation, payload)
         if operation in PROJECT_PLUGIN_NATIVE_COMMANDS:
             return self._project_plugin_lifecycle.dispatch(operation, payload, phase=self._project_plugin_phase.get())
         if operation in PLUGIN_ENVIRONMENTS:
@@ -372,9 +438,12 @@ class NativeConversationHost(ConversationFramework):
 
     def shared_sequence_skill_bundle(self):
         from time import time_ns
-        from core.yichen_llm_workbench.v2.sequence_skill_transport import skill_tool_bundle
+        from core.yichen_llm_workbench.v2.production_config import _merge_managed_non_web_tool_bundles
+        from core.yichen_llm_workbench.v2.sequence_skill_transport import interactive_skill_tool_bundle, skill_tool_bundle
 
-        return skill_tool_bundle(checked_at_unix_ms=time_ns() // 1_000_000)
+        checked_at = time_ns() // 1_000_000
+        return _merge_managed_non_web_tool_bundles(skill_tool_bundle(checked_at_unix_ms=checked_at),
+                                                    interactive_skill_tool_bundle(checked_at_unix_ms=checked_at))
 
     def sequence_edit_bundle(self):
         from time import time_ns
@@ -433,6 +502,11 @@ class NativeConversationHost(ConversationFramework):
         except (OSError, RuntimeError, ValueError, AttributeError):
             return None
 
+    def local_expression_enabled(self, binding):
+        with self._guard:
+            context = self._issued.get(binding)
+            return context is not None and self._local_host_command_context(context)
+
     def workbench_control_access(self, binding, resource):
         try:
             if binding.child is not None or not self.validate_binding(binding):
@@ -476,7 +550,7 @@ class NativeConversationHost(ConversationFramework):
         return preference['revision'], reply['revision']
 
     def execute_workbench_control(self, binding, action, arguments, *, expected_revision, operation_id, current,
-                                  on_admitted, descriptor_ref=None, turn_id=None, launch=None):
+                                  on_admitted, descriptor_ref=None, turn_id=None, launch=None, on_disclosure=None):
         from .schedule_tools import workbench_control_resource
 
         resource = ('guide' if action == 'guide' else 'schedule') if descriptor_ref is None else workbench_control_resource(descriptor_ref)
@@ -487,7 +561,8 @@ class NativeConversationHost(ConversationFramework):
 
         if resource == WORKBENCH_CONVERSATION_RESOURCE:
             return self._workbench_conversations.execute(binding, descriptor_ref, action, arguments,
-                turn_id=turn_id, operation_id=operation_id, fresh=fresh, on_admitted=on_admitted, launch=launch)
+                turn_id=turn_id, operation_id=operation_id, fresh=fresh, on_admitted=on_admitted, launch=launch,
+                on_disclosure=on_disclosure)
 
         with self._guard:
             context = self._issued.get(binding)
@@ -501,7 +576,11 @@ class NativeConversationHost(ConversationFramework):
                     or not 0 < len(content.encode('utf-8')) <= 12 * 1024 or not current()):
                 raise FrameworkError('schedule_source_denied')
             on_admitted()
-            return {'content': content, 'definition_hash': reply.get('definition_hash')}
+            result = {'content': content, 'definition_hash': reply.get('definition_hash')}
+            if self.local_expression_enabled(binding):
+                from core.shared.conversation_expression import EXPRESSION_GUIDE
+                result['local_expression'] = EXPRESSION_GUIDE
+            return result
         return self._schedule_control.model_control(action, arguments, actor=actor, binding=binding,
             fresh=fresh, operation_id=operation_id, on_admitted=on_admitted)
 
@@ -515,36 +594,89 @@ class NativeConversationHost(ConversationFramework):
         return (None if context.child is None or context.child.skill_offer is None else
                 lambda turn_id: self._open_sequence_skill(binding_lookup(), turn_id))
 
+    def _sequence_skill_direct_input(self, context, *, binding_lookup):
+        return (None if SKILL_MATERIAL_DESCRIPTOR_REF not in context.tool_refs or not self._sequence_skill_conversation(context) else
+                lambda turn_id, skill_ref: self._open_disclosed_sequence_skill(binding_lookup(), turn_id, skill_ref))
+
+    @staticmethod
+    def _sequence_skill_conversation(context):
+        # A private conversation and its children are not scheduled or controlled projections.
+        return (context.control_subject is None and context.control_current is None
+                and context.effect_current is None and context.append_start is None)
+
+    def _sequence_skill_material_rule(self, context):
+        if context.scope.permission_mode != "custom":
+            return "allow"
+        rules = self._workspace_permission_policy(context.actor.workspace_id).custom_rules
+        return rules.get(SKILL_MATERIAL_DESCRIPTOR_REF, rules.get(SKILL_READ_DESCRIPTOR_REF, "allow"))
+
+    def _active_sequence_skill_scope_locked(self, binding, turn_id, *, descriptor_ref=None):
+        context = self._issued.get(binding)
+        refs = (AGENT_DESCRIPTOR_REF, SKILL_MATERIAL_DESCRIPTOR_REF) if descriptor_ref is None else (descriptor_ref,)
+        if context is None or not any(ref in context.tool_refs and self._tool_ref_current(context, ref)
+                and (ref != SKILL_MATERIAL_DESCRIPTOR_REF or (self._sequence_skill_conversation(context)
+                     and self._sequence_skill_material_rule(context) != "deny"))
+                for ref in refs):
+            raise FrameworkError("agent_skill_unavailable")
+        self._agent_effects._active(context, turn_id)
+        return self.native_sequence_scope(binding)
+
+    def _prune_sequence_skill_offers_locked(self):
+        for turn_id, disclosure in tuple(self._sequence_skill_offers.items()):
+            binding = disclosure.binding()
+            context = None if binding is None else self._issued.get(binding)
+            if context is not None:
+                try:
+                    agent = self._agents.owner_record(context.agent_uid)
+                except (OSError, RuntimeError, ValueError):
+                    continue  # Unavailable state is not proof that a turn ended.
+                if (agent is not None and agent.turn_id == turn_id and agent.owner_epoch == context.agent_owner_epoch
+                        and agent.state in ACTIVE and agent.state is not AgentState.CANCELLING):
+                    continue
+            del self._sequence_skill_offers[turn_id]
+
+    def _sequence_skill_disclosure_current_locked(self, binding, turn_id, disclosure, *, descriptor_ref=None):
+        return (self._sequence_skill_offers.get(turn_id) is disclosure and disclosure.binding() is binding
+                and self._active_sequence_skill_scope_locked(binding, turn_id, descriptor_ref=descriptor_ref) == disclosure.scope)
+
+    def _disclosed_sequence_skill_locked(self, context, turn_id, skill_ref, descriptor_ref):
+        disclosure = self._sequence_skill_offers.get(turn_id)
+        binding = None if disclosure is None else disclosure.binding()
+        if (binding is None or self._issued.get(binding) is not context
+                or not self._sequence_skill_disclosure_current_locked(binding, turn_id, disclosure,
+                                                                      descriptor_ref=descriptor_ref)):
+            raise FrameworkError("agent_skill_unavailable")
+        selection = next((item for item in disclosure.offers if item.pin.content_pin == skill_ref), None)
+        if selection is None:
+            raise FrameworkError("agent_skill_unavailable")
+        return binding, disclosure, selection
+
     def _discover_sequence_skills(self, binding, turn_id):
-        from .agents import AGENT_DESCRIPTOR_REF
         from core.yichen_llm_workbench.v2.sequence_skill_transport import (
             interactive_request, material_monitoring_alerts, parse_offers,
         )
 
         try:
             with self._guard:
-                context = self._issued.get(binding)
-                if context is None or not self._tool_ref_current(context, AGENT_DESCRIPTOR_REF):
-                    return ()
-                self._agent_effects._active(context, turn_id)
-                scope = self.native_sequence_scope(binding)
+                scope = self._active_sequence_skill_scope_locked(binding, turn_id)
             if not self.sequence_preference()["enabled"]:
                 return ()
             result = interactive_request(self._native_gateway, scope, "offer")
-            offers = parse_offers(result)
+            offers = parse_offers(result, allow_official=True)
+            if not offers:
+                return offers, ''
             if not self.validate_binding(binding) or not self.sequence_preference()["enabled"]:
                 return ()
             with self._guard:
-                self._agent_effects._active(context, turn_id)
-                now = monotonic()
-                self._sequence_skill_offers = {key: row for key, row in self._sequence_skill_offers.items()
-                                               if row[0] > now and row[1]() is not None}
-                if len(self._sequence_skill_offers) >= 64:
+                if self._active_sequence_skill_scope_locked(binding, turn_id) != scope:
                     return ()
-                from weakref import ref
-
-                self._sequence_skill_offers[turn_id] = now + 1800, ref(binding), offers
-            return offers, material_monitoring_alerts(result) if offers else ''
+                self._prune_sequence_skill_offers_locked()
+                if (turn_id in self._sequence_skill_offers
+                        or len(self._sequence_skill_offers) >= _MAX_SEQUENCE_SKILL_DISCLOSURES):
+                    return ()
+                # Keep the original disclosure for this turn, not for an approval-clock window.
+                self._sequence_skill_offers[turn_id] = _SequenceSkillDisclosure(ref(binding), scope, offers)
+            return offers, material_monitoring_alerts(result)
         except (OSError, RuntimeError, ValueError):
             return ()
 
@@ -554,18 +686,20 @@ class NativeConversationHost(ConversationFramework):
         try:
             with self._guard:
                 agent = self._agent_effects._active(context)
-                row = self._sequence_skill_offers.get(agent.turn_id)
-                binding = None if row is None else row[1]()
-                if (binding is None or row[0] <= monotonic() or self._issued.get(binding) is not context):
-                    raise FrameworkError("agent_skill_unavailable")
-                selection = next(item for item in row[2] if item.pin.content_pin == skill_ref)
-                scope = self.native_sequence_scope(binding)
+                turn_id = agent.turn_id
+                binding, row, selection = self._disclosed_sequence_skill_locked(context, turn_id, skill_ref,
+                                                                                 AGENT_DESCRIPTOR_REF)
             if (not self.sequence_preference()["enabled"] or not self.validate_binding(binding)
-                    or material_revision(interactive_request(self._native_gateway, scope, "check",
-                            pin=selection.pin.model_dump(mode="json"))) != selection.revision):
+                    or material_revision(interactive_request(self._native_gateway, row.scope, "check",
+                            pin=selection.pin.model_dump(mode="json"))) != selection.revision
+                    or not self.validate_binding(binding) or not self.sequence_preference()["enabled"]):
                 raise FrameworkError("agent_skill_unavailable")
+            with self._guard:
+                if not self._sequence_skill_disclosure_current_locked(binding, turn_id, row,
+                                                                      descriptor_ref=AGENT_DESCRIPTOR_REF):
+                    raise FrameworkError("agent_skill_unavailable")
             return selection
-        except (StopIteration, OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError):
             raise FrameworkError("agent_skill_unavailable") from None
 
     def _sequence_skill_offers_current(self, binding, turn_id):
@@ -574,22 +708,20 @@ class NativeConversationHost(ConversationFramework):
         try:
             with self._guard:
                 row = self._sequence_skill_offers.get(turn_id)
-                context = self._issued.get(binding)
-                if row is None or row[0] <= monotonic() or row[1]() is not binding or context is None:
+                if row is None or not self._sequence_skill_disclosure_current_locked(binding, turn_id, row):
                     return False
-                self._agent_effects._active(context, turn_id)
-                scope = self.native_sequence_scope(binding)
             if not self.sequence_preference()["enabled"]:
                 return False
-            refreshed = parse_offers(interactive_request(self._native_gateway, scope, "offer"))
-            return refreshed == row[2] and self.validate_binding(binding) and self.sequence_preference()["enabled"]
+            refreshed = parse_offers(interactive_request(self._native_gateway, row.scope, "offer"), allow_official=True)
+            if refreshed != row.offers or not self.validate_binding(binding) or not self.sequence_preference()["enabled"]:
+                return False
+            with self._guard:
+                return self._sequence_skill_disclosure_current_locked(binding, turn_id, row)
         except (OSError, RuntimeError, ValueError):
             return False
 
     def _open_sequence_skill(self, binding, turn_id):
-        from core.yichen_llm_workbench.v2.sequence_skill_transport import (
-            SkillChildMaterial, SkillUnavailable, interactive_request,
-        )
+        from core.yichen_llm_workbench.v2.sequence_skill_transport import SkillUnavailable
 
         def current():
             try:
@@ -610,6 +742,37 @@ class NativeConversationHost(ConversationFramework):
             selected = context.child.skill_offer
             scope = self.native_sequence_scope(binding)
 
+        return self._bind_sequence_skill_material(turn_id, scope, selected, current)
+
+    def _open_disclosed_sequence_skill(self, binding, turn_id, skill_ref):
+        from core.yichen_llm_workbench.v2.sequence_skill_transport import SkillUnavailable
+
+        try:
+            with self._guard:
+                issued, row, selected = self._disclosed_sequence_skill_locked(self._issued.get(binding), turn_id,
+                                                                               skill_ref, SKILL_MATERIAL_DESCRIPTOR_REF)
+                if issued is not binding:
+                    raise FrameworkError("agent_skill_unavailable")
+        except (OSError, RuntimeError, ValueError):
+            raise SkillUnavailable("sequence_skill_unavailable") from None
+
+        def current():
+            try:
+                if not self.validate_binding(binding) or not self.sequence_preference()["enabled"]:
+                    return False
+                with self._guard:
+                    return self._sequence_skill_disclosure_current_locked(binding, turn_id, row,
+                                                                          descriptor_ref=SKILL_MATERIAL_DESCRIPTOR_REF)
+            except (OSError, RuntimeError, ValueError):
+                return False
+
+        return self._bind_sequence_skill_material(turn_id, row.scope, selected, current)
+
+    def _bind_sequence_skill_material(self, turn_id, scope, selected, current):
+        from core.yichen_llm_workbench.v2.sequence_skill_transport import (
+            SkillChildMaterial, SkillUnavailable, interactive_request,
+        )
+
         def invoke(kind, **payload):
             if kind != "terminal" and not current():
                 raise SkillUnavailable("sequence_skill_unavailable")
@@ -620,15 +783,23 @@ class NativeConversationHost(ConversationFramework):
 
         return SkillChildMaterial(selected.pin, "interactive-" + turn_id, invoke, selected.revision)
 
-    def discover_shared_sequence_mcp(self, binding, turn_id):
+    def _active_shared_mcp_scope(self, binding, turn_id):
         from core.yichen_llm_workbench.v2.agent_runtime.contracts import InteractiveBinding
 
         if type(binding) is not InteractiveBinding or binding.child is not None or not self.validate_binding(binding):
-            return []
+            raise FrameworkError("sequence_scope_denied")
+        with self._guard:
+            context = self._issued.get(binding)
+            if context is None:
+                raise FrameworkError("sequence_scope_denied")
+            self._agent_effects._active(context, turn_id)
+            return self.native_sequence_scope(binding)
+
+    def discover_shared_sequence_mcp(self, binding, turn_id):
         return self._shared_mcp.discover(binding, turn_id)
 
     def shared_sequence_mcp_disclosure_current(self, binding, turn_id):
-        return self.validate_binding(binding) and self._shared_mcp.disclosure_is_current(binding, turn_id)
+        return self._shared_mcp.disclosure_is_current(binding, turn_id)
 
     def _request_actor(self):
         value = self._native_context.get()
@@ -665,7 +836,9 @@ class NativeConversationHost(ConversationFramework):
             raise FrameworkError("native_operation_denied")
         generic_create = request.operation == PLUGIN_GENERIC_CREATE
         if (project_plugin_operation or generic_create or request.operation in PLUGIN_ENVIRONMENTS or request.operation in PROJECT_ARCHIVE_OPERATIONS
-                or request.operation == READ_SESSION_SIDEBAR or request.operation in PRESENTATION_OPERATIONS) and _control_only:
+                or request.operation in PROJECT_PAGE_OPERATIONS or request.operation in PROJECT_BOUND_SKILL_OPERATIONS
+                or request.operation in {READ_SESSION_SIDEBAR, READ_SESSION_HISTORY, LIST_CITATIONS, *SESSION_LINK_OPERATIONS}
+                or request.operation in PRESENTATION_OPERATIONS or request.operation in DESIGN_OPERATIONS) and _control_only:
             raise FrameworkError("native_operation_denied")
         project_plugin_request = (project_plugin_management_identity(request.operation, request.payload)
                                   if project_plugin_operation else None)
@@ -675,13 +848,14 @@ class NativeConversationHost(ConversationFramework):
                     or packet.workspace_id != request.workspace_id
                     or not self._schedule_native_check(PROJECT_SKILL_PREFIX + packet.challenge, PROJECT_SKILL_CHECK)):
                 raise FrameworkError("project_plugin_file_denied")
-        if request.operation in PROJECT_ARCHIVE_OPERATIONS or request.operation == PROJECT_SKILL_FILES:
+        if (request.operation in PROJECT_ARCHIVE_OPERATIONS or request.operation in PROJECT_PAGE_OPERATIONS
+                or request.operation in PROJECT_BOUND_SKILL_OPERATIONS or request.operation == PROJECT_SKILL_FILES):
             project_plugin_request = request.operation, digest(request.payload)
         identity = (request.owner_person_id, request.subject_id, request.workspace_id, request.identity_epoch)
         if any(value.strip() != value or any(ord(char) < 32 for char in value) for value in identity):
             raise FrameworkError("native_identity_invalid")
         if request.operation == SCHEDULE_POLL:
-            if request.payload or "local_document_available" in request.model_fields_set:
+            if request.payload or not request.model_fields_set.isdisjoint({"local_document_available", "computer_use_capture_available"}):
                 raise FrameworkError("schedule_request_invalid")
             # Do not install or reenter a cached actor without the exact native
             # request's independent challenge. Polling has no directory dialogs.
@@ -695,10 +869,15 @@ class NativeConversationHost(ConversationFramework):
                 # An authenticated native identity transition retires the old
                 # process; never resurrect an earlier scope from a late frame.
                 raise FrameworkError("native_identity_changed")
-            if request.operation not in {SCHEDULE_POLL, PROJECT_SKILL_FILES, READ_SESSION_SIDEBAR} and not _control_only:
+            if request.operation not in {SCHEDULE_POLL, PROJECT_SKILL_FILES, READ_SESSION_SIDEBAR, READ_SESSION_HISTORY, LIST_CITATIONS,
+                                         *SESSION_LINK_OPERATIONS, *DESIGN_OPERATIONS} and not _control_only:
                 self._native_document_available = request.local_document_available
+                if "computer_use_capture_available" in request.model_fields_set:
+                    self._native_computer_use_capture_available = request.computer_use_capture_available
             actor = self._native_actor
         token = self._native_context.set(actor)
+        approval_token = self._local_approval_resolver.set(
+            actor if not _control_only and request.operation == _LOCAL_APPROVAL_RESOLVE else None)
         project_plugin_token = self._project_plugin_context.set(
             (actor, *project_plugin_request) if project_plugin_request is not None else None)
         phase_token = self._project_plugin_phase.set(phase)
@@ -708,12 +887,15 @@ class NativeConversationHost(ConversationFramework):
         generic_create_token = self._native_generic_create.set(request.payload.copy() if generic_create else None)
         env_token = self._plugin_environment_request.set(
             (actor, request.operation, digest(request.payload)) if request.operation in PLUGIN_ENVIRONMENTS else None)
+        preview_token = _DESIGN_PREVIEW_READER.set(
+            (self, actor) if not _control_only and request.operation in {READ_EVENTS, READ_SESSION_HISTORY} else None)
         try:
             if request.host_version is not None and self._plugins is not None:
                 self._plugins.note_host_version(request.host_version)
             # Read-only diagnostics and receipts must not finish a durable deletion on cold start.
             if (not _control_only and (phase is None or phase.kind != "check")
-                    and request.operation != SCHEDULE_POLL and request.operation not in _READ_ONLY_NATIVE_OPERATIONS
+                    and request.operation not in {SCHEDULE_POLL, DESIGN_SETTINGS_SAVE}
+                    and request.operation not in _READ_ONLY_NATIVE_OPERATIONS
                     and not self._native_cleanup_scanned):
                 with self._cleanup_guard:
                     if not self._native_cleanup_scanned:
@@ -727,12 +909,14 @@ class NativeConversationHost(ConversationFramework):
             with requirements:
                 yield request
         finally:
+            _DESIGN_PREVIEW_READER.reset(preview_token)
             self._project_plugin_coordinator.reset(coordinator_token)
             self._project_plugin_phase.reset(phase_token)
             self._native_generic_create.reset(generic_create_token)
             self._plugin_environment_request.reset(env_token)
             self._project_plugin_projection.reset(projection_token)
             self._project_plugin_context.reset(project_plugin_token)
+            self._local_approval_resolver.reset(approval_token)
             self._native_context.reset(token)
 
     def _authorize_native_project_plugin(self, actor, action, request_sha):
@@ -783,7 +967,8 @@ class NativeConversationHost(ConversationFramework):
             route = PROJECT_ARCHIVE_DIALOG_ROUTE
         elif action in NATIVE_DIALOG_ACTIONS:
             route = NATIVE_DIALOG_ROUTE
-        elif action == "attachment.select" and "request_id" not in payload and "shortcut_ref" not in payload:
+        elif action == DESIGN_VIDEO_PICKER or (
+                action == "attachment.select" and "request_id" not in payload and "shortcut_ref" not in payload):
             route = ATTACHMENT_PICKER_ROUTE
         return self._native_gateway.request(
             parent_request_id=route,
@@ -1073,6 +1258,45 @@ class NativeConversationHost(ConversationFramework):
         with self._native_lock:
             return self._native_actor is not None and self._native_document_available
 
+    def desktop_capture_available(self):
+        with self._native_lock:
+            return self._native_actor is not None and self._native_computer_use_capture_available
+
+    def native_desktop_capture_scope(self, binding, turn_id, descriptor_ref):
+        from core.yichen_llm_workbench.v2.agent_runtime.contracts import InteractiveBinding
+        from core.yichen_llm_workbench.v2.conversation_computer_use import desktop_capture_ref
+
+        with self._guard:
+            context = self._issued.get(binding) if type(binding) is InteractiveBinding else None
+            if (context is None or not self.desktop_capture_available() or not self._local_host_command_context(context)
+                    or not desktop_capture_ref(descriptor_ref) or descriptor_ref not in context.tool_refs
+                    or not self._tool_ref_current(context, descriptor_ref)):
+                raise FrameworkError("desktop_capture_scope_denied")
+            _, session = self._bound_scope(context, "send")
+            agent = self._agents.owner_record(context.agent_uid)
+            if (agent is None or agent.turn_id != turn_id or agent.state not in ACTIVE or agent.state is AgentState.CANCELLING
+                    or session.owner_epoch != context.scope.owner_epoch):
+                raise FrameworkError("desktop_capture_scope_denied")
+            return self._native_resource_scope(binding, denied="desktop_capture_scope_denied")
+
+    def native_gpt_image_scope(self, binding, turn_id, descriptor_ref):
+        from core.yichen_llm_workbench.v2.agent_runtime.contracts import InteractiveBinding
+        from core.yichen_llm_workbench.v2.conversation_gpt_image import gpt_image_ref
+
+        with self._guard:
+            context = self._issued.get(binding) if type(binding) is InteractiveBinding else None
+            if (context is None or not self._local_host_command_context(context)
+                    or not self._feature(context.actor, "attachment.attach") or not self._feature(context.actor, "attachment.read")
+                    or not gpt_image_ref(descriptor_ref) or descriptor_ref not in context.tool_refs
+                    or not self._tool_ref_current(context, descriptor_ref)):
+                raise FrameworkError("gpt_image_scope_denied")
+            _, session = self._bound_scope(context, "send")
+            agent = self._bound_agent(context, session)
+            if (session.owner_id != context.actor.subject_id or agent.turn_id != turn_id
+                    or agent.state not in ACTIVE or agent.state is AgentState.CANCELLING):
+                raise FrameworkError("gpt_image_scope_denied")
+            return self._native_resource_scope(binding, denied="gpt_image_scope_denied")
+
     def native_document_scope(self, binding, turn_id, descriptor_ref):
         from core.yichen_llm_workbench.v2.local_document_transport import local_document_operation
 
@@ -1195,17 +1419,29 @@ class NativeConversationHost(ConversationFramework):
                     "owner_epoch": session.owner_epoch}
 
     def publish_sequence_artifact(self, binding, descriptor_ref, proof, name, content):
-        from core.yichen_llm_workbench.v2.contracts import canonical_sha256
         from core.yichen_llm_workbench.v2.sequence_external_transport import is_sequence_chart_ref
+
+        def scope():
+            native_scope = self.native_sequence_scope(binding)
+            if not is_sequence_chart_ref(descriptor_ref) or descriptor_ref not in binding.tool_refs:
+                raise FrameworkError("sequence_artifact_scope_denied")
+            return native_scope
+
+        return self._publish_owned_tool_png(binding, proof, name, content, scope=scope, error_prefix="sequence")
+
+    def publish_gpt_image_artifact(self, binding, turn_id, descriptor_ref, proof, name, content):
+        return self._publish_owned_tool_png(binding, proof, name, content, error_prefix="gpt_image",
+            scope=lambda: self.native_gpt_image_scope(binding, turn_id, descriptor_ref))
+
+    def _publish_owned_tool_png(self, binding, proof, name, content, *, scope, error_prefix):
+        from core.yichen_llm_workbench.v2.contracts import canonical_sha256
         from core.yichen_llm_workbench.v2.tool_artifacts import CanonicalArtifactCommitReadback
 
         if (type(proof) is not CanonicalArtifactCommitReadback or proof.source_media_type != "image/png"
                 or type(content) is not bytes or len(content) != proof.source_size_bytes):
-            raise FrameworkError("sequence_artifact_proof_denied")
+            raise FrameworkError(error_prefix + "_artifact_proof_denied")
         with self._guard:
-            native_scope = self.native_sequence_scope(binding)
-            if not is_sequence_chart_ref(descriptor_ref) or descriptor_ref not in binding.tool_refs:
-                raise FrameworkError("sequence_artifact_scope_denied")
+            native_scope = scope()
             context = self._issued[binding]
             agent = self._agents.owner_record(context.agent_uid)
             lane = None if context.child is None else context.agent_uid
@@ -1213,7 +1449,7 @@ class NativeConversationHost(ConversationFramework):
                      and span.get("lane_agent_uid") == lane and agent is not None and span["turn_id"] == agent.turn_id
                      and proof.attempt_ref == "attempt-" + span["tool_attempt_id"]]
             if len(spans) != 1:
-                raise FrameworkError("sequence_artifact_proof_denied")
+                raise FrameworkError(error_prefix + "_artifact_proof_denied")
             span, = spans
         conversation_id = native_scope["conversation_id"]
         origin = GeneratedAttachmentOrigin(native_scope["project_id"], conversation_id, native_scope["owner_epoch"],
@@ -1227,12 +1463,12 @@ class NativeConversationHost(ConversationFramework):
         @contextmanager
         def commit_guard():
             with self._guard:
-                if self.native_sequence_scope(binding) != native_scope:
-                    raise FrameworkError("sequence_artifact_scope_denied")
+                if scope() != native_scope:
+                    raise FrameworkError(error_prefix + "_artifact_scope_denied")
                 agent = self._agents.owner_record(context.agent_uid)
                 if (agent is None or agent.turn_id != origin.turn_id
                         or self._history.timing_segment(context.history_id, origin.tool_timing_id) != span):
-                    raise FrameworkError("sequence_artifact_proof_denied")
+                    raise FrameworkError(error_prefix + "_artifact_proof_denied")
                 self.attachment_scope(conversation_id, "attach")
                 yield
 
@@ -1296,6 +1532,7 @@ class NativeConversationHost(ConversationFramework):
             self.original_outputs.forget(conversation_id)
             session = self._catalog.state.sessions.get(conversation_id)
             if session is not None:
+                self._design_documents.retire(conversation_id)
                 self._window_notes.retire(conversation_id)
                 self._session_sidebar.forget(session)
             directories = () if session is None else tuple(session.additional_directories)
@@ -1320,6 +1557,9 @@ class NativeConversationHost(ConversationFramework):
             execute_effect=self.execute_engineering_effect, allow_process=self._engineering.commands is not None,
             allow_host_process=self._engineering.host_commands is not None)
 
+    def local_history_tool_bundle(self):
+        return self._local_workbench_history.bundle()
+
     def _local_host_command_context(self, context):
         # A native owner binding also exists for scheduled and delegated turns.
         # Those callers, and managed children, do not get local-only material or effects.
@@ -1327,6 +1567,17 @@ class NativeConversationHost(ConversationFramework):
         return (actor.core_admin and self._bound_actor(actor.subject_id, actor.workspace_id) is actor
                 and context.child is None and context.control_subject is None and context.control_current is None
                 and context.effect_current is None and context.append_start is None)
+
+    def _note_engineering_context(self, context):
+        actor = context.actor
+        session = self._catalog.state.sessions.get(context.scope.conversation_id)
+        if (not actor.core_admin or self._bound_actor(actor.subject_id, actor.workspace_id) is not actor
+                or session is None or session.owner_id != actor.subject_id
+                or context.control_subject is not None or context.control_current is not None
+                or context.effect_current is not None or context.append_start is not None):
+            return False
+        # A Skill is guidance, not a prerequisite for an already authorized tool.
+        return True
 
     def _window_note_owner(self, context, session):
         return (session is not None and session.state == "open" and session.owner_id == context.actor.subject_id
@@ -1342,8 +1593,10 @@ class NativeConversationHost(ConversationFramework):
         return create_window_note_bundle(checked_at_unix_ms=time_ns() // 1_000_000, save=self._save_window_note)
 
     def _rollout(self, context):
+        from .local_history import redact_archived_foreign_reads
+
         with self._guard:
-            snapshot = super()._rollout(context)
+            snapshot = redact_archived_foreign_reads(super()._rollout(context), context.scope)
             session = self._catalog.state.sessions[context.scope.conversation_id]
             if not self._window_note_owner(context, session):
                 return snapshot
@@ -1386,8 +1639,128 @@ class NativeConversationHost(ConversationFramework):
         return (context.scope.permission_mode != "custom" or self._workspace_permission_policy(
             context.actor.workspace_id).custom_rules.get(BROWSER_OBSERVE_REF, "deny") != "deny")
 
+    def is_private_design(self, project_id, conversation_id):
+        with self._guard:
+            return self._design_documents.contains(project_id, conversation_id)
+
+    def _allow_logical_session_create(self, actor, project, request, key):
+        return self._design_documents.allows_session_create(actor, project, request, key)
+
+    def _session_allowed(self, actor, project, session, right):
+        if (project.logical and (self._ordinary_session_listing.get()
+                or self._bound_actor(actor.subject_id, actor.workspace_id) is not actor or actor.subject_id != session.owner_id)
+                and self.is_private_design(project.project_id, session.conversation_id)):
+            return False
+        return super()._session_allowed(actor, project, session, right)
+
+    def _branch_source(self, actor, source, destination_project_id):
+        session = super()._branch_source(actor, source, destination_project_id)
+        if self.is_private_design(session.project_id, session.conversation_id):
+            raise FrameworkError("branch_denied")
+        return session
+
+    def issue_binding(self, project_id, conversation_id, *, _effect_current=None, _append_start=None,
+                      _control_subject=None, _control_current=None, _beichen_cards=False):
+        if ((_effect_current is not None or _append_start is not None or _control_subject is not None
+                or _control_current is not None or _beichen_cards)
+                and valid_object_id(project_id) and valid_object_id(conversation_id)
+                and self.is_private_design(project_id, conversation_id)):
+            raise FrameworkError("session_denied")
+        return super().issue_binding(project_id, conversation_id, _effect_current=_effect_current, _append_start=_append_start,
+            _control_subject=_control_subject, _control_current=_control_current, _beichen_cards=_beichen_cards)
+
+    def _visible_refs(self, actor, *, tool=False):
+        published = super()._visible_refs(actor, tool=tool)
+        return tuple(item for item in published if item not in DESIGN_REFS) if tool else published
+
+    def _design_ref_allowed(self, context, descriptor_ref):
+        return (self._design_documents.allows(context) and not context.beichen_cards
+                and (context.scope.permission_mode != "custom" or self._workspace_permission_policy(
+                    context.actor.workspace_id).custom_rules.get(descriptor_ref) != "deny"))
+
+    def _design_preview_refs(self, context):
+        return tuple(ref for ref in context.tool_refs
+                     if DESIGN_REFS.get(ref) in DESIGN_WRITES and self._tool_ref_current(context, ref))
+
+    def _design_preview_reader_current(self, actor, project, session):
+        reader = _DESIGN_PREVIEW_READER.get()
+        return (reader is not None and reader[0] is self and reader[1] is actor and project.logical
+                and project.owner_id == session.owner_id == actor.subject_id)
+
+    def _tool_ref_current(self, context, ref):
+        if ref == PUBLIC_MEDIA_REF:
+            return (ref in context.tool_refs and self._public_media_tools.available(context)
+                    and super()._tool_ref_current(context, ref))
+        if ref in DESIGN_REFS:
+            with self._guard:
+                return (ref in context.tool_refs and ref in super()._visible_refs(context.actor, tool=True)
+                        and self._design_ref_allowed(context, ref))
+        return super()._tool_ref_current(context, ref)
+
+    def design_tool_bundle(self):
+        return create_design_tool_bundle(checked_at_unix_ms=time_ns() // 1_000_000, execute=self._execute_design_tool)
+
+    def public_media_tool_bundle(self):
+        return create_public_media_bundle(self._public_media_tools, checked_at_unix_ms=time_ns() // 1_000_000)
+
+    def _read_design_template(self, binding):
+        with self._guard:
+            context = self._issued.get(binding)
+            if context is None or not self._design_documents.allows(context):
+                raise FrameworkError("design_denied")
+            return self._design_documents.selected_template_prompt(context.actor)
+
+    def _execute_design_tool(self, binding, action, arguments, *, turn_id, turn_epoch, operation_id, fresh):
+        with self._guard:
+            context = self._issued.get(binding)
+            if context is None or self._history.unsettled_turn_epoch(context.history_id, turn_id) != turn_epoch:
+                raise FrameworkError("design_denied")
+            descriptor_ref = next(item for item, name in DESIGN_REFS.items() if name == action)
+            if not self._tool_ref_current(context, descriptor_ref):
+                raise FrameworkError("design_denied")
+            return self._design_documents.execute(binding, action, arguments, turn_id=turn_id,
+                                                  operation_id=operation_id, fresh=fresh)
+
     def _new_binding(self, context):
+        from core.shared.official_cli_wire import CLI_MODEL_REFS
+        from core.yichen_llm_workbench.v2.conversation_computer_use import desktop_capture_ref
+        from core.yichen_llm_workbench.v2.conversation_gpt_image import gpt_image_ref
+        from .local_history import local_history_ref
+
+        if not DESIGN_REFS.keys().isdisjoint(context.tool_refs):
+            context = replace(context, tool_refs=tuple(item for item in context.tool_refs if item not in DESIGN_REFS))
         local_owner = self._local_host_command_context(context)
+        own_conversation = False
+        private_design = False
+        if local_owner:
+            session = self._catalog.state.sessions.get(context.scope.conversation_id)
+            project = self._catalog.state.projects.get(context.scope.project_id)
+            if (session is not None and project is not None and session.owner_id == context.actor.subject_id
+                    and self._session_allowed(context.actor, project, session, "send")):
+                own_conversation = True
+                if self.is_private_design(project.project_id, session.conversation_id):
+                    private_design = True
+                    design_refs = tuple(item for item in super()._visible_refs(context.actor, tool=True)
+                                        if item in DESIGN_REFS and self._design_ref_allowed(context, item))
+                    context = replace(context, tool_refs=(*context.tool_refs, *design_refs))
+                else:
+                    context = replace(context, model_refs=(*context.model_refs, *CLI_MODEL_REFS))
+        if not local_owner and local_history_ref() in context.tool_refs:
+            context = replace(context, tool_refs=tuple(ref for ref in context.tool_refs if ref != local_history_ref()))
+        if PUBLIC_MEDIA_REF in context.tool_refs and (not own_conversation or not self._public_media_tools.available(context)):
+            context = replace(context, tool_refs=tuple(ref for ref in context.tool_refs if ref != PUBLIC_MEDIA_REF))
+        if any(desktop_capture_ref(ref) for ref in context.tool_refs) and (not local_owner or not self.desktop_capture_available()):
+            context = replace(context, tool_refs=tuple(ref for ref in context.tool_refs if not desktop_capture_ref(ref)))
+        if (any(gpt_image_ref(ref) for ref in context.tool_refs) and (not own_conversation
+                or not self._feature(context.actor, "attachment.attach") or not self._feature(context.actor, "attachment.read"))):
+            context = replace(context, tool_refs=tuple(ref for ref in context.tool_refs if not gpt_image_ref(ref)))
+        if (not NOTE_ENGINEERING_OPERATIONS.keys().isdisjoint(context.tool_refs)
+                and not self._note_engineering_context(context)):
+            context = replace(context, tool_refs=tuple(ref for ref in context.tool_refs
+                                                       if ref not in NOTE_ENGINEERING_OPERATIONS))
+        elif context.child is not None:
+            context = replace(context, tool_refs=tuple(ref for ref in context.tool_refs
+                                                       if NOTE_ENGINEERING_OPERATIONS.get(ref) != "set_default"))
         if not local_owner and not CONTROL_REFS.keys().isdisjoint(context.tool_refs):
             context = replace(context, tool_refs=tuple(ref for ref in context.tool_refs if ref not in CONTROL_REFS))
         if WINDOW_NOTE_REF in context.tool_refs and not self._window_note_write_allowed(
@@ -1404,7 +1777,8 @@ class NativeConversationHost(ConversationFramework):
         return super()._new_binding(context,
             read_child_model_notes=self._child_model_notes.prompt_snapshot if local_owner else None,
             read_compaction_retain_percent=self._compaction_preference.retain_percent,
-            read_interactive_limits=self._compaction_preference.runtime_limits)
+            read_interactive_limits=self._compaction_preference.runtime_limits,
+            read_design_template=self._read_design_template if private_design else None)
 
     def execute_agent_effect(self, binding, turn_id, effect_id, arguments, *, launch):
         # A turn admitted before the switch changed may still hold the tool declaration.
@@ -1415,6 +1789,9 @@ class NativeConversationHost(ConversationFramework):
     def _transition(self, context, turn_id, state):
         super()._transition(context, turn_id, state)
         with self._guard:
+            if state in _SETTLED_STATES or state == "cancelling":
+                self._sequence_skill_offers.pop(turn_id, None)
+                self._shared_mcp.release_disclosure(turn_id)
             self._session_sidebar.transition(context, turn_id, state)
             if state in _SETTLED_STATES and self._host_command_steers.get(context.agent_uid) == turn_id:
                 self._host_command_steers.pop(context.agent_uid)
@@ -1426,14 +1803,68 @@ class NativeConversationHost(ConversationFramework):
         agent = self._agents.owner_record(context.agent_uid)
         return agent is not None and agent.turn_id != fenced
 
-    def _authorize_tool(self, context, ref, arguments):
-        decision = super()._authorize_tool(context, ref, arguments)
+    def _fence_delegated_steer(self, context, turn_id) -> bool:
+        fenced = super()._fence_delegated_steer(context, turn_id)
+        if (fenced and self._engineering.host_commands is not None
+                and (context.control_subject is not None or context.control_current is not None)):
+            self._host_command_steers[context.agent_uid] = turn_id
+        return fenced
+
+    def _authorize_tool(self, context, ref, arguments, *, model_explanation=None, review_inputs=None):
+        authorize_exactly = super()._authorize_tool
+
+        def exact():
+            return authorize_exactly(context, ref, arguments, model_explanation=model_explanation, review_inputs=review_inputs)
+
+        decision = self._public_web_consent.authorize(context, ref, arguments, exact) if ref in WEB_OPERATIONS else exact()
         if ref == RUN_UNSANDBOXED_COMMAND_REF and decision is True:
             capture_host_command_authorization(context, arguments, "allow")
         return decision
 
-    def _consume_approval(self, pending, arguments):
-        consumed = super()._consume_approval(pending, arguments)
+    def _pending_inactive_status(self, pending):
+        status = super()._pending_inactive_status(pending)
+        if status is not None:
+            return status
+        if self._public_web_consent.pending_is_stale(pending):
+            return "invalidated"
+        if self._public_media_tools.needs_local_decision(pending):
+            current = self._public_media_tools.policy(pending.context, pending.original_arguments)
+            if current.effect_revision != pending.original_policy.effect_revision:
+                return "invalidated"
+        return None
+
+    def _settle_explicit_approval_locked(self, pending, decision, *, approval_feedback, denial_feedback,
+                                         fresh=None, beichen_operation_id=None):
+        local_human = (beichen_operation_id is None and fresh is None
+                       and self._local_approval_resolver.get() is pending.context.actor)
+        if self._public_media_tools.needs_local_decision(pending) and not local_human:
+            raise FrameworkError("approval_denied")
+        result = super()._settle_explicit_approval_locked(pending, decision, approval_feedback=approval_feedback,
+            denial_feedback=denial_feedback, fresh=fresh, beichen_operation_id=beichen_operation_id)
+        if local_human:
+            self._public_web_consent.local_decision(pending)
+        return result
+
+    def _mutate(self, actor, operation, request, key, request_sha, *, session_grants=None):
+        prior = (self._catalog.state.sessions.get(request.conversation_id)
+                 if operation == "session.policy.update" else None)
+        result = super()._mutate(actor, operation, request, key, request_sha, session_grants=session_grants)
+        if prior is not None and prior.permission_mode != request.permission_mode:
+            self._public_web_consent.revoke(prior.project_id, prior.conversation_id)
+        return result
+
+    def _invalidate_stale_approvals(self, project_id, conversation_id):
+        if project_id is not None:
+            with self._guard:
+                self._public_web_consent.revoke(project_id, conversation_id)
+        return super()._invalidate_stale_approvals(project_id, conversation_id)
+
+    def _consume_approval(self, pending, arguments, *, after_feedback=False):
+        consumed = super()._consume_approval(pending, arguments, after_feedback=after_feedback)
+        if consumed:
+            from .local_history import capture_history_approval
+
+            capture_history_approval(pending, arguments)
         if (consumed and pending.review.ref == RUN_UNSANDBOXED_COMMAND_REF
                 and (pending.mode == "auto_review" or (pending.mode == "user_approval"
                     and pending.model_ref is None and pending.review_escalation is None))):
@@ -1441,28 +1872,34 @@ class NativeConversationHost(ConversationFramework):
         if consumed and pending.review.ref == BROWSER_PAGE_OFFER_REF:
             capture_browser_offer_approval(pending.context, arguments, pending.mode, deadline=pending.deadline,
                 expires_at_unix_ms=pending.expires_at_unix_ms)
+        if consumed and pending.review.ref == PUBLIC_MEDIA_REF:
+            capture_public_media_approval(pending, arguments)
         return consumed
 
     def execute_engineering_effect(self, binding, **effect):
         return self._engineering.execute(binding, **effect)
 
-    def _runtime_event(self, context, event_id, kind, payload):
+    def _runtime_event(self, context, event_id, kind, payload, *, allow_queue_promotion=False):
+        if type(payload) is dict and PRIVATE_CITATIONS in payload:
+            raise FrameworkError("event_invalid")
         plugin_context = (self._live_plugin_requirements(context.actor)
                           if isinstance(payload, dict) and "plugin_notices" in payload else nullcontext())
         with plugin_context, self._guard:
             outputs = self.original_outputs
             if kind == "turn.state" and type(payload) is dict and payload.get("state") == "completed" and valid_object_id(event_id):
                 outputs.prepare_final(context, event_id, payload)
-            delegated_steer = (kind == "turn.command" and type(payload) is dict and payload.get("action") == "steer"
-                               and (context.control_subject is not None or context.control_current is not None)
-                               and self._engineering.host_commands is not None)
-            agent = self._agents.owner_record(context.agent_uid) if delegated_steer else None
-            sequence = super()._runtime_event(context, event_id, kind, payload)
-            # A delegated steer can deliver text, not inherit an automatic host decision.
-            if agent is not None and agent.turn_id is not None and agent.turn_id == payload.get("turn_id"):
-                self._host_command_steers[context.agent_uid] = agent.turn_id
+                record = self._citations.final_record(context, payload)
+                if record is not None:
+                    payload = {**payload, PRIVATE_CITATIONS: record}
+            sequence = super()._runtime_event(context, event_id, kind, payload, allow_queue_promotion=allow_queue_promotion)
             outputs.observe(context, sequence, kind, payload)
             return sequence
+
+    def _read_event_fields(self, actor, session, event, *, can_approve):
+        payload = event["payload"]
+        if PRIVATE_CITATIONS in payload:
+            event = {**event, "payload": {key: value for key, value in payload.items() if key != PRIVATE_CITATIONS}}
+        return super()._read_event_fields(actor, session, event, can_approve=can_approve)
 
     def engineering_sequence_visibility(self, binding):
         from core.yichen_llm_workbench.v2.browser_service_transport import SidecarBrowserServiceTransport
@@ -1485,11 +1922,33 @@ class NativeConversationHost(ConversationFramework):
         transport.observe_workbench_control(binding, fact)
 
     def _tool_policy(self, context, ref, arguments):
+        if ref in WEB_OPERATIONS:
+            policy, action_sha = super()._tool_policy(context, ref, arguments)
+            return self._public_web_consent.preview(context, ref, policy), action_sha
+
+        from core.yichen_llm_workbench.v2.conversation_computer_use import desktop_capture_ref
+        from core.yichen_llm_workbench.v2.conversation_gpt_image import gpt_image_ref
+        from .local_history import capture_history_plan, local_history_ref
         from .sequence_effect_lease import MCP_DESCRIPTOR_REF
         from .sequence_edits import sequence_edit_action
         from .tools import PLUGIN_SKILL_DESCRIPTOR_REF
         from .schedule_tools import workbench_control_action
 
+        if ref == local_history_ref():
+            capture = [context, None]
+            marker = self._local_history_context.set(capture)
+            try:
+                policy, action_sha = super()._tool_policy(context, ref, arguments)
+                if capture[1] is not None:
+                    capture_history_plan(context, ref, arguments, capture[1])
+                return policy, action_sha
+            finally:
+                self._local_history_context.reset(marker)
+        if desktop_capture_ref(ref) and (not self.desktop_capture_available() or not self._local_host_command_context(context)):
+            return ToolCapability("denied"), ""
+        if gpt_image_ref(ref) and (not self._local_host_command_context(context)
+                or not self._feature(context.actor, "attachment.attach") or not self._feature(context.actor, "attachment.read")):
+            return ToolCapability("denied"), ""
         if ref == WINDOW_NOTE_REF:
             try:
                 window_note_argument(arguments)
@@ -1521,6 +1980,26 @@ class NativeConversationHost(ConversationFramework):
             if context.child is not None or (ref in CONTROL_REFS and not self._local_host_command_context(context)):
                 return ToolCapability('denied'), ''
             return super()._tool_policy(context, ref, arguments)
+
+        if ref == SKILL_MATERIAL_DESCRIPTOR_REF:
+            from core.yichen_llm_workbench.v2.sequence_skill_transport import interactive_skill_args
+
+            try:
+                skill_ref, path, line = interactive_skill_args(arguments)
+                with self._guard:
+                    turn_id = self._agent_effects._active(context).turn_id
+                    _, row, selection = self._disclosed_sequence_skill_locked(context, turn_id, skill_ref, ref)
+                    custom = self._sequence_skill_material_rule(context)
+                if not self.sequence_preference()["enabled"]:
+                    return ToolCapability("denied"), ""
+            except (OSError, RuntimeError, ValueError):
+                return ToolCapability("denied"), ""
+            return self._review_risk_policy(context, ToolCapability("covered",
+                preview={"operation": "sequence_skill_material", "skill_ref": skill_ref,
+                         **({"path": path, "start_line": line} if path is not None else {})},
+                custom=custom, effect_revision=digest([selection.pin.model_dump(mode="json"), selection.revision]),
+                review_risk="low", review_risk_reason="installed_content_read"),
+                digest([ref, row.scope, turn_id, skill_ref, path, line, context.agent_uid, context.agent_owner_epoch]))
 
         if ref == SKILL_READ_DESCRIPTOR_REF:
             from core.yichen_llm_workbench.v2.sequence_skill_transport import skill_resource_args
@@ -1578,16 +2057,41 @@ class NativeConversationHost(ConversationFramework):
         finally:
             self._engineering_context.reset(marker)
 
-    def _tool_approval_mode(self, permission_mode, policy, *, context=None):
-        mode = super()._tool_approval_mode(permission_mode, policy, context=context)
-        if mode == "allow" and policy.effect_revision.startswith(CROSS_PROJECT_REVISION):
-            # Neither Full nor a permissive Custom/risk rule is approval of this exact foreign read.
-            return "user_approval"
-        return mode
+    def _owner_tool_policy(self, context, ref, arguments):
+        if ref == PUBLIC_MEDIA_REF:
+            self._checked_arguments(arguments)
+            return self._public_media_tools.policy(context, arguments), digest([
+                "tool", ref, arguments, context.actor.subject_id,
+                context.scope.project_id, context.scope.conversation_id, context.agent_uid, context.agent_owner_epoch,
+            ])
+        action = DESIGN_REFS.get(ref)
+        if action is None:
+            return super()._owner_tool_policy(context, ref, arguments)
+        try:
+            self._checked_arguments(arguments)
+            values = design_tool_arguments(action, arguments)
+        except FrameworkError:
+            return ToolCapability("denied"), ""
+        if not self._tool_ref_current(context, ref):
+            return ToolCapability("denied"), ""
+        writes = action in DESIGN_WRITES
+        preview = {"operation": "design." + action}
+        preview.update({key: getattr(values, key) for key in ("file_id", "format", "title", "expected_revision",
+                        "start_page", "delete_count", "page_count") if hasattr(values, key)})
+        if writes:
+            preview["pages_submitted"] = len(values.pages)
+        # The owner has opened this exact private design for editing. The normal
+        # risk/review policy still applies; page batches add no mandatory gate.
+        return (ToolCapability("covered", preview=preview, custom="allow", effect_revision=ref,
+                               review_risk="medium" if writes else "low", review_risk_reason="own_design_document"),
+                digest(["tool", ref, arguments, context.actor.subject_id, context.scope.project_id,
+                        context.scope.conversation_id, context.agent_uid, context.agent_owner_epoch]))
 
     def _effect_policy(self, actor, scope, descriptor, arguments):
         from core.shared.sequence_edit_wire import EDIT_ARGUMENT_MODELS
         from core.yichen_llm_workbench.v2.browser_service_transport import conversation_browser_policy
+        from core.yichen_llm_workbench.v2.conversation_computer_use import desktop_capture_policy
+        from core.yichen_llm_workbench.v2.conversation_gpt_image import gpt_image_policy, gpt_image_ref
         from core.yichen_llm_workbench.v2.local_document_transport import local_document_policy
         from core.yichen_llm_workbench.v2.sequence_external_transport import is_sequence_tool_ref, sequence_policy
         from core.yichen_llm_workbench.v2.tools.web import WEB_OPEN_DESCRIPTOR_REF, WEB_SEARCH_DESCRIPTOR_REF
@@ -1596,7 +2100,14 @@ class NativeConversationHost(ConversationFramework):
         from .schedule_control import TIMER_MODELS
         from .schedule_models import WorkbenchScheduleSource
         from .sequence_edits import sequence_edit_action
+        from .local_history import local_history_ref
 
+        if descriptor == local_history_ref():
+            capture = self._local_history_context.get()
+            if capture is None or capture[0].actor is not actor or capture[0].scope != scope:
+                return ToolCapability("denied")
+            policy, capture[1] = self._local_workbench_history.policy(capture[0], arguments)
+            return policy
         edit = sequence_edit_action(descriptor)
         if edit is not None:
             try:
@@ -1651,6 +2162,11 @@ class NativeConversationHost(ConversationFramework):
             if local_document.disposition == "covered" and local_document.preview["operation"] == "local_document.observe":
                 return replace(local_document, review_risk="low", review_risk_reason="scoped_local_document_read")
             return local_document
+        desktop_capture = desktop_capture_policy(descriptor, arguments)
+        if desktop_capture is not None:
+            return desktop_capture if self.desktop_capture_available() else ToolCapability("denied")
+        if gpt_image_ref(descriptor):
+            return gpt_image_policy(arguments)
         if is_sequence_tool_ref(descriptor):
             try:
                 preference = self.sequence_preference()
@@ -1710,4 +2226,8 @@ class NativeConversationHost(ConversationFramework):
             with self._native_lock:
                 self._native_actor = None
                 self._native_document_available = False
+            with self._guard:
+                self._public_web_consent.close()
+                self._sequence_skill_offers.clear()
+                self._shared_mcp.clear_disclosures()
             self._schedule_control.close()

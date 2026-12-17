@@ -137,6 +137,19 @@ impl BeichenSidecarConfig {
         self.0.with_startup_option("--ocr-runtime-root", root.into_os_string()).map(Self)
     }
 
+    /// Only the sibling conversation owner's fixed catalog and its private Skill input area.
+    pub fn with_project_skill_catalog(self, root: &Path) -> Result<Self, BeichenSidecarError> {
+        if self.0.startup_option_value("--worker-mode") == Some("repair")
+            || !root.is_absolute() || root.file_name().and_then(|name| name.to_str()) != Some("conversation_framework")
+            || root.components().any(|part| matches!(part, std::path::Component::ParentDir | std::path::Component::CurDir))
+            || root.starts_with(self.data_root()) || self.data_root().starts_with(root)
+            || root.starts_with(self.resource_root()) || self.resource_root().starts_with(root)
+        {
+            return Err(ManagedSidecarError::invalid_startup_argument());
+        }
+        self.0.with_startup_option("--project-skill-catalog", root).map(Self)
+    }
+
     /// Normal desktop workers only. It adds no dependency on Workbench startup.
     pub fn with_external_sequence_port(self) -> Result<Self, BeichenSidecarError> {
         self.0.with_external_sequence_control().map(Self)

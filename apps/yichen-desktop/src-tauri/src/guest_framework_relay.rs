@@ -1,10 +1,11 @@
 use super::*;
 use crate::beichen::DesktopBeichenState;
-use crate::framework_connector::{FrameworkDelivery, FrameworkDeliverySegment, sidecar};
+use crate::framework_connector::{FrameworkDelivery, FrameworkDeliverySegment, IngressCooldown, sidecar};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use yichen_contracts::{
-    ServerConversationGuestAiAckResult, ServerConversationGuestAiDelivery as RelayIngress,
+    ConversationGuestPublicationPartId, ServerConversationGuestAiAckResult,
+    ServerConversationGuestAiDelivery as RelayIngress,
     ServerConversationGuestAiPublishResult, ServerConversationGuestAiPullResult as RelayBatch,
     ServerConversationGuestAiRegisterResult, ServerConversationGuestAiStatusResult,
 };
@@ -20,13 +21,39 @@ struct RelaySettings {
     join_connected_servers: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Registration {
     actor_id: String,
     profile: Value,
     enabled: bool,
     status_phase: Option<&'static str>,
     status_retry_after: u64,
+    ingress_rejections: IngressCooldown,
+}
+
+#[derive(Deserialize)]
+struct GuestFrameworkDelivery {
+    #[serde(flatten)]
+    delivery: FrameworkDelivery,
+    guest_publication_segment_count: Option<u16>,
+}
+
+fn guest_part_publication_id(
+    response_id: &str,
+    batch_size: Option<u16>,
+    segment: &FrameworkDeliverySegment,
+) -> Result<Option<String>, &'static str> {
+    let Some(count) = batch_size else {
+        return Ok(None);
+    };
+    let invalid = "beichen.framework_response_invalid";
+    if segment.publication_id != format!("{response_id}:part:{}", segment.ordinal) {
+        return Err(invalid);
+    }
+    let ordinal = u16::try_from(segment.ordinal).map_err(|_| invalid)?;
+    ConversationGuestPublicationPartId::for_response(response_id, count, ordinal)
+        .map(Some)
+        .ok_or(invalid)
 }
 
 pub(super) fn start(app: AppHandle, stopped: Arc<AtomicBool>) -> Result<JoinHandle<()>, &'static str> {
@@ -133,7 +160,7 @@ fn tick(
         thread::scope(|workers| {
             let mut handles = Vec::new();
             for entry in batch {
-                let registration = registrations.get(&entry.workspace_id).cloned();
+                let mut registration = registrations.remove(&entry.workspace_id).unwrap_or_default();
                 let identity = &*identity;
                 let runtime = &*runtime;
                 let beichen = &*beichen;
@@ -142,7 +169,7 @@ fn tick(
                 handles.push((
                     entry.workspace_id.clone(),
                     workers.spawn(move || {
-                        relay_peer(
+                        let result = relay_peer(
                             app,
                             identity,
                             runtime,
@@ -151,9 +178,10 @@ fn tick(
                             entry,
                             profile,
                             settings.join_connected_servers,
-                            registration.as_ref(),
+                            &mut registration,
                             stopped,
-                        )
+                        );
+                        (registration, result)
                     }),
                 ));
             }
@@ -163,16 +191,15 @@ fn tick(
                 .collect();
             for (workspace, result) in results {
                 match result {
-                    Ok(Ok(registration)) => {
+                    Ok((registration, result)) => {
+                        // Retain an observed rejection even if ingress or delivery failed.
                         registrations.insert(workspace, registration);
+                        if let Err(code) = result {
+                            crate::interconnect_debug::record(
+                                "guest_framework.relay", Some(code), 0, None, None,
+                            );
+                        }
                     }
-                    Ok(Err(code)) => crate::interconnect_debug::record(
-                        "guest_framework.relay",
-                        Some(code),
-                        0,
-                        None,
-                        None,
-                    ),
                     Err(_) => crate::interconnect_debug::record(
                         "guest_framework.relay",
                         Some("interconnect.guest_relay_worker_failed"),
@@ -334,6 +361,27 @@ fn finish_peer_delivery<T>(
     Ok(delivered)
 }
 
+fn drain_ingress_batch(
+    batch: RelayBatch,
+    actor_id: &str,
+    mut process: impl FnMut(RelayIngress) -> Result<bool, &'static str>,
+) -> Result<(), &'static str> {
+    batch.validate().map_err(|_| "remote.response_invalid")?;
+    if batch.actor_id != actor_id {
+        return Err("remote.response_binding_invalid");
+    }
+    for ingress in batch.deliveries {
+        if ingress.message.author_member_id == actor_id {
+            return Err("remote.response_binding_invalid");
+        }
+        // A Guest ACK accepts the entire issued prefix, not just this event.
+        if !process(ingress)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn relay_peer(
     app: &AppHandle,
     identity: &DesktopIdentityState,
@@ -343,16 +391,16 @@ fn relay_peer(
     entry: &KnownWorkspaceConnection,
     profile: &Value,
     enabled: bool,
-    previous: Option<&Registration>,
+    registration: &mut Registration,
     stopped: &AtomicBool,
-) -> Result<Registration, &'static str> {
+) -> Result<(), &'static str> {
     let source = scope.profile.personal_workspace_id();
     let mut known = entry.clone();
-    let unchanged = previous.is_some_and(|old| {
-        old.profile == *profile && old.enabled == enabled && !old.actor_id.is_empty()
-    });
+    let unchanged = registration.profile == *profile
+        && registration.enabled == enabled
+        && !registration.actor_id.is_empty();
     let actor_id = if unchanged {
-        previous.unwrap().actor_id.clone()
+        registration.actor_id.clone()
     } else {
         let response: ServerConversationGuestAiRegisterResult = serde_json::from_value(invoke(identity, runtime, scope, &mut known, "conversation.guest_ai_register", json!({
             "source_workspace_id":source,"display_name":profile["display_name"],
@@ -373,12 +421,12 @@ fn relay_peer(
     };
     let media_supported=media::supported(identity,runtime,scope,&mut known,stopped)?;
     let mut status_phase = if unchanged {
-        previous.and_then(|old| old.status_phase)
+        registration.status_phase
     } else {
         None
     };
     let mut status_retry_after = if unchanged {
-        previous.map_or(0, |old| old.status_retry_after)
+        registration.status_retry_after
     } else {
         0
     };
@@ -438,39 +486,45 @@ fn relay_peer(
             stopped,
         )?)
         .map_err(|_| "beichen.guest_relay_response_invalid")?;
-        batch.validate().map_err(|_| "remote.response_invalid")?;
-        if batch.actor_id != actor_id {
-            return Err("remote.response_binding_invalid");
-        }
-        for ingress in batch.deliveries {
-            if ingress.message.author_member_id == actor_id {
-                return Err("remote.response_binding_invalid");
+        drain_ingress_batch(batch, &actor_id, |ingress| {
+            let mut submission = None;
+            if !registration.ingress_rejections.submit(
+                &actor_id,
+                &ingress.message.message_id,
+                std::time::Instant::now(),
+                || {
+                    require_active(identity, runtime, scope, &known.workspace_id, stopped)?;
+                    let mut payload = ingress_payload(&known.workspace_id, &ingress);
+                    if media_supported {
+                        let native_content = media::ingress(app, identity, runtime, scope,
+                            &mut known, &source, &actor_id, &ingress, stopped)?;
+                        payload = media::submission_payload(payload, native_content);
+                    }
+                    require_active(identity, runtime, scope, &known.workspace_id, stopped)?;
+                    let accepted = sidecar(
+                        beichen,
+                        &scope.native.owner_person_id,
+                        media::submission_operation(media_supported),
+                        payload.clone(),
+                    )
+                    .inspect_err(|code| {
+                        crate::interconnect_debug::record(
+                            "guest_framework.submit", Some(code), 0, None, None,
+                        );
+                    })?;
+                    match accepted.get("accepted").and_then(Value::as_bool) {
+                        Some(true) => {
+                            submission = Some((payload, accepted));
+                            Ok(())
+                        }
+                        Some(false) => Err("beichen.framework_ingress_rejected"),
+                        None => Err("beichen.guest_relay_response_invalid"),
+                    }
+                },
+            )? {
+                return Ok(false);
             }
-            require_active(identity, runtime, scope, &known.workspace_id, stopped)?;
-            let mut payload=ingress_payload(&known.workspace_id, &ingress);
-            if media_supported {
-                let native_content=media::ingress(app,identity,runtime,scope,&mut known,&source,&actor_id,&ingress,stopped)?;
-                payload=media::submission_payload(payload,native_content);
-            }
-            require_active(identity,runtime,scope,&known.workspace_id,stopped)?;
-            let accepted = sidecar(
-                beichen,
-                &scope.native.owner_person_id,
-                media::submission_operation(media_supported),
-                payload.clone(),
-            )
-            .inspect_err(|code| {
-                crate::interconnect_debug::record(
-                    "guest_framework.submit",
-                    Some(code),
-                    0,
-                    None,
-                    None,
-                );
-            })?;
-            if accepted["accepted"] != true {
-                return Err("beichen.framework_ingress_rejected");
-            }
+            let (payload, accepted) = submission.ok_or("beichen.guest_relay_response_invalid")?;
             crate::interconnect_runtime::conversation_media_native::bind_received_bundle_run(app,scope,payload.get("native_content"),&accepted)?;
             let ack: ServerConversationGuestAiAckResult = serde_json::from_value(invoke(identity, runtime, scope, &mut known, "conversation.guest_ai_ack", json!({
                 "source_workspace_id":source,"actor_id":actor_id,"sequence":ingress.message.workspace_event_sequence,
@@ -480,8 +534,8 @@ fn relay_peer(
             {
                 return Err("remote.response_binding_invalid");
             }
-        }
-        Ok(())
+            Ok(true)
+        })
     })();
     finish_peer_delivery(ingress_result, || {
         // Accepted runs finish even after disabling admission. Closing any view is irrelevant.
@@ -490,12 +544,15 @@ fn relay_peer(
             beichen,
             &scope.native.owner_person_id,
             "framework.responses.claim",
-            json!({"workspace_id":known.workspace_id,"limit":32}),
+            json!({"workspace_id":known.workspace_id,"limit":32,"guest_publication_parts_v1":media_supported}),
         )?;
-        let deliveries: Vec<FrameworkDelivery> =
+        let deliveries: Vec<GuestFrameworkDelivery> =
             serde_json::from_value(claimed["deliveries"].clone())
                 .map_err(|_| "beichen.framework_response_invalid")?;
-        for delivery in deliveries {
+        for GuestFrameworkDelivery {
+            delivery,
+            guest_publication_segment_count,
+        } in deliveries {
             let segments = if delivery.segments.is_empty() {
                 vec![FrameworkDeliverySegment {
                     publication_id: delivery.response_id.clone(),
@@ -510,8 +567,18 @@ fn relay_peer(
             let mut receipts = Vec::new();
             let mut status = "delivered";
             for segment in segments {
-                match media::publish(app,identity,runtime,scope,&mut known,&source,&actor_id,&delivery.conversation_id,
-                    &segment,media_supported,stopped) {
+                let published = guest_part_publication_id(
+                    &delivery.response_id,
+                    guest_publication_segment_count,
+                    &segment,
+                )
+                .and_then(|id| {
+                    media::publish(
+                        app, identity, runtime, scope, &mut known, &source, &actor_id,
+                        &delivery.conversation_id, &segment, id.as_deref(), media_supported, stopped,
+                    )
+                });
+                match published {
                     Ok(receipt) => {
                         receipts.push(
                         json!({"ordinal":segment.ordinal,"platform_message_id":receipt.message_id}),
@@ -553,19 +620,42 @@ fn relay_peer(
                 }),
             )?;
         }
-        Ok(Registration {
-            actor_id,
-            profile: profile.clone(),
-            enabled,
-            status_phase,
-            status_retry_after,
-        })
-    })
+        Ok(())
+    })?;
+    registration.actor_id = actor_id;
+    registration.profile = profile.clone();
+    registration.enabled = enabled;
+    registration.status_phase = status_phase;
+    registration.status_retry_after = status_retry_after;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guest_wire_parts_use_the_persisted_full_count_and_keep_local_settlement_ids() {
+        let response = "resp_0123456789abcdef0123456789abcdef";
+        let original_id = format!("{response}:part:2");
+        let original = json!({
+            "response_id": response, "lease_token": "lease", "conversation_id": "thread",
+            "text": "", "segments": [{"publication_id": original_id, "ordinal": 2, "text": "last"}],
+        });
+        let old: GuestFrameworkDelivery = serde_json::from_value(original.clone()).unwrap();
+        let segment = &old.delivery.segments[0];
+        assert_eq!(guest_part_publication_id(response, old.guest_publication_segment_count, segment), Ok(None));
+        let mut selected = original;
+        selected["guest_publication_segment_count"] = json!(3);
+        let resumed: GuestFrameworkDelivery = serde_json::from_value(selected).unwrap();
+        let tail = &resumed.delivery.segments[0];
+        assert_eq!(tail.publication_id, original_id);
+        assert_eq!(tail.ordinal, 2);
+        assert_eq!(guest_part_publication_id(response, resumed.guest_publication_segment_count, tail).unwrap().as_deref(),
+            Some("ycp1:7e94dcb519924c45ef5cb31db21ebcc2:3:2"));
+        assert!(guest_part_publication_id(response, Some(2), tail).is_err());
+        assert!(guest_part_publication_id("another-response", Some(3), tail).is_err());
+    }
 
     #[test]
     fn ingress_failure_does_not_starve_accepted_outgoing_delivery() {
@@ -577,6 +667,71 @@ mod tests {
         assert!(delivered);
         assert_eq!(result, Err("remote.ack_failed"));
         assert_eq!(finish_peer_delivery(Ok(()), || Ok(7)), Ok(7));
+    }
+
+    #[test]
+    fn guest_cooldown_leaves_the_issued_prefix_pending_and_keeps_outbound_live() {
+        use yichen_contracts::{ServerConversationIngressAuthorKind, ServerConversationMessage, ServerRoleKind};
+
+        let mut registration = Registration::default();
+        let now = std::time::Instant::now();
+        let actor = "a".repeat(32);
+        let other_actor = "b".repeat(32);
+        let mut tick = |actor_id: &str, age, submit_error: Option<&'static str>, ack_error: Option<&'static str>| {
+            let batch = RelayBatch {
+                actor_id: actor_id.to_owned(),
+                watermark: 0,
+                deliveries: (1..=2).map(|sequence| RelayIngress {
+                    message: ServerConversationMessage {
+                        message_id: format!("{sequence:032x}"),
+                        thread_id: format!("{:032x}", sequence + 10),
+                        author_member_id: "c".repeat(32),
+                        author_display_name: "Sender".to_owned(),
+                        author_role_id: "member".to_owned(),
+                        author_role_label: "Member".to_owned(),
+                        author_role_kind: ServerRoleKind::Member,
+                        reply_to_message_id: None,
+                        body_text: "hello".to_owned(),
+                        thread_sequence: 1,
+                        workspace_event_sequence: sequence,
+                        created_at_unix_ms: 1,
+                    },
+                    group: true,
+                    local_owner: false,
+                    author_kind: ServerConversationIngressAuthorKind::User,
+                }).collect(),
+            };
+            let mut submitted = Vec::new();
+            let mut ack_attempted = Vec::new();
+            let ingress = drain_ingress_batch(batch, actor_id, |event| {
+                let message = event.message;
+                if !registration.ingress_rejections.submit(actor_id, &message.message_id,
+                    now + Duration::from_secs(age), || {
+                        submitted.push(message.workspace_event_sequence);
+                        submit_error.map_or(Ok(()), Err)
+                    })?
+                {
+                    return Ok(false);
+                }
+                ack_attempted.push(message.workspace_event_sequence);
+                ack_error.map_or(Ok(true), Err)
+            });
+            let mut delivered = false;
+            let result = finish_peer_delivery(ingress, || { delivered = true; Ok(()) });
+            assert!(delivered);
+            (result, submitted, ack_attempted)
+        };
+
+        let rejected = "beichen.framework_ingress_rejected";
+        assert_eq!(tick(&actor, 0, Some(rejected), None), (Err(rejected), vec![1], vec![]));
+        assert_eq!(tick(&actor, 5, None, None), (Ok(()), vec![], vec![]));
+        assert_eq!(tick(&other_actor, 5, None, None), (Ok(()), vec![1, 2], vec![1, 2]));
+
+        let transient = "remote.connection_unavailable";
+        let ack_failed = "remote.mutation_outcome_unknown";
+        assert_eq!(tick(&actor, 30, Some(transient), None), (Err(transient), vec![1], vec![]));
+        assert_eq!(tick(&actor, 31, None, Some(ack_failed)), (Err(ack_failed), vec![1], vec![1]));
+        assert_eq!(tick(&actor, 32, None, None), (Ok(()), vec![1, 2], vec![1, 2]));
     }
 
     #[test]

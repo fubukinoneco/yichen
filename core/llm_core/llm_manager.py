@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+import hashlib
+import json
 import threading
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
@@ -56,6 +58,7 @@ class _ChannelVersion:
     channel: ChannelConfig = field(repr=False)
     adapter: ProviderAdapter = field(repr=False)
     authority_generation: int
+    recovery_generations: tuple[int, int] | None = field(repr=False)
     version_id: str = field(default_factory=lambda: uuid4().hex)
     close: Callable[[], None] = field(init=False, repr=False)
 
@@ -74,6 +77,24 @@ class RouteSnapshot:
     def restricting(self, keys: set[RouteKey]) -> RouteSnapshot:
         return RouteSnapshot(self.revision, self._owner,
                              MappingProxyType({key: self._routes[key] for key in keys if key in self._routes}))
+
+    def interaction_binding(self, scope: dict[str, Any]) -> str | None:
+        """Equality evidence for a human wait, never a reusable execution handle."""
+        routes = []
+        for (channel_id, model_id, op), version in sorted(self._routes.items()):
+            if version.recovery_generations is None:
+                return None
+            channel = version.channel
+            model = next(item for item in channel.models if item.model_id == model_id)
+            routes.append((
+                channel_id, model_id, op.value, version.authority_generation, version.recovery_generations,
+                channel.model_dump(mode="json", exclude={"api_key", "credential_ref", "models"}),
+                model.provider_model, sorted(model.operations), sorted(model.capabilities), model.default_parameters,
+            ))
+        if not routes:
+            return None
+        payload = json.dumps(["interaction-v1", scope, routes], sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def channel_revoked_error() -> ErrorInfo:
@@ -133,9 +154,17 @@ class LLMManager:
                 if frozen.credential_ref:
                     frozen = frozen.model_copy(update={"api_key": channel_credential(frozen), "credential_ref": ""})
                 nonce = config.channel_authority_generations.get(channel.channel_id, 0)
+                # Legacy environment values can change without the registry advancing a generation.
+                generations = None
+                if not channel.credential_ref and (
+                    channel.auth_kind == "none" or channel.channel_id in config.credential_generations
+                ):
+                    generations = (config.channel_generations.get(channel.channel_id, 0),
+                                   config.credential_generations.get(channel.channel_id, 0))
                 version = self._versions.get(channel.channel_id)
-                if version is None or version.channel != frozen or version.authority_generation != nonce:
-                    version = _ChannelVersion(frozen, self._create_adapter(frozen), nonce)
+                if (version is None or version.channel != frozen or version.authority_generation != nonce
+                        or version.recovery_generations != generations):
+                    version = _ChannelVersion(frozen, self._create_adapter(frozen), nonce, generations)
                     self._owned_versions.add(version)
                 versions[channel.channel_id] = version
             # Keep references to the old versions until after releasing the lock.

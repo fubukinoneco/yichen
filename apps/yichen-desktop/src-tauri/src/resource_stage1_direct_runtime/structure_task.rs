@@ -4,19 +4,24 @@
 use super::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use yichen_contracts::{ResourceStage1SessionStage, ResourceStage1SessionStatus};
-use yichen_resource::ResourceStructureTaskRecord;
-use yichen_resource::stage1_direct_prompts::{
-    ResourceStage1DirectPromptKind, render_stage1_direct_prompt_from_catalog,
+use yichen_contracts::{
+    ResourceStage1SessionStage, ResourceStage1SessionStatus, ResourceStage1ToolContext,
 };
+use yichen_resource::ResourceStructureTaskRecord;
+#[path = "structure_request.rs"]
+mod structure_request;
+pub(crate) use structure_request::STRUCTURE_TASK_PORT;
+pub(crate) use structure_request::structure_prompt_preview;
+use structure_request::{POOL_EXHAUSTED, capacity_refusal};
 
 use crate::llm_workbench::WORKBENCH_TASK_INTERRUPTED as INTERRUPTED;
 
-pub(crate) const STRUCTURE_TASK_PORT: &str = "port:llm-workbench-resource-structure-v2";
 const TASK_PROTOCOL_INVALID: &str = "resource.structure.task_protocol_invalid";
 const TRANSPORT_UNAVAILABLE: &str = "resource.structure.task_transport_unavailable";
 const UNCONFIRMED: &str = "resource.structure.task_unconfirmed";
 const CHAT_UNCONFIGURED: &str = "llm.workbench.chat_unconfigured";
+const FORBIDDEN: &str = "llm.workbench.operation_forbidden";
+const REQUEST_INVALID: &str = "llm.workbench.request_invalid";
 const REPORT_DRAIN_LIMIT: usize = 4;
 const STRUCTURE_TASK_LEASE_RENEWAL_MARGIN_MS: u64 = 60 * 60 * 1_000;
 
@@ -46,38 +51,10 @@ fn task_call(
         .map_err(|error| match error.code.as_str() {
             INTERRUPTED => INTERRUPTED,
             CHAT_UNCONFIGURED => CHAT_UNCONFIGURED,
+            FORBIDDEN => FORBIDDEN,
+            REQUEST_INVALID => REQUEST_INVALID,
             _ => TRANSPORT_UNAVAILABLE,
         })
-}
-
-fn structure_submission(
-    runtime: &Stage1DirectRuntimeSnapshot,
-    external: &str,
-) -> Result<Value, &'static str> {
-    let goal = render_stage1_direct_prompt_from_catalog(
-        &runtime.session.direct_prompt_catalog,
-        ResourceStage1DirectPromptKind::Boundary,
-        None,
-    )
-    .map_err(|_| RUNTIME_STATE_INVALID)?;
-    // The established structure policy is submitted once. Workbench owns its
-    // plan, reviews, model selection, budgets and terminal decision.
-    Ok(json!({
-        "schema_version":"2.0", "operation":"llm.task.submit",
-        "caller_idempotency_key":external, "external_task_ref":external,
-        "task_port_ref":STRUCTURE_TASK_PORT, "goal":goal.replace(['\n', '\r'], " "),
-        "acceptance_contract": {
-            "summary":"Determine and submit the complete resource-item boundary structure of this package.",
-            "criteria":[
-                "Inspect the package through the resource structure directory tools.",
-                "Select existing relative paths with no duplicate or ancestor/descendant overlap.",
-                "Use an empty selection only when the host-authorized force rebuild exposes no visible source entries.",
-                "Commit the complete selection through resource_structure_complete_structure and obtain accepted=true."
-            ],
-            "forbidden_outcomes":["Treating a prose answer as a committed structure.","Publishing facts or information outside this structure task."]
-        },
-        "context":{}, "business_input":{}
-    }))
 }
 
 impl ResourceStage1DirectRuntime {
@@ -117,6 +94,21 @@ impl ResourceStage1DirectRuntime {
         }
         if runtime.session.status == ResourceStage1SessionStatus::Cancelling {
             return self.finish_local_cancellation_without_route(request, &runtime);
+        }
+        // The child pause blocks new work. Only a quiescent binding set lets
+        // us acknowledge the parent; existing Tasks still need their reports.
+        if runtime.session.status == ResourceStage1SessionStatus::Paused
+            && paused_session_binding_to_poll(&runtime).is_none()
+        {
+            match runtime.parent_control_state {
+                ResourceManagerIndexControlState::PauseRequested => {
+                    return self.acknowledge_parent_pause(request, &runtime);
+                }
+                ResourceManagerIndexControlState::Paused => {
+                    return Ok(ResourceStage1DirectRuntimeOutcome::Paused);
+                }
+                _ => {}
+            }
         }
         if runtime.session.status == ResourceStage1SessionStatus::Queued {
             if !runtime.parent_accepts_new_work {
@@ -172,7 +164,19 @@ impl ResourceStage1DirectRuntime {
         if task.workspace_id != request.workspace_id {
             return Err(TASK_PROTOCOL_INVALID);
         }
-        let session = if task.submit_started {
+        let first_dispatch = binding.state == ResourceStage1RunBindingState::Prepared;
+        if first_dispatch && (task.submit_started || task.execution_ref.is_some()) {
+            return Err(TASK_PROTOCOL_INVALID);
+        }
+        if !first_dispatch && !task.submit_started {
+            // An older, split-transaction Submitted row cannot authorize a
+            // first dispatch or prove that it is safe to checkpoint a pause.
+            if !runtime.parent_accepts_new_work {
+                return Ok(ResourceStage1DirectRuntimeOutcome::Waiting);
+            }
+            return self.fail_structure_task_before_handoff(request, &task, UNCONFIRMED, now);
+        }
+        let session = if !first_dispatch {
             let (session, failure) = match self.original_structure_session(identity, &task)? {
                 Some(session) if session.require_current().is_ok() => (Some(session), None),
                 Some(session)
@@ -207,60 +211,38 @@ impl ResourceStage1DirectRuntime {
                 .capture_native_session(&scope, &trace)
                 .map_err(|_| TRANSPORT_UNAVAILABLE)?
         };
-        if binding.state == ResourceStage1RunBindingState::Prepared {
-            if !runtime.parent_accepts_new_work {
-                return Ok(ResourceStage1DirectRuntimeOutcome::Paused);
+        let may_submit = if first_dispatch {
+            let Some(context) = self.install_structure_task_route(request, &task, &session, now)?
+            else {
+                return Ok(ResourceStage1DirectRuntimeOutcome::Deferred);
+            };
+            if !self.begin_structure_task_dispatch(request, &task, &session, &context, now)? {
+                return Ok(ResourceStage1DirectRuntimeOutcome::Deferred);
             }
-            self.store
-                .submit_stage1_direct_binding_for_index_run(
-                    SubmitStage1DirectBindingForIndexRunRequest {
-                        lookup: request.lookup(),
-                        binding_id: &binding.binding_id,
-                        updated_at_unix_ms: now,
-                    },
-                )
-                .map_err(|_| RUNTIME_STORAGE_UNAVAILABLE)?;
-        }
-        let route_lease_is_current =
-            binding.expires_at_unix_ms > now.saturating_add(STRUCTURE_TASK_LEASE_RENEWAL_MARGIN_MS);
-        if runtime.parent_accepts_new_work
-            && (!route_lease_is_current
-                || !self.routed_authority_is_current(&request.owner_id, &binding.binding_id)?)
-        {
-            self.install_structure_task_route(request, &task, &session, now)?;
-        }
-        if task.execution_ref.is_none() {
-            if !runtime.parent_accepts_new_work {
-                return Ok(ResourceStage1DirectRuntimeOutcome::Paused);
-            }
-            let first_dispatch = !task.submit_started;
-            if first_dispatch {
-                // Only a currently authorized first dispatch can install a live witness.
-                // Publish it before the durable submit boundary so the independent
-                // cancellation worker cannot mistake a racing dispatch for a cold task.
-                self.live_structure_sessions
-                    .lock()
-                    .map_err(|_| RUNTIME_GATE_UNAVAILABLE)?
-                    .insert(task.external_task_ref.clone(), session.clone());
-                self.store
-                    .mark_resource_structure_task_submit_started(
-                        request.lookup(),
-                        &task.external_task_ref,
-                        now,
-                    )
-                    .map_err(|_| RUNTIME_STORAGE_UNAVAILABLE)?;
-                task.submit_started = true;
-            } else {
-                // A lease refresh may have taken time. Recheck the original
-                // parent before retrying an unresolved submit, never after revoke.
+            task.submit_started = true;
+            true
+        } else if runtime.parent_accepts_new_work {
+            let route_lease_is_current =
+                binding.expires_at_unix_ms > now.saturating_add(STRUCTURE_TASK_LEASE_RENEWAL_MARGIN_MS);
+            let route_ready = (route_lease_is_current
+                && self.routed_authority_is_current(&request.owner_id, &binding.binding_id)?)
+                || self.install_structure_task_route(request, &task, &session, now)?.is_some();
+            if route_ready && task.execution_ref.is_none() {
+                // Keep the existing same-worker idempotent check only while
+                // the original parent still admits work, including after a lease refresh.
                 let current = self.load_runtime(request)?;
                 if let Some(outcome) = self.local_parent_cancellation_outcome(request, &current)? {
                     return Ok(outcome);
                 }
-                if !current.parent_accepts_new_work {
-                    return Ok(ResourceStage1DirectRuntimeOutcome::Paused);
-                }
+                current.parent_accepts_new_work
+                    && current.session.status == ResourceStage1SessionStatus::Running
+            } else {
+                false
             }
+        } else {
+            false
+        };
+        if may_submit {
             match submit_structure_task_execution(
                 &self.store,
                 &self.workbench,
@@ -270,23 +252,43 @@ impl ResourceStage1DirectRuntime {
                 now,
             ) {
                 Ok(Some(execution)) => task.execution_ref = Some(execution),
-                Ok(None) => return Ok(ResourceStage1DirectRuntimeOutcome::Waiting),
-                Err(CHAT_UNCONFIGURED) => {
+                Ok(None) if now.saturating_sub(request.stage1_started_at_unix_ms)
+                    < yichen_contracts::RESOURCE_STAGE1_TASK_TIMEOUT_DEFAULT_SECONDS * 1_000 =>
+                {
+                    return Ok(ResourceStage1DirectRuntimeOutcome::Waiting);
+                }
+                // A transport timeout or an aggregate protocol error is not proof
+                // that a dispatched Task did not run. Keep the original witness
+                // available to the late-report drain, but free this resource worker.
+                Ok(None) | Err(UNCONFIRMED) | Err(TASK_PROTOCOL_INVALID) => {
+                    self.store.fail_stage1_direct_session_for_index_run(request.lookup(), UNCONFIRMED, now)
+                        .map_err(|_| RUNTIME_STORAGE_UNAVAILABLE)?;
+                    self.release_session_authorities(&request.owner_id, &task.session_id);
+                    return Ok(ResourceStage1DirectRuntimeOutcome::Failed);
+                }
+                Err(code @ (CHAT_UNCONFIGURED | FORBIDDEN | POOL_EXHAUSTED)) => {
                     return self.fail_structure_task_before_handoff(
                         request,
                         &task,
-                        CHAT_UNCONFIGURED,
+                        code,
                         now,
                     );
                 }
                 Err(error) => return Err(error),
             };
         }
+        // A pause never uses submit to discover a missing acceptance. A
+        // report matching the exact original external ref can still bind it.
         let Some(report) = pull_report(&self.store, &self.workbench, &task, &session, now)? else {
             return Ok(ResourceStage1DirectRuntimeOutcome::Waiting);
         };
         session.require_current()?;
         let refreshed = self.load_runtime(request)?;
+        let refreshed_now = current_runtime_now(&refreshed)?;
+        let refreshed = self.synchronize_parent_control(request, refreshed, refreshed_now)?;
+        if let Some(outcome) = self.local_parent_cancellation_outcome(request, &refreshed)? {
+            return Ok(outcome);
+        }
         let state = report_domain_state(&report)?;
         if state != LlmWorkbenchRunState::Succeeded {
             match verify_resource_boundary_stage1_preview_fence(
@@ -328,8 +330,9 @@ impl ResourceStage1DirectRuntime {
                     );
                     return Ok(outcome);
                 }
-                Err(_) => return Ok(ResourceStage1DirectRuntimeOutcome::Waiting),
-                Ok(_) => {}
+                // A failed/cancelled Task has nothing to publish; an unreadable
+                // directory is not a reason to wait for the terminal report again.
+                Err(_) | Ok(_) => {}
             }
         }
         let binding = binding_by_id(&refreshed, &task.binding_id)?;
@@ -415,7 +418,10 @@ impl ResourceStage1DirectRuntime {
             "structure_task_{}",
             ipc::random_hex(16).map_err(|_| RUNTIME_RANDOM_UNAVAILABLE)?
         );
-        let submission = structure_submission(runtime, &external)?;
+        let submission = structure_request::desktop_structure_submission(
+            &runtime.session.direct_prompt_catalog, &external, request.force_structure_rebuild,
+        )
+            .map_err(|_| RUNTIME_STATE_INVALID)?;
         let input_hash = format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&submission).map_err(|_| RUNTIME_STATE_INVALID)?)
@@ -473,25 +479,28 @@ impl ResourceStage1DirectRuntime {
         task: &ResourceStructureTaskRecord,
         session: &NativeWorkbenchSession,
         now: u64,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Option<ResourceStage1ToolContext>, &'static str> {
         let token = ipc::random_hex(32).map_err(|_| RUNTIME_RANDOM_UNAVAILABLE)?;
         let lease_expires_at_unix_ms = now
             .checked_add(STAGE1_DIRECT_AUTHORITY_TTL_MS)
             .ok_or(RUNTIME_STATE_INVALID)?;
-        let context = self
-            .store
-            .acquire_resource_structure_task_context(
-                request.lookup(),
-                &task.binding_id,
-                &token,
-                now,
-                lease_expires_at_unix_ms,
-            )
-            .map_err(|_| RUNTIME_STORAGE_UNAVAILABLE)?;
+        let context = match self.store.acquire_resource_structure_task_context(
+            request.lookup(),
+            &task.binding_id,
+            &token,
+            now,
+            lease_expires_at_unix_ms,
+        ) {
+            Ok(context) => context,
+            Err(error) if error.kind() == ResourceIdentityErrorKind::RevisionConflict => {
+                return Ok(None);
+            }
+            Err(_) => return Err(RUNTIME_STORAGE_UNAVAILABLE),
+        };
         let dispatcher = Arc::new(
             ResourceStage1HostToolDispatcher::new(
                 Arc::clone(&self.store),
-                context,
+                context.clone(),
                 ResourceStage1BoundaryScanContext {
                     package_root: request.package_root.clone(),
                     ignored_root_entry_names: request.ignored_root_entry_names.clone(),
@@ -503,6 +512,11 @@ impl ResourceStage1DirectRuntime {
         let handler: LlmWorkbenchBackgroundHostRequestHandler =
             Arc::new(move |request| dispatcher.dispatch_structure_task(request));
         let trace = ipc::fresh_trace().map_err(|_| RUNTIME_CLOCK_UNAVAILABLE)?;
+        let process = self
+            .workbench
+            .sidecar_process_id_for_actor(&request.owner_id, &trace)
+            .map_err(|_| TRANSPORT_UNAVAILABLE)?
+            .ok_or(TRANSPORT_UNAVAILABLE)?;
         let route = self
             .workbench
             .register_resource_structure_task_route(
@@ -512,15 +526,60 @@ impl ResourceStage1DirectRuntime {
                 handler,
                 &trace,
             )
-            .map_err(|_| "resource.structure.task_transport_unavailable")?;
-        let process = self
-            .workbench
-            .sidecar_process_id_for_actor(&request.owner_id, &trace)
-            .map_err(|_| "resource.structure.task_transport_unavailable")?
-            .ok_or("resource.structure.task_transport_unavailable")?;
-        session.require_current()?;
-        self.install_recovered_route(&task.binding_id, &task.session_id, route, process)?;
-        Ok(())
+            .map_err(|_| TRANSPORT_UNAVAILABLE)?;
+        // Renewal replaces the same exact route name inside the bridge. Do
+        // not unregister the previous handle after successful replacement.
+        if let Err(error) =
+            self.install_recovered_route(&task.binding_id, &task.session_id, route.clone(), process)
+        {
+            let _ = self
+                .workbench
+                .unregister_background_host_route_for_actor(&request.owner_id, &trace, &route);
+            return Err(error);
+        }
+        Ok(Some(context))
+    }
+
+    fn begin_structure_task_dispatch(
+        &self,
+        request: &ResourceStage1DirectRuntimeRequest,
+        task: &ResourceStructureTaskRecord,
+        session: &NativeWorkbenchSession,
+        context: &ResourceStage1ToolContext,
+        now: u64,
+    ) -> Result<bool, &'static str> {
+        let begun = (|| {
+            session.require_current()?;
+            let dispatch_now = ipc::unix_time_ms()
+                .map_err(|_| RUNTIME_CLOCK_UNAVAILABLE)?
+                .max(now);
+            // Cancellation can see the committed marker on another connection
+            // immediately. Publish its local witness first, without keeping
+            // this mutex or any database lock across a Workbench call.
+            self.state.live_structure_sessions
+                .lock()
+                .map_err(|_| RUNTIME_GATE_UNAVAILABLE)?
+                .insert(task.external_task_ref.clone(), session.clone());
+            match self.store.begin_resource_structure_task_dispatch(
+                request.lookup(),
+                &task.workspace_id,
+                context,
+                dispatch_now,
+            ) {
+                Ok(()) => Ok(true),
+                Err(error) if error.kind() == ResourceIdentityErrorKind::RevisionConflict => {
+                    Ok(false)
+                }
+                Err(_) => Err(RUNTIME_STORAGE_UNAVAILABLE),
+            }
+        })();
+        if !matches!(begun, Ok(true)) {
+            // This pass will not send. Drop its standby capability under the
+            // execution gate, before a resume can register the same route.
+            let _ = self.forget_structure_session(&task.external_task_ref);
+            self.release_binding_authority(&request.owner_id, &task.binding_id);
+        }
+        begun
     }
 
     fn original_structure_session(
@@ -528,7 +587,7 @@ impl ResourceStage1DirectRuntime {
         identity: &DesktopIdentityState,
         task: &ResourceStructureTaskRecord,
     ) -> Result<Option<NativeWorkbenchSession>, &'static str> {
-        let session = self
+        let session = self.state
             .live_structure_sessions
             .lock()
             .map_err(|_| RUNTIME_GATE_UNAVAILABLE)?
@@ -550,7 +609,7 @@ impl ResourceStage1DirectRuntime {
     }
 
     fn forget_structure_session(&self, external_ref: &str) -> Result<(), &'static str> {
-        self.live_structure_sessions
+        self.state.live_structure_sessions
             .lock()
             .map_err(|_| RUNTIME_GATE_UNAVAILABLE)?
             .remove(external_ref);
@@ -629,7 +688,12 @@ fn submit_structure_task_execution(
     ) {
         Ok(response) => response,
         Err(INTERRUPTED) => return Err(INTERRUPTED),
-        Err(CHAT_UNCONFIGURED) if first_dispatch => return Err(CHAT_UNCONFIGURED),
+        Err(code @ (CHAT_UNCONFIGURED | FORBIDDEN)) => {
+            return Err(if first_dispatch { code } else { UNCONFIRMED });
+        }
+        // The frozen bridge deliberately folds several protocol errors into
+        // this code, including cases without a definitive admission outcome.
+        Err(REQUEST_INVALID) => return Err(UNCONFIRMED),
         Err(_) => return Ok(None),
     };
     if response.get("schema_version").and_then(Value::as_str) != Some("2.0")
@@ -640,7 +704,7 @@ fn submit_structure_task_execution(
         return Err(TASK_PROTOCOL_INVALID);
     }
     if response.get("admitted").and_then(Value::as_bool) != Some(true) {
-        return Ok(None);
+        return Err(unadmitted_structure_response(&response, first_dispatch));
     }
     if response.get("disposition").and_then(Value::as_str) != Some("admitted")
         || response.get("retryable").and_then(Value::as_bool) != Some(false)
@@ -660,6 +724,16 @@ fn submit_structure_task_execution(
         )
         .map_err(|_| RUNTIME_STORAGE_UNAVAILABLE)?;
     Ok(Some(execution.to_owned()))
+}
+
+fn unadmitted_structure_response(response: &Value, first_dispatch: bool) -> &'static str {
+    // Backpressure is not an admission. End this local attempt instead of
+    // occupying a worker and resubmitting before the retry-after deadline.
+    if capacity_refusal(response) {
+        if first_dispatch { POOL_EXHAUSTED } else { UNCONFIRMED }
+    } else {
+        TASK_PROTOCOL_INVALID
+    }
 }
 
 fn pull_report(
@@ -848,7 +922,7 @@ impl ResourceStage1DirectRuntime {
         identity: &DesktopIdentityState,
         owner: &str,
     ) -> Result<(), &'static str> {
-        let mut observed_refs: Vec<String> = self
+        let mut observed_refs: Vec<String> = self.state
             .live_structure_sessions
             .lock()
             .map_err(|_| RUNTIME_GATE_UNAVAILABLE)?
@@ -858,7 +932,7 @@ impl ResourceStage1DirectRuntime {
         if observed_refs.is_empty() {
             return Ok(());
         }
-        let start = self
+        let start = self.state
             .structure_report_scan_offset
             .fetch_add(REPORT_DRAIN_LIMIT, Ordering::Relaxed)
             % observed_refs.len();
@@ -976,6 +1050,225 @@ impl ResourceStage1DirectRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires managed scratch and the prepared PostgreSQL Windows runtime"]
+    fn structure_pause_checkpoints_and_resumes_the_original_unsubmitted_claim() {
+        use crate::llm_workbench::DesktopLlmWorkbenchState;
+        use yichen_contracts::{
+            RESOURCE_INDEX_DEFAULT_MAX_OUTPUT_TOKENS, ResourceIndexBatchEngineSelector,
+            ResourceIndexExecutionSnapshot, ResourceIndexStageExecutionMode, ResourceManagerIndexBatch,
+            ResourceManagerIndexControlAction::{Pause, Resume}, ResourceManagerIndexControlRequest,
+            ResourceManagerIndexControlState::{Active, PauseRequested, Paused},
+            ResourceManagerIndexRun, ResourceManagerIndexRunStatus::WaitingForChannel,
+            ResourceManagerIndexStatus, ResourceManagerScanScope,
+            default_resource_stage1_direct_prompt_catalog,
+        };
+        use yichen_postgres_runtime::{
+            BootstrapCredential, DatabaseTarget, PostgresClusterInitializer, PostgresProcessManager,
+            WorkspaceDatabaseKey,
+        };
+        use yichen_resource::stage1_direct::{
+            ResourceStructureSessionBuildInput, build_resource_structure_session,
+        };
+        use yichen_resource::{
+            CreateStage1DirectSessionForClaimedRunRequest, ResourceManagerCredentialAcquirer,
+            claim_manager_credential_template, read_manager_resource_at_credential_path,
+            resource_migration_set,
+        };
+
+        let scratch = std::env::var_os("YICHEN_ARTIFACT_OUTPUT").expect("managed run scratch");
+        let root = tempfile::tempdir_in(scratch).expect("isolated fixture root");
+        let pg = PathBuf::from(std::env::var_os("YICHEN_POSTGRES_RUNTIME").expect("fixture runtime"));
+        let data = root.path().join("cluster");
+        let credential = BootstrapCredential::from_secret("a".repeat(64)).unwrap();
+        PostgresClusterInitializer::new(&pg, &data)
+            .unwrap()
+            .initialize(&credential)
+            .unwrap();
+        let mut cluster = PostgresProcessManager::new(&pg, &data, credential).unwrap();
+        cluster.start().unwrap();
+        let databases = cluster.database_catalog().unwrap();
+        let workspace = WorkspaceDatabaseKey::new("b".repeat(32)).unwrap();
+        databases.ensure_workspace_database(&workspace).unwrap();
+        let target = DatabaseTarget::workspace(&workspace);
+        databases.apply_migrations(&target, &resource_migration_set().unwrap()).unwrap();
+        let store = Arc::new(PostgresResourceIdentityStore::new(databases.connect(&target).unwrap()));
+
+        let package_root = root.path().join("package");
+        std::fs::create_dir(&package_root).unwrap();
+        std::fs::write(package_root.join("note.txt"), b"Synthetic structure fixture").unwrap();
+        let template = ResourceManagerCredentialAcquirer::new().acquire_managed(&package_root).unwrap();
+        let now = ipc::unix_time_ms().unwrap();
+        let source = read_manager_resource_at_credential_path(&package_root.join(template), now).unwrap();
+        let mut resource = claim_manager_credential_template(&source, 17, now).unwrap();
+        let expected_revision = resource.record_revision;
+        resource.record_revision += 1;
+        resource.status = ResourceManagerIndexStatus::WaitingForChannel;
+        let owner = "structure-pause-owner";
+        let runtime_id = "structure-pause-runtime";
+        let worker = "structure-pause-worker";
+        let scope = ResourceManagerScanScope {
+            scan_scope_id: "structure-pause-scope".into(),
+            root_display_name: "Synthetic resources".into(),
+            activated_at_unix_ms: now,
+            generation: 1,
+        };
+        store.ensure_active_identity(resource.resource_id, now).unwrap();
+        store.save_catalog_location_inventory(owner, 0, &scope, std::slice::from_ref(&resource), now).unwrap();
+        let batch = ResourceManagerIndexBatch {
+            batch_id: "structure-pause-batch".into(),
+            prompt: String::new(),
+            engine_selector: ResourceIndexBatchEngineSelector::Stage1DirectV1,
+            stage1_direct_prompt_catalog: Some(default_resource_stage1_direct_prompt_catalog()),
+            execution_mode: ResourceIndexStageExecutionMode::Automatic,
+            stage_workflow: None,
+            fact_review_rerun: None,
+            stage1_direct_target_plan: None,
+            fact_reindex_entries: vec![],
+            scheme_revision: 1,
+            default_max_output_tokens: RESOURCE_INDEX_DEFAULT_MAX_OUTPUT_TOKENS,
+            custom_fields: vec![],
+            prompt_catalog: None,
+            pipeline_snapshot: None,
+            execution_snapshot: ResourceIndexExecutionSnapshot::workbench_managed(),
+            resolved_llm_route: None,
+            force: false,
+            stage1_structure_only: true,
+            status: WaitingForChannel,
+            resource_count: 1,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
+        };
+        let run = ResourceManagerIndexRun {
+            run_id: "structure-pause-parent".into(),
+            batch_id: batch.batch_id.clone(),
+            entry_id: resource.entry_id.clone(),
+            expected_revision,
+            status: WaitingForChannel,
+            error_code: None,
+            llm_invocation: None,
+            stage1_direct_target_plan: None,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
+        };
+        store.create_index_batch(owner, runtime_id, &batch, &[run]).unwrap();
+        let claim = store.claim_next_structure_index_run_in_batch(
+            owner, runtime_id, worker, &batch.batch_id, now, now + 60_000,
+        ).unwrap().expect("synthetic structure claim");
+        let request = ResourceStage1DirectRuntimeRequest {
+            owner_id: owner.into(),
+            workspace_id: "structure-pause-workspace".into(),
+            batch_id: claim.batch.batch_id.clone(),
+            parent_run_id: claim.run.run_id.clone(),
+            resource_id: claim.resource.resource_id,
+            generation: claim.resource.record_revision,
+            runtime_session_id: runtime_id.into(),
+            parent_worker_id: worker.into(),
+            stage1_started_at_unix_ms: claim.stage1_started_at_unix_ms.unwrap(),
+            task_timeout_seconds: 0,
+            package_root,
+            ignored_root_entry_names: vec![claim.resource.credential_file_name.clone()],
+            stage1_structure_only: true,
+            force_structure_rebuild: false,
+        };
+        let source_fence_sha256 = scan_resource_boundary_stage1_snapshot(
+            &request.package_root, Path::new("."), &request.ignored_root_entry_names,
+        ).unwrap().preview.source_fence_sha256;
+        let session = build_resource_structure_session(ResourceStructureSessionBuildInput {
+            owner, batch: &claim.batch, run: &claim.run, resource_id: request.resource_id,
+            generation: request.generation, session_id: "structure-pause-child".into(),
+            source_fence_sha256, now,
+        }).unwrap();
+        store.create_stage1_direct_session_for_claimed_run(
+            CreateStage1DirectSessionForClaimedRunRequest { session: &session, claim: &claim },
+        ).unwrap();
+
+        let layout = yichen_runtime::DataRootLayout::initialize(
+            &std::env::current_exe().unwrap(), Some(&root.path().join("runtime")),
+        ).unwrap();
+        let identity = DesktopIdentityState::new_for_test(layout.clone(), "structure-pause-fixture");
+        let workbench = DesktopLlmWorkbenchState::new(layout);
+        let runtime = ResourceStage1DirectRuntime::new(
+            Arc::clone(&store), workbench.runtime_bridge(), Default::default(),
+        );
+        let tick = || runtime.run_once(&request, &identity);
+        let snapshot = || runtime.load_runtime(&request).unwrap();
+        let control = |action| {
+            let current = store.read_index_batch_control(owner, &batch.batch_id).unwrap().unwrap();
+            store.apply_structure_index_batch_control(owner, &ResourceManagerIndexControlRequest {
+                batch_id: batch.batch_id.clone(), expected_control_revision: current.revision, action,
+            }, ipc::unix_time_ms().unwrap()).unwrap().control.state
+        };
+
+        assert_eq!(control(Pause), PauseRequested);
+        assert_eq!(tick(), Ok(ResourceStage1DirectRuntimeOutcome::Paused));
+        let stopped = snapshot();
+        assert_eq!(stopped.parent_control_state, Paused);
+        assert_eq!(stopped.session.paused_from_status, Some(ResourceStage1SessionStatus::Queued));
+        assert!(stopped.bindings.is_empty());
+        assert_eq!(control(Resume), Active);
+        assert_eq!(tick(), Ok(ResourceStage1DirectRuntimeOutcome::Advanced));
+        let resumed = snapshot();
+        assert_eq!(resumed.parent_run_id, claim.run.run_id);
+        assert_eq!(resumed.session.session_id, session.session_id);
+        assert_eq!(resumed.session.generation, session.generation);
+        assert_eq!(resumed.session.status, ResourceStage1SessionStatus::Running);
+        assert!(resumed.bindings.is_empty());
+
+        assert_eq!(tick(), Ok(ResourceStage1DirectRuntimeOutcome::Advanced));
+        let binding = snapshot().bindings[0].clone();
+        assert_eq!(binding.state, ResourceStage1RunBindingState::Prepared);
+        let leased_at = ipc::unix_time_ms().unwrap().max(binding.updated_at_unix_ms);
+        let standby = store.acquire_resource_structure_task_context(
+            request.lookup(), &binding.binding_id, &"a".repeat(64), leased_at, leased_at + 60_000,
+        ).expect("prepare the host lease before the pause arrives");
+        let prepared = snapshot().bindings;
+        assert_eq!(control(Pause), PauseRequested);
+        assert_eq!(
+            store.begin_resource_structure_task_dispatch(
+                request.lookup(), &request.workspace_id, &standby, leased_at,
+            ).expect_err("no dispatch grant after pause").kind(),
+            ResourceIdentityErrorKind::RevisionConflict,
+        );
+        assert_eq!(tick(), Ok(ResourceStage1DirectRuntimeOutcome::Paused));
+        let stopped = snapshot();
+        assert_eq!(stopped.parent_control_state, Paused);
+        assert_eq!(stopped.bindings, prepared);
+        let task = store.load_resource_structure_task(owner, &binding.public_run_id).unwrap().unwrap();
+        assert!(!task.submit_started && task.execution_ref.is_none());
+        assert!(runtime.state.live_structure_sessions.lock().unwrap().is_empty());
+        assert_eq!(tick(), Ok(ResourceStage1DirectRuntimeOutcome::Paused));
+        assert_eq!(snapshot(), stopped);
+        assert_eq!(control(Resume), Active);
+        {
+            // Observe resume before the workbench send path without starting
+            // any sidecar or configuring a model for this fixture.
+            let _gate = runtime.hold_gate_for_test(&request);
+            assert_eq!(tick(), Ok(ResourceStage1DirectRuntimeOutcome::Deferred));
+            let resumed = snapshot();
+            assert_eq!(resumed.parent_run_id, claim.run.run_id);
+            assert_eq!(resumed.session.session_id, session.session_id);
+            assert_eq!(resumed.session.status, ResourceStage1SessionStatus::Running);
+            assert_eq!(resumed.bindings, prepared);
+        }
+
+        drop(runtime);
+        drop(store);
+        cluster.stop(yichen_runtime::StopReason::ApplicationShutdown).unwrap();
+    }
+
+    #[test]
+    fn first_capacity_refusal_does_not_disprove_an_earlier_unknown_submit() {
+        let mut r = json!({"admitted":false,"retryable":true,"disposition":"agent_name_pool_exhausted",
+            "error":{"code":"agent_name_pool_exhausted"},"retry_after_unix_ms":60_000,
+            "execution_ref":null,"lifecycle_state":null,"display":null});
+        assert_eq!(unadmitted_structure_response(&r, true), POOL_EXHAUSTED);
+        assert_eq!(unadmitted_structure_response(&r, false), UNCONFIRMED);
+        r["execution_ref"] = json!("unexpected_ref");
+        assert_eq!(unadmitted_structure_response(&r, true), TASK_PROTOCOL_INVALID);
+    }
     #[test]
     fn terminal_success_requires_complete_workbench_acceptance() {
         let mut report = json!({"terminal_disposition":"completed","acceptance_coverage_verified":true,
@@ -998,7 +1291,7 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_unknown_submit_only_binds_its_exact_report() {
+    fn read_only_unknown_submit_check_only_binds_its_exact_report() {
         let execution = format!("task:{}", "a".repeat(64));
         let report = json!({"schema_version":"terminal-report.v1", "external_task_ref":"original",
             "execution_ref":execution, "task_port_ref":STRUCTURE_TASK_PORT,

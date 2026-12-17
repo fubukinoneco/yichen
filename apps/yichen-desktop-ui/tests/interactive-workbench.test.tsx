@@ -8,6 +8,9 @@ import { DesktopRuntimeError } from "../src/platform/ipc-client.js";
 import { interactiveScheduleRuntime } from "../src/platform/interactive-schedule-runtime.js";
 import { interactiveMutationUnconfirmed } from "../src/modules/conversation/interactive-session-state.js";
 
+// These in-process fixtures supply the injected event reader, not desktop history IPC.
+const { readHistory: _desktopHistory, ...eventFixtureRuntime } = interactiveConversationRuntime;
+
 test("known command refusals never wait for a lost transport response", () => {
   for (const suffix of ["session_busy", "revision_conflict", "session_conflict", "outcome_unknown", "turn_busy",
     "continuation_pending", "queue_entry_interrupted", "turn_compacting", "model_unavailable", "runtime_unavailable",
@@ -51,7 +54,7 @@ test("the production sidebar loads original file backups only when expanded and 
   const reads: Array<[typeof scope, string | undefined]> = [];
   const exports: Array<{ scope: typeof scope; backupRef: string; requestId: string }> = [];
   const runtime: typeof interactiveConversationRuntime = {
-    ...interactiveConversationRuntime,
+    ...eventFixtureRuntime,
     listProjects: async () => ({ projects: [parent], nextCursor: null }),
     listSessions: async () => ({ sessions: [selected], nextCursor: null }),
     modelOptions: async () => ({ default_model_option_ref: null, options: [], settings_revision: 1, catalog_revision: 1 }),
@@ -130,7 +133,7 @@ test("the final-summary branch command retains its exact boundary and opens the 
   const commands: InteractiveSessionCommand[] = [];
   const receipts: InteractiveDirectoryOperation[] = [];
   const runtime: typeof interactiveConversationRuntime = {
-    ...interactiveConversationRuntime,
+    ...eventFixtureRuntime,
     listProjects: async () => ({ projects: [parent, child], nextCursor: null }),
     listSessions: async () => ({ sessions: committed ? [source, branch] : [source], nextCursor: null }),
     modelOptions: async () => ({ default_model_option_ref: null, options: [], settings_revision: 1, catalog_revision: 1 }),
@@ -331,7 +334,7 @@ test("the shared conversation surface nests authorized rows, uses keyboard menus
   const approvalRead = new Promise<void>((resolve) => { markApprovalRead = resolve; });
   let opened = 0;
   const runtime: typeof interactiveConversationRuntime = {
-    ...interactiveConversationRuntime,
+    ...eventFixtureRuntime,
     listProjects: async () => ({ projects: [child, project(3, "无效深度", 2), parent], nextCursor: null }),
     listSessions: async (_cursor, projectId) => {
       if (directoryOffline) throw new Error("offline");

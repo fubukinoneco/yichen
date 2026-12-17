@@ -35,11 +35,12 @@ from .managed_provider_wire import (
     build_current_task_wire,
 )
 from .measurements import MeasuredBudgetVector, FRAMEWORK_BUDGET_DIMENSIONS
-from .provider_media import MaterializedProviderInputs
+from .provider_media import MaterializedProviderInputs, ProviderInputMaterializationError
 from .prompting import task_compaction_system_instruction
 from .standard_port_contracts import StandardTaskDisplaySnapshot, StandardTaskSubmitRequest, StandardTerminalErrorProjection
 from .task_runtime_protocol import CurrentChildResult, accept_current_proposal, current_protocol_feedback
 from .task_runtime_provider import current_provider_failure_code
+from .task_tool_images import ToolImageFollowup, prepare_tool_image_followup
 from .task_runtime_budget import (
     BudgetEffectKind, RuntimeBudgetState,
     ensure_runtime_capacity, dispatch_runtime_budget, reserve_runtime_budget,
@@ -76,7 +77,9 @@ class CurrentTaskCancelled(CurrentTaskError):
 
 
 class CurrentBudgetExhausted(CurrentTaskError):
-    pass
+    def __init__(self, message: str, *, diagnostic: dict[str, str | list[str]] | None = None):
+        super().__init__(message)
+        self.diagnostic = diagnostic
 
 
 class _CurrentProviderFailureStage(str, Enum):
@@ -127,6 +130,7 @@ class CurrentTaskSpec:
     tool_attachment_metadata: Any = None
     plugin_plan: Any = field(default=None, repr=False, compare=False)
     installed_sequence_skill: Any = field(default=None, repr=False, compare=False)
+    native_tool_images_allowed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +209,7 @@ class CurrentTaskSession:
     parent_delivery_complete: bool = False
     sequence_skill: Any = field(default=None, repr=False)
     browser_sequence_revision: int | None = None
+    tool_image_followup: tuple[MaterializedProviderInputs, ToolImageFollowup] | None = field(default=None, repr=False)
     _child_assignment_revision: int = field(default=0, init=False)
     _observed_child_assignments: tuple[_ChildAssignmentView, ...] = field(default=(), init=False, repr=False)
 
@@ -222,6 +227,7 @@ class CurrentToolEffect:
     observed_execution: bool = False
     observed_effect_id: str | None = None
     error_code: str | None = None
+    settled_attempt_ref: str | None = None
 
 
 def _utcnow():
@@ -286,13 +292,15 @@ class CurrentTaskCoordinator:
             tool_attachment.validate_submission(caller, request)
         if plugin_plan is not None:
             from .plugins.task_lifecycle import TrustedTaskPluginPlan
-            if type(plugin_plan) is not TrustedTaskPluginPlan or tool_attachment is not None:
+            if (type(plugin_plan) is not TrustedTaskPluginPlan
+                    or (tool_attachment is not None and not tool_attachment.native_task_draft_only)):
                 raise ValueError("plugin input requires the original component host plan")
             plugin_plan.validate(caller, request)
         if beichen_skill_access is not None:
             from .sequence_skill_transport import BeichenTaskSkillAccess
 
-            if type(beichen_skill_access) is not BeichenTaskSkillAccess or tool_attachment is not None or plugin_plan is not None:
+            if (type(beichen_skill_access) is not BeichenTaskSkillAccess or plugin_plan is not None
+                    or (tool_attachment is not None and not tool_attachment.native_task_draft_only)):
                 raise ValueError("Skill material requires the original native Beichen Task scope")
             beichen_skill_access.validate_submission(caller, request)
         key = (*_scope(caller), request.task_port_ref, request.caller_idempotency_key)
@@ -320,9 +328,8 @@ class CurrentTaskCoordinator:
                 raise CurrentTaskAdmissionUnavailable(historical)
             execution_id = root_admission_identity(caller, task_port_ref=request.task_port_ref,
                 caller_idempotency_key=request.caller_idempotency_key)
-            extras = ({"tool_attachment": tool_attachment} if tool_attachment is not None else
-                      {"plugin_plan": plugin_plan} if plugin_plan is not None else
-                      {"beichen_skill_access": beichen_skill_access} if beichen_skill_access is not None else {})
+            extras = {name: value for name, value in (("tool_attachment", tool_attachment),
+                ("plugin_plan", plugin_plan), ("beichen_skill_access", beichen_skill_access)) if value is not None}
             spec = self.spec_factory(caller, request, execution_id, **extras)
             if (type(spec) is not CurrentTaskSpec or spec.execution_id != execution_id
                     or spec.root_execution_id != execution_id or spec.parent_execution_id is not None):
@@ -451,18 +458,28 @@ class CurrentTaskCoordinator:
                 protocol_correction=protocol_correction, allow_child_reply=kind is RuntimeAttemptKind.MODEL)
             if grant.reservation is None:
                 reasons = []
+                hard_shortfall, soft_shortfall, unknown = [], [], []
                 for name in FRAMEWORK_BUDGET_DIMENSIONS:
                     required = getattr(requested, name)
                     remaining = getattr(grant.state.remaining, name).value
                     soft = getattr(grant.state.soft_remaining, name)
                     if remaining is None:
                         reasons.append(name + "=unknown")
+                        unknown.append(name)
                     elif required > remaining or required > soft:
                         reasons.append(f"{name}(required={required},remaining={remaining},soft={soft})")
+                        if required > remaining:
+                            hard_shortfall.append(name)
+                        if required > soft:
+                            soft_shortfall.append(name)
                 raise CurrentBudgetExhausted(
                     f"budget_reservation_refused:{grant.decision.value}; effect={effect_kind.value}; "
                     f"mode={grant.state.mode.value}; full_reservation_required; "
-                    + ", ".join(reasons or grant.state.fuse_dimensions))
+                    + ", ".join(reasons or grant.state.fuse_dimensions),
+                    diagnostic={"effect": effect_kind.value, "decision": grant.decision.value,
+                        "mode": grant.state.mode.value, "hard_shortfall": hard_shortfall,
+                        "soft_shortfall": soft_shortfall, "unknown": unknown,
+                        "fuse_dimensions": list(grant.state.fuse_dimensions)})
             mutation = session.owner.claim_attempt(expected=snapshot.version,
                 command_id="claim:" + attempt_id, attempt_id=attempt_id, kind=kind,
                 request_ref=RuntimeDataRef(attempt_id + ":request"),
@@ -504,12 +521,23 @@ class CurrentTaskCoordinator:
     def _model(self, session, messages, parameters, *, correction=False,
                record=None, output_data=False, native_tool_state=False, interactive_kind=None,
                plugin_projection=None, sequence_alerts=False, skill_offers=(), browser_visibility=None,
-               monitoring_notices=()):
+               monitoring_notices=(), tool_image_followup=None):
         record = self._append if record is None else record
         token, number = self._claim(session, RuntimeAttemptKind.MODEL,
             current_provider_reservation(session.spec.budget_policy, correction=correction),
             BudgetEffectKind.PROVIDER, protocol_correction=correction)
-        media = session.spec.materialized_inputs if interactive_kind != "compaction" else None
+        baseline = session.spec.materialized_inputs if interactive_kind != "compaction" else None
+        media, tool_image = tool_image_followup if tool_image_followup is not None else (baseline, None)
+        furnace_research = tool_image is not None and self.kernel.task_tool_image_uses_furnace(session)
+        capabilities = (baseline.required_capabilities if baseline is not None else ()) if furnace_research else (
+            media.required_capabilities if media is not None else ())
+        image_wire = None
+        if tool_image is not None and not furnace_research:
+            from core.shared.provider_observation import ModelRequestCollector
+
+            image_wire = ModelRequestCollector()
+            image_wire.expect_managed_image(sha256=tool_image.sha256, media_type=tool_image.media_type,
+                                            size_bytes=tool_image.size_bytes)
         request_input = {"messages": _thaw_json_containers(messages)}
         monitor_projected = False
         if sequence_alerts and interactive_kind is None:
@@ -536,12 +564,15 @@ class CurrentTaskCoordinator:
             request_input = media.extend_input(request_input)
         request = JobRequest.model_construct(job_id=session.execution_id,
             step_id=token.attempt_id, operation=Operation.CHAT, **session.spec.route,
-            required_capabilities=list(media.required_capabilities) if media is not None else [],
+            required_capabilities=list(capabilities),
             input=request_input, parameters=_thaw_json_containers({**session.spec.parameters, **parameters}))
         started = time.monotonic_ns()
         bytes_before = session.journal_bytes
-        boundary = {"request": False, "response": None, "physical": None}
+        boundary = {"request": False, "response": None, "physical": None, "image_request_id": None}
         wire_options = None
+        preview_binding = getattr(session, "binding", None) if interactive_kind == "model" and native_tool_state else None
+        design_preview = (self.kernel._interactive_runtime._design_preview_sink(session, token, request.parameters)
+                          if getattr(preview_binding, "_publish_design_preview", None) is not None else None)
 
         def usage_fact(output, *, unknown=False):
             if interactive_kind is not None and boundary["physical"] not in (None, "not_executed"):
@@ -564,7 +595,9 @@ class CurrentTaskCoordinator:
 
                     raise ProviderExecutionError("llm.task.sequence_catalog_changed",
                         "Browser visibility changed before provider dispatch.")
-            if skill_selection is not None or skill_offers:
+            # Interactive pins are revalidated by the conversation dispatch
+            # record below, which also attributes a stale pin failure.
+            if (skill_selection is not None and interactive_kind is None) or skill_offers:
                 from .sequence_skill_transport import SkillUnavailable
                 try:
                     if skill_selection is not None:
@@ -590,6 +623,10 @@ class CurrentTaskCoordinator:
                 # The wire response can echo private material. The normal
                 # terminal proposal remains the authoritative business result.
                 payload = {key: value for key, value in payload.items() if key != "body"}
+            if tool_image is not None:
+                payload = {key: value for key, value in payload.items() if key != "body"}
+                if furnace_research and kind == "model_response" and payload.get("tool_image_request_id"):
+                    boundary["image_request_id"] = payload["tool_image_request_id"]
             if interactive_kind is not None and kind in {"interactive_items", "interactive_item_added", "interactive_item_completed"}:
                 record(session, kind, payload, attempt_id=token.attempt_id)
                 return
@@ -607,13 +644,17 @@ class CurrentTaskCoordinator:
                     boundary["reported_usage"] = payload.get("reported_usage")
 
         observe.furnace_check = check_current
+        if design_preview is not None:
+            observe.design_preview = design_preview
+        if furnace_research:
+            observe.tool_image_research = tool_image
         if interactive_kind is not None:
             from .agent_runtime.provider_items import InteractiveWireOptions, deepseek_protocol, responses_protocol
             observe.interactive_timing = True
             observe.forget_furnace_continuations = lambda present: self.kernel._interactive_runtime.expire_provider_material(session, present)
             wire_options = observe.interactive = InteractiveWireOptions(
                 output_limit=session.spec.context_limits.output_tokens if session.spec.context_limits is not None else None,
-                expose_items=interactive_kind == "model" and not (session.spec.codec.tools and not session.spec.codec.native),
+                expose_items=interactive_kind == "model" and not session.spec.codec.uses_json_calls,
                 compact=interactive_kind == "compaction",
                 protocol_material=(session.provider_material if interactive_kind == "model" and
                     (deepseek_protocol(session.spec.channel) or responses_protocol(session.spec.channel)) else None),
@@ -630,7 +671,8 @@ class CurrentTaskCoordinator:
                 session.current_model_token = token
             with timing_span("current.model.submit"):
                 from core.shared.provider_observation import capture_model_requests
-                with capture_model_requests(None if skill_selection is None else skill_selection.collector):
+                with capture_model_requests(image_wire if image_wire is not None else (
+                        None if skill_selection is None else skill_selection.collector)):
                     self.provider.submit(session.owner, token, request, wire_observer=observe)
             submitted = True
             if not session.owner.snapshot().accepts_successor_work:
@@ -671,6 +713,8 @@ class CurrentTaskCoordinator:
                 raise failure from None
         finally:
             with session.changed:
+                if design_preview is not None:
+                    design_preview(None)
                 session.current_model_token = None
         if result.get("outcome_unknown"):
             failure = _CurrentProviderFailure(token, _CurrentProviderFailureStage.WAIT,
@@ -734,6 +778,26 @@ class CurrentTaskCoordinator:
         text = data.get("text")
         if not isinstance(text, str):
             raise _CurrentProviderFailure(token, _CurrentProviderFailureStage.RESPONSE)
+        if tool_image is not None:
+            request_id = boundary["image_request_id"]
+            if image_wire is not None:
+                request_id = image_wire.confirmed_image_request_id()
+                if skill_selection is not None:
+                    skill_selection.collector.accept_collection(image_wire.seal())
+            if not request_id:
+                raise CurrentTaskError("Tool image research was not completed: no matching provider image delivery.")
+            receipt = tool_image.receipt(execution_id=session.execution_id, provider_attempt_ref=token.attempt_id,
+                                         transport_call_id=request_id)
+            record(session, "tool_image_delivered", receipt, attempt_id=token.attempt_id)
+            try:
+                self.provider.release_tool_image(execution_id=session.spec.root_execution_id,
+                    originating_execution_id=session.execution_id, image=tool_image)
+            except ProviderInputMaterializationError:
+                raise CurrentTaskError("Tool image delivery was observed, but its private provider copy could not be cleared.") from None
+            try:
+                self.kernel.record_current_tool_image_receipt(session, receipt)
+            except (ValueError, RuntimeError):
+                raise CurrentTaskError("Tool image research receipt was not accepted by its original host.") from None
         if output_data:
             keys = ("text", "tool_calls", "finish_reason", "status")
             if interactive_kind is not None:
@@ -873,6 +937,21 @@ class CurrentTaskCoordinator:
         with bind_sequence_browser_attempt(session.execution_id, session.browser_sequence_revision if browser_tool else None):
             effect = self._tool_effect(session, proposal.tool_call, record=self._append, observe_tool=after_tool,
                                        **dispatch_options)
+        if session.spec.native_tool_images_allowed and effect.settled_attempt_ref is not None:
+            image = self.kernel.take_current_tool_image(session, effect.settled_attempt_ref)
+            if image is not None:
+                state = self._context(session)
+                related = next((item.content for item in reversed(state.history)
+                                if isinstance(item, ModelFacingToolResult) and item.terminal_state == "succeeded"), None)
+                try:
+                    session.tool_image_followup = prepare_tool_image_followup(
+                        image=image, goal=state.goal, result=effect.content, related_result=related,
+                        baseline=session.spec.materialized_inputs,
+                        materialize=lambda bound: self.provider.materialize_tool_image(
+                            execution_id=session.spec.root_execution_id, image=bound),
+                    )
+                except ProviderInputMaterializationError:
+                    raise CurrentTaskError("Tool image research was not completed: image or its context is unavailable.") from None
         with session.changed:
             session.artifacts = (*session.artifacts, *effect.artifacts)
             if effect.artifacts and session.owner.snapshot().accepts_successor_work:
@@ -982,6 +1061,8 @@ class CurrentTaskCoordinator:
                                 and outcome.outcome_known and not settlement.unresolved),
             observed_effect_id=token.attempt_id if observe_tool else None,
             error_code=result.error_code,
+            settled_attempt_ref=(token.attempt_id if outcome is not None and str(outcome.state) == "succeeded"
+                                 and outcome.outcome_known and not settlement.unresolved else None),
         )
 
     def _watch_tool_responsibility(self, session, token, number):
@@ -1375,10 +1456,14 @@ class CurrentTaskCoordinator:
                         raise CurrentTaskError("sequence_skill_context_limit")
                     model_messages.append({"role": "user", "content": notice})
                     monitoring_notices.append(selection.monitoring_alerts)
+                followup = session.tool_image_followup
+                session.tool_image_followup = None
+                if followup is not None:
+                    model_messages.append(followup[1].message())
                 text = yield from self._model(session, model_messages, wire.parameters, correction=correction,
                                               plugin_projection=plugin_projection, sequence_alerts=True,
                                               skill_offers=skill_offers, browser_visibility=browser_visibility,
-                                              monitoring_notices=monitoring_notices)
+                                              monitoring_notices=monitoring_notices, tool_image_followup=followup)
                 try:
                     payload = accept_current_proposal(text, state=self._context(session),
                         evidence=session.artifacts, child_tranche=session.spec.child_tranche, child_result=child_result,

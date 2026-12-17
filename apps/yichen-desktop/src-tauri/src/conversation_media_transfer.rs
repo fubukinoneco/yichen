@@ -60,7 +60,7 @@ pub(crate) struct ConversationMediaTransferService {
     scope: AuthenticatedInterconnectScope,
     journal: Arc<PostgresTransferStore>,
     scheduler: SharedTransferScheduler,
-    store: ConversationMediaSnapshotStore,
+    store: std::sync::OnceLock<ConversationMediaSnapshotStore>,
     native: Mutex<Arc<dyn ConversationMediaNativeHost>>,
     weak_self: Weak<ConversationMediaTransferService>,
     live_uploads: Mutex<BTreeMap<String, (PersistedTransferSession, MediaSink)>>,
@@ -136,19 +136,12 @@ impl DesktopTransferHostState {
             .state::<DesktopPostgresState>()
             .transfers_for_workspace(scope.profile.workspace_database_key())
             .map_err(|_| CoreError::StorageUnavailable)?;
-        let store = ConversationMediaSnapshotStore::new(
-            scope
-                .profile
-                .paths()
-                .personal_workspace_directory()
-                .join("conversation-media-snapshots"),
-        )?;
         let service = Arc::new_cyclic(|weak_self| ConversationMediaTransferService {
             app: app.clone(),
             scope: scope.clone(),
             journal,
             scheduler: self.scheduler.clone(),
-            store,
+            store: std::sync::OnceLock::new(),
             native: Mutex::new(native),
             weak_self: weak_self.clone(),
             live_uploads: Mutex::new(BTreeMap::new()),
@@ -438,6 +431,17 @@ impl MediaSink {
 }
 
 impl ConversationMediaTransferService {
+    // The listener also owns ordinary files and appearance. A missing or
+    // unavailable chat cache must not prevent those domains from starting.
+    fn snapshots(&self) -> Result<&ConversationMediaSnapshotStore, CoreError> {
+        if let Some(store) = self.store.get() {
+            return Ok(store);
+        }
+        let root = self.scope.profile.paths().personal_workspace_directory();
+        let store = ConversationMediaSnapshotStore::new(root.join("conversation-media-snapshots"))?;
+        Ok(self.store.get_or_init(|| store))
+    }
+
     pub(crate) fn snapshot_for_download(
         &self,
         context: &AuthenticatedTransferContext,
@@ -453,7 +457,7 @@ impl ConversationMediaTransferService {
             binding,
             AuthorizationPoint::ReadSource,
             &mut |scope, _| {
-                result = Some(self.store.verified_snapshot(
+                result = Some(self.snapshots()?.verified_snapshot(
                     scope,
                     binding.media_ref().ok_or(CoreError::InvalidContract)?,
                 )?);
@@ -478,8 +482,9 @@ impl ConversationMediaTransferService {
             AuthorizationPoint::ReadSource,
             &mut |scope, _| {
                 let file = binding.file_ref().ok_or(CoreError::InvalidContract)?;
-                result = Some(if self.store.file_snapshot_available(scope, file)? {
-                    Some(self.store.verified_file_snapshot(scope, file)?)
+                let store = self.snapshots()?;
+                result = Some(if store.file_snapshot_available(scope, file)? {
+                    Some(store.verified_file_snapshot(scope, file)?)
                 } else {
                     None
                 });
@@ -502,7 +507,7 @@ impl ConversationMediaTransferService {
             &guard.binding,
             AuthorizationPoint::ReadSource,
             &mut |scope, _| {
-                available = Some(self.store.file_snapshot_available(scope, &binding.file_ref)?);
+                available = Some(self.snapshots()?.file_snapshot_available(scope, &binding.file_ref)?);
                 Ok(())
             },
         )?;
@@ -763,7 +768,7 @@ impl ConversationMediaTransferService {
             },
             &mut |scope, actor| {
                 let stage = if prepare {
-                    self.store.prepare_upload(
+                    self.snapshots()?.prepare_upload(
                         scope,
                         actor,
                         binding,
@@ -772,7 +777,7 @@ impl ConversationMediaTransferService {
                         &context.actor,
                     )?
                 } else {
-                    self.store.bind_upload(
+                    self.snapshots()?.bind_upload(
                         scope,
                         actor,
                         binding,
@@ -787,7 +792,7 @@ impl ConversationMediaTransferService {
         )?;
         let (scope_id, actor_id, stage) = captured.ok_or(CoreError::SourceUnavailable)?;
         Ok(MediaSink {
-            store: self.store.clone(),
+            store: self.snapshots()?.clone(),
             stage,
             descriptor: descriptor.clone(),
             context: context.clone(),
@@ -1187,12 +1192,12 @@ impl ConversationMediaTransferService {
                     if let ConversationMediaTransferBindingV1::FileDownload { binding } =
                         self.binding(task)?
                     {
-                        available = self.store.file_snapshot_available(scope, &binding.file_ref)?;
+                        available = self.snapshots()?.file_snapshot_available(scope, &binding.file_ref)?;
                     } else if !matches!(
                         self.binding(task)?,
                         ConversationMediaTransferBindingV1::FrameworkDownload { .. }
                     ) {
-                        self.store
+                        self.snapshots()?
                             .verify_blob_snapshot(scope, self.binding(task)?.blob_ref())?;
                     }
                     Ok(())
@@ -1623,7 +1628,7 @@ impl BinaryTransferDomain for ConversationMediaTransferService {
                 binding,
                 AuthorizationPoint::ReadSource,
                 &mut |scope, _| {
-                    output = Some(self.store.read_blob_snapshot(
+                    output = Some(self.snapshots()?.read_blob_snapshot(
                         scope,
                         binding.blob_ref(),
                         request.offset,

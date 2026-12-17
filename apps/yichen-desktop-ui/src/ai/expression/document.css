@@ -1,0 +1,81 @@
+.yc-expression {
+  box-sizing: border-box;
+  position: relative;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+  color: inherit;
+  letter-spacing: 0;
+}
+.yc-expression[data-expanded="true"] {
+  position: fixed;
+  inset: 3%;
+  z-index: 110;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px;
+  background: var(--color-surface, Canvas);
+  color: var(--color-text-primary, CanvasText);
+  box-shadow: 0 0 0 100vmax #0006;
+}
+.yc-expression__title {
+  display: block;
+  margin-block-end: 0.35em;
+  overflow-wrap: anywhere;
+  font-size: 1em;
+}
+.yc-expression__notice {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  padding: 3px 8px;
+  background: var(--color-surface-panel);
+  font-size: 12px;
+  pointer-events: none;
+}
+.yc-expression__exit {
+  float: inline-end;
+  display: flex;
+  gap: 2px;
+  margin-inline-start: 6px;
+}
+.yc-expression__exit button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.yc-expression__exit button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.yc-expression__view { min-width: 0; overflow: auto; }
+.yc-html__controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-block: 4px 10px;
+  overflow-wrap: anywhere;
+}
+.yc-html__controls button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 4px;
+  padding: 5px 10px;
+  border: 1px solid var(--color-border-default);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.yc-html__controls button:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.yc-expression__view + .yc-expression__view { margin-top: 12px; }
+.yc-math { white-space: normal; font-family: math; }
+.yc-math--display { display: block; max-width: 100%; text-align: center; overflow: auto; }

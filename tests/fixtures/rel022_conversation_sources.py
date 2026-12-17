@@ -762,7 +762,8 @@ def _run(source, manifest, pinned_manifest, directory, case):
     assert (item["sha256"], item["size_bytes"]) == (sha(encoded), len(encoded))
     inputs = json.loads(encoded)
     assert inputs["source_revision"] == release["source_revision"]
-    pins = {row["path"]: (row["sha256"], row["size_bytes"]) for row in inputs["files"]}
+    pins = {row["path"]: None if row.keys() == {"path", "deleted"} and row["deleted"] is True
+            else (row["sha256"], row["size_bytes"]) for row in inputs["files"]}
 
     sys.path.insert(0, str(source))
     with opened(directory, engineering=case == "engineering-backup") as lane:

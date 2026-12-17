@@ -23,10 +23,9 @@ test("current identity is server-only, source-bound, clears on failed reads and 
   const surface = readFileSync(
     "apps/yichen-desktop-ui/src/modules/conversation/conversation-surface.tsx", "utf8",
   );
-  const selection = surface.slice(
-    surface.indexOf("const currentBusinessAccountId ="),
-    surface.indexOf("useEffect(() => {", surface.indexOf("const currentBusinessAccountId =")),
-  );
+  const selection = surface.match(/const currentBusinessAccountId =[^;]+;/u)?.[0];
+  assert.ok(selection);
+
   assert.match(selection, /workspacePage.kind === "server"/u);
   assert.match(selection, /serverEnabled &&\s*!serverAccessInvalidated/u);
   assert.match(selection, /currentIdentity\?\.runtime === serverRuntime/u);

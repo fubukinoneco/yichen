@@ -17,6 +17,14 @@ snapshot = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(snapshot)
 
 
+def test_live_maintenance_fixture_is_not_a_source_input():
+    root = 'apps/yichen-maintenance/.program-activation-3184-1794691288593343200-0'
+    for name in (root, f'{root}/program/yichen-release-manifest.json', f'{root}/data/owner.json'):
+        assert not snapshot.source_policy.selected(name)
+        assert snapshot.classify(name) == ('excluded', 'synthetic_maintenance_activation_tree')
+    assert snapshot.source_policy.selected('apps/yichen-maintenance/src/transaction/activation_tests.rs')
+
+
 def create(root, name, content=b'fixture = 1\n'):
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +51,9 @@ def test_only_explicit_public_markdown_and_compiled_test_evidence_are_exportable
     '.tmp-other/app.py', 'apps/.tmp-other/app.py', 'android/.gradle/session.json',
     'core/models/weights.py', 'core/runtime_state/private.json', 'core/data/person.json',
     'assets/personal.key', 'tools/.env.local', 'core/runtime/python.exe',
+    'apps/demo/.Secrets/backup.json', 'crates/demo/.minisign/readme.txt', 'assets/mobile.JKS',
     '00_project_guidance/guide.md', '00_project_guidance/policy.json',
+    'tools/design/preview/input.png', 'TOOLS/DESIGN/preview/index.html',
     'AGENTS.md', 'apps/example/agents.override.md', 'core/.agents/skills/example/SKILL.md',
     'core/.codex/config.toml', 'tools/build-progress-plugin/skills/build-progress/SKILL.md',
     'tools/build-progress-plugin/plugin.json', 'android/app/src/main/Main.kt',
@@ -276,6 +286,7 @@ PROJECTION_PATHS = (
     'apps/yichen-maintenance/tests/fixtures/browser-module-predecessor-catalogs.json.gz',
     'apps/yichen-maintenance/tests/fixtures/reviewed-019-maintenance.json.gz',
     'apps/yichen-maintenance/tests/fixtures/reviewed-020-maintenance.json.gz',
+    'apps/yichen-maintenance/tests/fixtures/reviewed-021-maintenance.json.gz',
 )
 
 

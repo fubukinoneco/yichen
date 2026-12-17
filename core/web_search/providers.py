@@ -23,6 +23,10 @@ DEEPSEEK_SEARCH_ENDPOINT = "https://api.deepseek.com/v1/tools/search"
 MAX_UPSTREAM_RESPONSE_BYTES = 2_097_152
 MAX_RETRY_AFTER_MS = 3_600_000
 _TRACKING_QUERY_KEYS = frozenset({"fbclid", "gclid", "mc_cid", "mc_eid", "ref_src"})
+_MODEL_SNIPPET_LIMIT = 200
+_MODEL_SNIPPET_SENTENCE_END = re.compile(
+    r"""[。！？!?]+["')”’）」』]*|\.["')”’）」』]*(?=\s)"""
+)
 
 
 class SearchProviderError(RuntimeError):
@@ -224,6 +228,20 @@ def normalize_search_results(
             ) or None,
         })
     return results, False
+
+
+def project_model_search_snippet(snippet: str) -> str:
+    """Bound the existing query-related excerpt without shortening raw results."""
+    if len(snippet) <= _MODEL_SNIPPET_LIMIT:
+        return snippet
+
+    end = _MODEL_SNIPPET_LIMIT - 1
+    for match in _MODEL_SNIPPET_SENTENCE_END.finditer(snippet, 0, _MODEL_SNIPPET_LIMIT):
+        if 100 <= match.end() < _MODEL_SNIPPET_LIMIT:
+            end = match.end()
+
+    excerpt = snippet[:end].rstrip()
+    return excerpt if excerpt.endswith(("\u2026", "...")) else excerpt + "\u2026"
 
 
 def _normalized_text(value: object, maximum: int) -> str:

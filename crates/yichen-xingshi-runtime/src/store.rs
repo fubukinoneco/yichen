@@ -20,7 +20,9 @@ use crate::model::{
     FormalTaskKind, RecordBarrierRequest, StartStepRequest, UpsertFormalSettingsRequest, to_i32,
     to_i64, to_u32, to_u64, validate_formal_period_key, validate_identifier, validate_text,
 };
-use crate::organizer::{settle_offline_repair_organizer_plans, validate_memory_id_or_alias};
+use crate::organizer::{
+    FormalMemoryPathZone, settle_offline_repair_organizer_plans, validate_memory_id_or_alias,
+};
 use crate::proposals::{
     ChannelIdentityPatchOperation, ChannelIdentitySelector, CognitionOperationKind, JournalKind,
     JournalProposal, OrganizationMembershipOperation, PersonRelationshipEdgePatchProposal,
@@ -360,6 +362,41 @@ pub struct RuntimeBusinessGetRequest {
     pub max_output_bytes: u32,
 }
 
+/// Optional exact provenance filters for the model's explicit memory search.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FormalMemoryRecallSourcePath {
+    pub ingress_domain: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_scope: Option<String>,
+}
+
+impl FormalMemoryRecallSourcePath {
+    fn validate(&self) -> Result<(), XingshiFormalError> {
+        if !matches!(
+            self.ingress_domain.as_str(),
+            "external_channel" | "yichen_native" | "system_internal"
+        ) || (self.activity_scope.is_some() && self.stable_endpoint.is_none())
+            || [&self.stable_endpoint, &self.activity_scope]
+                .into_iter()
+                .flatten()
+                .any(|value| {
+                    value.is_empty()
+                        || value != value.trim()
+                        || value.chars().count() > 512
+                        || value.chars().any(char::is_control)
+                })
+        {
+            return Err(XingshiFormalError::new(
+                XingshiFormalErrorKind::InvalidRequest,
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FormalRecallCursor {
@@ -367,6 +404,8 @@ struct FormalRecallCursor {
     workspace_id: String,
     dataset: String,
     query_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_path: Option<FormalMemoryRecallSourcePath>,
     high_watermark: u64,
     before_seq: u64,
 }
@@ -375,6 +414,7 @@ impl FormalRecallCursor {
     fn parse(
         value: &str,
         request: &RuntimeBusinessQueryRequest,
+        source_path: Option<&FormalMemoryRecallSourcePath>,
     ) -> Result<Self, XingshiFormalError> {
         let invalid = || {
             XingshiFormalError::with_diagnostic_code(
@@ -390,6 +430,7 @@ impl FormalRecallCursor {
             || cursor.workspace_id != request.workspace_id
             || cursor.dataset != request.dataset
             || cursor.query_text != request.query_text
+            || cursor.source_path.as_ref() != source_path
             || cursor.high_watermark > i64::MAX as u64
             || cursor.before_seq == 0
             || cursor.before_seq > cursor.high_watermark
@@ -4090,12 +4131,21 @@ impl PostgresXingshiFormalStore {
         request: &RuntimeBusinessQueryRequest,
         cursor: Option<&str>,
     ) -> Result<Value, XingshiFormalError> {
+        self.query_business_for_model_with_source_path(request, cursor, None)
+    }
+
+    pub fn query_business_for_model_with_source_path(
+        &self,
+        request: &RuntimeBusinessQueryRequest,
+        cursor: Option<&str>,
+        source_path: Option<&FormalMemoryRecallSourcePath>,
+    ) -> Result<Value, XingshiFormalError> {
         request.validate()?;
         if !matches!(
             request.dataset.as_str(),
             "formal_memory" | "formal_memory_dialogue"
         ) {
-            if cursor.is_some() {
+            if cursor.is_some() || source_path.is_some() {
                 return Err(XingshiFormalError::new(
                     XingshiFormalErrorKind::InvalidRequest,
                 ));
@@ -4108,14 +4158,20 @@ impl PostgresXingshiFormalStore {
                 "xingshi.formal_memory.recall_requires_cursor_not_offset",
             ));
         }
+        let path_filter = source_path
+            .map(|path| {
+                path.validate()?;
+                serde_json::to_value(path).map_err(|_| integrity_error())
+            })
+            .transpose()?;
+        let position = cursor
+            .map(|value| FormalRecallCursor::parse(value, request, source_path))
+            .transpose()?;
         let mut client = self.client_for_read()?;
         let current_high = client.query_opt(
             "SELECT highest_contiguous_origin_m01_seq FROM yichen_xingshi.formal_memory_m01_watermarks WHERE workspace_id = $1",
             &[&request.workspace_id],
         ).map_err(storage)?.map(|row| to_u64(row.get::<_, i64>(0))).transpose()?.unwrap_or(0);
-        let position = cursor
-            .map(|value| FormalRecallCursor::parse(value, request))
-            .transpose()?;
         if position
             .as_ref()
             .is_some_and(|value| value.high_watermark > current_high)
@@ -4136,36 +4192,49 @@ impl PostgresXingshiFormalStore {
         let query = format!(
             "SELECT * FROM ({}) AS recalled
              WHERE origin_m01_seq <= $6 AND ($7::bigint IS NULL OR origin_m01_seq < $7)
+               AND ($8::jsonb IS NULL OR recalled.recall_source_path @> $8)
                AND NOT EXISTS (SELECT 1 FROM yichen_xingshi.restore_row_errors AS error
                  WHERE error.workspace_id = $1 AND error.table_name = 'formal_memory_records'
                    AND error.target_key_json ->> 'memory_id' IN (recalled.record_id, recalled.physical_memory_id))
              ORDER BY origin_m01_seq DESC LIMIT $3 OFFSET $4",
             formal_memory_listing_rows_query(&request.dataset),
         );
+        // The public search term is a literal phrase, not an ILIKE pattern.
+        let phrase = request.query_text.as_deref().map(|value| {
+            value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+        });
         let mut rows = client
             .query(
                 &query,
                 &[
                     &request.workspace_id,
-                    &request.query_text,
+                    &phrase,
                     &(i64::from(request.limit) + 1),
                     &0_i64,
                     &true,
                     &to_i64(high)?,
                     &before,
+                    &path_filter,
                 ],
             )
             .map_err(storage)?
             .into_iter()
             .map(|row| {
+                let source_path: FormalMemoryPathZone = serde_json::from_value(
+                    row.try_get("recall_source_path").map_err(storage)?,
+                ).map_err(|_| integrity_error())?;
+                let channel_label = format!(
+                    "{} / {}", source_path.ingress_domain, source_path.stable_endpoint,
+                ).chars().take(512).collect::<String>();
                 Ok(json!({
                     "record_id": row.get::<_, String>("record_id"),
                     "read_dataset": "formal_memory",
                     "memory_kind": row.get::<_, String>("memory_kind"),
                     "content_preview": row.get::<_, String>("content_preview"),
                     "content_preview_truncated": row.get::<_, bool>("content_preview_truncated"),
-                    "source_channel": row.get::<_, Option<String>>("source_channel"),
-                    "source_activity_scope": row.get::<_, Option<String>>("source_activity_scope"),
+                    "source_channel": channel_label,
+                    "source_activity_scope": source_path.activity_scope,
+                    "source_path": source_path,
                     "sender_label": row.get::<_, Option<String>>("sender_label"),
                     "memory_type": row.get::<_, Option<String>>("memory_type"),
                     "memory_status": row.get::<_, Option<String>>("memory_status"),
@@ -4184,7 +4253,7 @@ impl PostgresXingshiFormalStore {
             &[&request.workspace_id],
         ).map_err(storage)?.get::<_, i64>(0))?;
         finalize_business_query_rows(&mut rows, false)?;
-        bounded_formal_recall_response(request, rows, high, restore_error_count)
+        bounded_formal_recall_response(request, rows, high, restore_error_count, source_path)
     }
 
     /// Strict desktop table page.  Unlike the model-oriented bounded query,
@@ -4509,7 +4578,7 @@ impl PostgresXingshiFormalStore {
                 .collect::<Result<Vec<_>, XingshiFormalError>>()?,
             "temporary_knowledge" => client
                 .query(
-                    "SELECT knowledge_id, left(content, 512) AS content,
+                    concat!("SELECT knowledge_id, left(content, 512) AS content,
                             left(classification_basis, 512) AS classification_basis,
                             left(notes, 512) AS notes, tags_json,
                             recorded_at_unix_ms, revision, created_at_unix_ms,
@@ -4517,13 +4586,14 @@ impl PostgresXingshiFormalStore {
                             jsonb_array_length(source_refs_json)::bigint AS source_ref_count
                      FROM yichen_xingshi.temporary_knowledge_records
                      WHERE workspace_id = $1
+                       AND ", crate::knowledge::live_temporary_knowledge_sql!(), "
                        AND ($2::text IS NULL
                             OR content ILIKE '%' || $2 || '%'
                             OR classification_basis ILIKE '%' || $2 || '%'
                             OR notes ILIKE '%' || $2 || '%'
                             OR tags_json::text ILIKE '%' || $2 || '%')
                      ORDER BY knowledge_id
-                     LIMIT $3 OFFSET $4",
+                     LIMIT $3 OFFSET $4"),
                     &[
                         &request.workspace_id,
                         &request.query_text,
@@ -5612,6 +5682,7 @@ const FORMAL_MEMORY_LISTING_ROWS_SQL: &str = concat!(
             left(NULLIF(concat_ws(' / ', NULLIF(memory.path_json ->> 'ingress_domain', ''),
                  NULLIF(memory.path_json ->> 'stable_endpoint', '')), ''), 512) AS source_channel,
             left(memory.path_json ->> 'activity_scope', 1024) AS source_activity_scope,
+            memory.final_standard_information_json -> 'path' AS recall_source_path,
             left(COALESCE(NULLIF(memory.source_identity_json #>> '{actor,display_name_snapshot}', ''),
                  NULLIF(memory.source_identity_json #>> '{actor,channel_account_id}', '')), 256) AS sender_label,
             memory.memory_type, memory.memory_status,
@@ -5667,6 +5738,7 @@ fn formal_memory_listing_rows_query(dataset: &str) -> String {
                 left(NULLIF(concat_ws(' / ', NULLIF(memory.path_json ->> 'ingress_domain', ''),
                      NULLIF(memory.path_json ->> 'stable_endpoint', '')), ''), 512) AS source_channel,
                 left(memory.path_json ->> 'activity_scope', 1024) AS source_activity_scope,
+                memory.final_standard_information_json -> 'path' AS recall_source_path,
                 left(COALESCE(NULLIF(memory.source_identity_json #>> '{{actor,display_name_snapshot}}', ''),
                      NULLIF(memory.source_identity_json #>> '{{actor,channel_account_id}}', '')), 256) AS sender_label,
                 memory.memory_type, memory.memory_status,
@@ -5922,7 +5994,7 @@ fn publicize_content_record(value: &mut Value) -> Result<(), XingshiFormalError>
     Ok(())
 }
 
-fn content_time_rfc3339(unix_ms: u64) -> Result<String, XingshiFormalError> {
+pub(crate) fn content_time_rfc3339(unix_ms: u64) -> Result<String, XingshiFormalError> {
     let unix_ms = i64::try_from(unix_ms).map_err(|_| integrity_error())?;
     DateTime::<Utc>::from_timestamp_millis(unix_ms)
         .map(|instant| instant.to_rfc3339_opts(SecondsFormat::Millis, true))
@@ -6237,13 +6309,14 @@ fn business_normal_key_query(dataset: &str) -> Result<(&'static str, bool), Xing
             false,
         )),
         "temporary_knowledge" => Ok((
-            "SELECT knowledge_id AS logical_id
+            concat!("SELECT knowledge_id AS logical_id
              FROM yichen_xingshi.temporary_knowledge_records
              WHERE workspace_id = $1
+               AND ", crate::knowledge::live_temporary_knowledge_sql!(), "
                AND ($2::text IS NULL OR content ILIKE '%' || $2 || '%'
                     OR classification_basis ILIKE '%' || $2 || '%'
                     OR notes ILIKE '%' || $2 || '%'
-                    OR tags_json::text ILIKE '%' || $2 || '%')",
+                    OR tags_json::text ILIKE '%' || $2 || '%')"),
             false,
         )),
         "social_organizations" => Ok((
@@ -6508,18 +6581,19 @@ fn formal_target_table_query(dataset: &str) -> Result<&'static str, XingshiForma
              ORDER BY record_id",
         ),
         "temporary_knowledge" => Ok(
-            "SELECT knowledge_id, content, classification_basis, notes, tags_json,
+            concat!("SELECT knowledge_id, content, classification_basis, notes, tags_json,
                     source_refs_json, recorded_at_unix_ms, revision,
                     created_at_unix_ms, updated_at_unix_ms
              FROM yichen_xingshi.temporary_knowledge_records AS knowledge
              WHERE knowledge.workspace_id = $1
+               AND ", crate::knowledge::live_temporary_knowledge_sql!(), "
                AND NOT EXISTS (
                    SELECT 1 FROM yichen_xingshi.restore_row_errors AS error
                    WHERE error.workspace_id = knowledge.workspace_id
                      AND error.table_name = 'temporary_knowledge_records'
                      AND error.target_key_json ->> 'knowledge_id' = knowledge.knowledge_id
                )
-             ORDER BY knowledge_id",
+             ORDER BY knowledge_id"),
         ),
         "social_organizations" => Ok(
             "SELECT organization_id, organization_kind, title,
@@ -7285,6 +7359,7 @@ fn bounded_formal_recall_response(
     rows: Vec<Value>,
     high: u64,
     restore_error_count: u64,
+    source_path: Option<&FormalMemoryRecallSourcePath>,
 ) -> Result<Value, XingshiFormalError> {
     let mut response = bounded_paged_response(
         &request.dataset,
@@ -7308,6 +7383,7 @@ fn bounded_formal_recall_response(
                     workspace_id: request.workspace_id.clone(),
                     dataset: request.dataset.clone(),
                     query_text: request.query_text.clone(),
+                    source_path: source_path.cloned(),
                     high_watermark: high,
                     before_seq,
                 })
@@ -7494,12 +7570,13 @@ fn load_business_record(
         "formal_memory" => load_formal_memory_record(client, workspace_id, record_id, revision)?,
         "temporary_knowledge" => client
             .query_opt(
-                "SELECT knowledge_id, content, classification_basis, notes, tags_json,
+                concat!("SELECT knowledge_id, content, classification_basis, notes, tags_json,
                         source_refs_json,
                         recorded_at_unix_ms, revision, created_at_unix_ms,
                         updated_at_unix_ms
                  FROM yichen_xingshi.temporary_knowledge_records
-                 WHERE workspace_id = $1 AND knowledge_id = $2 AND revision = $3",
+                 WHERE workspace_id = $1 AND knowledge_id = $2 AND revision = $3
+                   AND ", crate::knowledge::live_temporary_knowledge_sql!()),
                 &[&workspace_id, &record_id, &revision],
             )
             .map_err(storage)?
@@ -13878,14 +13955,14 @@ mod tests {
                 })
             })
             .collect::<Vec<_>>();
-        let single = bounded_formal_recall_response(&request, rows.clone(), 3, 1)
+        let single = bounded_formal_recall_response(&request, rows.clone(), 3, 1, None)
             .expect("one row with cursor");
         request.max_output_bytes = (canonical_json_bytes(&single)
             .expect("encoded envelope")
             .len()
             + 256) as u32;
         request.limit = 3;
-        let bounded = bounded_formal_recall_response(&request, rows.clone(), 3, 1)
+        let bounded = bounded_formal_recall_response(&request, rows.clone(), 3, 1, None)
             .expect("byte bounded page");
         assert_eq!(bounded["records"].as_array().expect("records").len(), 1);
         assert_eq!(bounded["next_offset"], Value::Null);
@@ -13895,13 +13972,13 @@ mod tests {
                 <= request.max_output_bytes as usize
         );
         let cursor =
-            FormalRecallCursor::parse(bounded["next_cursor"].as_str().expect("cursor"), &request)
+            FormalRecallCursor::parse(bounded["next_cursor"].as_str().expect("cursor"), &request, None)
                 .expect("bound cursor");
         assert_eq!(cursor.before_seq, 3);
         request.query_text = Some("x".repeat(4096));
         request.max_output_bytes = 1024;
         assert_eq!(
-            bounded_formal_recall_response(&request, rows, 3, 0)
+            bounded_formal_recall_response(&request, rows, 3, 0, None)
                 .expect_err("oversize cursor cannot truncate silently")
                 .diagnostic_code(),
             "xingshi.formal.business_page_exceeds_output_budget"

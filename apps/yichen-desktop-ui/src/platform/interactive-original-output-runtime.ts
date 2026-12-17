@@ -7,6 +7,7 @@ export type InteractiveOriginalOutput = Readonly<{ id: string; name: string; siz
 export type InteractiveOriginalOutputRuntime = Readonly<{
   list: (scope: InteractiveConversationRef, anchors: readonly InteractiveOutputAnchor[]) => Promise<readonly InteractiveOriginalOutput[]>;
   reveal: (scope: InteractiveConversationRef, id: string) => Promise<void>;
+  open?: (scope: InteractiveConversationRef, id: string) => Promise<void>;
 }>;
 
 const idPattern = /^[0-9a-f]{32}$/u;
@@ -16,6 +17,14 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 export function createInteractiveOriginalOutputRuntime(invoke: Invoke): InteractiveOriginalOutputRuntime {
+  const action = (verb: "open" | "reveal") => async ({ project_id, conversation_id }: InteractiveConversationRef, output_ref: string) => {
+    if (!idPattern.test(output_ref)) throw new Error("conversation.framework.engineering_original_request_invalid");
+    const response = await invoke(`conversation_framework_engineering_original_${verb}`, `conversation.framework.engineering.original.${verb}`,
+      { project_id, conversation_id, output_ref });
+    if (!record(response) || Object.keys(response).length !== 1 || response.status !== "dispatched") {
+      throw new Error(`conversation.framework.engineering_original_${verb}_unknown`);
+    }
+  };
   return {
     async list({ project_id, conversation_id }, anchors) {
       if (anchors.length > 96 || anchors.some(a => !idPattern.test(a.turn_id) || !idPattern.test(a.turn_epoch) || !idPattern.test(a.item_id))) {
@@ -31,20 +40,14 @@ export function createInteractiveOriginalOutputRuntime(invoke: Invoke): Interact
             typeof row.delivery !== "boolean" || (row.delivery && anchors[row.anchor]?.kind !== "message") ||
             typeof row.output_ref !== "string" || !idPattern.test(row.output_ref) || seen.has(row.anchor + "/" + row.output_ref) ||
             typeof row.display_name !== "string" || row.display_name.trim() === "" || row.display_name.length > 255 || unsafeLabel.test(row.display_name) ||
-            typeof row.size_bytes !== "number" || !Number.isSafeInteger(row.size_bytes) || row.size_bytes < 0 || row.size_bytes > 512 * 1024) {
+            typeof row.size_bytes !== "number" || !Number.isSafeInteger(row.size_bytes) || row.size_bytes < 0 || row.size_bytes > 10 * 1024 * 1024) {
           throw new Error("conversation.framework.engineering_original_list_invalid");
         }
         seen.add(row.anchor + "/" + row.output_ref);
         return { id: row.output_ref, name: row.display_name, size: row.size_bytes, delivery: row.delivery, anchor: row.anchor };
       });
     },
-    async reveal({ project_id, conversation_id }, output_ref) {
-      if (!idPattern.test(output_ref)) throw new Error("conversation.framework.engineering_original_request_invalid");
-      const response = await invoke("conversation_framework_engineering_original_reveal", "conversation.framework.engineering.original.reveal",
-        { project_id, conversation_id, output_ref });
-      if (!record(response) || Object.keys(response).length !== 1 || response.status !== "dispatched") {
-        throw new Error("conversation.framework.engineering_original_reveal_unknown");
-      }
-    },
+    reveal: action("reveal"),
+    open: action("open"),
   };
 }

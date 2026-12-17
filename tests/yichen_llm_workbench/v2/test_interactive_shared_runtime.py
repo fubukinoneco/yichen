@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from threading import Condition, Event, Thread
+from time import monotonic
 from types import SimpleNamespace
 from unittest.mock import Mock
 from uuid import uuid4
@@ -31,7 +32,9 @@ from .test_sidecar_runtime import _call, _put_provider_payload, _runtime
 
 @pytest.mark.parametrize("revoke_actor", [False, True])
 def test_queued_route_uses_original_admission_not_latest_model_options(tmp_path, revoke_actor):
-    from core.yichen_llm_workbench.v2.agent_runtime.contracts import InteractiveError, QueueStart, SendTurnRequest
+    from core.yichen_llm_workbench.v2.agent_runtime.contracts import (
+        InteractiveError, InterruptTurnRequest, QueueStart, SendTurnRequest, StartTurnRequest,
+    )
     from core.yichen_llm_workbench.v2.agent_runtime.runtime import InteractiveAgentRuntime
     from core.yichen_llm_workbench.v2.furnace_client import FurnaceSnapshot
     from ..test_conversation_framework import Host, MODEL, scope, uid
@@ -42,26 +45,37 @@ def test_queued_route_uses_original_admission_not_latest_model_options(tmp_path,
         original = host.owner.issue_binding(**target)
         frozen = SimpleNamespace(model_option_ref=MODEL,
             furnace_snapshot=FurnaceSnapshot(uid(), 1, "interactive", uid(), target["conversation_id"]))
+        holding = SimpleNamespace(model_option_ref=MODEL, furnace_snapshot=None, plugin_snapshot=None)
         kernel = Mock()
-        kernel.freeze_interactive_turn.return_value = frozen
-        kernel.materialize_admitted_interactive.return_value = frozen
-        submit = Mock(return_value=Future())
+        kernel.freeze_interactive_turn.side_effect = [holding, frozen]
+        kernel.materialize_admitted_interactive.side_effect = lambda spec, _attachments: spec
+        submit = Mock(side_effect=lambda *_: Future())
         runtime = InteractiveAgentRuntime(kernel=kernel, effects=SimpleNamespace(owner_epoch=uid(), submit_turn=submit),
                                           validate_binding=host.owner.validate_binding)
-        runtime._pause_queue(original)
+        held = runtime.dispatch(original, "start", StartTurnRequest(**target, request_id=uid(), text="hold the lane"))
+        held_turn = submit.call_args.args[1]
+        kernel.freeze_interactive_turn.reset_mock()
+        submit.reset_mock()
         accepted = runtime.dispatch(original, "queue", SendTurnRequest(**target, request_id=uid(), text="queued",
                                                                       model_option_ref=MODEL))
+        runtime.dispatch(original, "interrupt", InterruptTurnRequest(**target, request_id=uid(),
+            expected_turn_id=held["turn_id"], expected_turn_epoch=held["turn_epoch"]))
+        # This test uses a parked worker: deliver the interrupted terminal before its completion callback.
+        runtime._finish(held_turn, "interrupted", None)
+        held_turn.future.set_result(None)
+        paused = original.read_queue()
+        assert paused["paused"] and [item["entry_id"] for item in paused["entries"]] == [accepted["entry_id"]]
         host.models = ("another-model",)
         if revoke_actor:
             host.login(replace(host.actor, permission_revision=host.actor.permission_revision + 1))
         current = host.owner.issue_binding(**target)
         assert MODEL not in current.model_refs
         assert original.authorize("model", MODEL, None) is False
-        activate = QueueStart(**target, request_id=uid(), expected_revision=accepted["revision"], entry_id=accepted["entry_id"])
+        activate = QueueStart(**target, request_id=uid(), expected_revision=paused["revision"], entry_id=accepted["entry_id"])
         if revoke_actor:
             with pytest.raises(InteractiveError, match="model_denied"):
                 runtime.dispatch(current, "queue.start", activate)
-            assert current.read_queue()["entries"][0]["entry_id"] == accepted["entry_id"]
+            assert current.read_queue() == paused
             submit.assert_not_called()
         else:
             assert original.authorize_admitted_model(MODEL) is True
@@ -518,13 +532,16 @@ def test_native_round_survives_recoverable_failures_and_finishes_at_real_deliver
 
     def observe(turn, state):
         cursor, events = 0, []
-        for _ in range(14):
+        deadline = monotonic() + 15
+        while monotonic() < deadline:
             page = native("llm.interactive.events.read", **scope, after_sequence=cursor, limit=100, wait_ms=1000)
             events.extend(page["events"])
             cursor = page["next_sequence"]
-            for event in reversed(events):
+            for event in page["events"]:
                 item = event["payload"]
-                if event["kind"] == "turn.state" and ref(item) == ref(turn) and item["state"] == state:
+                if (event["kind"] == "turn.state" and ref(item) == ref(turn)
+                        and item["state"] in {"completed", "failed", "interrupted", "unknown"}):
+                    assert item["state"] == state, item
                     return item, events, page["can_continue"]
         pytest.fail(repr(events[-6:]))
 
@@ -583,7 +600,8 @@ def test_native_round_survives_recoverable_failures_and_finishes_at_real_deliver
         server.server_close()
 
 
-def test_native_attachment_only_turn_sends_image_and_references_and_revokes_inputs(tmp_path, monkeypatch):
+@pytest.mark.parametrize("revoke_document", [False, True])
+def test_native_attachment_only_turn_sends_image_and_references_and_revokes_inputs(tmp_path, monkeypatch, revoke_document):
     from PIL import Image
 
     from core.conversation_framework.native_host import ATTACHMENT_PICKER_ROUTE, NATIVE_CALLBACK, NATIVE_INVOKE
@@ -749,27 +767,32 @@ def test_native_attachment_only_turn_sends_image_and_references_and_revokes_inpu
         parts = seen[0]["messages"][-1]["content"]
         assert parts[0]["image_url"]["url"] == "data:image/png;base64," + base64.b64encode(png).decode("ascii")
         prefix = "Local file reference only; no file bytes included: "
-        copied, borrowed = (json.loads(part["text"].removeprefix(prefix)) for part in parts[1:]
-                            if part["text"].startswith(prefix))
+        copied, = (json.loads(part["text"].split(": ", 1)[1]) for part in parts[1:]
+                   if part["text"].startswith("User-attached document text"))
+        borrowed, = (json.loads(part["text"].removeprefix(prefix)) for part in parts[1:]
+                     if part["text"].startswith(prefix))
         assert copied["name"] == original_text.name and copied["material_ref"] == "attachment:" + text_id
         assert borrowed["name"] == reference.name and borrowed["material_ref"] == "attachment:" + reference_id
         assert "path" not in copied and "path" not in borrowed and "conversation_attachments" not in json.dumps(seen)
         assert json.dumps(str(reference)) not in json.dumps(seen)
-        assert "literal UTF-8 attachment body" not in json.dumps(seen) and "REF_BYTES_MUST_NOT_BE_SENT" not in json.dumps(seen)
+        assert copied["text"] == "literal UTF-8 attachment body" and "REF_BYTES_MUST_NOT_BE_SENT" not in json.dumps(seen)
         assert str(reference) not in json.dumps(events)
 
-        new_png = add(scope, original_png)
+        follow = native("llm.interactive.turn.start", {**scope, "request_id": uuid4().hex, "text": "New text only."})
+        wait_state(scope, follow["turn_id"], "completed")
+        assert len(seen) == 2 and "literal UTF-8 attachment body" not in json.dumps(seen[-1])
+        revoked_input = add(scope, original_text if revoke_document else original_png)
         block_client.set()
         later = native("llm.interactive.turn.start", {
-            **scope, "request_id": uuid4().hex, "text": "", "attachment_ids": [new_png],
+            **scope, "request_id": uuid4().hex, "text": "", "attachment_ids": [revoked_input],
         })
         assert constructing.wait(10), "the copy must reach the actual provider worker before revoke"
-        assert remove(scope, new_png)["removed"]
+        assert remove(scope, revoked_input)["removed"]
         release_client.set()
         events = wait_state(scope, later["turn_id"], "failed")
         assert any(item["kind"] == "turn.state" and item["payload"]["turn_id"] == later["turn_id"]
                    and item["payload"].get("code") == "llm.interactive.attachment_unavailable" for item in events)
-        assert len(seen) == 1 and original_png.read_bytes() == png
+        assert len(seen) == 2 and original_png.read_bytes() == png
     finally:
         finish.set()
         release_client.set()

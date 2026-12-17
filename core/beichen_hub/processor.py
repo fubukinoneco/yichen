@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 from core.llm_core.llm_manager import RouteSnapshot
@@ -51,6 +51,16 @@ class RunModelSnapshot:
     tool_continuation: DeepSeekToolContinuation | None = field(default=None, repr=False, compare=False)
     chat_output_limit: AgentRouteOutputLimit | None = None
 
+    def interaction_binding(self, run_id: RunId, interaction_id: str) -> str | None:
+        if self.routes is None or not self.primary or not self.primary.get("enabled", True):
+            return None
+        return self.routes.interaction_binding({
+            "run": run_id, "wait": interaction_id,
+            "roles": [dict(role) if role is not None else None
+                      for role in (self.primary, self.vision, self.stt, self.tts)],
+            "output_limit": asdict(self.chat_output_limit) if self.chat_output_limit is not None else None,
+        })
+
 
 _RUN_MODELS = ContextVar("beichen_run_models", default=None)
 
@@ -89,6 +99,7 @@ class RunContext:
     ]
     _is_cancelled: Callable[[], bool]
     model_visible_information: ModelVisibleInformation | None = None
+    resumed_root_information: ModelVisibleInformation | None = field(default=None, repr=False, kw_only=True)
     logical_work_thread: LogicalWorkThreadRef | None = None
     budget_owner_run_id: RunId | None = None
     managed_child_binding: ManagedChildBinding | None = None

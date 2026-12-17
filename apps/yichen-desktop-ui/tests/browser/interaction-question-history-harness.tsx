@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import "../../src/design/tokens.css";
 import "../../src/styles.css";
 import type { BeichenConversationUpdate } from "../../../../.tmp/yichen-contracts/index.js";
-import { aiFloatingReducer, initialAiFloatingState, type AiFloatingState, type AiFloatingAction } from "../../src/ai/ai-floating-state.js";
+import { aiFloatingReducer, initialAiFloatingState, type AiFloatingState, type AiFloatingAction, type AiConversationInteractionTarget } from "../../src/ai/ai-floating-state.js";
 import { interactionQuestionText } from "../../src/ai/conversation-interaction-text.js";
 import { AiConversationSurface } from "../../src/ui/ai-floating-layer.js";
 import { RemoteBeichenConversation } from "../../src/modules/conversation/remote-beichen-conversation.js";
@@ -15,14 +15,15 @@ import { frameworkRun } from "../fixtures/framework-run.js";
 const parameters = new URLSearchParams(location.search);
 const confirmation = parameters.get("kind") === "confirmation";
 const surface = parameters.get("surface") ?? "native";
-const key = `question-fixture:${surface}:${confirmation}:${parameters.get("legacy") ?? ""}`;
+const scenario = parameters.get("case") ?? "";
+const key = `question-fixture:${surface}:${confirmation}:${parameters.get("legacy") ?? ""}:${scenario}`;
 const trace: unknown[] = [];
 const question = { prompt: "请指定本次处理的目标文件", subject: confirmation ? "目标文件审批" : null };
 const questionText = interactionQuestionText(question);
 const event = (kind: BeichenConversationUpdate["kind"], fields: Partial<BeichenConversationUpdate> = {}): BeichenConversationUpdate => ({ request_id: "ask", sidecar_sequence: null,
   kind, text: null, code: null, attachment: null, progress: null, ...fields });
 const questionEvent = event("interaction", { interaction: { run_id: "fixture-run", interaction_id: "fixture-ask", kind: confirmation ? "confirmation" : "input",
-  prompt: question.prompt, ...(question.subject ? { subject: question.subject } : {}), metadata: {} } });
+  prompt: question.prompt, ...(question.subject ? { subject: question.subject } : { options: ["保留原格式", "改用 Markdown", "仅输出清单"] }), metadata: {} } });
 const context = { projection: { schema_version: 1 as const, surface: { kind: "full_page" as const, surface_id: "question-fixture", title: "对话" },
   workspace: null, component: null, selection: null, available_capabilities: [], fields: [] }, authorized_objects: [] };
 const initialRequest = { type: "ai.request_started" as const, requestId: "ask", sessionId: "session", text: "请检查这个任务", attachments: [] };
@@ -38,11 +39,19 @@ function nativeInitial(): AiFloatingState {
 function NativeQuestion() {
   const [state, setState] = useState(nativeInitial);
   const dispatch = (action: AiFloatingAction) => setState(current => aiFloatingReducer(current, action));
-  const respond = async (text: string) => {
+  const respond = async (text: string, target: AiConversationInteractionTarget | undefined, preserveComposer: boolean,
+    decision?: string, feedback?: string) => {
     if (!state.pendingInteraction || state.interactionResponseRequestId) throw new Error("Synthetic answer is no longer pending");
-    trace.push({ source: "native-fixture", interactionId: state.pendingInteraction.interactionId, text });
+    if (target?.runId !== state.pendingInteraction.runId || target?.interactionId !== state.pendingInteraction.interactionId) {
+      throw new Error("Synthetic answer did not include its exact request target");
+    }
+    trace.push({ runId: target.runId, interactionId: target.interactionId, text, ...(decision ? { decision } : {}), ...(feedback ? { feedback } : {}) });
     setState(current => {
-      let next = aiFloatingReducer(current, { type: "ai.request_started", requestId: "answer", sessionId: "session", text, attachments: [], interactionId: "fixture-ask" });
+      let next = aiFloatingReducer(current, { type: "ai.request_started", requestId: "answer", sessionId: "session", text, attachments: [],
+        interactionId: target.interactionId, preserveComposer });
+      if (scenario === "retry-approval" && trace.length === 1) {
+        return aiFloatingReducer(next, { type: "ai.request_submit_failed", requestId: "answer", code: "beichen.request_failed", preserveComposer });
+      }
       for (const value of [event("started", { request_id: "answer" }), event("delta", { request_id: "answer", text: "已按回答继续" }), event("completed", { request_id: "answer" })])
         next = aiFloatingReducer(next, { type: "ai.conversation_update", update: value });
       sessionStorage.setItem(key, JSON.stringify(next.messages));
@@ -54,7 +63,11 @@ function NativeQuestion() {
       attachments: [], created_at_unix_ms: 100, updates: [questionEvent] } }); },
   } });
   return <AiConversationSurface state={state} activityContext={context} dispatch={dispatch}
-    onSend={async text => { await respond(text); }} onRespondInteraction={async decision => respond(decision === "accepted" ? "确认执行" : decision === "rejected" ? "拒绝执行" : "取消任务")}
+    onSend={async (text, _, _context, _pageInfo, preserveComposer, target) => { await respond(text, target, preserveComposer === true); }}
+    onRespondInteraction={async (decision, _, _pageInfo, target, feedback) => {
+      const label = decision === "accepted" ? "确认执行" : decision === "rejected" ? "拒绝执行" : "取消任务";
+      await respond(feedback ? `${label}：${feedback}` : label, target, true, decision, feedback);
+    }}
     onVoiceCaptured={async () => { throw new Error("Voice is outside this fixture"); }} onLoadOlderMessages={async () => {}}
     onRefreshAppearance={() => {}} onCancel={async () => {}} onPickAttachments={async () => {}}
     onDropPaths={async () => {}} onRemoveAttachment={async () => {}} onSaveAttachment={async () => {}} />;

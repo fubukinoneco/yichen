@@ -37,7 +37,7 @@ import {
 } from "../../platform/workspace-projection-refresh-guard.js";
 import { ServerAuthorizationPanel } from "../server/server-authorization-panel.js";
 import { ConnectionDebugExport } from "./connection-debug-export.js";
-import { WorkspaceConnectionStatus } from "./workspace-connection-status.js";
+import { type PendingWorkspace, WorkspaceConnectionStatus } from "./workspace-connection-status.js";
 import {
   selectedWorkspaceEntry,
   WorkspaceDirectoryDetail,
@@ -59,6 +59,7 @@ export function WorkspaceManagementView({
   personalHostingAvailable,
   onDirectoryChanged,
   onSelectWorkspace,
+  pendingWorkspace,
   runtime = workspaceInterconnectRuntime,
   initialSnapshot = null,
   authorizationRuntimeForWorkspace,
@@ -72,6 +73,7 @@ export function WorkspaceManagementView({
     workspaceId: string,
     forceReload?: boolean,
   ) => Promise<void>;
+  pendingWorkspace?: PendingWorkspace | null | undefined;
   runtime?: WorkspaceInterconnectRuntimePort;
   initialSnapshot?: WorkspaceInterconnectSnapshot | null;
   authorizationRuntimeForWorkspace?: (
@@ -725,6 +727,14 @@ export function WorkspaceManagementView({
         </p>
       )}
       <WorkspaceConnectionStatus
+        pending={pendingWorkspace && {
+          name: pendingWorkspace.name,
+          cancel() {
+            pendingWorkspace.cancel();
+            const request = operationRequest.current;
+            if (request && operation?.startsWith("switch:")) finishOperation(request);
+          },
+        }}
         connecting={
           operation === "join" ||
           operation === "prepare-server-join" ||
@@ -1408,7 +1418,7 @@ export function joinErrorMessage(cause: unknown): string {
     code.includes("target_locator_invalid") ||
     code.includes("locator_forbidden")
   )
-    return "连接地址不可用，请填写 https://域名或IP:端口；不能使用本机回环、未指定或多播地址";
+    return "手填的连接地址不可用。同机测试请清空「连接地址」，直接使用邀请。跨设备请填写 https://域名或IP:端口，不能使用回环、未指定或多播地址。";
   if (code.includes("target_locator_account_unavailable"))
     return "请先完成账号注册或登录，再保存这个账号的连接地址";
   if (code.includes("target_locator_adapter_unavailable"))

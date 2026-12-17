@@ -90,7 +90,8 @@ def test_interactive_scope_and_observer_run_on_one_tool_worker_without_changing_
                          dispatch_scope=dispatch_scope).result(timeout=5).content == "tool result"
     assert calls == ["authorized", "executed"]
     assert not scoped.get()
-    task = SimpleNamespace(artifacts=(), changed=RLock(), spec=SimpleNamespace(plugin_plan=None), sequence_skill=None)
+    task = SimpleNamespace(execution_id="fixture-task", artifacts=(), changed=RLock(),
+                           spec=SimpleNamespace(plugin_plan=None), sequence_skill=None)
     history = []
     monkeypatch.setattr(coordinator, "_add_history", lambda actual, entry: history.append((actual, entry.content)))
     coordinator._tool_body(task, SimpleNamespace(tool_call=call))

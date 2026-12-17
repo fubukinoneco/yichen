@@ -27,7 +27,7 @@ from .v2.sidecar_runtime import SIDECAR_RUNTIME_PROTOCOL, WorkbenchV2SidecarRunt
 
 
 BOOTSTRAP_PROTOCOL = "yichen-llm-workbench-bootstrap.v1"
-SIDECAR_VERSION = "0.2.3"
+SIDECAR_VERSION = "0.2.4"
 
 
 class _StagedRuntime:
@@ -283,11 +283,10 @@ def main(argv: list[str] | None = None, *, interactive_framework_factory=None, i
         exit_reason = "unknown"
         stage = "runtime_session"
         try:
-            exit_reason = server.serve(
-                sys.stdin.buffer,
-                sys.stdout.buffer,
-                token,
-            )
+            from .sidecar_child_stdio import isolated_child_stdio
+
+            with isolated_child_stdio():
+                exit_reason = server.serve(sys.stdin.buffer, sys.stdout.buffer, token)
         finally:
             if staged is None:
                 runtime.stop()

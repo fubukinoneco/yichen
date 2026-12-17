@@ -1,26 +1,34 @@
 import type {
-  ApprovalSettlement, InteractiveApproval, InteractiveEvent, InteractiveEventPage, InteractiveMessagePart, InteractiveTool, InteractiveTurn, InteractiveTurnReceipt, InteractiveTurnRef, PluginNotice,
+  ApprovalSettlement, InteractiveApproval, InteractiveEvent, InteractiveEventPage, InteractiveMessagePart, InteractiveQuestion, InteractiveTool, InteractiveTurn,
+  InteractiveTurnReceipt, InteractiveTurnRef, InteractiveWindowState, PluginNotice,
 } from "../../platform/interactive-conversation-runtime.js";
 import type { InteractiveItem, InteractiveLiveSnapshot } from "../../platform/interactive-items.js";
 import type { InteractiveCompaction, InteractiveContext } from "../../platform/interactive-context.js";
 import { usageStepKey, type InteractiveRequestDuration, type InteractiveUsage } from "../../platform/interactive-usage.js";
-import type { InteractiveQueue } from "../../platform/interactive-queue-runtime.js";
+import type { InteractiveQueue, QueuePromotion } from "../../platform/interactive-queue-runtime.js";
 import { validInteractiveTimingUpdate, type InteractiveTimingSegment } from "../../platform/interactive-timing.js";
 import { publicInteractivePlan, type InteractivePlan } from "./interactive-plan.js";
 
-type Message = Omit<InteractiveMessagePart, "part_index"> & Readonly<{ nextPart: number; typed?: true }>;
+type Message = Omit<InteractiveMessagePart, "part_index"> & Readonly<{ nextPart: number; typed?: true; missingStart?: true;
+  inputSource?: "beichen" | "unconfirmed" }>;
 type MessageRow = Readonly<{ kind: "message"; key: string; message: Message }>;
 type ToolRow = Readonly<{ kind: "tool"; key: string; tool: Omit<InteractiveTool, "state"> & { state: InteractiveTool["state"] | "proposed" } }>;
 type ReasoningRow = Readonly<{ kind: "reasoning"; key: string; turn: InteractiveTurnRef; complete: boolean }>;
 type CompactionRow = Readonly<{ kind: "compaction"; key: string; compaction: InteractiveCompaction }>;
 type TurnIssueRow = Readonly<{ kind: "turn_issue"; key: string; turn: InteractiveTurn; context?: InteractiveContext }>;
-type SteerReceipt = Extract<InteractiveTurnReceipt, { action: "steer" }>;
+type SteerReceipt = Extract<InteractiveTurnReceipt, { action: "steer" }> | QueuePromotion;
 export type InteractiveSteerRow = Readonly<{ kind: "steer"; key: string; receipt: SteerReceipt;
   status: "accepted" | "included" | "not_included" | "unknown" }>;
 type PluginNoticeRow = Readonly<{ kind: "plugin_notice"; key: string; notice: PluginNotice; turn?: InteractiveTurnRef }>;
 export type InteractiveApprovalRow = Readonly<{ kind: "approval"; key: string; approval: InteractiveApproval;
-  settlement?: ApprovalSettlement["status"]; turnEnded?: true }>;
-export type InteractiveTranscriptRow = MessageRow | ToolRow | ReasoningRow | CompactionRow | TurnIssueRow | InteractiveSteerRow | PluginNoticeRow | InteractiveApprovalRow;
+  settlement?: ApprovalSettlement["status"]; decisionSource?: ApprovalSettlement["decision_source"];
+  reviewerReason?: string; feedbackPending?: boolean; turnEnded?: true }>;
+export type InteractiveQuestionRow = Readonly<{ kind: "question"; key: string; question: InteractiveQuestion; turn: InteractiveTurnRef }>;
+export type InteractiveTranscriptRow = MessageRow | ToolRow | ReasoningRow | CompactionRow | TurnIssueRow | InteractiveSteerRow |
+  PluginNoticeRow | InteractiveApprovalRow | InteractiveQuestionRow;
+export type InteractiveHistoryBuffer = Readonly<{
+  startSequence: number; events: readonly InteractiveEvent[]; confirmed: boolean; state?: InteractiveWindowState;
+}>;
 export type InteractiveTranscript = Readonly<{
   cursor: number;
   hasMore: boolean;
@@ -40,9 +48,11 @@ export type InteractiveTranscript = Readonly<{
   activeTools: ReadonlyMap<string, ToolRow>;
   plans: ReadonlyMap<string, InteractivePlan>;
   queue?: InteractiveQueue;
+  activatedQueueModel?: Readonly<{ turnKey: string; modelRef: string }> | null;
   context?: InteractiveContext;
   compacting: ReadonlyMap<string, string>;
   live: InteractiveLiveSnapshot;
+  history?: InteractiveHistoryBuffer;
 }>;
 
 export function emptyInteractiveTranscript(): InteractiveTranscript {
@@ -64,11 +74,39 @@ export function isInteractiveTurnActive(turn: InteractiveTurn): boolean {
 }
 
 export function hasNoInteractiveReceiptAtTail(transcript: InteractiveTranscript, requestId: string): boolean {
-  return !transcript.hasMore && !transcript.tailIncomplete && !transcript.receipts.has(requestId);
+  return !transcript.hasMore && !transcript.tailIncomplete && !interactiveReceipt(transcript, requestId) &&
+    (transcript.history === undefined || transcript.history.state?.receipts.get(requestId)?.missing === true);
+}
+
+export function interactiveReceipt(transcript: InteractiveTranscript, requestId: string): InteractiveTurnReceipt | undefined {
+  const lookup = transcript.history?.state?.receipts.get(requestId);
+  return lookup === undefined ? transcript.receipts.get(requestId) : lookup.receipt ?? undefined;
+}
+
+export function currentInteractiveTurns(transcript: InteractiveTranscript): readonly InteractiveTurn[] {
+  const snapshot = transcript.history?.state;
+  if (snapshot === undefined) return [...transcript.turns.values()];
+  return snapshot.activeTurns.map((turn) => {
+    const detail = transcript.turns.get(interactiveTurnKey(turn));
+    return detail?.state === turn.state ? detail : turn;
+  });
+}
+
+export function withInteractiveHistory(transcript: InteractiveTranscript, history: InteractiveHistoryBuffer): InteractiveTranscript {
+  const snapshot = history.state;
+  if (snapshot === undefined) return { ...transcript, history };
+  const approvals = new Map(snapshot.approvals.map((approval) => {
+    const index = transcript.rowIndexes.get(interactiveApprovalKey(approval.approval_id));
+    const row = index === undefined ? undefined : transcript.rows[index];
+    const current = row?.kind === "approval" && JSON.stringify(row.approval) === JSON.stringify(approval) ? row.approval : approval;
+    return [approval.approval_id, current];
+  }));
+  const context = snapshot.context ?? transcript.context;
+  return { ...transcript, history, approvals, ...(context === undefined ? {} : { context }) };
 }
 
 export function interactiveStopTarget(transcript: InteractiveTranscript): InteractiveTurn | undefined {
-  const turns = [...transcript.turns.values()];
+  const turns = currentInteractiveTurns(transcript);
   const active = turns.filter(isInteractiveTurnActive);
   if (active.length) return active.length === 1 ? active[0] : undefined;
   const waiting = new Set(transcript.queue?.entries.map(interactiveTurnKey));
@@ -78,6 +116,10 @@ export function interactiveStopTarget(transcript: InteractiveTranscript): Intera
 
 export function isInteractiveTurnIssue(turn: InteractiveTurn): boolean {
   return turn.state === "failed" || turn.state === "unknown";
+}
+
+export function isClosedUnconfirmedClick(turn: InteractiveTurn): boolean {
+  return turn.state === "unknown" && turn.code === "llm.interactive.browser_click_outcome_unknown";
 }
 
 export function isInteractiveReplyRepair(turn: InteractiveTurn): boolean {
@@ -90,9 +132,10 @@ export function hasInteractiveWork(transcript: InteractiveTranscript, includeUnc
   const waitingCountsAsWork = includeUnclaimedQueue && queue?.paused !== true;
   if (waitingCountsAsWork && queue !== undefined && queue.entries.length > 0) return true;
   const waiting = new Set(queue?.entries.map(interactiveTurnKey));
-  for (const turn of transcript.turns.values()) {
+  for (const turn of currentInteractiveTurns(transcript)) {
     if (isInteractiveTurnActive(turn) || (turn.state === "queued" && (waitingCountsAsWork || !waiting.has(interactiveTurnKey(turn))))) return true;
   }
+  if (transcript.history?.state !== undefined) return false;
   for (const receipt of transcript.receipts.values()) {
     if ((receipt.action === "start" || receipt.action === "context.compact" || (receipt.action === "queue" && queue === undefined)) &&
         !transcript.turns.has(interactiveTurnKey(receipt))) return true;
@@ -100,11 +143,25 @@ export function hasInteractiveWork(transcript: InteractiveTranscript, includeUnc
   return false;
 }
 
-function messageKey(item: InteractiveTurnRef, id: string): string { return "message/" + interactiveTurnKey(item) + "/" + id; }
+export function interactiveMessageKey(item: InteractiveTurnRef, id: string): string { return "message/" + interactiveTurnKey(item) + "/" + id; }
 function steerKey(item: InteractiveTurnRef, id: string): string { return "steer/" + interactiveTurnKey(item) + "/" + id; }
 export function interactiveApprovalKey(id: string): string { return "approval/" + id; }
+export function interactiveQuestionKey(turn: InteractiveTurnRef, questionId: string): string { return "question/" + interactiveTurnKey(turn) + "/" + questionId; }
 
 function terminal(turn: InteractiveTurn): boolean { return turn.state !== "queued" && !isInteractiveTurnActive(turn); }
+
+function questionRow(turn: InteractiveTurn | undefined): InteractiveQuestionRow | undefined {
+  const question = turn?.workbench_question;
+  if (turn === undefined || turn.state !== "completed" || question === undefined || turn.final_item_id !== question.question_id) return undefined;
+  const { turn_id, turn_epoch } = turn;
+  return { kind: "question", key: interactiveQuestionKey(turn, question.question_id), question, turn: { turn_id, turn_epoch } };
+}
+
+export function currentInteractiveQuestion(transcript: InteractiveTranscript): InteractiveQuestionRow | undefined {
+  if (transcript.history !== undefined) return questionRow(transcript.history.confirmed ? transcript.history.state?.terminal : undefined);
+  // The legacy event port retains the turn map in admission order.
+  return questionRow(Array.from(transcript.turns.values()).at(-1));
+}
 
 function messageFromItem(item: InteractiveItem, text: string, complete: boolean, nextPart: number): Message {
   return { turn_id: item.turn_id, turn_epoch: item.turn_epoch, item_id: item.item_id, message_id: item.item_id,
@@ -121,7 +178,7 @@ export function displayInteractiveRows(transcript: InteractiveTranscript, start 
   for (const item of transcript.live.items) {
     const turn = transcript.turns.get(interactiveTurnKey(item));
     if (turn !== undefined && turn.state !== "queued" && !isInteractiveTurnActive(turn)) continue;
-    const key = messageKey(item, item.item_id);
+    const key = interactiveMessageKey(item, item.item_id);
     const absolute = transcript.rowIndexes.get(key);
     if (absolute !== undefined && (absolute < start || absolute >= end)) continue;
     const index = absolute === undefined ? undefined : absolute - start;
@@ -133,6 +190,16 @@ export function displayInteractiveRows(transcript: InteractiveTranscript, start 
     else rows[index] = row;
   }
   return rows;
+}
+
+// The provider remains in waiting_model while the visible answer grows.
+// Keep the message's own progress label instead of a second waiting timer.
+export function hasVisibleInteractivePreview(rows: readonly InteractiveTranscriptRow[], turn: InteractiveTurn): boolean {
+  if (turn.state !== "waiting_model" || turn.code != null) return false;
+  const key = interactiveTurnKey(turn);
+  return rows.some((row) => row.kind === "message" && row.message.role === "assistant" &&
+    !row.message.complete && !row.message.missingStart && row.message.nextPart === 0 &&
+    interactiveTurnKey(row.message) === key && /\S/u.test(row.message.text));
 }
 
 export function mergeInteractiveEvents(previous: InteractiveTranscript, page: InteractiveEventPage): InteractiveTranscript {
@@ -182,6 +249,7 @@ export function mergeInteractiveEventPages(previous: InteractiveTranscript, page
   let plans: Map<string, InteractivePlan> | undefined;
   let compacting: Map<string, string> | undefined;
   let queue = previous.queue;
+  let activatedQueueModel = previous.activatedQueueModel ?? null;
   let context = previous.context;
   let inspectorIncomplete = previous.inspectorIncomplete;
 
@@ -189,21 +257,64 @@ export function mergeInteractiveEventPages(previous: InteractiveTranscript, page
     const index = (rowIndexes ?? previous.rowIndexes).get(key);
     return index === undefined ? undefined : (rows ?? previous.rows)[index];
   }
-  function put(row: InteractiveTranscriptRow) {
+  function inputSource(message: Message, prior?: InteractiveTranscriptRow): Message["inputSource"] {
+    const ledger = receipts ?? previous.receipts;
+    const turn = interactiveTurnKey(message);
+    const receipt = ledger.get(message.message_id);
+    // The initial reply item uses its start request ID. A later input in the same turn need not share its author.
+    if (receipt !== undefined && interactiveTurnKey(receipt) === turn) {
+      return receipt.action === "start" && receipt.question_reply !== undefined ? receipt.answer_source : undefined;
+    }
+    if (prior?.kind === "message") return prior.message.inputSource;
+    if (!message.typed || (previous.history?.startSequence ?? 0) === 0 ||
+        find(steerKey(message, message.message_id))?.kind === "steer") return undefined;
+    // A cold suffix can omit the first input's receipt. Do not guess its author until the older page is read.
+    for (const command of ledger.values()) {
+      if ((command.action === "start" || command.action === "queue") && interactiveTurnKey(command) === turn) return undefined;
+    }
+    if (!(rows ?? previous.rows).some((row) => row.kind === "message" && row.message.role === "user" &&
+        interactiveTurnKey(row.message) === turn)) return "unconfirmed";
+    return undefined;
+  }
+  function put(row: InteractiveTranscriptRow, finalUserItem = false) {
     rows ??= [...previous.rows];
     const index = (rowIndexes ?? previous.rowIndexes).get(row.key);
+    if (row.kind === "message" && row.message.role === "user") {
+      const source = inputSource(row.message, index === undefined ? undefined : rows[index]);
+      if (source !== undefined) row = { ...row, message: { ...row.message, inputSource: source } };
+    }
     if (index === undefined) { (rowIndexes ??= new Map(previous.rowIndexes)).set(row.key, rows.length); rows.push(row); }
     else rows[index] = row;
-    if (row.kind === "message" && row.message.role === "user" && row.message.complete) {
+    if (row.kind === "message" && row.message.role === "user" && row.message.complete && !row.message.missingStart) {
       const steer = find(steerKey(row.message, row.message.message_id));
-      if (steer?.kind === "steer" && steer.status === "accepted") {
+      if (steer?.kind === "steer" && steer.status === "accepted" &&
+          (!("entry_id" in steer.receipt) || (finalUserItem && row.message.attachmentIds.length === 0))) {
         put({ ...steer, status: steer.receipt.text === row.message.text ? "included" : "unknown" });
       }
-    } else if (row.kind === "message" && row.message.role === "assistant" && row.message.complete) {
+    } else if (row.kind === "message" && row.message.role === "assistant" && row.message.complete && !row.message.missingStart) {
       const key = interactiveTurnKey(row.message);
       const plan = publicInteractivePlan(row.message.text);
       if (plan !== undefined) (plans ??= new Map(previous.plans)).set(key, { rowKey: row.key, text: plan });
       else if ((plans ?? previous.plans).get(key)?.rowKey === row.key) (plans ??= new Map(previous.plans)).delete(key);
+    }
+  }
+  function admitSteer(receipt: SteerReceipt) {
+    const turnKey = interactiveTurnKey(receipt);
+    const key = steerKey(receipt, receipt.request_id);
+    const existing = find(key);
+    if (existing !== undefined) {
+      if (existing.kind !== "steer" || existing.receipt.text !== receipt.text ||
+          ("entry_id" in existing.receipt ? existing.receipt.entry_id : null) !== ("entry_id" in receipt ? receipt.entry_id : null)) {
+        throw new Error("llm.interactive.receipt_conflict");
+      }
+      return;
+    }
+    const turn = (turns ?? previous.turns).get(turnKey);
+    const outOfOrder = (turn !== undefined && terminal(turn)) || find(interactiveMessageKey(receipt, receipt.request_id)) !== undefined;
+    put({ kind: "steer", key, receipt, status: outOfOrder ? "unknown" : "accepted" });
+    if (!outOfOrder) {
+      const pending = pendingSteers ??= new Map(previous.pendingSteers);
+      pending.set(turnKey, [...(pending.get(turnKey) ?? []), key]);
     }
   }
   function putTool(tool: ToolRow["tool"], typed = false) {
@@ -255,27 +366,34 @@ export function mergeInteractiveEventPages(previous: InteractiveTranscript, page
         putTool({ turn_id: item.turn_id, turn_epoch: item.turn_epoch, effect_id: item.call_id,
           descriptor_ref: item.descriptor_ref, state: item.status ?? "proposed" }, true);
       } else {
-        const key = messageKey(item, item.item_id);
+        const key = interactiveMessageKey(item, item.item_id);
         const old = find(key);
         const prior = old?.kind === "message" && old.message.typed ? old.message : undefined;
         const part = item.part_index ?? 0;
         const message = messageFromItem(item, (prior?.text ?? "") + (item.text ?? ""), !started && item.complete !== false, started ? 0 : part + 1);
-        if (prior?.complete || (started && prior !== undefined) || (!started && part !== (prior?.nextPart ?? 0)) ||
+        const missingStart = prior?.missingStart === true || (prior === undefined && part > 0 && (previous.history?.startSequence ?? 0) > 0);
+        if (prior?.complete || (started && prior !== undefined) || (!started && part !== (prior?.nextPart ?? (missingStart ? part : 0))) ||
             (prior !== undefined && (prior.role !== message.role ||
               (prior.nextPart > 0 && prior.channel !== message.channel) ||
               (prior.channel !== undefined && message.channel !== undefined && prior.channel !== message.channel)))) {
           throw new Error("llm.interactive.message_gap");
         }
-        put({ kind: "message", key, message: prior === undefined || item.attachment_ids !== undefined
-          ? message : { ...message, attachmentIds: prior.attachmentIds } });
+        put({ kind: "message", key, message: { ...message, ...(missingStart ? { missingStart: true } : {}),
+          ...(prior === undefined || item.attachment_ids !== undefined ? {} : { attachmentIds: prior.attachmentIds }) } },
+          !started && item.complete === true);
       }
     } else if (event.kind === "queue.state") {
-      const { activated, ...snapshot } = event.payload;
-      if (snapshot.revision >= (queue?.revision ?? -1)) queue = snapshot;
+      const { activated, promotion, ...snapshot } = event.payload;
+      if (promotion !== undefined) admitSteer(promotion);
       if (activated !== undefined) {
         const key = interactiveTurnKey(activated);
+        // Activation removes the entry. Only its immediately preceding revision identifies the selected model.
+        const entry = queue && queue.revision + 1 === snapshot.revision
+          ? queue.entries.find((item) => interactiveTurnKey(item) === key) : undefined;
+        activatedQueueModel = entry?.model_option_ref ? { turnKey: key, modelRef: entry.model_option_ref } : null;
         if (!(turns ?? previous.turns).has(key)) (turns ??= new Map(previous.turns)).set(key, { ...activated, state: "queued", code: null });
       }
+      if (snapshot.revision >= (queue?.revision ?? -1)) queue = snapshot;
     } else if (event.kind === "model.usage") {
       // A later observation updates, rather than counts, the same physical request.
       const key = usageStepKey(event.payload);
@@ -297,21 +415,14 @@ export function mergeInteractiveEventPages(previous: InteractiveTranscript, page
       const before = (receipts ?? previous.receipts).get(receipt.request_id);
       if (before !== undefined && JSON.stringify(before) !== JSON.stringify(receipt)) throw new Error("llm.interactive.receipt_conflict");
       (receipts ??= new Map(previous.receipts)).set(receipt.request_id, receipt);
-      if (receipt.action === "steer" && before === undefined) {
-        const turnKey = interactiveTurnKey(receipt);
-        const key = steerKey(receipt, receipt.request_id);
-        const turn = (turns ?? previous.turns).get(turnKey);
-        const outOfOrder = (turn !== undefined && terminal(turn)) || find(messageKey(receipt, receipt.request_id)) !== undefined;
-        put({ kind: "steer", key, receipt, status: outOfOrder ? "unknown" : "accepted" });
-        if (!outOfOrder) {
-          const pending = pendingSteers ??= new Map(previous.pendingSteers);
-          pending.set(turnKey, [...(pending.get(turnKey) ?? []), key]);
-        }
-      }
+      if (receipt.action === "steer" && before === undefined) admitSteer(receipt);
     } else if (event.kind === "turn.state") {
       const key = interactiveTurnKey(event.payload);
       (turns ??= new Map(previous.turns)).set(key, event.payload);
+      const question = questionRow(event.payload);
+      if (question !== undefined) put(question);
       if (terminal(event.payload)) {
+        if (activatedQueueModel?.turnKey === key) activatedQueueModel = null;
         const unresolved = (pendingSteers ?? previous.pendingSteers).get(key);
         if (unresolved !== undefined) {
           // A contiguous receipt-to-terminal range proves which steers never became a complete user item.
@@ -349,26 +460,40 @@ export function mergeInteractiveEventPages(previous: InteractiveTranscript, page
       put({ kind: "approval", key, approval, ...(turnEnded ? { turnEnded: true } : {}) });
       if (!turnEnded) (approvals ??= new Map(previous.approvals)).set(approval.approval_id, approval);
     } else if (event.kind === "approval.resolved") {
-      const row = find(interactiveApprovalKey(event.payload.approval_id));
-      if (row?.kind === "approval") {
+      const key = interactiveApprovalKey(event.payload.approval_id);
+      // A decision can settle an owner-projected approval older than the visible suffix.
+      const prior = find(key);
+      const supplied = previous.history?.state?.approvals.find((approval) => approval.approval_id === event.payload.approval_id);
+      const row: InteractiveApprovalRow | undefined = prior?.kind === "approval" ? prior
+        : supplied === undefined ? undefined : { kind: "approval", key, approval: supplied };
+      if (row !== undefined) {
         if (row.approval.action_sha256 !== event.payload.action_sha256 ||
           row.approval.permission_revision !== event.payload.permission_revision) throw new Error("llm.interactive.approval_conflict");
-        if (row.settlement === undefined || row.settlement === "approved") put({ ...row, settlement: event.payload.status });
+        const { settlement, decisionSource: earlierDecisionSource, ...card } = row;
+        if (settlement === undefined || settlement === "approved") {
+          const { status, decision_source, feedback_pending, reviewer_reason } = event.payload;
+          const decisionSource = status === "approved" || status === "denied" ? decision_source : earlierDecisionSource;
+          put({ ...card, settlement: status, feedbackPending: feedback_pending === true,
+            ...(decisionSource === undefined ? {} : { decisionSource }),
+            ...(reviewer_reason === undefined ? {} : { reviewerReason: reviewer_reason }) });
+        }
         if ((approvals ?? previous.approvals).has(event.payload.approval_id))
           (approvals ??= new Map(previous.approvals)).delete(event.payload.approval_id);
       }
     } else if (event.kind === "message") {
       const part = event.payload;
-      const key = messageKey(part, part.item_id ?? part.message_id);
+      const key = interactiveMessageKey(part, part.item_id ?? part.message_id);
       const before = find(key);
       if (before !== undefined && before.kind !== "message") throw new Error("llm.interactive.event_conflict");
       const message = before?.message;
       if (message?.typed === true) return;
-      if (part.part_index !== (message?.nextPart ?? 0) || message?.complete === true ||
+      const missingStart = message?.missingStart === true ||
+        (message === undefined && part.part_index > 0 && (previous.history?.startSequence ?? 0) > 0);
+      if (part.part_index !== (message?.nextPart ?? (missingStart ? part.part_index : 0)) || message?.complete === true ||
         (message !== undefined && message.role !== part.role)) throw new Error("llm.interactive.message_gap");
       const { part_index, ...fields } = part;
       const entry: MessageRow = { kind: "message", key, message: { ...fields, attachmentIds: message?.attachmentIds ?? part.attachmentIds,
-        text: `${message?.text ?? ""}${part.text}`, nextPart: part_index + 1 } };
+        text: `${message?.text ?? ""}${part.text}`, nextPart: part_index + 1, ...(missingStart ? { missingStart: true } : {}) } };
       put(entry);
     } else if (event.kind === "tool.state") {
       putTool(event.payload);
@@ -397,10 +522,10 @@ export function mergeInteractiveEventPages(previous: InteractiveTranscript, page
   }
   if (cursor === previous.cursor && hasMore === previous.hasMore && tailIncomplete === previous.tailIncomplete && canContinue === previous.canContinue &&
       live === previous.live && queue === previous.queue) return previous;
-  return { cursor, hasMore, tailIncomplete, inspectorIncomplete, canContinue, rows: rows ?? previous.rows, rowIndexes: rowIndexes ?? previous.rowIndexes, turns: turns ?? previous.turns,
+  return { ...previous, cursor, hasMore, tailIncomplete, inspectorIncomplete, canContinue, rows: rows ?? previous.rows, rowIndexes: rowIndexes ?? previous.rowIndexes, turns: turns ?? previous.turns,
     receipts: receipts ?? previous.receipts, pendingSteers: pendingSteers ?? previous.pendingSteers,
     approvals: approvals ?? previous.approvals, usage: usage ?? previous.usage, timing: timing ?? previous.timing,
     requestDurations: requestDurations ?? previous.requestDurations, toolNames: toolNames ?? previous.toolNames,
     activeTools: activeTools ?? previous.activeTools, plans: plans ?? previous.plans,
-    live, compacting: compacting ?? previous.compacting, ...(queue === undefined ? {} : { queue }), ...(context === undefined ? {} : { context }) };
+    live, activatedQueueModel, compacting: compacting ?? previous.compacting, ...(queue === undefined ? {} : { queue }), ...(context === undefined ? {} : { context }) };
 }

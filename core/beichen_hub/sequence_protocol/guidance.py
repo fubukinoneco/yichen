@@ -20,9 +20,9 @@ STANDARD_GUIDE_IDS = (
     WORKBENCH_CONTROL_GUIDE_ID,
 )
 GUIDANCE_FORMAT_VERSION = 1
-GUIDANCE_VERSION = "2.0.0"
+GUIDANCE_VERSION = "2.0.1"
 SEQUENCE_GUIDANCE_VERSION = "2.1.0"
-WORKBENCH_GUIDANCE_VERSION = "2.2.1"
+WORKBENCH_GUIDANCE_VERSION = "2.2.9"
 WORKBENCH_USE_PURPOSE = "use"
 
 Purpose = tuple[str, str, tuple[str, ...]]
@@ -185,7 +185,7 @@ class StandardGuidanceProvider:
                 ),
                 ["易辰", "组件", "工作台", "像素房间", "运行", "指南"],
             ),
-            _guide(WORKBENCH_CONTROL_GUIDE_ID, "对话工作台使用指南", "区分无头 Task、持续会话和计划，核对实际状态与回执。",
+            _guide(WORKBENCH_CONTROL_GUIDE_ID, "对话工作台使用指南", "区分无头 Task、持续会话与计划；按委托处理卡片并核对回执。",
                 workbench, (("index", "入口短目录", ("index",)),
                             (WORKBENCH_USE_PURPOSE, "完整使用说明", (WORKBENCH_USE_PURPOSE,))),
                 ["易辰", "工作台", "计划", "指南"]),

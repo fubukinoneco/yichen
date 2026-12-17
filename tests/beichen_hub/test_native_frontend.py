@@ -9,6 +9,7 @@ import time
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -66,6 +67,61 @@ def free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def test_external_cli_settings_require_the_authenticated_local_embedded_frontend(tmp_path, monkeypatch):
+    from core.shared import official_cli_agents as cli
+
+    data = tmp_path / "data"
+    app = BeichenApplication(
+        project_root=data / "sidecars" / "beichen" / "person",
+        project_skill_owner_person="person",
+        project_skill_catalog=data / "sidecars" / "llm-workbench" / "person" / "conversation_framework",
+        maintenance_config=LLMCoreMaintenanceConfig(enabled=False),
+    )
+    frontend = app.create_native_frontend(embedded=True, access_token=TEST_ACCESS_TOKEN)
+    assert frontend._official_cli_agents is app.official_cli_agents
+    calls = []
+    monkeypatch.setattr(cli.OfficialCliAgents, "launch_login", lambda _, cli_id: calls.append(cli_id))
+    endpoint = "/api/llm/external-cli"
+
+    def dispatch(path, payload=None, *, token=TEST_ACCESS_TOKEN, source="127.0.0.1", **headers):
+        encoded = b"" if payload is None else json.dumps(payload).encode()
+        received = []
+        handler = SimpleNamespace(path=path, client_address=(source, 10), rfile=BytesIO(encoded), wfile=BytesIO(),
+                                  headers={"X-Yichen-Embed-Token": token, "Content-Type": "application/json",
+                                           "Content-Length": str(len(encoded)), **headers},
+                                  send_response=received.append, send_header=lambda *_: None,
+                                  end_headers=lambda: None)
+        frontend._dispatch(handler, "GET" if payload is None else "POST")
+        return received[0], json.loads(handler.wfile.getvalue())
+
+    assert dispatch(endpoint, token="different")[0] == 401
+    assert dispatch(endpoint, source="192.0.2.1")[0] == 403
+    assert dispatch(endpoint, **{"X-Forwarded-For": "192.0.2.1"})[0] == 403
+    assert dispatch(endpoint + "/login", {"cli_id": "codex"}, **{"Sec-Fetch-Site": "cross-site"})[0] == 403
+    assert dispatch(endpoint + "/login", {"cli_id": "codex", "token": "no"})[0] == 400
+    assert dispatch(endpoint + "/login?path=untrusted", {"cli_id": "codex"})[0] == 400
+    assert not calls
+    status, snapshot = dispatch(endpoint)
+    assert status == 200 and snapshot["revision"] == 0
+    assert {row["id"] for row in snapshot["agents"]} == {"codex", "antigravity", "claude_code"}
+    assert not any(row["enabled"] for row in snapshot["agents"])
+    monkeypatch.setattr(cli, "_REPO_ROOT", tmp_path / "source")
+    monkeypatch.setattr(cli, "_local_path", lambda _: data)
+    monkeypatch.setattr(cli, "_resolve_executable", lambda *args: tmp_path / "fixture.exe")
+    enable = {"cli_id": "codex", "expected_revision": 0,
+              "settings": {"enabled": True, "model": "", "effort": ""}}
+    assert dispatch(endpoint, enable) == (400, {"error": "external_cli_isolation_unavailable"})
+    assert dispatch(endpoint)[1]["revision"] == 0
+    monkeypatch.setattr(cli, "_local_path", lambda _: tmp_path / "app-local")
+    assert dispatch(endpoint, enable)[1]["revision"] == 1
+    assert dispatch(endpoint + "/login", {"cli_id": "antigravity"}) == (200, {"login_window_started": True})
+    assert dispatch(endpoint + "/run", {"cli_id": "codex", "prompt": "private"})[0] == 404
+    frontend.embedded = False
+    assert dispatch(endpoint)[0] == 403
+    assert dispatch(endpoint + "/login", {"cli_id": "codex"})[0] == 403
+    assert calls == ["antigravity"]
 
 
 def test_sequence_native_compatibility_route_cannot_execute_uploaded_script(

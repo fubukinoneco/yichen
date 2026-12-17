@@ -77,6 +77,37 @@ fn publication(id: &str, issued: &PdiIssuedEventSourceV3) -> PdiRelayAiPublishV3
     }
 }
 
+fn long_publication(id: &str, issued: &PdiIssuedEventSourceV3) -> (PdiRelayAiPublishV3, String) {
+    let mut request = publication(id, issued);
+    let body = format!(
+        "{}\n\n```yc1\n{{\"type\":\"bar\",\"values\":{{\"one\":7,\"two\":4}}}}\n```\n\n|n|v|\n|-|-|\n|1|7|\n",
+        "a".repeat(3_980)
+    );
+    request.output["payload_parts"][0]["content"] = json!(body);
+    request.output_sha256 = pdi_relay_canonical_sha256(&request.output).unwrap();
+    (request, body)
+}
+
+fn assert_publication<'a>(
+    parts: &yichen_server::ConversationMessageParts,
+    rows: impl Iterator<Item = (&'a String, &'a String)>,
+    expected: &str,
+) -> String {
+    assert_eq!(parts.len(), 2);
+    let mut assembled = String::new();
+    let group = &parts.values().next().unwrap().response_id;
+    for (ordinal, (id, text)) in rows.filter(|(id, _)| parts.contains_key(*id)).enumerate() {
+        let part = &parts[id];
+        assert!(part.is_valid());
+        assert_eq!(part.response_segment_count, 2);
+        assert_eq!(part.response_ordinal as usize, ordinal);
+        assert_eq!(&part.response_id, group);
+        assembled.push_str(text);
+    }
+    assert_eq!(assembled, expected);
+    group.clone()
+}
+
 #[test]
 #[ignore = "requires a fresh owned PostgreSQL 17 C1-HOST fixture; never existing Data"]
 fn pdi_v3_original_owner_personal_server_issued_ack_publication_and_legacy_gate() {
@@ -98,9 +129,9 @@ fn pdi_v3_original_owner_personal_server_issued_ack_publication_and_legacy_gate(
         let key = WorkspaceDatabaseKey::new("a".repeat(32)).unwrap();
         catalog.ensure_workspace_database(&key).unwrap();
         let target = DatabaseTarget::workspace(&key);
-        catalog
-            .apply_migrations(&target, &server_migration_set().unwrap())
-            .unwrap();
+        let migrations = server_migration_set().unwrap();
+        let previous = MigrationSet::new(migrations.module().clone(), migrations.migrations()[..36].to_vec()).unwrap();
+        catalog.apply_migrations(&target, &previous).unwrap();
         let store = PostgresConversationStore::new(catalog.connect(&target).unwrap());
         let mut observer = catalog.connect(&target).unwrap();
         let human = principal('c', "third-device");
@@ -143,6 +174,19 @@ fn pdi_v3_original_owner_personal_server_issued_ack_publication_and_legacy_gate(
                 13,
             )
             .unwrap();
+        let snapshot = |db: &mut Client| db.query(
+            "SELECT message_id, body_text, thread_sequence FROM yichen_server.conversation_messages ORDER BY message_id",
+            &[],
+        ).unwrap().iter().map(|row| (row.get::<_,String>(0), row.get::<_,String>(1), row.get::<_,i64>(2))).collect::<Vec<_>>();
+        let baseline = snapshot(&mut observer);
+        assert_eq!(baseline.len(), 1);
+        let upgrade = catalog.apply_migrations(&target, &migrations).unwrap();
+        assert_eq!(upgrade.previous_version, 36);
+        assert_eq!(upgrade.applied_versions, [37]);
+        assert_eq!(snapshot(&mut observer), baseline);
+        assert_eq!(observer.query_one(
+            "SELECT count(*) FROM yichen_server.conversation_publication_parts", &[]
+        ).unwrap().get::<_,i64>(0), 0);
         let legacy = store
             .personal_pull(&receiver, &NativeFixture, None, 40, 14)
             .unwrap();
@@ -258,7 +302,7 @@ fn pdi_v3_original_owner_personal_server_issued_ack_publication_and_legacy_gate(
                 .acknowledged_event_ids
                 .is_empty()
         );
-        let request = publication("pdi.desktop.v2-personal", issued);
+        let (request, personal_body) = long_publication("pdi.desktop.v2-personal", issued);
         assert!(
             store
                 .pdi_v3_ai_publish(&receiver, &NativeFixture, &request, None, 22)
@@ -313,6 +357,17 @@ fn pdi_v3_original_owner_personal_server_issued_ack_publication_and_legacy_gate(
                 .unwrap(),
             receipt
         );
+
+        let history = store.personal_presentation_history(
+            &human, &NativeFixture, &request.conversation_id, None, 20, 29,
+        ).unwrap();
+        let personal_group = assert_publication(&history.message_parts, history.messages.iter()
+            .map(|row| (&row.message.message_id, &row.message.body)), &personal_body);
+        let tail = store.personal_presentation_history(
+            &human, &NativeFixture, &request.conversation_id, None, 1, 29,
+        ).unwrap();
+        assert_eq!(tail.message_parts.len(), 1);
+        assert_eq!(tail.message_parts[&tail.messages[0].message.message_id].response_ordinal, 1);
 
         let workspace = "1".repeat(32);
         let server_store = PostgresServerStore::new(catalog.connect(&target).unwrap());
@@ -692,7 +747,7 @@ fn pdi_v3_original_owner_personal_server_issued_ack_publication_and_legacy_gate(
                 .unwrap(),
             *selected
         );
-        let request = publication("pdi.desktop.v2-server", selected);
+        let (request, server_body) = long_publication("pdi.desktop.v2-server", selected);
         let receipt = store
             .pdi_v3_ai_publish(&receiver, &NativeFixture, &request, Some(&binding), 49)
             .unwrap();
@@ -717,6 +772,19 @@ fn pdi_v3_original_owner_personal_server_issued_ack_publication_and_legacy_gate(
                 .get::<_, i64>(0),
             members_before
         );
+        let read_server = |limit| store.content_messages_with_parts(
+            &yichen_contracts::ServerConversationMessagesRequest {
+                session: session.clone(), thread_id: request.conversation_id.clone(),
+                before_thread_sequence: None, limit, now_unix_ms: 50,
+            }
+        ).unwrap();
+        let (history, parts) = read_server(20);
+        let server_group = assert_publication(&parts, history.messages.iter()
+            .map(|row| (&row.message.message_id, &row.message.body_text)), &server_body);
+        assert_ne!(personal_group, server_group);
+        let (tail, tail_parts) = read_server(1);
+        assert_eq!(tail_parts.len(), 1);
+        assert_eq!(tail_parts[&tail.messages[0].message.message_id].response_ordinal, 1);
         let mut wrong = selected.delivery.clone();
         wrong.target_source_ref.device_id = "e".repeat(32);
         assert!(

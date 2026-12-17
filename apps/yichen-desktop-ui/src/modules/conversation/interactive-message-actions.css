@@ -27,3 +27,7 @@
 .interactive-message__action-error { flex-basis: 100%; min-inline-size: 0; font-size: 12px; overflow-wrap: anywhere; }
 .interactive-branch-notice { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: 4px; font-size: 12px; }
 .interactive-branch-notice p { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+.interactive-branch-picker { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; max-inline-size: 100%; color: var(--next-muted); }
+.interactive-branch-picker select { box-sizing: border-box; inline-size: 6.6em; block-size: 28px; max-inline-size: 100%; border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
+.interactive-branch-picker select:is(:hover,:focus-visible) { background: var(--next-selected); color: var(--next-text); }
+.interactive-branch-picker option { color: CanvasText; background: Canvas; }

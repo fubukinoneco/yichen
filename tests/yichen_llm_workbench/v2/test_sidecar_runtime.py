@@ -37,6 +37,7 @@ from core.yichen_llm_workbench.v2.sidecar_runtime import (
     SIDECAR_COMPONENT_TASK_PORT_NAME,
     SIDECAR_COMPONENT_TASK_PORT_REF,
     SIDECAR_CONTROL_PORT_NAME,
+    SIDECAR_MODULE_TASK_PORT_REF,
     SIDECAR_OBSERVATION_CONTROL_PORT_NAME,
     SIDECAR_RUNTIME_PROTOCOL,
     SIDECAR_RESOURCE_STRUCTURE_TASK_PORT_NAME,
@@ -874,6 +875,7 @@ def test_sidecar_registers_fixed_session_grants_and_reports_v2_health(
     for descriptor_refs in assembly["task_port_non_web_tool_refs"].values():
         assert descriptor_refs == tuple(sorted(set(descriptor_refs)))
     assert assembly["task_port_web_enabled"] == {
+        SIDECAR_MODULE_TASK_PORT_REF: True,
         REMOTE_COMPONENT_TASK_PORT_REF: False,
         SIDECAR_RESOURCE_STRUCTURE_TASK_PORT_REF: False,
     }

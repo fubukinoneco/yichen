@@ -8,6 +8,7 @@ mod host;
 pub(crate) mod navigation;
 pub(crate) mod network;
 pub(crate) mod operation_store;
+pub(crate) mod public_read;
 #[cfg(all(feature = "browser-service-real-e2e", windows))]
 pub(crate) mod real_e2e;
 pub(crate) mod recipes;

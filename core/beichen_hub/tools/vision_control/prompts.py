@@ -9,24 +9,6 @@ from __future__ import annotations
 from .settings import VisionControlSettings
 
 
-CONTROL_MODE_SHORTCUTS = (
-    "\n【控制模式快捷指令】用户已开启控制模式，无需逐次确认。需要操作时调用 "
-    "yichen.vision_control.pointer_click / pointer_move / scroll / text_input / hotkey。"
-    "鼠标 x、y 必须属于最近截图坐标系，并同时传 frame_width、frame_height；"
-    "允许统一使用 1000x1000 归一化坐标系（x、y 为 0..999）；"
-    "不得提供全局坐标、窗口句柄或路径，也不得自行选窗或用快捷键绕过聚焦限制。"
-    "每次操作开始时仅尝试将已绑定窗口置于前台一次，可能打断其他窗口的使用；Windows 拒绝时停止。"
-    "操作中焦点或目标变化会立即停止；部分执行不得整次重试，也不会再次抢回焦点。"
-    "snapshot_required 或 capture_target_changed 时按需重拍后重新决策，无需重新开启。"
-    "只有目标丢失或会话结束才需用户重新开启。显示器键盘只使用主要位于该显示器的当前前台窗口。"
-)
-
-CAPTURE_SHORTCUT = (
-    "\n需要查看当前画面或重新确认时，可按需调用 yichen.vision_control.capture，参数为空；"
-    "只截取用户已选目标，不另选窗口或区域。不必每轮调用。"
-)
-
-
 def render_passive_prompt(settings: VisionControlSettings) -> str:
     configured = (settings.passive_prompt or "").strip()
     if configured:
@@ -50,9 +32,6 @@ def render_module_prompt(
     if not settings.enabled:
         return ""
     body = render_active_prompt(settings) if active else render_passive_prompt(settings)
-    body = f"{body}{CAPTURE_SHORTCUT}"
-    if settings.effective_mode == "full_control":
-        body = f"{body}{CONTROL_MODE_SHORTCUTS}"
     return f"[视觉模块动态提示]\n{body}"
 
 

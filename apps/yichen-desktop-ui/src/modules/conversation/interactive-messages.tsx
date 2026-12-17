@@ -1,24 +1,30 @@
-import { Check, ChevronRight, ChevronsDownUp, CircleAlert, CornerUpRight, LoaderCircle, Puzzle, Undo2, User, Wrench } from "lucide-react";
+import { Check, ChevronRight, ChevronsDownUp, CircleAlert, CornerUpRight, Info, LoaderCircle, Puzzle, Undo2, User, Wrench } from "lucide-react";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { ConversationContentBody } from "../../ai/conversation-content.js";
+import { conversationMediaSlots } from "../../ai/conversation-markdown.js";
 import { ConversationDeliveryCard } from "../../ai/conversation-delivery-card.js";
+import { ComputerUsePreviews } from "../../ai/computer-use-previews.js";
+import type { InteractiveTimingSegment } from "../../platform/interactive-timing.js";
+import type { ConversationCitationProjection } from "../../ai/conversation-markdown.js";
 import { ConversationFileTarget } from "../../ai/conversation-targets.js";
 import type { InteractiveAttachment } from "../../platform/interactive-attachment-runtime.js";
 import type { InteractiveContext } from "../../platform/interactive-context.js";
-import type { InteractiveAgent, InteractiveDenialReason, InteractiveToolState, InteractiveTurn, InteractiveTurnState } from "../../platform/interactive-conversation-runtime.js";
+import type { InteractiveAgent, InteractiveDenialReason, InteractiveSequenceFailureSource, InteractiveToolState, InteractiveTurn, InteractiveTurnState } from "../../platform/interactive-conversation-runtime.js";
 import { InteractiveAgentLine, interactiveAgentToolRef } from "./interactive-agents.js";
 import { InteractiveMessageActions } from "./interactive-message-actions.js";
-import type { InteractiveCompletedRound } from "./interactive-rounds.js";
-import { interactiveTurnKey, isInteractiveReplyRepair, isInteractiveTurnActive, isInteractiveTurnIssue, type InteractiveApprovalRow, type InteractiveTranscriptRow } from "./interactive-transcript.js";
+import type { InteractiveCompletedRound, InteractiveFinalRow } from "./interactive-rounds.js";
+import { interactiveToolLabel } from "./interactive-tool-label.js";
+import { interactiveTurnKey, isClosedUnconfirmedClick, isInteractiveReplyRepair, isInteractiveTurnActive, isInteractiveTurnIssue, type InteractiveApprovalRow, type InteractiveTranscriptRow } from "./interactive-transcript.js";
 
 const toolLabels: Readonly<Record<InteractiveToolState | "proposed", string>> = {
   proposed: "待调度",
   waiting_approval: "等待审批", running: "执行中", completed: "已完成", failed: "失败", denied: "未获批准", unknown: "结果未确认",
+  approval_feedback_pending: "已批准并附指示，原调用未执行",
 };
 const denialLabels: Readonly<Record<InteractiveDenialReason, string>> = {
   protected_path: "受保护路径，未执行",
   backup_required: "原文件超出当前可备份范围，未执行覆盖",
-  approval_denied: "真人已拒绝，未执行",
+  approval_denied: "审批已拒绝，未执行",
   approval_expired: "审批已到期，未执行",
   approval_invalidated: "原审批已失效，未执行",
   policy_denied: "当前权限或策略不允许，未执行",
@@ -28,7 +34,16 @@ export const interactiveTurnLabels: Readonly<Record<InteractiveTurnState, string
   queued: "排队中", running: "运行中", waiting_model: "等待模型", waiting_tool: "等待工具", waiting_approval: "等待审批",
   cancelling: "正在停止", completed: "已完成", failed: "失败", interrupted: "已停止", unknown: "结果未确认",
 };
+const sequenceFailureLabels: Readonly<Record<InteractiveSequenceFailureSource, string>> = {
+  skill_pin: "工作台无法确认本轮选定的技能仍可用，已停止本轮。",
+  skill_offer: "工作台无法确认本轮已披露的技能目录仍然有效，已停止本轮。",
+  mcp: "工作台无法确认本轮 MCP 工具目录仍然有效，已停止本轮。",
+  browser: "工作台无法确认本轮浏览器工具仍可用，已停止本轮。",
+  engineering: "工作台无法确认本轮工程工具仍可用，已停止本轮。",
+  workbench_control: "本轮工作台控制工具未能通过复核，已停止本轮。",
+};
 export function interactiveTurnStatus(turn: InteractiveTurn, context?: InteractiveContext): string {
+  if (isClosedUnconfirmedClick(turn)) return "本轮已结束。网页点击结果未确认，未重复点击。可发送新消息，或手动继续队列。";
   if (turn.code === "llm.interactive.no_compaction_required") return "没有可压缩的上下文";
   if (turn.code === "llm.interactive.compacting") return "正在压缩上下文";
   if (turn.code === "llm.interactive.tool_arguments_repairing") return "工具参数有误，模型正在修正";
@@ -37,6 +52,11 @@ export function interactiveTurnStatus(turn: InteractiveTurn, context?: Interacti
   if (turn.code === "llm.interactive.reply_repairing.tool_loop") return "已拦下无进展的重复工具调用，模型正在校对";
   if (turn.code?.startsWith("llm.interactive.reply_repairing.")) return "模型正在修正回复";
   if (turn.state === "failed") {
+    if (turn.code === "llm.interactive.external_cli_invalid_prompt") return "这条消息超出官方 CLI 的文本输入限制。";
+    if (turn.code === "llm.interactive.external_cli_not_started" || turn.code === "llm.interactive.external_cli_disabled" ||
+        turn.code === "llm.interactive.external_cli_not_installed") return "官方 CLI 未能启动，请在星核熔炉检查设置。";
+    if (turn.code === "llm.interactive.external_cli_timed_out") return "官方 CLI 超时，未交付最终回复。";
+    if (turn.code?.startsWith("llm.interactive.external_cli_")) return "官方 CLI 未交付最终回复。";
     if (turn.code === "llm.provider_context_length_unsupported") {
       return "模型渠道拒绝了本轮输入长度。请缩短消息或附件，或切换到支持更长输入的模型渠道。";
     }
@@ -49,6 +69,7 @@ export function interactiveTurnStatus(turn: InteractiveTurn, context?: Interacti
       }
       return "本轮输入超过对话窗口的可用预算。请缩短消息或附件，或压缩历史后再试。";
     }
+    if (turn.code === "llm.interactive.step_limit_reached") return "这一轮已达模型调用步数上限，未能完成。后续消息另起一轮。";
     if (turn.code === "llm.workbench.channels.unavailable") return "工作台无法确认本轮模型渠道可用，回复已停止。";
     if (turn.code === "llm.workbench.channels.revoked") return "渠道校验未通过";
     if (turn.code === "llm.provider_response_failed") return "模型响应无法使用";
@@ -61,7 +82,14 @@ export function interactiveTurnStatus(turn: InteractiveTurn, context?: Interacti
     if (turn.code === "llm.interactive.response_invalid" || turn.code?.startsWith("llm.interactive.response_invalid.")) return "模型回复格式不符，未执行其中的工具调用";
     if (turn.code === "llm.interactive.final_reply_missing") return "模型只返回了进度，未给出最终回复";
     if (turn.code === "llm.interactive.response_incomplete" || turn.code === "llm.provider_response_incomplete") return "模型回复不完整";
-    if (turn.code === "llm.interactive.sequence_catalog_changed") return "工作台无法确认本轮工具目录仍然有效，已停止本轮。";
+    if (turn.code === "llm.interactive.sequence_catalog_changed") {
+      return (turn.sequence_failure_source === undefined ? undefined : sequenceFailureLabels[turn.sequence_failure_source])
+        ?? "工作台无法确认本轮工具目录仍然有效，已停止本轮。";
+    }
+    if (turn.code === "llm.interactive.sequence_skill_unavailable") {
+      return (turn.sequence_failure_source === undefined ? undefined : sequenceFailureLabels[turn.sequence_failure_source])
+        ?? "工作台无法确认本轮技能仍可用，已停止本轮。";
+    }
     if (turn.code === "llm.interactive.plugin_material_changed") return "插件材料已变化，本轮操作已停止";
     if (turn.code === "llm.request_cancelled") return "模型结果未能接收";
     if (turn.code === "conversation.framework.agent_arguments_invalid") return "子智能体参数有误";
@@ -102,14 +130,20 @@ export function InteractiveTurnActivity({ turn, hasFinalReply, context, recordKe
 
 type ToolItem = Extract<InteractiveTranscriptRow, { kind: "tool" }>;
 type RenderOriginals = (key: string, allowDelivery: boolean) => ReactNode;
-function toolItem({ key, tool }: ToolItem, renderOriginals?: RenderOriginals): ReactNode {
+function toolItem({ key, tool }: ToolItem, renderOriginals?: RenderOriginals, attemptId?: string): ReactNode {
   const failedCommand = tool.command_exit_code !== undefined && tool.command_exit_code !== 0;
   return <div key={key} className="interactive-tool-row" data-interactive-record={key} data-error={failedCommand} tabIndex={-1}>
     <Wrench size={13} aria-hidden="true" />
-    <span>{tool.descriptor_ref}</span>
+    <span>{interactiveToolLabel(tool.descriptor_ref)}</span>
     <small>{tool.command_exit_code === undefined ? tool.reason_code === undefined ? toolLabels[tool.state] : denialLabels[tool.reason_code]
       : `${failedCommand ? "命令失败" : "命令成功"} · 退出码 ${tool.command_exit_code}`}</small>
+    <details className="interactive-tool-reference">
+      <summary title="查看工具标识" aria-label="查看工具标识"><Info size={13} aria-hidden="true" /></summary>
+      <code dir="ltr">{tool.descriptor_ref}</code>
+    </details>
     {renderOriginals?.(key, false)}
+    {attemptId && tool.state === "completed" && <ComputerUsePreviews
+      turnId={tool.turn_id} turnEpoch={tool.turn_epoch} attemptId={attemptId} />}
   </div>;
 }
 
@@ -130,7 +164,7 @@ export function InteractiveActiveTools({ rows, onOpen }: Readonly<{
   const { tool } = latest;
   return <div className="interactive-session__active-tools">
     <button type="button" className="interactive-session__control" onClick={() => { onOpen(latest.key); }}>
-      <ChevronRight size={13} aria-hidden="true" /><span>{tool.descriptor_ref}</span><small>{toolLabels[tool.state]}</small>
+      <ChevronRight size={13} aria-hidden="true" /><span>{interactiveToolLabel(tool.descriptor_ref)}</span><small>{toolLabels[tool.state]}</small>
     </button>
     {rows.length > 1 ? <small>另有 {rows.length - 1} 个待结算工具</small> : null}
   </div>;
@@ -150,20 +184,21 @@ function compactionText(row: Extract<InteractiveTranscriptRow, { kind: "compacti
     ? "正在压缩上下文" : turn.state === "interrupted" ? "上下文压缩已中止" : "上下文压缩结果未确认";
 }
 
-function MessageAuthor({ self, userAvatar, children }: Readonly<{ self: boolean; userAvatar?: ReactNode; children?: ReactNode }>) {
-  const avatar = <span className="interactive-message__avatar" aria-hidden="true">{self ? userAvatar ?? <User size={13} /> :
+function MessageAuthor({ self, source, userAvatar, children }: Readonly<{ self: boolean;
+  source?: InteractiveFinalRow["message"]["inputSource"]; userAvatar?: ReactNode; children?: ReactNode }>) {
+  const name = self ? "我" : source === "beichen" ? "北辰代答" : source === "unconfirmed" ? "会话输入" : "工作台";
+  const avatar = source !== undefined ? null : <span className="interactive-message__avatar" aria-hidden="true">{self ? userAvatar ?? <User size={13} /> :
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
       <path d="M5 11 4.5 4l5 3a9 9 0 0 1 5 0l5-3-.5 7a7 7 0 1 1-14 0Z" />
       <path d="M9 12h.01m5.99 0h.01M11 15l1 1 1-1M3 14l3 1m12 0 3-1m-18 3h3m12 0h3" />
     </svg>}</span>;
   return <header className="interactive-message__author">
-    {self ? null : avatar}<strong>{self ? "我" : "工作台"}</strong>{children}{self ? avatar : null}
+    {self ? null : avatar}<strong>{name}</strong>{children}{self ? avatar : null}
   </header>;
 }
 
-type FinalRow = InteractiveCompletedRound["final"];
-export function InteractiveMessages({ rows, turns, rounds, rowOffset = 0, attachments, onOpenAttachment, steerCoverage, onRetrieveSteer,
-  renderApproval, userAvatar, agents, onOpenAgents, renderOriginals, renderDeliveries, finalActions }: Readonly<{
+export function InteractiveMessages({ rows, turns, rounds, rowOffset = 0, attachments, onOpenAttachment, steerCoverage, onRetrieveSteer, expressionScope, onFollowUp, timing,
+  renderApproval, renderQuestion, userAvatar, agents, onOpenAgents, renderOriginals, originalDeliveryKeys, renderDeliveries, citationsForMessage, finalActions }: Readonly<{
   rows: readonly InteractiveTranscriptRow[];
   turns?: ReadonlyMap<string, InteractiveTurn>;
   rounds?: readonly InteractiveCompletedRound[];
@@ -172,17 +207,54 @@ export function InteractiveMessages({ rows, turns, rounds, rowOffset = 0, attach
   onOpenAttachment?: (id: string) => void;
   steerCoverage?: boolean;
   onRetrieveSteer?: (key: string) => void;
+  expressionScope?: string;
+  timing?: ReadonlyMap<string, InteractiveTimingSegment>;
+  onFollowUp?: ((text: string) => void) | undefined;
   renderApproval?: (row: InteractiveApprovalRow) => ReactNode;
+  renderQuestion?: (row: Extract<InteractiveTranscriptRow, { kind: "question" }>) => ReactNode;
   renderOriginals?: RenderOriginals;
-  renderDeliveries?: (key: string) => ReactNode;
+  originalDeliveryKeys?: ReadonlySet<string>;
+  renderDeliveries?: (key: string, place?: (ref: string, node: ReactNode) => boolean) => ReactNode;
+  citationsForMessage?: (key: string, rawText: string) => ConversationCitationProjection | undefined;
   userAvatar?: ReactNode;
   agents?: readonly InteractiveAgent[] | undefined;
   onOpenAgents?: (() => void) | undefined;
-  finalActions?: (row: FinalRow, text: string) => ReactNode;
+  finalActions?: (row: InteractiveFinalRow, text: string) => ReactNode;
 }>) {
   const agentById = new Map(agents?.map((agent) => [agent.agent_uid, agent]));
   const renderedChildren = new Set<string>();
-  function renderRow(row: InteractiveTranscriptRow, summary?: InteractiveCompletedRound["summary"]): ReactNode {
+  const attempts = new Map<string, string>();
+  for (const span of timing?.values() ?? []) {
+    if (span.kind === "tool" && !span.lane_agent_uid && span.state === "completed" && span.outcome === "succeeded" &&
+        span.tool_effect_id && span.tool_attempt_id) {
+      attempts.set(interactiveTurnKey(span) + "/" + span.tool_effect_id, span.tool_attempt_id);
+    }
+  }
+  function messageContent({ key, message }: InteractiveFinalRow, allowDelivery: boolean) {
+    const assistant = message.role === "assistant";
+    const finished = assistant && message.complete && !message.missingStart;
+    const expressive = expressionScope !== undefined && assistant && !message.missingStart && message.channel !== "commentary";
+    const media = expressive && finished ? conversationMediaSlots([message.text]) : undefined;
+    const deliveries = finished ? renderDeliveries?.(key, media?.place) : null;
+    return <>
+      <ConversationContentBody legacyText={message.text} assistant={assistant}
+        expression={expressive
+          ? { identity: expressionScope + "/" + key, streaming: !finished, media: media?.slots[0], onFollowUp: finished ? onFollowUp : undefined } : undefined}
+        citations={finished ? citationsForMessage?.(key, message.text) : undefined} />
+      {finished ? renderOriginals?.(key, allowDelivery) : null}
+      {deliveries}
+      {message.attachmentIds.length === 0 ? null : <ul className="interactive-message-attachments" aria-label="消息附件">
+        {message.attachmentIds.map((id, index) => {
+          const file = attachments?.get(id);
+          const label = file?.name ?? `附件 ${index + 1}`;
+          return <li key={id}><ConversationFileTarget attachment={{ kind: "workbench", id }} name={label}><ConversationDeliveryCard displayName={label}
+            {...(file === undefined ? {} : { sizeBytes: file.size })}
+            {...(onOpenAttachment === undefined ? {} : { onOpen: () => onOpenAttachment(id), actionLabel: label })} /></ConversationFileTarget></li>;
+        })}
+      </ul>}
+    </>;
+  }
+  function renderRow(row: InteractiveTranscriptRow, summary?: readonly InteractiveFinalRow[]): ReactNode {
     if (row.kind === "reasoning") return null;
     if (row.kind === "tool") {
       if (row.tool.descriptor_ref === interactiveAgentToolRef) {
@@ -195,12 +267,13 @@ export function InteractiveMessages({ rows, turns, rounds, rowOffset = 0, attach
           </div>;
         }
       }
-      return toolItem(row, renderOriginals);
+      return toolItem(row, renderOriginals, attempts.get(interactiveTurnKey(row.tool) + "/" + row.tool.effect_id));
     }
     if (row.kind === "turn_issue") {
       return <InteractiveTurnActivity key={row.key} turn={row.turn} hasFinalReply={false} context={row.context} recordKey={row.key} />;
     }
-    if (row.kind === "approval") return <Fragment key={row.key}>{renderApproval?.(row)}</Fragment>;
+    if (row.kind === "approval") return renderApproval === undefined ? null : <Fragment key={row.key}>{renderApproval(row)}</Fragment>;
+    if (row.kind === "question") return renderQuestion === undefined ? null : <Fragment key={row.key}>{renderQuestion(row)}</Fragment>;
     if (row.kind === "plugin_notice") {
       return <div className="interactive-transcript__activity" key={row.key} title={`${row.notice.plugin_id} · ${row.notice.plugin_version}`}>
         <Puzzle size={14} aria-hidden="true" /><span>{row.notice.plugin_id}：{row.notice.label}</span>
@@ -228,64 +301,69 @@ export function InteractiveMessages({ rows, turns, rounds, rowOffset = 0, attach
     }
     const { message } = row;
     const final = summary !== undefined;
-    const self = message.role === "user";
+    const userInput = message.role === "user";
+    const self = userInput && message.inputSource === undefined;
     const turn = turns?.get(interactiveTurnKey(message));
-    const generating = !message.complete && message.nextPart === 0 && !self && (turn === undefined || isInteractiveTurnActive(turn));
-    const status = message.complete ? null : generating ? "生成中" : "未完结";
-    const body = <>
-      {summary?.slice(0, -1).map((item) => <div key={item.key} data-interactive-record={item.key} tabIndex={-1}>
-        <ConversationContentBody legacyText={item.message.text} />{renderOriginals?.(item.key, false)}
-      </div>)}
-      <ConversationContentBody legacyText={message.text} />
-      {self || !message.complete ? null : renderOriginals?.(row.key, final ||
-        (turn?.final_item_id === undefined && (message.channel === undefined || message.channel === "final_answer") && turn?.state === "completed"))}
-      {self || !message.complete ? null : renderDeliveries?.(row.key)}
-      {message.attachmentIds.length === 0 ? null : <ul className="interactive-message-attachments" aria-label="消息附件">
-        {message.attachmentIds.map((id, index) => {
-          const file = attachments?.get(id);
-          const label = file?.name ?? `附件 ${index + 1}`;
-          return <li key={id}><ConversationFileTarget attachment={{ kind: "workbench", id }} name={label}><ConversationDeliveryCard displayName={label}
-            {...(file === undefined ? {} : { sizeBytes: file.size })}
-            {...(onOpenAttachment === undefined ? {} : { onOpen: () => onOpenAttachment(id), actionLabel: label })} /></ConversationFileTarget></li>;
-        })}
-      </ul>}
-    </>;
-    return <article key={row.key} className="conversation-module__message interactive-message" data-self={self} data-channel={final ? "final_answer" : message.channel}
+    const generating = !message.complete && message.nextPart === 0 && !userInput && (turn === undefined || isInteractiveTurnActive(turn));
+    const status = message.missingStart ? "消息前段未加载" : message.complete ? null : generating ? "生成中" : "未完结";
+    const canCopyMessage = message.complete && !message.missingStart && (userInput || (message.channel !== "commentary" && message.text.trim() !== ""));
+    const allowDelivery = final || (turn?.state === "completed" && (message.channel === undefined || message.channel === "final_answer") &&
+      (turn.final_item_id === undefined || (turn.code === null && turn.final_item_id === (message.item_id ?? message.message_id))));
+    return <article key={row.key} className={self ? "conversation-module__message interactive-message" : "interactive-message"}
+      data-self={self} data-channel={final ? "final_answer" : message.channel}
       data-interactive-record={row.key} tabIndex={-1}>
-      <MessageAuthor self={self} userAvatar={userAvatar}>
+      <MessageAuthor self={self} source={message.inputSource} userAvatar={userAvatar}>
         {final ? <small>最终回答</small> : message.channel === "partial_answer" && message.complete ? <small>阶段性答复</small> : null}
         {status === null ? null : <small>{status}</small>}</MessageAuthor>
-      {body}
-      {self && message.complete ? <InteractiveMessageActions text={message.text} /> : summary === undefined ? null
-        : finalActions?.(row, summary.map((item) => item.message.text).join("\n\n"))}
+      {summary?.slice(0, -1).map((item) => <div key={item.key} data-interactive-record={item.key} tabIndex={-1}>
+        {messageContent(item, false)}
+      </div>)}
+      {messageContent(row, allowDelivery)}
+      {summary !== undefined ? finalActions?.(row, summary.map((item) => item.message.text).join("\n\n"))
+        : canCopyMessage ? <InteractiveMessageActions text={message.text} /> : null}
     </article>;
   }
   const output: ReactNode[] = [];
-  const finals = new Map<number, InteractiveCompletedRound>();
+  const end = rowOffset + rows.length;
+  const at = (index: number) => rows[index - rowOffset]!;
+  const visible = (index: number) => index >= rowOffset && index < end;
+  const disclosures = new Map<number, { round: InteractiveCompletedRound; work: number[]; summary?: InteractiveFinalRow[] }>();
   const folded = new Set<number>();
   for (const round of rounds ?? []) {
-    if (round.first < rowOffset || round.last >= rowOffset + rows.length) continue;
-    finals.set(round.finalIndex, round);
-    for (const index of round.workIndexes) folded.add(index);
-    for (const index of round.summaryIndexes) if (index !== round.finalIndex) folded.add(index);
+    if (round.last < rowOffset || round.first >= end) continue;
+    // Long rounds can exceed the render window. Only disclose this page's records, without pulling in the rest.
+    const work = round.workIndexes.filter((index) => {
+      if (!visible(index)) return false;
+      const row = at(index);
+      if (originalDeliveryKeys?.has(row.key)) return false;
+      const agent = row.kind === "tool" && row.tool.child_agent_uid !== undefined ? agentById.get(row.tool.child_agent_uid) : undefined;
+      return agent === undefined || agent.state === "completed";
+    });
+    const final = round.finalIndex !== undefined && visible(round.finalIndex) ? round.finalIndex : undefined;
+    const anchor = final ?? work.at(-1);
+    if (anchor === undefined) continue;
+    const summaryIndexes = final !== undefined && round.summaryIndexes?.every(visible) ? round.summaryIndexes : undefined;
+    const summary = summaryIndexes?.map(at).filter((row): row is InteractiveFinalRow => row.kind === "message");
+    for (const index of work) folded.add(index);
+    for (const index of summaryIndexes ?? []) if (index !== final) folded.add(index);
+    disclosures.set(anchor, { round, work, ...(summary === undefined ? {} : { summary }) });
   }
-  for (let index = 0; index < rows.length; index++) {
-    const absolute = index + rowOffset;
-    if (folded.has(absolute)) continue;
-    const row = rows[index]!;
-    const round = finals.get(absolute);
-    if (round === undefined) {
-      output.push(renderRow(row));
-      continue;
+  for (let index = rowOffset; index < end; index++) {
+    const disclosure = disclosures.get(index);
+    if (disclosure !== undefined) {
+      const { round, work } = disclosure;
+      const details = work.map((position) => renderRow(at(position))).filter((item) => item !== null && item !== undefined);
+      if (details.length > 0) {
+        const duration = visible(round.last) ? round.workingMs : undefined;
+        const summaryKey = at(work.at(-1)!).key;
+        output.push(<details key={`round/${round.key}`} className="interactive-activity-group interactive-activity-group--round">
+          <summary data-interactive-anchor={summaryKey}><ChevronRight size={14} aria-hidden="true" />
+            {duration === undefined ? "工作记录" : `用时 ${roundDuration(duration)}`}</summary>
+          <div className="interactive-activity-group__details">{details}</div>
+        </details>);
+      }
     }
-    const work = round.workIndexes.map((position) => renderRow(rows[position - rowOffset]!)).filter((item) => item !== null && item !== undefined);
-    output.push(<Fragment key={`round/${row.key}`}>
-      {work.length > 0 || round.workingMs !== undefined ? <details className="interactive-activity-group interactive-activity-group--round">
-        <summary><ChevronRight size={14} aria-hidden="true" />{round.workingMs === undefined ? "工作记录" : `用时 ${roundDuration(round.workingMs)}`}</summary>
-        <div className="interactive-activity-group__details">{work}</div>
-      </details> : null}
-      {renderRow(round.final, round.summary)}
-    </Fragment>);
+    if (!folded.has(index)) output.push(renderRow(at(index), disclosure?.summary));
   }
   return <div className="interactive-transcript" aria-label="会话消息">{output}</div>;
 }

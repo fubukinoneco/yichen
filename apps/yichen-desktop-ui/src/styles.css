@@ -53,6 +53,9 @@ select:focus-visible {
 .auth-shell {
   --auth-registration-inset: clamp(16px, 3vw, 72px);
   --auth-registration-gap: 20px;
+  --auth-registration-left-width: calc(
+    100% - 520px - 2 * var(--auth-registration-inset) - var(--auth-registration-gap)
+  );
   position: relative;
   display: grid;
   width: 100%;
@@ -198,6 +201,7 @@ select:focus-visible {
 
 .desktop-startup-status-heading {
   display: grid;
+  grid-auto-flow: column;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   min-height: 28px;
@@ -237,6 +241,36 @@ select:focus-visible {
 .desktop-startup-status-heading button:hover {
   border-color: var(--color-border-subtle);
   background: var(--color-surface-control-hover);
+}
+
+.desktop-startup-configuration {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin-block-start: 6px;
+  font-size: 13px;
+}
+
+.desktop-startup-configuration > button {
+  min-height: 30px;
+  padding: 4px 10px;
+  color: var(--color-accent-text);
+  border: 1px solid var(--color-border-control);
+  border-radius: 4px;
+  background: var(--color-surface-content);
+}
+
+.desktop-startup-configuration > button:hover {
+  background: var(--color-surface-control-hover);
+}
+
+.desktop-startup-configuration summary {
+  cursor: pointer;
+}
+
+.desktop-startup-configuration details[open] {
+  flex-basis: 100%;
 }
 
 .desktop-startup-status .startup-progress {
@@ -362,10 +396,15 @@ select:focus-visible {
   padding: 24px clamp(36px, 5vw, 72px);
 }
 
+.identity-gate--backup,
 .identity-gate--registration {
   grid-template-columns: minmax(100px, 1fr) minmax(0, 520px);
   column-gap: var(--auth-registration-gap);
   padding: 12px var(--auth-registration-inset);
+}
+
+.identity-gate--backup {
+  align-items: safe center;
 }
 
 .identity-panel {
@@ -453,13 +492,6 @@ select:focus-visible {
   font-weight: 600;
 }
 
-.identity-first-run-heading p,
-.identity-backup-panel header p {
-  margin: 7px 0 0;
-  color: var(--color-text-muted);
-  font-size: 13px;
-}
-
 .identity-gate--registration .identity-first-run-heading {
   padding-top: 14px;
   padding-bottom: 12px;
@@ -496,6 +528,81 @@ select:focus-visible {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   padding: 16px 22px;
+}
+
+.identity-registration-guide,
+.identity-login-hint,
+.identity-backup-guide,
+.identity-backup-warning {
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.identity-login-hint,
+.identity-registration-hint {
+  margin: 0;
+}
+
+.identity-registration-guide {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--color-accent-border);
+}
+
+.identity-registration-guide .identity-guide-disclosure[open] {
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+.identity-guide-disclosure summary {
+  color: var(--color-accent-strong);
+  cursor: pointer;
+}
+
+.identity-guide-disclosure summary:focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: 3px;
+}
+
+.identity-guide-body {
+  max-height: min(216px, 44vh);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.identity-guide-disclosure:not([open]) > .identity-guide-body {
+  display: none;
+}
+
+.identity-guide-body:focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: -2px;
+}
+
+.identity-guide-disclosure p {
+  margin: 8px 0 0;
+}
+
+.identity-guide-steps {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 0;
+  padding-inline-start: 1.5em;
+}
+
+.identity-guide-steps li::marker {
+  color: var(--color-accent-strong);
+  font-weight: 700;
+}
+
+.identity-guide-warning {
+  color: var(--color-warning-text);
 }
 
 .identity-registration-form[data-registration-mode="new_identity"] .auth-device-field,
@@ -564,6 +671,7 @@ select:focus-visible {
 }
 
 .identity-backup-panel {
+  grid-column: 2;
   padding-bottom: 22px;
 }
 
@@ -587,14 +695,18 @@ select:focus-visible {
   font-size: 13px;
 }
 
-.identity-backup-warning,
-.identity-backup-panel > .auth-error {
-  margin: 14px 22px 0;
-  font-size: 13px;
+.identity-backup-guide {
+  margin: 12px 22px 0;
 }
 
 .identity-backup-warning {
-  color: var(--color-danger-text);
+  margin: 10px 22px 0;
+  border-inline-start: 2px solid var(--color-warning-border);
+  padding-inline-start: 9px;
+}
+
+.identity-backup-panel > .auth-error {
+  margin: 14px 22px 0;
 }
 
 .identity-backup-panel > .primary-action {
@@ -636,13 +748,42 @@ select:focus-visible {
   scrollbar-width: thin;
 }
 
-.auth-shell:has(> .identity-gate--registration) .auth-announcement-rail {
+.auth-shell:has(> :is(.identity-gate--registration, .identity-gate--backup)) .auth-announcement-rail {
   left: var(--auth-registration-inset);
-  width: clamp(
-    100px,
-    calc(100vw - 520px - 2 * var(--auth-registration-inset) - var(--auth-registration-gap)),
-    420px
-  );
+  width: clamp(100px, var(--auth-registration-left-width), 420px);
+}
+
+@media (min-width: 960px) and (min-height: 600px) {
+  .auth-shell {
+    --auth-side-guide-top: 272px;
+  }
+
+  /* Keep the announcement rail scrollable above the detached guide. */
+  .auth-shell:has(> :is(.identity-gate--registration, .identity-gate--backup) .identity-guide-disclosure[open]) .auth-announcement-rail {
+    bottom: calc(100% - var(--auth-side-guide-top) + 12px);
+    padding-bottom: 0;
+  }
+
+  .auth-shell .identity-registration-guide .identity-guide-disclosure[open] {
+    flex-basis: auto;
+  }
+
+  .auth-shell .identity-guide-body {
+    position: absolute;
+    top: var(--auth-side-guide-top);
+    right: calc(var(--auth-registration-inset) + 520px + var(--auth-registration-gap));
+    width: min(360px, var(--auth-registration-left-width));
+    max-height: calc(100% - var(--auth-side-guide-top) - 44px);
+    padding: 14px 18px;
+    border: 1px solid var(--color-auth-panel-border);
+    border-radius: 6px;
+    background: var(--color-auth-panel-surface);
+    box-shadow: var(--shadow-auth-panel);
+  }
+
+  .auth-shell .identity-guide-body > p:first-child {
+    margin-top: 0;
+  }
 }
 
 @media (max-width: 460px) {
@@ -4997,7 +5138,7 @@ select:focus-visible {
   justify-items: end;
 }
 
-.ai-message strong {
+.ai-message strong:not(:where(.conversation-markdown strong)) {
   display: inline-flex;
   min-width: 0;
   align-items: center;
@@ -5014,7 +5155,8 @@ select:focus-visible {
   object-fit: cover;
 }
 
-.ai-message p {
+.ai-message p:not(:where(.conversation-markdown p)),
+.ai-message > .conversation-markdown {
   max-width: 88%;
   margin: 4px 0 0;
   padding: 8px 10px;
@@ -5034,7 +5176,7 @@ select:focus-visible {
   color: var(--color-text-primary);
 }
 
-.ai-message[data-role="assistant"] > p:not(.ai-conversation-error) {
+.ai-message[data-role="assistant"] > :is(p:not(.ai-conversation-error), .conversation-markdown) {
   background: var(--visual-assistantBubble-color, var(--color-surface-panel));
   color: var(--visual-assistantBubble-text, var(--color-text-primary));
 }
@@ -5482,12 +5624,19 @@ audio.ai-attachment-preview-media {
   color: var(--color-danger-text);
 }
 
+.ai-conversation-surface-panel:has(> .ai-interaction-request) {
+  grid-template-rows: minmax(3rem, 1fr) minmax(0, max-content) auto;
+}
+
 .ai-interaction-request {
   display: grid;
+  min-width: 0;
+  max-height: min(15rem, 44vh);
   gap: 6px;
   padding: 10px 12px;
   border-top: 1px solid var(--color-border-subtle);
   border-bottom: 1px solid var(--color-border-subtle);
+  overflow: auto;
   background: var(--color-surface-control);
 }
 
@@ -5515,13 +5664,15 @@ audio.ai-attachment-preview-media {
 }
 
 .ai-interaction-actions {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
   gap: 6px;
 }
 
 .ai-interaction-actions button {
   display: inline-flex;
+  max-width: 100%;
   min-height: 30px;
   align-items: center;
   gap: 5px;
@@ -5531,12 +5682,40 @@ audio.ai-attachment-preview-media {
   background: var(--color-surface-raised);
   color: var(--color-text-primary);
   font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.ai-interaction-actions button svg {
+  flex: none;
 }
 
 .ai-interaction-actions button:not(:disabled):hover,
 .ai-interaction-actions button:not(:disabled):focus-visible {
   border-color: var(--color-accent-border);
   background: var(--color-surface-control-strong-hover);
+}
+
+.ai-interaction-feedback,
+.ai-interaction-free-label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.ai-interaction-feedback textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 3lh;
+  padding: 5px 8px;
+  resize: vertical;
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  font: inherit;
 }
 
 .ai-pending-attachments {
@@ -5645,8 +5824,7 @@ audio.ai-attachment-preview-media {
   }
 }
 
-.ai-attachment-menu,
-.ai-attachment-context-menu {
+.ai-attachment-menu {
   position: absolute;
   z-index: 8;
   display: grid;
@@ -5663,8 +5841,7 @@ audio.ai-attachment-preview-media {
   left: 0;
 }
 
-.ai-attachment-menu button,
-.ai-attachment-context-menu button {
+.ai-attachment-menu button {
   display: grid;
   min-width: 0;
   min-height: 32px;
@@ -5680,9 +5857,7 @@ audio.ai-attachment-preview-media {
 }
 
 .ai-attachment-menu button:hover,
-.ai-attachment-menu button:focus-visible,
-.ai-attachment-context-menu button:hover,
-.ai-attachment-context-menu button:focus-visible {
+.ai-attachment-menu button:focus-visible {
   background: var(--color-surface-control-strong-hover);
   color: var(--color-text-primary);
 }
@@ -5853,6 +6028,43 @@ audio.ai-attachment-preview-media {
   border-color: var(--confirmation-fill);
   background: var(--confirmation-fill);
   color: var(--color-text-on-accent);
+}
+
+.identity-create-confirmation .identity-guide-steps {
+  gap: 12px;
+  margin: 14px 18px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.identity-create-confirmation .identity-guide-steps > li:first-child {
+  border-inline-start: 2px solid var(--color-warning-border);
+  padding-inline-start: 8px;
+  color: var(--color-warning-text);
+}
+
+.identity-create-confirmation .identity-guide-steps a {
+  display: block;
+  width: fit-content;
+  margin-top: 4px;
+  user-select: text;
+  color: var(--color-accent-strong);
+}
+
+.identity-create-confirmation .confirmation-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 0;
+}
+
+.identity-create-confirmation .confirmation-actions button {
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 10px;
+}
+
+.identity-create-confirmation .confirmation-actions button:first-child {
+  margin-inline-end: auto;
 }
 
 .confirmation-layer[data-risk="consequential"]

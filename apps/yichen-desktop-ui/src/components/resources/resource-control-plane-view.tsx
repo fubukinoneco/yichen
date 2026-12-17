@@ -29,6 +29,7 @@ import {
   resourceStage2TaskActions,
 } from "./resource-control-plane-controller.js";
 import "./resource-control-plane-view.css";
+import { ResourceTable, resourceTableColumns } from "./resource-table.js";
 
 const SLOT_LABELS: Readonly<Record<ResourceReviewSlotKind, string>> = {
   facts: "事实",
@@ -368,6 +369,18 @@ export function ResourceControlPlaneView({
     (entry) => entry.action_required,
   ).length;
   const resourcesLoading = controller.resourceState === "loading";
+  const tableVisible = controller.ownerId !== null && controller.resourceError === null && controller.resources.length > 0;
+  const resourcePager = controller.resourceNextCursor === null ? null : (
+    <button
+      className="resource-control-plane__more"
+      type="button"
+      disabled={resourcesLoading}
+      onClick={() => void controller.loadMoreResources()}
+      {...effectAttributes("press_feedback")}
+    >
+      加载更多资源
+    </button>
+  );
   return (
     <section className="resource-control-plane" aria-label="资源控制面">
       <header className="resource-control-plane__header">
@@ -499,18 +512,18 @@ export function ResourceControlPlaneView({
           当前筛选下没有资源
         </div>
       ) : (
-        <div className="resource-control-plane__resource-table-wrap">
-          <table className="resource-control-plane__resource-table">
-            <thead>
-              <tr>
-                <th scope="col">资源</th>
-                <th scope="col">事实</th>
-                <th scope="col">信息</th>
-                <th scope="col">总状态</th>
-                <th scope="col">任务</th>
-                <th scope="col">更新时间</th>
-              </tr>
-            </thead>
+        <ResourceTable
+          label="资源控制面状态表"
+          viewportClassName="resource-control-plane__resource-table-wrap"
+          className="resource-control-plane__resource-table"
+          loading={resourcesLoading}
+          scrollKey={JSON.stringify(controller.resourceFilter)}
+          pager={resourcePager}
+          columns={resourceTableColumns([
+            ["资源", 188, 110], ["事实", 114, 72], ["信息", 114, 72],
+            ["总状态", 105, 72], ["任务", 65, 52], ["更新时间", 116, 76],
+          ])}
+        >
             <tbody>
               {controller.resources.map((entry) => (
                 <tr
@@ -592,20 +605,9 @@ export function ResourceControlPlaneView({
                 </tr>
               ))}
             </tbody>
-          </table>
-        </div>
+        </ResourceTable>
       )}
-      {controller.resourceNextCursor === null ? null : (
-        <button
-          className="resource-control-plane__more"
-          type="button"
-          disabled={resourcesLoading}
-          onClick={() => void controller.loadMoreResources()}
-          {...effectAttributes("press_feedback")}
-        >
-          加载更多资源
-        </button>
-      )}
+      {tableVisible ? null : resourcePager}
 
       <ResourceControlPlaneDetailView
         controller={controller}

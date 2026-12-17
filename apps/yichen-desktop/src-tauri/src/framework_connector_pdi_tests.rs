@@ -444,6 +444,7 @@ fn issued_native_sources_and_atomic_owner_aliases_in_approved_a02_f_database() {
                     mutation_id: "pdi-d-human-1".into(),
                     conversation_id: scope.public_conversation_id.clone(),
                     body: "Human native fixture".into(),
+                    reply_to_message_id: None,
                     author: PersonalConversationAuthor {
                         actor_id: phone.native_principal_id().into(),
                         actor_kind: PersonalConversationActorKind::Human,

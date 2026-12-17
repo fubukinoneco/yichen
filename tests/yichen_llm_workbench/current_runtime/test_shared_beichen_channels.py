@@ -193,19 +193,33 @@ def test_beichen_source_rotation_leaves_only_permits_outside_canonical(tmp_path)
     from core.beichen_hub.sidecar import SidecarRoots
     from core.beichen_hub.sidecar_application import _prepare_llm_config
 
+    resources = tmp_path / "resources"
+    source_config = resources / "core" / "llm_core" / "config"
+    copytree(ROOT / "core" / "llm_core" / "config", source_config)
     generation = tmp_path / "generation"
     config = generation / "config" / "llm_core"
-    copytree(ROOT / "core" / "llm_core" / "config", config)
+    copytree(source_config, config)
     legacy_model = config / "channels.json"
     legacy_search = generation / "runtime_state" / "beichen_hub" / "search_channels.json"
     atomic_write_json(legacy_model, {"channels": [{**channel(), "api_key": SECRET}]})
     atomic_write_json(legacy_search, {"backend": "deepseek_api", "api_key": SECRET})
+
+    def assert_migrated_search_routes():
+        selected = {
+            "beichen": BeichenSearchChannels(legacy_search).read_configuration().primary_channel("beichen"),
+            "workbench": SharedWorkbenchWebConfiguration(legacy_search).capture(),
+        }
+        for consumer, route in selected.items():
+            assert route.consumer == consumer
+            assert route.backend == "deepseek_api"
+            assert route.api_key.get_secret_value() == SECRET
+
     lease_root = tmp_path / "stable-permits"
-    roots = SidecarRoots.resolve(str(generation), str(ROOT)).with_channel_permit_root(str(lease_root))
+    roots = SidecarRoots.resolve(str(generation), str(resources)).with_channel_permit_root(str(lease_root))
     _prepare_llm_config(roots)
     owner = ChannelRegistry(config, channel_permit_root=lease_root)
     assert owner.snapshot()["channels"] and not (lease_root / "channels.json").exists()
-    assert BeichenSearchChannels(legacy_search).read_configuration().api_key.get_secret_value() == SECRET
+    assert_migrated_search_routes()
     old = tmp_path / "generation-old"
     assert generation.resolve().parent == old.resolve().parent == tmp_path.resolve()
     with physical_channel_permit(lease_root, "chat-shared", 1, timeout_seconds=1):
@@ -214,7 +228,7 @@ def test_beichen_source_rotation_leaves_only_permits_outside_canonical(tmp_path)
         copytree(old, generation)
         reader = snapshot_reader(config)
         assert reader.channel_for_dispatch("chat-shared").api_key == SECRET
-        assert BeichenSearchChannels(legacy_search).snapshot()["credential_present"]
+        assert_migrated_search_routes()
         with pytest.raises(ChannelPermitUnavailable):
             with physical_channel_permit(lease_root, "chat-shared", 1, timeout_seconds=0.02):
                 pytest.fail("rotation dropped the in-flight physical permit")

@@ -29,6 +29,14 @@ FRAMEWORK_ADAPTER = "yichen_framework"
 FRAMEWORK_REGEX_TIMEOUT = "framework.group_regex_timeout"
 
 
+def framework_mentions_display_name(text: str, display_name: str) -> bool:
+    # Framework mentions are textual. Do not match a display name inside an address or longer handle.
+    return bool(display_name and regex.search(
+        r"(?<![\w@./+\\-])@" + regex.escape(display_name) + r"(?![\w@]|[./+-]+\w)",
+        text,
+    ))
+
+
 class FrameworkMessage(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     _managed_personal: ClassVar[bool] = False
@@ -341,6 +349,7 @@ class FrameworkPdiMessageV2(BaseModel):
 class FrameworkSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     revision: int = Field(default=0, ge=0)
+    # Legacy wire and disk key; there is no longer an unconditional group mode.
     group_require_trigger: bool = True
     join_connected_servers: bool = False
     meme_enabled: bool = True
@@ -356,6 +365,11 @@ class FrameworkSettings(BaseModel):
             return False
         # Automatic is a reserved choice, not a model decision.
         return input_modality is InteractionInputModality.VOICE
+
+    @field_validator("group_require_trigger")
+    @classmethod
+    def require_group_trigger(cls, _value: bool) -> bool:
+        return True
 
     @field_validator("group_regex_triggers")
     @classmethod
@@ -417,16 +431,17 @@ class FrameworkSettingsStore:
 
     def update(self, payload: dict) -> dict:
         with self._lock:
-            required = {"expected_revision", "group_require_trigger", "group_regex_triggers"}
+            required = {"expected_revision", "group_regex_triggers"}
             if (not isinstance(payload, dict) or not required.issubset(payload)
-                    or set(payload) - required - {"join_connected_servers", "tts_reply_policy", "meme_enabled"}):
+                    or set(payload) - required - {"group_require_trigger", "join_connected_servers",
+                                                  "tts_reply_policy", "meme_enabled"}):
                 raise ValueError("framework.settings_request_invalid")
             current = self.load()
             if type(payload["expected_revision"]) is not int or payload["expected_revision"] != current.revision:
                 raise ValueError("framework.settings_conflict")
             settings = FrameworkSettings.model_validate({
                 "revision": current.revision + 1,
-                "group_require_trigger": payload["group_require_trigger"],
+                "group_require_trigger": payload.get("group_require_trigger", True),
                 "join_connected_servers": payload.get("join_connected_servers", current.join_connected_servers),
                 "group_regex_triggers": payload["group_regex_triggers"],
                 "tts_reply_policy": payload.get("tts_reply_policy", current.tts_reply_policy),
@@ -469,9 +484,7 @@ class FrameworkConnector:
         diagnostic = None
         if message.conversation_kind == "direct":
             reason = ReplyDecisionReason.PRIVATE_ALWAYS
-        elif not settings.group_require_trigger:
-            reason = ReplyDecisionReason.GROUP_ALWAYS
-        elif regex.search(r"@" + regex.escape(display_name) + r"(?![\w])", message.text):
+        elif framework_mentions_display_name(message.text, display_name):
             reason = ReplyDecisionReason.GROUP_MENTION
         else:
             for pattern in settings.group_regex_triggers:

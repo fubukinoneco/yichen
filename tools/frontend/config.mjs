@@ -1,7 +1,7 @@
 import { access, cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { build as buildCss } from "esbuild";
+import { build as esbuild } from "esbuild";
 import { createCanvasEditorWorkerAssetsPlugin } from "./canvas-editor-worker-assets.mjs";
 
 export const root = resolve(import.meta.dirname, "../..");
@@ -38,6 +38,11 @@ const inlineShellStyleFiles = new Set(
     "src/components/workspaces/workspace-management-view.css",
     "src/speech/beichen-extension.css",
     "src/modules/conversation/conversation-surface.css",
+    "src/modules/conversation/design/design-window.css",
+    "src/modules/conversation/design/design-canvas.css",
+    "src/modules/conversation/design/design-chat.css",
+    "src/modules/conversation/design/design-settings.css",
+    "src/modules/conversation/design/design-video.css",
     "src/modules/conversation/interactive-schedules.css",
     "src/modules/pixel-room/pixel-room-workspace-surface.css",
   ].map((path) => resolve(appRoot, path)),
@@ -101,7 +106,7 @@ export function componentCssTextPlugin() {
         build.onLoad({ filter: /.*/, namespace }, async (args) => {
           let cssText = await readFile(args.path, "utf8");
           if (namespace === "yichen-office-vendor-css-text") {
-            const parsed = await buildCss({
+            const parsed = await esbuild({
               stdin: {
                 contents: cssText,
                 loader: "css",
@@ -182,6 +187,7 @@ export async function createBuildOptions(
       "main",
       "mobi-worker",
       "xlsx-worker",
+      "html-vm-worker",
       "office-exchange-worker",
       "office-writeback-worker",
     ],
@@ -195,6 +201,7 @@ export async function createBuildOptions(
   );
   const availableEntryPoints = {
     main: resolve(appRoot, "src/main.tsx"),
+    "html-vm-worker": resolve(appRoot, "src/ai/expression/html-vm-worker.ts"),
     "mobi-worker": resolve(
       appRoot,
       "src/tools/document-reader/mobi-reader-worker.ts",
@@ -245,6 +252,7 @@ export async function createBuildOptions(
       "process.env.NODE_ENV": production ? '"production"' : '"development"',
     },
     plugins: [
+      htmlGuestPlugin(),
       componentCssTextPlugin(),
       publicAssetUrlPlugin(),
       createCanvasEditorWorkerAssetsPlugin({ outputRoot }),
@@ -279,6 +287,30 @@ export async function writeFrontendIndex(outputRoot, metafile = null) {
     resolve(outputRoot, "assets/pdf.worker.mjs"),
     { force: true },
   );
+}
+
+// Guest code is data for QuickJS, never an executable entry in the WebView.
+function htmlGuestPlugin() {
+  const guest = resolve(appRoot, "src/ai/expression/html-vm-guest.js");
+  return { name: "html-guest", setup(builder) {
+    // The single-file distribution also contains a Node-only branch.
+    // Never resolve its filesystem dependency to a browser or Tauri shim.
+    builder.onResolve({ filter: /^fs$/ }, ({ importer }) =>
+      importer === dependencyRequire.resolve("@jitl/quickjs-singlefile-cjs-release-sync")
+        ? { path: "fs", namespace: "html-no-node" } : undefined);
+    builder.onLoad({ filter: /^fs$/, namespace: "html-no-node" }, () => ({
+      contents: 'throw new Error("Node is unavailable in the HTML interpreter")',
+    }));
+    builder.onLoad({ filter: /html-vm-worker\.ts$/ }, async ({ path }) => {
+      const result = await esbuild({
+        entryPoints: [guest], write: false, bundle: true, platform: "browser",
+        target: "es2022", format: "iife", minify: true, legalComments: "eof",
+      });
+      const code = JSON.stringify(result.outputFiles[0].text);
+      return { loader: "ts", watchFiles: [guest, resolve(dirname(guest), "html-vm-guest-builtins.js")],
+        contents: `const __YICHEN_GUEST_SOURCE__=${code};\n${await readFile(path, "utf8")}` };
+    });
+  } };
 }
 
 export function resolveFrontendEntryAssets(outputRoot, metafile) {

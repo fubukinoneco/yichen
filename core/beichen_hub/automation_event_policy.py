@@ -16,6 +16,7 @@ from .contracts import (
 
 AUTOMATION_SOURCE_MODULE = "beichen.automation"
 AUTOMATION_SOURCE_INSTANCE = "automation_scheduler"
+REGISTERED_AUTOMATION_SOURCE_INSTANCE = "registered_automation_scheduler"
 AUTOMATION_ACTOR = "beichen-automation-scheduler"
 AUTOMATION_REGISTRY_INSTANCE = "automation_registry"
 AUTOMATION_REGISTRY_ACTOR = "beichen-automation-registry"
@@ -38,6 +39,30 @@ def is_trusted_automation_trigger_event(
     schedule/occurrence identity instead.
     """
 
+    return _matches_automation_trigger(event, AUTOMATION_SOURCE_INSTANCE, script_operation_id)
+
+
+def is_registered_automation_trigger_event(event: InboundEvent) -> bool:
+    """A registered wakeup is never a software-principal wakeup, even in an old reader."""
+
+    if not _matches_automation_trigger(event, REGISTERED_AUTOMATION_SOURCE_INSTANCE, None):
+        return False
+    payload = event.payload
+    assert isinstance(payload, ScheduledTaskTriggerPayload)
+    revision = payload.metadata.get("plan_revision")
+    return (
+        type(revision) is int and revision >= 0
+        and event.metadata.get("plan_revision") == revision
+        and event.source.metadata.get("plan_revision") == revision
+        and payload.metadata.get("execution_mode") == "non_automation_script"
+    )
+
+
+def _matches_automation_trigger(
+    event: InboundEvent,
+    source_instance: str,
+    script_operation_id: str | None,
+) -> bool:
     payload = event.payload
     if (
         event.event_type != EventType.SCHEDULED_TASK_TRIGGER
@@ -46,7 +71,7 @@ def is_trusted_automation_trigger_event(
         or event.execution is None
         or event.source.adapter != "beichen_internal"
         or event.source.module_id != AUTOMATION_SOURCE_MODULE
-        or event.source.instance_id != AUTOMATION_SOURCE_INSTANCE
+        or event.source.instance_id != source_instance
         or event.actor.kind != ActorKind.SERVICE
         or event.actor.external_id != AUTOMATION_ACTOR
         or event.session.scope != SessionScope.INTERNAL

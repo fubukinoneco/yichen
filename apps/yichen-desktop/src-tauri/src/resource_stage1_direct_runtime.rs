@@ -49,6 +49,7 @@ use crate::resource_stage1_tool_gateway::{
 };
 
 mod structure_task;
+pub(crate) use structure_task::structure_prompt_preview;
 
 fn stage1_direct_debug(event: &str, detail: impl std::fmt::Debug) {
     if std::env::var_os("YICHEN_RESOURCE_INDEX_DEBUG").is_some() {
@@ -189,31 +190,34 @@ impl Stage1DirectAuthority {
     }
 }
 
-/// Runtime implementation kept private until an approved executor-selection
-/// integration is made. It never holds a database transaction while using the
-/// Workbench and serializes only a single session's own scheduler pass.
-pub(crate) struct ResourceStage1DirectRuntime {
-    store: Arc<PostgresResourceIdentityStore>,
-    workbench: DesktopLlmWorkbenchRuntimeBridge,
+/// Authority and dispatch witnesses survive connection replacement, not logout.
+#[derive(Default)]
+pub(crate) struct Stage1DirectSessionState {
     authorities: Mutex<BTreeMap<String, Stage1DirectAuthority>>,
     execution_gates: Mutex<BTreeSet<String>>,
     live_structure_sessions: Mutex<BTreeMap<String, NativeWorkbenchSession>>,
     structure_report_scan_offset: AtomicUsize,
 }
 
+/// A single pass must read and advance through the same store as its claim.
+pub(crate) struct ResourceStage1DirectRuntime {
+    store: Arc<PostgresResourceIdentityStore>,
+    workbench: DesktopLlmWorkbenchRuntimeBridge,
+    state: Arc<Stage1DirectSessionState>,
+}
+
 impl ResourceStage1DirectRuntime {
     pub(crate) fn new(
         store: Arc<PostgresResourceIdentityStore>,
         workbench: DesktopLlmWorkbenchRuntimeBridge,
+        state: Arc<Stage1DirectSessionState>,
     ) -> Self {
-        Self {
-            store,
-            workbench,
-            authorities: Mutex::new(BTreeMap::new()),
-            execution_gates: Mutex::new(BTreeSet::new()),
-            live_structure_sessions: Mutex::new(BTreeMap::new()),
-            structure_report_scan_offset: AtomicUsize::new(0),
-        }
+        Self { store, workbench, state }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_gate_for_test(&self, request: &ResourceStage1DirectRuntimeRequest) -> impl Drop + '_ {
+        self.try_acquire_execution_gate(request.gate_key()).unwrap().expect("free test gate")
     }
 
     /// Runs one bounded scheduler action. The future executor may call this
@@ -226,6 +230,9 @@ impl ResourceStage1DirectRuntime {
     ) -> Result<ResourceStage1DirectRuntimeOutcome, &'static str> {
         if request.stage1_structure_only {
             return self.run_structure_task_once(request, identity);
+        }
+        if !crate::resource_manager::LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+            return Err(crate::resource_manager::INDEX_LEGACY_EXECUTION_DISABLED);
         }
         // A durable parent cancellation wins before either the watchdog or
         // the local execution gate. A provider submit/get can retain that
@@ -296,22 +303,7 @@ impl ResourceStage1DirectRuntime {
                     current_runtime_now(&runtime)?,
                 );
             }
-            let acknowledged = self
-                .store
-                .acknowledge_stage1_direct_pause_for_claimed_run(
-                    request.lookup(),
-                    runtime.session.state_revision,
-                    current_runtime_now(&runtime)?,
-                )
-                .map_err(|_| RUNTIME_STORAGE_UNAVAILABLE)?;
-            return Ok(if acknowledged {
-                ResourceStage1DirectRuntimeOutcome::Paused
-            } else {
-                // A submitted binding may be in the durable-before-external
-                // window. Keep the parent request visible rather than claiming
-                // that an unsafe pause was acknowledged.
-                ResourceStage1DirectRuntimeOutcome::Waiting
-            });
+            return self.acknowledge_parent_pause(request, &runtime);
         }
         let action = next_stage1_direct_schedule_action(Stage1DirectScheduleSnapshot {
             session: &runtime.session,
@@ -430,6 +422,26 @@ impl ResourceStage1DirectRuntime {
                 .ok_or(RUNTIME_STATE_INVALID)
             }
         }
+    }
+
+    pub(crate) fn cancel_retired_direct_session_once(
+        &self,
+        request: &ResourceStage1DirectRuntimeRequest,
+    ) -> Result<ResourceStage1DirectRuntimeOutcome, &'static str> {
+        let Some(runtime) = self
+            .store
+            .load_stage1_direct_runtime_snapshot_for_index_run(request.lookup())
+            .map_err(|_| RUNTIME_STORAGE_UNAVAILABLE)?
+        else {
+            return Ok(ResourceStage1DirectRuntimeOutcome::NoSession);
+        };
+        if runtime.parent_control_state != ResourceManagerIndexControlState::CancelRequested {
+            return Err(RUNTIME_STATE_INVALID);
+        }
+        let now = current_runtime_now(&runtime)?;
+        let runtime = self.synchronize_parent_control(request, runtime, now)?;
+        self.local_parent_cancellation_outcome(request, &runtime)?
+            .ok_or(RUNTIME_STATE_INVALID)
     }
 
     fn create_and_submit(
@@ -606,6 +618,28 @@ impl ResourceStage1DirectRuntime {
         // admission pause.
         let _ = self.transition_session(request, &runtime, now_unix_ms, command)?;
         self.load_runtime(request)
+    }
+
+    fn acknowledge_parent_pause(
+        &self,
+        request: &ResourceStage1DirectRuntimeRequest,
+        runtime: &Stage1DirectRuntimeSnapshot,
+    ) -> Result<ResourceStage1DirectRuntimeOutcome, &'static str> {
+        let acknowledged = self
+            .store
+            .acknowledge_stage1_direct_pause_for_claimed_run(
+                request.lookup(),
+                runtime.session.state_revision,
+                current_runtime_now(runtime)?,
+            )
+            .map_err(|_| RUNTIME_STORAGE_UNAVAILABLE)?;
+        Ok(if acknowledged {
+            ResourceStage1DirectRuntimeOutcome::Paused
+        } else {
+            // A potentially dispatched binding may have crossed the durable
+            // boundary. Leave the pause request pending until it is safe.
+            ResourceStage1DirectRuntimeOutcome::Waiting
+        })
     }
 
     fn submit_prepared_binding(
@@ -1322,6 +1356,15 @@ impl ResourceStage1DirectRuntime {
                 {
                     Some(false)
                 }
+                Err(_) if request.stage1_structure_only => {
+                    // The terminal report is known, but publishing without a
+                    // current source fence is not permitted.
+                    self.store.fail_stage1_direct_session_for_index_run(
+                        request.lookup(), "resource.structure.source_unavailable", now_unix_ms,
+                    ).map_err(|_| RUNTIME_STORAGE_UNAVAILABLE)?;
+                    self.release_session_authorities(&request.owner_id, &runtime.session.session_id);
+                    return Ok(ResourceStage1DirectRuntimeOutcome::Failed);
+                }
                 Err(_) => return Ok(ResourceStage1DirectRuntimeOutcome::Waiting),
             }
         } else {
@@ -1541,7 +1584,7 @@ impl ResourceStage1DirectRuntime {
             return Ok(Stage1AuthorityAvailability::Available);
         }
         let expected_process_ids = {
-            let authorities = self
+            let authorities = self.state
                 .authorities
                 .lock()
                 .map_err(|_| RUNTIME_GATE_UNAVAILABLE)?;
@@ -1773,7 +1816,7 @@ impl ResourceStage1DirectRuntime {
         &self,
         key: String,
     ) -> Result<Option<Stage1DirectExecutionGate<'_>>, &'static str> {
-        let mut gates = self
+        let mut gates = self.state
             .execution_gates
             .lock()
             .map_err(|_| RUNTIME_GATE_UNAVAILABLE)?;
@@ -1781,7 +1824,7 @@ impl ResourceStage1DirectRuntime {
             return Ok(None);
         }
         Ok(Some(Stage1DirectExecutionGate {
-            gates: &self.execution_gates,
+            gates: &self.state.execution_gates,
             key,
         }))
     }
@@ -1791,7 +1834,7 @@ impl ResourceStage1DirectRuntime {
         binding_id: &str,
         authority: Stage1DirectAuthority,
     ) -> Result<(), &'static str> {
-        let mut authorities = self
+        let mut authorities = self.state
             .authorities
             .lock()
             .map_err(|_| RUNTIME_GATE_UNAVAILABLE)?;
@@ -1808,7 +1851,7 @@ impl ResourceStage1DirectRuntime {
         &self,
         binding_id: &str,
     ) -> Result<Option<Stage1DirectAuthority>, &'static str> {
-        self.authorities
+        self.state.authorities
             .lock()
             .map_err(|_| RUNTIME_GATE_UNAVAILABLE)
             .map(|authorities| authorities.get(binding_id).cloned())
@@ -1844,7 +1887,7 @@ impl ResourceStage1DirectRuntime {
         route: LlmWorkbenchBackgroundHostRoute,
         sidecar_process_id: u32,
     ) -> Result<(), &'static str> {
-        let mut authorities = self
+        let mut authorities = self.state
             .authorities
             .lock()
             .map_err(|_| RUNTIME_GATE_UNAVAILABLE)?;
@@ -1870,7 +1913,7 @@ impl ResourceStage1DirectRuntime {
         route: LlmWorkbenchBackgroundHostRoute,
         sidecar_process_id: u32,
     ) -> Result<Option<LlmWorkbenchBackgroundHostRoute>, &'static str> {
-        let mut authorities = self
+        let mut authorities = self.state
             .authorities
             .lock()
             .map_err(|_| RUNTIME_GATE_UNAVAILABLE)?;
@@ -1892,14 +1935,14 @@ impl ResourceStage1DirectRuntime {
         &self,
         binding_id: &str,
     ) -> Result<Option<Stage1DirectAuthority>, &'static str> {
-        self.authorities
+        self.state.authorities
             .lock()
             .map_err(|_| RUNTIME_GATE_UNAVAILABLE)
             .map(|mut authorities| authorities.remove(binding_id))
     }
 
     fn release_binding_authority(&self, actor_id: &str, binding_id: &str) {
-        let authority = self
+        let authority = self.state
             .authorities
             .lock()
             .ok()
@@ -1918,7 +1961,7 @@ impl ResourceStage1DirectRuntime {
     }
 
     fn release_session_authorities(&self, actor_id: &str, session_id: &str) {
-        let authorities = match self.authorities.lock() {
+        let authorities = match self.state.authorities.lock() {
             Ok(mut authorities) => {
                 let binding_ids = authorities
                     .iter()
@@ -1949,7 +1992,7 @@ impl ResourceStage1DirectRuntime {
         actor_id: &str,
         session_id: &str,
     ) {
-        let routes = match self.authorities.lock() {
+        let routes = match self.state.authorities.lock() {
             Ok(mut authorities) => {
                 let binding_ids = authorities
                     .iter()

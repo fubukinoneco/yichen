@@ -113,6 +113,7 @@ pub(crate) enum BeichenControlApproval { BeichenCore, HumanCore }
 #[serde(rename_all = "snake_case")]
 enum BeichenControlAction {
     Targets, Projects, Create, Status, History, Agents, Send, Queue, Steer, ResumeQueue, Stop, Receipt,
+    Cards, Decide, Answer, Progress, QueueList, QueueUpdate, QueueRemove, QueueReorder,
     Delete, Reload, ReloadReceipt,
     SidebarShow, SidebarHide, SidebarPreview, PresentationReceipt,
     DraftRead, DraftEdit, DraftPatch, DraftClear, DraftSend,
@@ -120,9 +121,53 @@ enum BeichenControlAction {
     ScheduleList, ScheduleGet, ScheduleCreate, ScheduleUpdate, ScheduleSetEnabled, ScheduleRemove, ScheduleReceipt,
 }
 
+#[derive(Clone)]
+enum BeichenControlOrigin {
+    CurrentDesktop { host_command_operator: bool },
+    Autonomous(crate::beichen::AutonomousToolInvocation),
+}
+
+impl BeichenControlOrigin {
+    fn admits(&self, command: &BeichenControlCommand) -> Result<(), &'static str> {
+        match self {
+            Self::CurrentDesktop { host_command_operator } => command.require_local_operator(*host_command_operator),
+            Self::Autonomous(_) if command.admits_autonomous() => Ok(()),
+            Self::Autonomous(_) => Err(CONTROL_DENIED),
+        }
+    }
+
+    fn can_manage_cards(&self) -> bool {
+        !matches!(self, Self::CurrentDesktop { host_command_operator: false })
+    }
+
+    fn transport_is_current(&self) -> bool {
+        match self {
+            Self::CurrentDesktop { .. } => true,
+            Self::Autonomous(invocation) => invocation.transport_is_current(),
+        }
+    }
+
+    fn effect_is_current(&self, app: &AppHandle, scope: &AuthenticatedInterconnectScope) -> bool {
+        match self {
+            Self::CurrentDesktop { .. } => true,
+            Self::Autonomous(invocation) => invocation.effect_is_current(scope) && local_control_owner_is_current(app, scope),
+        }
+    }
+}
+
 impl BeichenControlAction {
     fn requires_approval(self) -> bool {
         matches!(self, Self::Delete | Self::Reload | Self::TaskCancel)
+    }
+
+    fn card_authority(self, can_manage_cards: bool,
+        authorize: impl FnOnce(BeichenControlApproval, bool) -> bool) -> (Option<bool>, Option<BeichenControlApproval>)
+    {
+        let write_access = matches!(self, Self::Cards).then_some(can_manage_cards);
+        let proof = BeichenControlApproval::BeichenCore;
+        let approval = (can_manage_cards && matches!(self, Self::Cards | Self::Decide) && authorize(proof, false))
+            .then_some(proof);
+        (write_access, approval)
     }
 
     fn headless_task(self) -> Option<headless_task::Action> {
@@ -136,8 +181,36 @@ impl BeichenControlAction {
     }
 }
 
+impl BeichenControlCommand {
+    fn admits_autonomous(&self) -> bool {
+        use BeichenControlAction::*;
+        self.approval.is_none() && matches!(self.action,
+            Targets | Projects | Create | Status | History | Agents | Send | Queue | Steer | ResumeQueue | Stop | Receipt
+            | Cards | Decide | Answer | Progress | QueueList | QueueUpdate | QueueRemove | QueueReorder)
+    }
+
+    fn require_local_operator(&self, host_command_operator: bool) -> Result<(), &'static str> {
+        let restricted_write = match self.action {
+            BeichenControlAction::Decide | BeichenControlAction::Answer | BeichenControlAction::QueueUpdate
+            | BeichenControlAction::QueueRemove | BeichenControlAction::QueueReorder => true,
+            BeichenControlAction::Send | BeichenControlAction::Queue => self.arguments.contains_key("attachment_ids"),
+            BeichenControlAction::ResumeQueue => self.arguments.contains_key("expected_turn_id")
+                || self.arguments.contains_key("expected_turn_epoch"),
+            _ => false,
+        };
+        if restricted_write && !host_command_operator { return Err(CONTROL_DENIED); }
+        Ok(())
+    }
+}
+
 fn operation_id(value: &str) -> bool {
     value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn control_effect_approval_is_current(proof: Option<BeichenControlApproval>,
+    authorize: impl FnOnce(BeichenControlApproval, bool) -> bool) -> bool
+{
+    proof.is_none_or(|proof| authorize(proof, false))
 }
 
 fn parse_control_command(payload: serde_json::Value) -> Result<BeichenControlCommand, &'static str> {
@@ -148,6 +221,7 @@ fn parse_control_command(payload: serde_json::Value) -> Result<BeichenControlCom
         || matches!(command.action, BeichenControlAction::ReloadReceipt) && (command.arguments.len() != 1
             || !command.arguments.get("operation_id").and_then(serde_json::Value::as_str).is_some_and(operation_id))
         || command.approval.is_some() && !command.action.requires_approval()
+        || command.arguments.contains_key("card_approval") || command.arguments.contains_key("card_write_access")
     {
         return Err(CONTROL_DENIED);
     }
@@ -391,14 +465,36 @@ impl DesktopLlmWorkbenchState {
     pub(crate) fn beichen_conversation_control(
         &self, app: &AppHandle, scope: &AuthenticatedInterconnectScope,
         beichen_worker: &ManagedSidecarRuntimeWitness, cancelled: Arc<AtomicBool>,
-        beichen_session: &str, delivery_path: &std::path::Path, payload: serde_json::Value,
+        beichen_session: &str, host_command_operator: bool, delivery_path: &std::path::Path, payload: serde_json::Value,
         core_authorizer: impl Fn(BeichenControlApproval, bool) -> bool + Send + Sync + 'static,
     ) -> Result<serde_json::Value, &'static str> {
+        self.invoke_beichen_conversation_control(app, scope, beichen_worker, cancelled, beichen_session,
+            BeichenControlOrigin::CurrentDesktop { host_command_operator }, Some(delivery_path), payload, core_authorizer)
+    }
+
+    pub(crate) fn beichen_autonomous_conversation_control(
+        &self, app: &AppHandle, scope: &AuthenticatedInterconnectScope, beichen_worker: &ManagedSidecarRuntimeWitness,
+        invocation: crate::beichen::AutonomousToolInvocation, beichen_session: &str, payload: serde_json::Value,
+        software_core_is_current: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Result<serde_json::Value, &'static str> {
+        self.invoke_beichen_conversation_control(app, scope, beichen_worker, Arc::new(AtomicBool::new(false)),
+            beichen_session, BeichenControlOrigin::Autonomous(invocation), None, payload, move |proof, reload| {
+                proof == BeichenControlApproval::BeichenCore && !reload && software_core_is_current()
+            })
+    }
+
+    fn invoke_beichen_conversation_control(
+        &self, app: &AppHandle, scope: &AuthenticatedInterconnectScope,
+        beichen_worker: &ManagedSidecarRuntimeWitness, cancelled: Arc<AtomicBool>,
+        beichen_session: &str, origin: BeichenControlOrigin, delivery_path: Option<&std::path::Path>,
+        payload: serde_json::Value, core_authorizer: impl Fn(BeichenControlApproval, bool) -> bool + Send + Sync + 'static,
+    ) -> Result<serde_json::Value, &'static str> {
         let mut command = parse_control_command(payload)?;
+        origin.admits(&command)?;
         let person = &scope.native.owner_person_id;
         let current = || {
             !cancelled.load(Ordering::Acquire) && beichen_worker.is_current() && !self.is_shutting_down()
-                && local_control_owner_is_current(app, scope)
+                && origin.transport_is_current() && local_control_owner_is_current(app, scope)
         };
         if !current() {
             return Err(CONTROL_DENIED);
@@ -419,12 +515,15 @@ impl DesktopLlmWorkbenchState {
                     command.operation_id, move || core_authorizer(approval, true));
             }
         }
-        let headless = command.action.headless_task().map(|action|
+        let (card_write_access, card_approval) = command.action.card_authority(origin.can_manage_cards(), &core_authorizer);
+        let headless = command.action.headless_task().map(|action| {
+            let path = delivery_path.ok_or(CONTROL_DENIED)?;
             headless_task::Request::build(action, &command.arguments, &command.operation_id,
                 Some(&headless_task::LocalDelegations {
-                    path: delivery_path, person, workspace: &scope.native.personal_workspace_id,
+                    path, person, workspace: &scope.native.personal_workspace_id,
                     principal: &scope.native.native_principal_id, session: beichen_session,
-                }))).transpose();
+                }))
+        }).transpose();
         if !current() { return Err(CONTROL_DENIED); }
         let headless = headless?;
         // A reverse callback cannot wait on a Workbench exchange that might be
@@ -445,7 +544,7 @@ impl DesktopLlmWorkbenchState {
         let request = if let Some(task) = &headless {
             // This submits to the existing owner port, so recheck before the
             // pipe write; no management grant is passed to the Beichen caller.
-            if approval.is_some_and(|proof| !core_authorizer(proof, false)) {
+            if !control_effect_approval_is_current(approval, &core_authorizer) {
                 return Err(CONTROL_APPROVAL_REQUIRED);
             }
             if !current() || !witness.is_current() { return Err(CONTROL_DENIED); }
@@ -461,6 +560,12 @@ impl DesktopLlmWorkbenchState {
             if let Some(approval) = approval {
                 input["delete_approval"] = serde_json::json!(approval);
             }
+            if let Some(approval) = card_approval {
+                input["card_approval"] = serde_json::json!(approval);
+            }
+            if let Some(write_access) = card_write_access {
+                input["card_write_access"] = serde_json::json!(write_access);
+            }
             active.manager.submit_beichen_conversation_control(trace, input).map_err(|_| CONTROL_DENIED)?
         };
         let parent = active.manager.library_request_parent(&request)
@@ -474,13 +579,16 @@ impl DesktopLlmWorkbenchState {
         let gate_scope = scope.clone();
         let gate_witness = witness.clone();
         let gate_origin = beichen_worker.clone();
+        let gate_authority = origin.clone();
         let gate_cancelled = Arc::clone(&cancelled);
+        let current_approval = approval.or(card_approval);
         let registered = headless.is_some() || active.manager.register_background_host_request_handler(pending.parent.clone(), move |request| {
                 if exact_callback(request, &gate_parent, CONTROL_CURRENT) && open.load(Ordering::Acquire)
                     && !gate_cancelled.load(Ordering::Acquire) && Instant::now() < deadline
                     && gate_origin.is_current() && gate_witness.is_current()
                     && local_control_owner_is_current(&gate_app, &gate_scope)
-                    && approval.is_none_or(|proof| core_authorizer(proof, false))
+                    && gate_authority.effect_is_current(&gate_app, &gate_scope)
+                    && control_effect_approval_is_current(current_approval, &core_authorizer)
                     && open.load(Ordering::Acquire) && Instant::now() < deadline
                 {
                     Ok(serde_json::json!({"current":true}))
@@ -894,6 +1002,104 @@ mod tests {
                 operation: operation.into(), payload: serde_json::json!({}),
             }).validate().unwrap();
         }
+    }
+
+    #[test]
+    fn beichen_enhanced_control_preserves_owner_reads_and_requires_local_operator_for_new_writes() {
+        use serde_json::json;
+        for (action, arguments, requires_operator) in [
+            ("cards", json!({}), false),
+            ("progress", json!({}), false),
+            ("queue_list", json!({}), false),
+            ("receipt", json!({"action":"answer", "operation_id":"b".repeat(32)}), false),
+            ("decide", json!({"decision":"approve"}), true),
+            ("answer", json!({"option_id":"a"}), true),
+            ("queue_update", json!({"text":"change"}), true),
+            ("queue_remove", json!({}), true),
+            ("queue_reorder", json!({}), true),
+            ("send", json!({"text":"old call"}), false),
+            ("queue", json!({"text":"old call"}), false),
+            ("resume_queue", json!({"expected_revision":1}), false),
+            ("send", json!({"attachment_ids":["b".repeat(32)]}), true),
+            ("queue", json!({"attachment_ids":["b".repeat(32)]}), true),
+            ("resume_queue", json!({"expected_turn_id":"b".repeat(32), "expected_turn_epoch":"c".repeat(32)}), true),
+        ] {
+            let wire = json!({"action":action, "arguments":arguments, "operation_id":"a".repeat(32)});
+            let command = parse_control_command(wire.clone()).expect("fixed private Beichen verb");
+            assert_eq!(serde_json::to_value(&command).unwrap(), wire, "{action}");
+            assert_eq!(command.require_local_operator(false),
+                if requires_operator { Err(CONTROL_DENIED) } else { Ok(()) }, "{action}");
+            assert!(command.require_local_operator(true).is_ok(), "{action}");
+            assert!(command.action.headless_task().is_none(), "{action}");
+            assert!(!command.action.requires_approval(), "{action}");
+        }
+    }
+
+    #[test]
+    fn beichen_card_authority_is_native_software_only_and_rechecks_revocation() {
+        use serde_json::json;
+        use BeichenControlAction::*;
+        use BeichenControlApproval::*;
+
+        let core_enabled = AtomicBool::new(true);
+        let authorize = |role, reload: bool| {
+            assert_eq!(role, BeichenCore);
+            assert!(!reload);
+            core_enabled.load(Ordering::Acquire)
+        };
+        let unused = |_, _| panic!("a non-operator or unrelated action has no card elevation");
+        assert_eq!(Cards.card_authority(false, unused), (Some(false), None));
+        assert_eq!(Decide.card_authority(false, unused), (None, None));
+        assert_eq!(Answer.card_authority(true, unused), (None, None));
+        assert_eq!(Delete.card_authority(true, unused), (None, None));
+        assert_eq!(Cards.card_authority(true, &authorize), (Some(true), Some(BeichenCore)));
+        let (_, proof) = Decide.card_authority(true, &authorize);
+        assert_eq!(proof, Some(BeichenCore));
+        assert!(control_effect_approval_is_current(proof, &authorize));
+        core_enabled.store(false, Ordering::Release);
+        assert!(!control_effect_approval_is_current(proof, &authorize));
+        assert_eq!(Cards.card_authority(true, &authorize), (Some(true), None));
+        assert_eq!(Decide.card_authority(true, &authorize), (None, None));
+        assert!(control_effect_approval_is_current(None, unused));
+
+        for (key, value) in [("card_approval", json!("beichen_core")), ("card_write_access", json!(true))] {
+            let mut wire = json!({"action":"cards", "arguments":{}, "operation_id":"a".repeat(32)});
+            wire[key] = value.clone();
+            assert!(parse_control_command(wire.clone()).is_err());
+            wire.as_object_mut().unwrap().remove(key);
+            wire["arguments"][key] = value;
+            assert!(parse_control_command(wire).is_err());
+        }
+        let mut wire = json!({"action":"decide", "arguments":{}, "operation_id":"a".repeat(32), "approval":"human_core"});
+        assert!(parse_control_command(wire.clone()).is_err());
+        wire["action"] = json!("delete");
+        assert_eq!(parse_control_command(wire).unwrap().approval, Some(HumanCore));
+    }
+
+    #[test]
+    fn beichen_autonomous_control_only_admits_active_conversation_actions() {
+        use serde_json::json;
+
+        let make = |action, arguments| parse_control_command(json!({
+            "action": action, "arguments": arguments, "operation_id": "a".repeat(32),
+        })).unwrap();
+        for action in ["targets", "projects", "create", "status", "history", "agents", "send", "queue",
+            "steer", "resume_queue", "stop", "receipt", "cards", "decide", "answer", "progress", "queue_list",
+            "queue_update", "queue_remove", "queue_reorder"]
+        {
+            assert!(make(action, json!({})).admits_autonomous(), "{action}");
+        }
+        for action in ["delete", "reload", "sidebar_show", "sidebar_hide", "sidebar_preview", "presentation_receipt",
+            "draft_read", "draft_edit", "draft_patch", "draft_clear", "draft_send", "task_list", "task_get", "task_cancel",
+            "task_logs", "schedule_list", "schedule_get", "schedule_create", "schedule_update", "schedule_set_enabled",
+            "schedule_remove", "schedule_receipt"]
+        {
+            assert!(!make(action, json!({})).admits_autonomous(), "{action}");
+        }
+        assert!(!make("reload_receipt", json!({"operation_id":"a".repeat(32)})).admits_autonomous());
+        assert!(make("send", json!({"attachment_ids":["a".repeat(32)]})).admits_autonomous());
+        assert!(make("resume_queue", json!({"expected_turn_id":"a".repeat(32),
+            "expected_turn_epoch":"b".repeat(32)})).admits_autonomous());
     }
 
     #[test]

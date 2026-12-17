@@ -181,7 +181,7 @@ def test_local_document_capture_crosses_real_workbench_artifact_and_provider_por
         channel = setup["mutation"]["channel"]
         channel.update(adapter="openai", base_url=f"http://127.0.0.1:{server.server_port}/v1",
             auth_kind="bearer", options={"api_variant": "openai_chat_completions"})
-        channel["models"][0]["capabilities"].append("vision_input")
+        assert "vision_input" not in channel["models"][0]["capabilities"]
         apply_fixture_channel(runtime, setup)
         model = provider_model_option_ref("backup_chat", "backup_model")
         assert rpc("llm.control.apply", {"schema_version": "2.0", "operation": "llm.control.apply",

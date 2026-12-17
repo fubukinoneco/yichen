@@ -7,6 +7,7 @@ import type {
   NotebookTemplateRecord,
 } from "../../../../.tmp/yichen-contracts/index.js";
 import { NotebookView } from "../../src/modules/notebook/NotebookView.js";
+import { createNotebookFileImportPort } from "../../src/platform/notebook-import.js";
 import {
   configureNotebookRuntimePorts,
   getNotebookController,
@@ -261,6 +262,7 @@ const token = {
   auth_epoch: "isolated-browser-test",
 };
 configureNotebookRuntimePorts({
+  ...(new URLSearchParams(location.search).has("file-import-fixture") ? { fileImport: createNotebookFileImportPort() } : {}),
   native: {
     async invoke<T>(command: string, payload: unknown): Promise<T> {
       const input = payload as Record<string, unknown>;

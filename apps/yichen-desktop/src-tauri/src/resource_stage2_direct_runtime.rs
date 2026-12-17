@@ -10,7 +10,8 @@ use yichen_contracts::{
     LlmWorkbenchRunSubmitRequest, LlmWorkbenchToolPackageRef,
     RESOURCE_INDEX_DEFAULT_MAX_OUTPUT_TOKENS, RESOURCE_STAGE2_TOOL_PACKAGE_DIGEST,
     RESOURCE_STAGE2_TOOL_PACKAGE_ID, RESOURCE_STAGE2_TOOL_PACKAGE_VERSION,
-    ResourceStage2Stage1SourceRef, ResourceStage2ToolTrustedContext, Retryability,
+    ResourceStage2SessionState, ResourceStage2Stage1SourceRef, ResourceStage2ToolTrustedContext,
+    Retryability,
 };
 use yichen_resource::stage2::{
     PostgresStage2ExecutionStore, Stage2DomainError, Stage2DomainErrorKind,
@@ -36,6 +37,7 @@ use crate::llm_workbench::{
     DesktopLlmWorkbenchRuntimeBridge, LlmWorkbenchBackgroundHostRequestHandler,
     LlmWorkbenchBackgroundHostRoute,
 };
+use crate::resource_manager::{LOCAL_INDEX_STAGE2_ENABLED, STAGE2_EXECUTION_DISABLED};
 use crate::resource_stage2_tool_gateway::ResourceStage2HostToolDispatcher;
 
 const RUNTIME_CLOCK_UNAVAILABLE: &str = "resource.stage2.runtime_clock_unavailable";
@@ -524,6 +526,11 @@ impl ResourceStage2DirectRuntime {
                         break;
                     }
                     Ok(Err(error)) => {
+                        if !LOCAL_INDEX_STAGE2_ENABLED {
+                            release_delay_ms = stage2_pump_backoff_ms(consecutive_failures);
+                            stage2_runtime_debug("legacy cancellation remains pending", error);
+                            break;
+                        }
                         if !stage2_pump_error_requires_isolation(error) {
                             stage2_runtime_debug("pump stopped on permanent error", error);
                             break;
@@ -668,14 +675,33 @@ impl ResourceStage2DirectRuntime {
         let now_unix_ms = ipc::unix_time_ms()
             .map_err(|_| RUNTIME_CLOCK_UNAVAILABLE)?
             .max(1);
-        self.store
-            .claim_next_stage2_execution(
+        let expires = now_unix_ms.saturating_add(STAGE2_EXECUTION_LEASE_MS);
+        let token = self.next_execution_token();
+        let claim = if LOCAL_INDEX_STAGE2_ENABLED {
+            self.store.claim_next_stage2_execution(
                 owner_id,
                 &self.execution_worker_id,
-                &self.next_execution_token(),
+                &token,
                 now_unix_ms,
-                now_unix_ms.saturating_add(STAGE2_EXECUTION_LEASE_MS),
+                expires,
             )
+        } else {
+            self.store.claim_next_cancelling_stage2_execution(
+                owner_id,
+                None,
+                &self.execution_worker_id,
+                &token,
+                now_unix_ms,
+                expires,
+            )
+        };
+        claim.map_err(|error| map_stage2_storage_error(error.kind()))
+    }
+
+    fn session_is_cancelling(&self, owner_id: &str, session_id: u64) -> Result<bool, &'static str> {
+        self.store
+            .load_stage2_session(owner_id, session_id)
+            .map(|session| session.is_some_and(|s| s.state == ResourceStage2SessionState::Cancelling))
             .map_err(|error| map_stage2_storage_error(error.kind()))
     }
 
@@ -698,16 +724,28 @@ impl ResourceStage2DirectRuntime {
         let now_unix_ms = ipc::unix_time_ms()
             .map_err(|_| RUNTIME_CLOCK_UNAVAILABLE)?
             .max(1);
-        self.store
-            .claim_stage2_execution(
+        let expires = now_unix_ms.saturating_add(STAGE2_EXECUTION_LEASE_MS);
+        let token = self.next_execution_token();
+        let claim = if LOCAL_INDEX_STAGE2_ENABLED {
+            self.store.claim_stage2_execution(
                 owner_id,
                 session_id,
                 &self.execution_worker_id,
-                &self.next_execution_token(),
+                &token,
                 now_unix_ms,
-                now_unix_ms.saturating_add(STAGE2_EXECUTION_LEASE_MS),
+                expires,
             )
-            .map_err(|error| map_stage2_storage_error(error.kind()))
+        } else {
+            self.store.claim_next_cancelling_stage2_execution(
+                owner_id,
+                Some(session_id),
+                &self.execution_worker_id,
+                &token,
+                now_unix_ms,
+                expires,
+            )
+        };
+        claim.map_err(|error| map_stage2_storage_error(error.kind()))
     }
 
     fn renew_execution_claim(
@@ -982,6 +1020,12 @@ impl ResourceStage2DirectRuntime {
         trigger: Stage2TickTrigger,
         execution_authority: &Stage2ExecutionAuthority,
     ) -> Result<ResourceStage2RuntimeOutcome, &'static str> {
+        if !LOCAL_INDEX_STAGE2_ENABLED
+            && (!matches!(trigger, Stage2TickTrigger::Scheduled)
+                || !self.session_is_cancelling(owner_id, execution_authority.session_id)?)
+        {
+            return Err(STAGE2_EXECUTION_DISABLED);
+        }
         let store = PostgresStage2ExecutionStore::new_claimed(
             (*self.store).clone(),
             execution_authority.clone(),
@@ -1132,6 +1176,9 @@ impl ResourceStage2DirectRuntime {
         expected_revision: u64,
         control: Stage2PackageControl,
     ) -> Result<Stage2PackageRunRecord, &'static str> {
+        if !LOCAL_INDEX_STAGE2_ENABLED && control != Stage2PackageControl::Cancel {
+            return Err(STAGE2_EXECUTION_DISABLED);
+        }
         let _operation =
             begin_stage2_runtime_operation(self.shutdown.as_ref(), &self.active_operations)?;
         let now_unix_ms = ipc::unix_time_ms()
@@ -1172,6 +1219,9 @@ impl ResourceStage2DirectRuntime {
         expected_revision: u64,
         action: Stage2TaskControl<'_>,
     ) -> Result<ResourceStage2RuntimeOutcome, &'static str> {
+        if !LOCAL_INDEX_STAGE2_ENABLED {
+            return Err(STAGE2_EXECUTION_DISABLED);
+        }
         if expected_revision == 0 {
             return Err(RUNTIME_STATE_INVALID);
         }
@@ -1801,10 +1851,16 @@ fn stage2_workbench_parameters(features: serde_json::Value) -> serde_json::Value
 
 impl Stage2WorkbenchPort for DesktopStage2WorkbenchPort {
     fn submit(&mut self, request: Stage2WorkbenchSubmission) -> Result<(), Stage2DomainError> {
+        if !LOCAL_INDEX_STAGE2_ENABLED {
+            return Err(Stage2DomainError::new(Stage2DomainErrorKind::InvalidState, STAGE2_EXECUTION_DISABLED));
+        }
         self.submit_with_route(request)
     }
 
     fn get_run(&mut self, run_id: &str) -> Result<Stage2WorkbenchRunSnapshot, Stage2DomainError> {
+        if !LOCAL_INDEX_STAGE2_ENABLED {
+            return Err(Stage2DomainError::new(Stage2DomainErrorKind::InvalidState, STAGE2_EXECUTION_DISABLED));
+        }
         let trace = ipc::fresh_trace().map_err(|_| {
             Stage2DomainError::new(Stage2DomainErrorKind::Gateway, RUNTIME_CLOCK_UNAVAILABLE)
         })?;

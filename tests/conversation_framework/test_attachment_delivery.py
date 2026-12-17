@@ -122,7 +122,9 @@ def test_generated_attachment_delivery_uses_exact_completed_turn_and_survives_pa
 
     query = {**scope, "delivery_anchors": [failed, next_turn, {**final, "item_id": uuid4().hex},
         {**final, "turn_epoch": next_turn["turn_epoch"]}, {**final, "terminal_event_id": next_turn["terminal_event_id"]}, final]}
-    expected = {"deliveries": [{"anchor": 5, "attachments": [{**row, "width": 24, "height": 6000} for row in rows]}]}
+    expected = {"deliveries": [{"anchor": 5, "attachments": [
+        {**row, "width": 24, "height": 6000, "media_ref": "artifact:" + proof.source_sha256}
+        for row, proof in zip(rows, (first, second), strict=True)]}]}
     assert invoke(ATTACH + "list", **query) == expected
     assert invoke(ATTACH + "list", **other, delivery_anchors=[final]) == {"deliveries": []}
     raw = invoke(ATTACH + "visual_preview", **scope, attachment_id=rows[0]["id"], offset=0)

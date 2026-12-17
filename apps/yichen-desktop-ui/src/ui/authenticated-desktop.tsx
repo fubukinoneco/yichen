@@ -200,10 +200,11 @@ export function AuthenticatedDesktop({
       <div style={{ display: "contents" }} inert={state.busy.exit || state.busy.logout || controller.updateExitTarget !== null} aria-busy={state.busy.exit || state.busy.logout}>
       <DesktopShell
         auth={authStatus}
-        startupStatus={authStatus.person_id == null ? null : (
+        startupStatus={(openModelSettings) => authStatus.person_id == null ? null : (
           <DesktopStartupStatus
             key={serverRuntimes.runtimeScope + ":" + state.attempts.privateSystems}
             personId={authStatus.person_id}
+            openModelSettings={openModelSettings}
             reduceMotion={visualPreferences.reduceMotion}
           />
         )}
@@ -217,7 +218,8 @@ export function AuthenticatedDesktop({
         personalPlanningRuntime={personalPlanningRuntime}
         activeTool={state.activeSystemTool}
         modeBusy={state.busy.mode}
-        workspaceBusy={state.busy.workspace}
+        workspaceBusy={state.busy.workspace && controller.pendingWorkspace === null}
+        pendingWorkspace={controller.pendingWorkspace}
         autostartBusy={state.busy.autostart}
         closePreferenceBusy={controller.closePreferenceBusy}
         closePreferenceError={controller.closePreferenceError}
@@ -256,6 +258,7 @@ export function AuthenticatedDesktop({
           activityStore: activityStore ?? undefined,
           repairMode: controller.beichenConversationRepairMode,
           richMediaEnabled: controller.beichenConversationRichMediaEnabled,
+          draftAttachmentsLocked: controller.aiDraftAttachmentsLocked,
           automaticVoiceEnabled: voicePreferences.enabled,
           continuousVoicePersonId: workspacePage.kind === "local_personal" && mode.capability_policy.personal_beichen
             ? authStatus.person_id ?? undefined : undefined,

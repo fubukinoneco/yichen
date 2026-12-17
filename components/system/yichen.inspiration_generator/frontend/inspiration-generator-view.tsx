@@ -1,21 +1,18 @@
 import {
-  ArrowDown,
-  ArrowUp,
-  Cat,
-  Check,
-  ChevronLeft,
-  ChevronRight,
+  ArrowRight,
   Copy,
-  ImagePlus,
-  Plus,
+  FileOutput,
+  FilePlus2,
+  Layers,
   RefreshCw,
   Save,
-  Sparkles,
+  SlidersHorizontal,
   Square,
+  Table2,
   Trash2,
-  X,
 } from "lucide-react";
 import {
+  Fragment,
   type ReactNode,
   useEffect,
   useId,
@@ -37,21 +34,25 @@ import {
   releasePromptImagePreviews,
 } from "./host-ports.js";
 import {
+  InspirationTemplateEditor,
+  type InspirationSetupSection,
+} from "./inspiration-template-editor.js";
+import { EntryDisclosure, InspirationPagination } from "./inspiration-view-parts.js";
+import {
   type ComponentSnapshot,
   cloneRichDocument,
   cloneTemplate,
   emptyRichDocument,
   type GeneratedRow,
-  type GenerationField,
   inspirationContentFingerprint,
   type InspirationViewStage,
   type InspirationInstanceStatePort,
   localIdFactory,
   type RichDocument,
   type RoundState,
-  type RowEntry,
   recordValue,
   sharedInspirationDraft,
+  sortFields,
   type TemplateDefinition,
 } from "./model.js";
 import {
@@ -61,7 +62,6 @@ import {
   validateTemplate,
 } from "./template-model.js";
 
-type SelectedPromptImage = PromptImageAttachment;
 const RESULT_PAGE_SIZE = 50;
 const ROUND_STATUS_PAGE_SIZE = 50;
 const TEMPLATE_LIBRARY_CACHE_LIMIT_BYTES = 2 * 1024 * 1024;
@@ -95,750 +95,6 @@ function useController(
   );
   useEffect(() => controller.subscribe(setSnapshot), [controller]);
   return { controller, snapshot };
-}
-
-function FileImageButton({
-  host,
-  onAdd,
-  label = "插入图片",
-}: {
-  host: ComponentHostPorts;
-  onAdd: (images: SelectedPromptImage[]) => void;
-  label?: string;
-}) {
-  const [selecting, setSelecting] = useState(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  const selectImages = async () => {
-    if (selecting) return;
-    setSelecting(true);
-    try {
-      const images = await host.selectPromptImages();
-      if (!mountedRef.current) {
-        releasePromptImagePreviews(images);
-        return;
-      }
-      if (images.length) onAdd(images);
-    } catch (error) {
-      if (mountedRef.current) {
-        host.notify(
-          error instanceof Error ? error.message : "图片选择失败。",
-          "error",
-        );
-      }
-    } finally {
-      if (mountedRef.current) setSelecting(false);
-    }
-  };
-  return (
-    <button
-      aria-busy={selecting}
-      aria-label={label}
-      className="ig-icon-button"
-      disabled={selecting}
-      type="button"
-      title={label}
-      onClick={() => void selectImages()}
-    >
-      <ImagePlus aria-hidden="true" size={15} />
-    </button>
-  );
-}
-
-function RichDocumentEditor({
-  host,
-  value,
-  onChange,
-  label,
-  promptImagePreviews,
-  rememberPromptImagePreviews,
-  reattachRequiredAssetIds,
-  compact = false,
-}: {
-  host: ComponentHostPorts;
-  value: RichDocument;
-  onChange: (value: RichDocument) => void;
-  label: string;
-  promptImagePreviews: ReadonlyMap<string, PromptImageAttachment>;
-  rememberPromptImagePreviews: (
-    images: readonly PromptImageAttachment[],
-  ) => void;
-  reattachRequiredAssetIds: ReadonlySet<string>;
-  compact?: boolean;
-}) {
-  const editorId = useId();
-  const ImagePreview = host.ImagePreview;
-  const text = value.parts
-    .filter((part) => part.kind === "text")
-    .map((part) => part.text ?? "")
-    .join("");
-  const images = value.parts.filter((part) => part.kind === "image");
-  const updateText = (nextText: string) => {
-    onChange({
-      parts: [
-        { kind: "text", text: nextText },
-        ...images.map((part) => ({ ...part })),
-      ],
-    });
-  };
-  const addImages = (selected: SelectedPromptImage[]) => {
-    rememberPromptImagePreviews(selected);
-    onChange({
-      parts: [
-        { kind: "text", text },
-        ...images.map((part) => ({ ...part })),
-        ...selected.map((image) => ({
-          kind: "image" as const,
-          asset_ref: image.binding.asset_id,
-          binding: image.binding,
-          alt: image.binding.handle.display_name,
-        })),
-      ],
-    });
-  };
-  const replaceImage = (
-    imageIndex: number,
-    selected: SelectedPromptImage[],
-  ) => {
-    const replacement = selected.at(0);
-    if (!replacement) return;
-    rememberPromptImagePreviews(selected);
-    onChange({
-      parts: [
-        { kind: "text", text },
-        ...images.flatMap((part, index) => {
-          if (index !== imageIndex) return [{ ...part }];
-          return [
-            {
-              kind: "image" as const,
-              asset_ref: replacement.binding.asset_id,
-              binding: replacement.binding,
-              alt: replacement.binding.handle.display_name,
-            },
-            ...selected.slice(1).map((image) => ({
-              kind: "image" as const,
-              asset_ref: image.binding.asset_id,
-              binding: image.binding,
-              alt: image.binding.handle.display_name,
-            })),
-          ];
-        }),
-      ],
-    });
-  };
-  return (
-    <div className={`ig-rich-editor${compact ? " is-compact" : ""}`}>
-      <label className="ig-editor-label" htmlFor={editorId}>
-        {label}
-      </label>
-      <textarea
-        id={editorId}
-        value={text}
-        onChange={(event) => updateText(event.target.value)}
-        placeholder="输入文字说明"
-      />
-      <div className="ig-media-strip">
-        {images.map((part, index) => {
-          const preview =
-            "binding" in part
-              ? promptImagePreviews.get(part.asset_ref)
-              : undefined;
-          const reattachRequired =
-            "binding" in part && reattachRequiredAssetIds.has(part.asset_ref);
-          const expired =
-            "binding" in part &&
-            part.binding.handle.expires_at_unix_ms <= Date.now();
-          return (
-            <span
-              className="ig-media-chip"
-              key={`${part.alt ?? "image"}-${index}`}
-              data-state={
-                "dataUrl" in part
-                  ? "legacy"
-                  : reattachRequired
-                    ? "reattach"
-                    : expired
-                      ? "expired"
-                      : "ready"
-              }
-            >
-              {preview?.previewBytes !== null &&
-              preview?.previewBytes !== undefined ? (
-                <ImagePreview
-                  alt=""
-                  bytes={preview.previewBytes}
-                  mimeType={
-                    "binding" in part
-                      ? part.binding.handle.mime_type
-                      : "image/unknown"
-                  }
-                />
-              ) : (
-                <ImagePlus aria-hidden="true" size={14} />
-              )}
-              {part.alt || `图片 ${index + 1}`}
-              {"dataUrl" in part ? (
-                <small>旧图片需重新附加后才能提交</small>
-              ) : reattachRequired ? (
-                <small>图片授权已失效，请重新附加</small>
-              ) : expired ? (
-                <small>图片已过期，请重新附加</small>
-              ) : null}
-              <FileImageButton
-                host={host}
-                label="重新附加图片"
-                onAdd={(selected) => replaceImage(index, selected)}
-              />
-              <button
-                aria-label={`移除${part.alt || `图片 ${index + 1}`}`}
-                type="button"
-                title="移除图片"
-                onClick={() =>
-                  onChange({
-                    parts: [
-                      { kind: "text", text },
-                      ...images
-                        .filter((_, imageIndex) => imageIndex !== index)
-                        .map((item) => ({ ...item })),
-                    ],
-                  })
-                }
-              >
-                <X aria-hidden="true" size={12} />
-              </button>
-            </span>
-          );
-        })}
-        <FileImageButton host={host} onAdd={addImages} />
-        <span className="ig-media-hint">可附加一张或多张参考图片</span>
-      </div>
-    </div>
-  );
-}
-
-function SectionHeading({
-  icon,
-  title,
-  hint,
-}: {
-  icon: ReactNode;
-  title: string;
-  hint?: string;
-}) {
-  return (
-    <div className="ig-section-heading">
-      <span className="ig-section-icon" aria-hidden="true">
-        {icon}
-      </span>
-      <div>
-        <h2>{title}</h2>
-        {hint ? <p>{hint}</p> : null}
-      </div>
-    </div>
-  );
-}
-
-function SetupView({
-  host,
-  panelId,
-  labelledBy,
-  draft,
-  setDraft,
-  extraPrompt,
-  setExtraPrompt,
-  rounds,
-  setRounds,
-  onGenerate,
-  onGenerateBatch,
-  onSaveTemplate,
-  busy,
-  errors,
-  promptImagePreviews,
-  rememberPromptImagePreviews,
-  reattachRequiredAssetIds,
-}: {
-  host: ComponentHostPorts;
-  panelId: string;
-  labelledBy: string;
-  draft: TemplateDefinition;
-  setDraft: (next: TemplateDefinition) => void;
-  extraPrompt: RichDocument;
-  setExtraPrompt: (next: RichDocument) => void;
-  rounds: number;
-  setRounds: (next: number) => void;
-  onGenerate: () => void;
-  onGenerateBatch: () => void;
-  onSaveTemplate: () => void;
-  busy: boolean;
-  errors: string[];
-  promptImagePreviews: ReadonlyMap<string, PromptImageAttachment>;
-  rememberPromptImagePreviews: (
-    images: readonly PromptImageAttachment[],
-  ) => void;
-  reattachRequiredAssetIds: ReadonlySet<string>;
-}) {
-  const roundHelpId = useId();
-  const placeholderSelectId = useId();
-  const updateDraft = (mutate: (next: TemplateDefinition) => void) => {
-    const next = cloneTemplate(draft);
-    mutate(next);
-    setDraft(next);
-  };
-  const updateRow = (index: number, mutate: (entry: RowEntry) => void) => {
-    updateDraft((next) => {
-      const entry = next.row_axis.entries.at(index);
-      if (entry) mutate(entry);
-    });
-  };
-  const updateField = (
-    index: number,
-    mutate: (field: GenerationField) => void,
-  ) => {
-    updateDraft((next) => {
-      const field = next.fields.at(index);
-      if (field) mutate(field);
-    });
-  };
-  const addRow = () =>
-    updateDraft((next) => {
-      next.row_axis.entries.push({
-        row_entry_id: localIdFactory.next("row"),
-        label: "新行条目",
-        description: "",
-        order: next.row_axis.entries.length,
-      });
-    });
-  const addField = () =>
-    updateDraft((next) => {
-      next.fields.push({
-        field_id: localIdFactory.next("field"),
-        label: "新字段",
-        explanation: emptyRichDocument(),
-        required: true,
-        max_length: 240,
-        order: next.fields.length,
-      });
-    });
-  const moveRow = (index: number, direction: -1 | 1) =>
-    updateDraft((next) => {
-      const target = index + direction;
-      if (target < 0 || target >= next.row_axis.entries.length) return;
-      const current = next.row_axis.entries.at(index);
-      const destination = next.row_axis.entries.at(target);
-      if (!current || !destination) return;
-      next.row_axis.entries.splice(index, 1, destination);
-      next.row_axis.entries.splice(target, 1, current);
-      next.row_axis.entries.forEach((entry, order) => {
-        entry.order = order;
-      });
-    });
-  const moveField = (index: number, direction: -1 | 1) =>
-    updateDraft((next) => {
-      const target = index + direction;
-      if (target < 0 || target >= next.fields.length) return;
-      const current = next.fields.at(index);
-      const destination = next.fields.at(target);
-      if (!current || !destination) return;
-      next.fields.splice(index, 1, destination);
-      next.fields.splice(target, 1, current);
-      next.fields.forEach((field, order) => {
-        field.order = order;
-      });
-    });
-  const insertPlaceholder = (value: string) => {
-    if (!value) return;
-    const placeholder =
-      value === `axis:${draft.row_axis.axis_id}`
-        ? `{${draft.row_axis.label}}`
-        : `{${draft.fields.find((field) => `field:${field.field_id}` === value)?.label ?? ""}}`;
-    if (placeholder === "{}") return;
-    updateDraft((next) => {
-      next.combination_pattern = `${next.combination_pattern}${placeholder}`;
-    });
-  };
-  const combination = compileTemplateCombination(draft);
-  const roundsValid = Number.isSafeInteger(rounds) && rounds > 0;
-  return (
-    <main
-      aria-busy={busy}
-      aria-labelledby={labelledBy}
-      className="ig-main ig-setup-view"
-      id={panelId}
-      role="tabpanel"
-    >
-      <fieldset className="ig-settings-fieldset" disabled={busy}>
-        <div className="ig-setup-grid">
-          <section className="ig-panel ig-template-panel">
-            <SectionHeading
-              icon={<Sparkles size={17} />}
-              title="模板与任务"
-              hint="确定本次生成的目标和补充要求。"
-            />
-            <label className="ig-label">
-              模板名称
-              <input
-                value={draft.name}
-                onChange={(event) =>
-                  updateDraft((next) => {
-                    next.name = event.target.value;
-                  })
-                }
-              />
-            </label>
-            <label className="ig-label">
-              任务说明
-              <textarea
-                value={draft.task_instruction}
-                onChange={(event) =>
-                  updateDraft((next) => {
-                    next.task_instruction = event.target.value;
-                  })
-                }
-                placeholder="说明这份模板需要生成什么内容。"
-              />
-            </label>
-            <RichDocumentEditor
-              host={host}
-              label="额外提示词（可选）"
-              value={extraPrompt}
-              onChange={setExtraPrompt}
-              promptImagePreviews={promptImagePreviews}
-              rememberPromptImagePreviews={rememberPromptImagePreviews}
-              reattachRequiredAssetIds={reattachRequiredAssetIds}
-            />
-            <div className="ig-round-controls">
-              <div>
-                <span className="ig-label-text">连续轮数</span>
-                <span className="ig-help" id={roundHelpId}>
-                  每轮独立生成一份完整模板
-                </span>
-              </div>
-              <input
-                aria-describedby={roundHelpId}
-                aria-invalid={!roundsValid}
-                aria-label="连续轮数"
-                min={1}
-                step={1}
-                type="number"
-                value={rounds}
-                onChange={(event) => setRounds(Number(event.target.value))}
-              />
-            </div>
-            <div className="ig-action-row">
-              <button
-                className="ig-secondary-button"
-                type="button"
-                disabled={!combination.ok}
-                onClick={onSaveTemplate}
-              >
-                <Save aria-hidden="true" size={16} />
-                保存模板
-              </button>
-              <button
-                className="ig-primary-button"
-                type="button"
-                disabled={!combination.ok}
-                onClick={onGenerate}
-              >
-                <Sparkles aria-hidden="true" size={16} />
-                生成 1 轮
-              </button>
-              <button
-                className="ig-secondary-button"
-                type="button"
-                disabled={!combination.ok || !roundsValid}
-                onClick={onGenerateBatch}
-              >
-                <Sparkles aria-hidden="true" size={16} />
-                生成 {roundsValid ? rounds : "x"} 轮
-              </button>
-            </div>
-            {errors.length ? (
-              <div className="ig-error-box" role="alert">
-                {errors.map((error, index) => (
-                  <div key={`${index}-${error}`}>{error}</div>
-                ))}
-              </div>
-            ) : null}
-          </section>
-
-          <section className="ig-panel ig-axis-panel">
-            <SectionHeading
-              icon={<Cat size={17} />}
-              title="行轴"
-              hint="每个行条目会成为结果表中的一个主题。"
-            />
-            <label className="ig-label">
-              行轴名称
-              <input
-                value={draft.row_axis.label}
-                onChange={(event) =>
-                  updateDraft((next) => {
-                    next.row_axis.label = event.target.value;
-                  })
-                }
-              />
-            </label>
-            <div className="ig-list-header">
-              <span>行条目</span>
-              <button
-                className="ig-small-button"
-                type="button"
-                onClick={addRow}
-              >
-                <Plus aria-hidden="true" size={14} />
-                追加行
-              </button>
-            </div>
-            <div className="ig-edit-list">
-              {draft.row_axis.entries.map((entry, index) => (
-                <div className="ig-row-editor" key={entry.row_entry_id}>
-                  <div className="ig-order-buttons">
-                    <button
-                      aria-label={`上移行条目 ${entry.label}`}
-                      type="button"
-                      title="上移"
-                      disabled={index === 0}
-                      onClick={() => moveRow(index, -1)}
-                    >
-                      <ArrowUp aria-hidden="true" size={13} />
-                    </button>
-                    <button
-                      aria-label={`下移行条目 ${entry.label}`}
-                      type="button"
-                      title="下移"
-                      disabled={index === draft.row_axis.entries.length - 1}
-                      onClick={() => moveRow(index, 1)}
-                    >
-                      <ArrowDown aria-hidden="true" size={13} />
-                    </button>
-                  </div>
-                  <div className="ig-grow">
-                    <input
-                      aria-label={`行条目 ${index + 1}`}
-                      value={entry.label}
-                      onChange={(event) =>
-                        updateRow(index, (row) => {
-                          row.label = event.target.value;
-                        })
-                      }
-                    />
-                    <input
-                      aria-label={`${entry.label}的解释`}
-                      className="ig-sub-input"
-                      value={entry.description}
-                      onChange={(event) =>
-                        updateRow(index, (row) => {
-                          row.description = event.target.value;
-                        })
-                      }
-                      placeholder="简短解释（纯文字）"
-                    />
-                  </div>
-                  <button
-                    className="ig-icon-button danger"
-                    aria-label={`删除行条目 ${entry.label}`}
-                    type="button"
-                    title="删除行"
-                    onClick={() =>
-                      updateDraft((next) => {
-                        next.row_axis.entries.splice(index, 1);
-                        next.row_axis.entries.forEach((row, order) => {
-                          row.order = order;
-                        });
-                      })
-                    }
-                  >
-                    <Trash2 aria-hidden="true" size={15} />
-                  </button>
-                </div>
-              ))}
-              {!draft.row_axis.entries.length ? (
-                <div className="ig-empty-hint">还没有行条目。</div>
-              ) : null}
-            </div>
-          </section>
-        </div>
-
-        <section className="ig-panel ig-fields-panel">
-          <SectionHeading
-            icon={<Sparkles size={17} />}
-            title="生成字段"
-            hint="字段解释可以附加参考图片。"
-          />
-          <div className="ig-list-header">
-            <span>{draft.fields.length} 个字段</span>
-            <button
-              className="ig-small-button"
-              type="button"
-              onClick={addField}
-            >
-              <Plus aria-hidden="true" size={14} />
-              追加字段
-            </button>
-          </div>
-          <div className="ig-field-grid">
-            {draft.fields.map((field, index) => (
-              <article className="ig-field-editor" key={field.field_id}>
-                <div className="ig-field-toolbar">
-                  <span className="ig-field-number">
-                    {String(index + 1).padStart(2, "0")}
-                  </span>
-                  <button
-                    aria-label={`上移字段 ${field.label}`}
-                    type="button"
-                    title="上移"
-                    disabled={index === 0}
-                    onClick={() => moveField(index, -1)}
-                  >
-                    <ArrowUp aria-hidden="true" size={13} />
-                  </button>
-                  <button
-                    aria-label={`下移字段 ${field.label}`}
-                    type="button"
-                    title="下移"
-                    disabled={index === draft.fields.length - 1}
-                    onClick={() => moveField(index, 1)}
-                  >
-                    <ArrowDown aria-hidden="true" size={13} />
-                  </button>
-                  <button
-                    aria-label={`删除字段 ${field.label}`}
-                    className="danger"
-                    type="button"
-                    title="删除字段"
-                    onClick={() =>
-                      updateDraft((next) => {
-                        next.fields.splice(index, 1);
-                        next.fields.forEach((item, order) => {
-                          item.order = order;
-                        });
-                      })
-                    }
-                  >
-                    <Trash2 aria-hidden="true" size={14} />
-                  </button>
-                </div>
-                <label className="ig-label">
-                  字段名称
-                  <input
-                    value={field.label}
-                    onChange={(event) =>
-                      updateField(index, (item) => {
-                        item.label = event.target.value;
-                      })
-                    }
-                  />
-                </label>
-                <div className="ig-field-options">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={field.required}
-                      onChange={(event) =>
-                        updateField(index, (item) => {
-                          item.required = event.target.checked;
-                        })
-                      }
-                    />
-                    必填
-                  </label>
-                  <label>
-                    长度
-                    <input
-                      aria-label={`${field.label}的长度上限`}
-                      type="number"
-                      min={1}
-                      max={8000}
-                      value={field.max_length}
-                      onChange={(event) =>
-                        updateField(index, (item) => {
-                          item.max_length = Number(event.target.value);
-                        })
-                      }
-                    />
-                  </label>
-                </div>
-                <RichDocumentEditor
-                  host={host}
-                  compact
-                  label="字段解释"
-                  value={field.explanation}
-                  promptImagePreviews={promptImagePreviews}
-                  rememberPromptImagePreviews={rememberPromptImagePreviews}
-                  reattachRequiredAssetIds={reattachRequiredAssetIds}
-                  onChange={(value) =>
-                    updateField(index, (item) => {
-                      item.explanation = cloneRichDocument(value);
-                    })
-                  }
-                />
-              </article>
-            ))}
-          </div>
-        </section>
-
-        <section className="ig-panel ig-combination-panel">
-          <SectionHeading
-            icon={<Check size={17} />}
-            title="组合方案"
-            hint="选择行轴或字段占位符，组件会按此结构组合有效结果。"
-          />
-          <textarea
-            aria-invalid={!combination.ok}
-            aria-label="组合方案"
-            className="ig-combination-input"
-            value={draft.combination_pattern}
-            onChange={(event) =>
-              updateDraft((next) => {
-                next.combination_pattern = event.target.value;
-              })
-            }
-            placeholder="例如：{角色名}｜{文化原型}\n身份：{身份与职业}"
-          />
-          <div className="ig-placeholder-row">
-            <label htmlFor={placeholderSelectId}>插入占位符</label>
-            <select
-              id={placeholderSelectId}
-              defaultValue=""
-              onChange={(event) => {
-                insertPlaceholder(event.currentTarget.value);
-                event.currentTarget.value = "";
-              }}
-            >
-              <option value="">请选择</option>
-              <option
-                value={`axis:${draft.row_axis.axis_id}`}
-              >{`{${draft.row_axis.label}}`}</option>
-              {draft.fields.map((field) => (
-                <option
-                  key={field.field_id}
-                  value={`field:${field.field_id}`}
-                >{`{${field.label}}`}</option>
-              ))}
-            </select>
-          </div>
-          {combination.ok ? (
-            <div className="ig-valid-note" role="status">
-              <Check aria-hidden="true" size={14} />
-              组合规则有效
-            </div>
-          ) : (
-            <div className="ig-error-box" role="alert">
-              {combination.errors.map((error) => (
-                <div key={`${error.code}-${error.offset}`}>{error.message}</div>
-              ))}
-            </div>
-          )}
-        </section>
-      </fieldset>
-    </main>
-  );
 }
 
 function StatusPill({ status }: { status: string }) {
@@ -877,56 +133,40 @@ interface DisplayResultRow {
 
 function collectDisplayRows(rounds: RoundState[]): DisplayResultRow[] {
   const displayRows: DisplayResultRow[] = [];
+  const rejectedKeys = new Set<string>();
   for (const round of rounds) {
-    round.rejected_rows.forEach((row, index) => {
-      displayRows.push({
-        key: `round-history:${round.round_id}:${index}:${row.row_entry_id}:${row.candidate_revision}`,
-        round,
-        row: { ...row, status: "rejected" },
-        historyLabel: "整轮历史",
-        canRegenerate: false,
-      });
-    });
+    const addRejected = (row: GeneratedRow, historyLabel: string) => {
+      const key = `history:${round.round_id}:${row.row_entry_id}:${row.candidate_revision}`;
+      if (rejectedKeys.has(key)) return;
+      rejectedKeys.add(key);
+      displayRows.push({ key, round, row: { ...row, status: "rejected" }, historyLabel, canRegenerate: false });
+    };
     for (const row of round.rows) {
-      row.rejected_history?.forEach((historyItem, index) => {
-        if (
-          row.status === "rejected" &&
-          historyItem.candidate_revision === row.candidate_revision
-        )
-          return;
-        displayRows.push({
-          key: `row-history:${round.round_id}:${row.row_entry_id}:${index}:${historyItem.candidate_revision}`,
-          round,
-          row: {
-            round_id: round.round_id,
-            round_index: round.round_index,
-            row_entry_id: row.row_entry_id,
-            candidate_revision: historyItem.candidate_revision,
-            values: { ...historyItem.values },
-            combined_text: historyItem.combined_text,
-            status: "rejected",
-            rejection_reason: historyItem.reason,
-          },
-          historyLabel: "单条历史",
-          canRegenerate: false,
-        });
+      if (row.status === "rejected") continue;
+      displayRows.push({
+        key: `current:${round.round_id}:${row.row_entry_id}:${row.candidate_revision}`,
+        round, row, canRegenerate: true,
       });
-      const representedByRoundHistory =
-        row.status === "rejected" &&
-        round.rejected_rows.some(
-          (rejectedCandidate) =>
-            rejectedCandidate.row_entry_id === row.row_entry_id &&
-            rejectedCandidate.candidate_revision === row.candidate_revision,
-        );
-      if (!representedByRoundHistory) {
-        displayRows.push({
-          key: `current:${round.round_id}:${row.row_entry_id}:${row.candidate_revision}`,
-          round,
-          row,
-          canRegenerate: true,
-        });
-      }
     }
+    const addHistory = (row: GeneratedRow, wholeRound: boolean) => {
+      for (const candidate of row.rejected_history ?? []) {
+        addRejected({
+          round_id: round.round_id,
+          round_index: round.round_index,
+          row_entry_id: row.row_entry_id,
+          candidate_revision: candidate.candidate_revision,
+          values: candidate.values,
+          combined_text: candidate.combined_text,
+          status: "rejected",
+          rejection_reason: candidate.reason,
+        }, "单条历史");
+      }
+      if (wholeRound || row.status === "rejected") {
+        addRejected(row, wholeRound ? "整轮历史" : "单条历史");
+      }
+    };
+    for (const row of round.rejected_rows) addHistory(row, true);
+    for (const row of round.rows) addHistory(row, false);
   }
   return displayRows;
 }
@@ -954,6 +194,8 @@ function ResultsView({
 }) {
   const [page, setPage] = useState(0);
   const [roundPage, setRoundPage] = useState(0);
+  const [roundFilter, setRoundFilter] = useState("");
+  const [openResult, setOpenResult] = useState<string | null>(null);
   const [stopInFlight, setStopInFlight] = useState(false);
   const [refreshInFlight, setRefreshInFlight] = useState(false);
   const stopInFlightRef = useRef(false);
@@ -962,12 +204,11 @@ function ResultsView({
     try {
       await action();
     } catch (error) {
-      host.notify(
-        error instanceof Error ? error.message : "操作未能完成。",
-        "error",
-      );
+      host.notify(error instanceof Error ? error.message : "操作未能完成。", "error");
     }
   };
+  const runRegeneration = (action: () => Promise<void>) =>
+    runAction(() => runOwned ? runOwned(action) : action());
   const stopGeneration = async () => {
     if (stopInFlightRef.current) return;
     stopInFlightRef.current = true;
@@ -981,102 +222,41 @@ function ResultsView({
   };
   if (!session) {
     return (
-      <main
-        aria-labelledby={labelledBy}
-        className="ig-main"
-        id={panelId}
-        role="tabpanel"
-      >
+      <section aria-labelledby={labelledBy} className="ig-main" id={panelId}>
         <div className="ig-empty-state" role="status">
-          <Cat aria-hidden="true" size={28} />
+          <Table2 aria-hidden="true" size={26} />
           <h2>{launching ? "正在连接 LLM 工作台" : "还没有生成记录"}</h2>
-          <p>
-            {launching
-              ? "任务建立后，完整通过的轮次会出现在这里。"
-              : "回到模板设置开始生成。"}
-          </p>
         </div>
-      </main>
+      </section>
     );
   }
-  const canCombine = [
-    "completed",
-    "completed_with_failures",
-    "stopped",
-    "results",
-    "combine",
-  ].includes(session.phase);
-  const rowById = new Map(
-    session.template.row_axis.entries.map((entry) => [
-      entry.row_entry_id,
-      entry,
-    ]),
+  const canCombine = ["completed", "completed_with_failures", "stopped", "results", "combine"].includes(session.phase);
+  const rowsById = new Map(session.template.row_axis.entries.map((entry) => [entry.row_entry_id, entry]));
+  const fields = sortFields(session.template.fields);
+  const acceptedCount = session.rounds.filter((round) => round.status === "accepted").length;
+  const validCount = session.rounds.reduce(
+    (count, round) => count + round.rows.filter((row) => row.status === "valid").length, 0,
   );
-  const acceptedCount = session.rounds.filter(
-    (round) => round.status === "accepted",
-  ).length;
-  const validCount = session.rounds
-    .flatMap((round) => round.rows)
-    .filter((row) => row.status === "valid").length;
-  const resultError =
-    session.last_error ??
-    session.rounds.find((round) => round.last_error)?.last_error;
-  const displayRows = collectDisplayRows(session.rounds);
-  const pageCount = Math.max(
-    1,
-    Math.ceil(displayRows.length / RESULT_PAGE_SIZE),
-  );
+  const resultError = session.last_error ?? session.rounds.find((round) => round.last_error)?.last_error;
+  const selectedRound = session.rounds.find((round) => round.round_id === roundFilter);
+  const filteredRounds = selectedRound ? [selectedRound] : session.rounds;
+  const displayRows = collectDisplayRows(filteredRounds);
+  const pageCount = Math.max(1, Math.ceil(displayRows.length / RESULT_PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
-  const visibleRows = displayRows.slice(
-    currentPage * RESULT_PAGE_SIZE,
-    (currentPage + 1) * RESULT_PAGE_SIZE,
-  );
-  const roundPageCount = Math.max(
-    1,
-    Math.ceil(session.rounds.length / ROUND_STATUS_PAGE_SIZE),
-  );
+  const visibleRows = displayRows.slice(currentPage * RESULT_PAGE_SIZE, (currentPage + 1) * RESULT_PAGE_SIZE);
+  const roundPageCount = Math.max(1, Math.ceil(filteredRounds.length / ROUND_STATUS_PAGE_SIZE));
   const currentRoundPage = Math.min(roundPage, roundPageCount - 1);
-  const visibleRounds = session.rounds.slice(
-    currentRoundPage * ROUND_STATUS_PAGE_SIZE,
-    (currentRoundPage + 1) * ROUND_STATUS_PAGE_SIZE,
-  );
-  const actionsBusy =
-    launching ||
-    snapshot.active_execution_ref !== null ||
-    controller.isBusy() ||
-    session.phase === "generating" ||
-    session.phase === "stopping";
+  const visibleRounds = filteredRounds.slice(currentRoundPage * ROUND_STATUS_PAGE_SIZE, (currentRoundPage + 1) * ROUND_STATUS_PAGE_SIZE);
+  const actionsBusy = launching || snapshot.active_execution_ref !== null || controller.isBusy() ||
+    session.phase === "generating" || session.phase === "stopping";
   return (
-    <main
-      aria-busy={launching || snapshot.active_execution_ref !== null}
-      aria-labelledby={labelledBy}
-      className="ig-main ig-results-view"
-      id={panelId}
-      role="tabpanel"
-    >
-      <section className="ig-results-summary ig-panel">
+    <section aria-labelledby={labelledBy} className="ig-main ig-results-view" id={panelId}>
+      <header className="ig-work-heading">
         <div>
-          <SectionHeading
-            icon={<Cat size={17} />}
-            title="中间结果"
-            hint="完整通过的轮次会按模板顺序写入。"
-          />
-          <div className="ig-counts" aria-live="polite">
-            <span>
-              轮次{" "}
-              <b>
-                {acceptedCount}/{session.target_rounds}
-              </b>
-            </span>
-            <span>
-              有效条目 <b>{validCount}</b>
-            </span>
-            <span>
-              状态 <StatusPill status={session.phase} />
-            </span>
-          </div>
+          <h2>轮次校阅</h2>
+          <p>冻结模板：{session.template.name} · 修订 {session.template.template_revision}</p>
         </div>
-        <div className="ig-results-actions">
+        <div className="ig-action-row">
           {refreshOriginal && actionsBusy && snapshot.active_execution_ref === null ? (
             <button className="ig-secondary-button" type="button" disabled={refreshInFlight}
               onClick={() => {
@@ -1088,210 +268,100 @@ function ResultsView({
             </button>
           ) : null}
           {session.phase === "generating" || session.phase === "stopping" ? (
-            <button
-              className="ig-stop-button"
-              disabled={stopInFlight}
-              type="button"
-              onClick={() => void stopGeneration()}
-            >
+            <button className="ig-stop-button" disabled={stopInFlight} type="button" onClick={() => void stopGeneration()}>
               <Square aria-hidden="true" size={15} />
-              {stopInFlight
-                ? "正在停止"
-                : session.phase === "stopping"
-                  ? "重新尝试停止"
-                  : "停止生成"}
+              {stopInFlight ? "正在停止" : session.phase === "stopping" ? "重新尝试停止" : "停止生成"}
             </button>
           ) : null}
-          <button
-            className="ig-primary-button"
-            type="button"
-            disabled={!canCombine}
-            onClick={onCombine}
-          >
-            <Sparkles aria-hidden="true" size={15} />
+          <button className="ig-primary-button" type="button" disabled={!canCombine || actionsBusy} onClick={onCombine}>
+            <ArrowRight aria-hidden="true" size={15} />
             进入组合
           </button>
         </div>
-      </section>
-      {resultError ? (
-        <div className="ig-error-box" role="alert">
-          {resultError}
+      </header>
+      {resultError ? <div className="ig-error-box" role="alert">{resultError}</div> : null}
+      <div className="ig-result-controls">
+        <div aria-live="polite" className="ig-counts">
+          <StatusPill status={session.phase} />
+          <span>完整轮次 <b>{acceptedCount}/{session.target_rounds}</b></span>
+          <span>有效条目 <b>{validCount}</b></span>
         </div>
-      ) : null}
-      <section
-        className="ig-panel ig-table-panel"
-        data-empty={displayRows.length === 0}
-      >
-        <div className="ig-table-scroll">
-          <table>
-            <caption className="ig-sr-only">
-              生成过程中的当前结果和已否决历史
-            </caption>
-            <thead>
-              <tr>
-                <th>轮次</th>
-                <th>{session.template.row_axis.label}</th>
-                {session.template.fields.map((field) => (
-                  <th key={field.field_id}>{field.label}</th>
-                ))}
-                <th>状态</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleRows.map(
-                ({ key, round, row, historyLabel, canRegenerate }) => {
-                  const entry = rowById.get(row.row_entry_id);
-                  return (
-                    <tr
-                      className={`ig-result-row${row.status === "rejected" ? " is-rejected" : ""}`}
-                      key={key}
-                    >
-                      <td>第 {round.round_index} 轮</td>
-                      <td className="ig-row-name">
-                        <b>{entry?.label}</b>
-                        <small>{entry?.description}</small>
-                      </td>
-                      {session.template.fields.map((field) => (
-                        <td key={field.field_id}>
-                          {recordValue(row.values, field.field_id) ?? ""}
-                        </td>
-                      ))}
-                      <td>
-                        <StatusPill status={row.status} />
-                        {historyLabel ? (
-                          <small className="ig-history-label">
-                            {historyLabel}
-                          </small>
-                        ) : null}
-                      </td>
-                      <td>
-                        {canRegenerate ? (
-                          <button
-                            className="ig-small-button danger"
-                            type="button"
-                            disabled={actionsBusy}
-                            onClick={() =>
-                              void runAction(() =>
-                                (runOwned ?? ((operation) => operation()))(() => controller.rejectAndRegenerateRow(
-                                  round.round_id,
-                                  row.row_entry_id,
-                                )),
-                              )
-                            }
-                          >
-                            <RefreshCw aria-hidden="true" size={13} />
-                            否决并重生
-                          </button>
-                        ) : (
-                          <span className="ig-history-label">历史记录</span>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                },
-              )}
-              {!displayRows.length ? (
-                <tr>
-                  <td
-                    className="ig-table-empty"
-                    colSpan={session.template.fields.length + 4}
-                  >
-                    工作台还没有提交完整一轮结果。
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-        {displayRows.length > RESULT_PAGE_SIZE ? (
-          <nav className="ig-pagination" aria-label="中间结果分页">
-            <button
-              aria-label="上一页"
-              className="ig-icon-button"
-              disabled={currentPage === 0}
-              type="button"
-              onClick={() => setPage(Math.max(0, currentPage - 1))}
-            >
-              <ChevronLeft aria-hidden="true" size={15} />
-            </button>
-            <span>
-              第 {currentPage + 1}/{pageCount} 页
-            </span>
-            <button
-              aria-label="下一页"
-              className="ig-icon-button"
-              disabled={currentPage >= pageCount - 1}
-              type="button"
-              onClick={() => setPage(Math.min(pageCount - 1, currentPage + 1))}
-            >
-              <ChevronRight aria-hidden="true" size={15} />
-            </button>
-          </nav>
+        {session.rounds.length > 1 ? (
+          <label className="ig-inline-label">
+            轮次
+            <select value={selectedRound?.round_id ?? ""} onChange={(event) => {
+              setRoundFilter(event.target.value);
+              setPage(0);
+              setRoundPage(0);
+              setOpenResult(null);
+            }}>
+              <option value="">全部轮次</option>
+              {session.rounds.map((round) => <option key={round.round_id} value={round.round_id}>第 {round.round_index} 轮</option>)}
+            </select>
+          </label>
         ) : null}
+      </div>
+      <section aria-label="当前结果和已否决历史">
+        {visibleRows.length ? (
+          <div className="ig-entry-list">
+            {visibleRows.map(({ key, round, row, historyLabel, canRegenerate }, index) => {
+              const entry = rowsById.get(row.row_entry_id);
+              const expanded = openResult === key;
+              const name = entry?.label ?? "未知条目";
+              return (
+                <EntryDisclosure expanded={expanded} key={key} title={name}
+                  ordinal={currentPage * RESULT_PAGE_SIZE + index + 1}
+                  onToggle={() => setOpenResult(expanded ? null : key)}
+                  summary={<><StatusPill status={row.status} /> 第 {round.round_index} 轮 · 版本 {row.candidate_revision}{historyLabel ? ` · ${historyLabel}` : ""}</>}>
+                  {expanded && (
+                    <>
+                      <dl className="ig-result-details">
+                        {fields.map((field) => (
+                          <Fragment key={field.field_id}>
+                            <dt>{field.label}</dt>
+                            <dd>{recordValue(row.values, field.field_id) || "—"}</dd>
+                          </Fragment>
+                        ))}
+                      </dl>
+                      {row.rejection_reason ? <p className="ig-note">{row.rejection_reason}</p> : null}
+                      {canRegenerate ? (
+                        <button className="ig-small-button danger" disabled={actionsBusy} type="button"
+                          onClick={() => void runRegeneration(() => controller.rejectAndRegenerateRow(round.round_id, row.row_entry_id))}>
+                          <RefreshCw aria-hidden="true" size={14} />
+                          否决并重生
+                        </button>
+                      ) : null}
+                    </>
+                  )}
+                </EntryDisclosure>
+              );
+            })}
+          </div>
+        ) : <p className="ig-empty-hint">工作台还没有提交完整一轮结果。</p>}
+        <InspirationPagination label="中间结果分页" page={currentPage} pageCount={pageCount} onPage={setPage} />
       </section>
-      <section className="ig-round-list" aria-label="轮次状态">
+      <section aria-label="轮次状态" className="ig-round-list">
         {visibleRounds.map((round) => (
-          <div className="ig-round-card ig-panel" key={round.round_id}>
+          <div className="ig-round-card" key={round.round_id}>
             <div>
               <b>第 {round.round_index} 轮</b>
               <StatusPill status={round.status} />
-              <span className="ig-attempt-count">
-                工作台任务 {round.attempts.length}
-              </span>
+              <span className="ig-note">工作台任务 {round.attempts.length}</span>
               {round.last_error ? <small>{round.last_error}</small> : null}
             </div>
-            <button
-              className="ig-small-button danger"
-              type="button"
-              disabled={actionsBusy || round.status === "running"}
-              onClick={() =>
-                void runAction(() =>
-                  (runOwned ?? ((operation) => operation()))(() => controller.rejectAndRegenerateRound(round.round_id)),
-                )
-              }
-            >
-              <RefreshCw aria-hidden="true" size={13} />
+            <button className="ig-small-button danger" disabled={actionsBusy || round.status === "running"} type="button"
+              onClick={() => void runRegeneration(() => controller.rejectAndRegenerateRound(round.round_id))}>
+              <RefreshCw aria-hidden="true" size={14} />
               否决本轮并重生
             </button>
           </div>
         ))}
-        {session.rounds.length > ROUND_STATUS_PAGE_SIZE ? (
-          <nav className="ig-pagination" aria-label="轮次状态分页">
-            <button
-              aria-label="上一页轮次"
-              className="ig-icon-button"
-              disabled={currentRoundPage === 0}
-              type="button"
-              onClick={() => setRoundPage(Math.max(0, currentRoundPage - 1))}
-            >
-              <ChevronLeft aria-hidden="true" size={15} />
-            </button>
-            <span>
-              第 {currentRoundPage + 1}/{roundPageCount} 页，共{" "}
-              {session.rounds.length} 轮
-            </span>
-            <button
-              aria-label="下一页轮次"
-              className="ig-icon-button"
-              disabled={currentRoundPage >= roundPageCount - 1}
-              type="button"
-              onClick={() =>
-                setRoundPage(Math.min(roundPageCount - 1, currentRoundPage + 1))
-              }
-            >
-              <ChevronRight aria-hidden="true" size={15} />
-            </button>
-          </nav>
-        ) : null}
+        <InspirationPagination label="轮次状态分页" page={currentRoundPage} pageCount={roundPageCount} onPage={setRoundPage} />
       </section>
       {session.phase === "stopped" ? (
-        <div className="ig-info-box" role="status">
-          <Cat aria-hidden="true" size={16} />
-          已停止，已通过的完整轮次仍然保留。
-        </div>
+        <div className="ig-info-box" role="status">已停止，已通过的完整轮次仍然保留。</div>
       ) : null}
-    </main>
+    </section>
   );
 }
 
@@ -1323,26 +393,21 @@ function CombineView({
 }) {
   const session = snapshot.session;
   const [page, setPage] = useState(0);
+  const [selected, setSelected] = useState("");
   const exporter = getCombinationExporter(host.exporter);
   const exportState = useSyncExternalStore(exporter.subscribe, exporter.snapshot, exporter.snapshot);
   if (!session) return null;
-  const rowById = new Map(
-    session.template.row_axis.entries.map((entry) => [
-      entry.row_entry_id,
-      entry,
-    ]),
-  );
+  const rowById = new Map(session.template.row_axis.entries.map((entry) => [entry.row_entry_id, entry]));
   const rows = session.rounds.flatMap((round) =>
-    round.rows
-      .filter((row) => row.status === "valid")
-      .map((row) => ({ round, row, entry: rowById.get(row.row_entry_id) })),
+    round.rows.filter((row) => row.status === "valid").map((row) => ({
+      key: `${round.round_id}:${row.row_entry_id}:${row.candidate_revision}`,
+      round, row, entry: rowById.get(row.row_entry_id),
+    })),
   );
   const pageCount = Math.max(1, Math.ceil(rows.length / RESULT_PAGE_SIZE));
   const currentPage = Math.min(page, pageCount - 1);
-  const visibleRows = rows.slice(
-    currentPage * RESULT_PAGE_SIZE,
-    (currentPage + 1) * RESULT_PAGE_SIZE,
-  );
+  const visibleRows = rows.slice(currentPage * RESULT_PAGE_SIZE, (currentPage + 1) * RESULT_PAGE_SIZE);
+  const current = visibleRows.find((row) => row.key === selected) ?? visibleRows[0];
   const save = () => {
     void exporter.save({
       fileName: preferences.fileName,
@@ -1356,114 +421,93 @@ function CombineView({
     });
   };
   return (
-    <main
-      aria-labelledby={labelledBy}
-      className="ig-main ig-combine-view"
-      id={panelId}
-      role="tabpanel"
-    >
-      <section className="ig-panel ig-combine-header">
-        <SectionHeading
-          icon={<Sparkles size={17} />}
-          title="组合结果"
-          hint="这里只保留未被否决的有效结果。"
-        />
-        <div className="ig-save-controls">
-          <label className="ig-file-name">
-            文件名
-            <input aria-label="保存文件名" disabled={exportState.busy} value={preferences.fileName} maxLength={256}
-              onChange={event => onPreferences({ ...preferences, fileName: event.target.value })} />
-          </label>
-          <label>
-            <input aria-label="保存 TXT" disabled={exportState.busy} type="checkbox" checked={preferences.txt}
-              onChange={event => onPreferences({ ...preferences, txt: event.target.checked })} />
-            TXT
-          </label>
-          <label>
-            <input aria-label="保存 XLSX" disabled={exportState.busy} type="checkbox" checked={preferences.xlsx}
-              onChange={event => onPreferences({ ...preferences, xlsx: event.target.checked })} />
-            XLSX
-          </label>
-          <label>保存位置<select aria-label="保存位置" value={preferences.destination} disabled={exportState.busy}
-            onChange={event => onPreferences({ ...preferences, destination: event.target.value === "user_selected" ? "user_selected" : "resource_data" })}>
-            <option value="resource_data">资源目录</option><option value="user_selected">手选目录</option>
-          </select></label>
-          <button
-            className="ig-primary-button"
-            aria-busy={exportState.busy}
-            disabled={exportState.busy || !rows.length || !preferences.fileName.trim() || (!preferences.txt && !preferences.xlsx) ||
-              Boolean(snapshot.active_execution_ref) || session.phase === "generating" || session.phase === "stopping"}
-            type="button"
-            onClick={save}
-          >
-            <Save aria-hidden="true" size={15} />
-            {exportState.busy ? "正在保存" : "保存所选格式"}
-          </button>
-          <div className="ig-save-feedback">
-            {exportState.outcome && <div className={`ig-save-outcome ${exportState.outcome.status === "saved" ? "ig-valid-note" : "ig-info-box"}`}
-              role="status" aria-live="polite">
-              <p>{exportState.outcome.message}</p>
-              {exportState.outcome.outcomes.length > 0 && <ul>{exportState.outcome.outcomes.map(file =>
-                <li key={file.format}>{file.format.toUpperCase()}：{file.message}</li>)}</ul>}
-            </div>}
-            {exportState.receipts.length > 0 && <ul aria-label="已保存文件回执" className="ig-save-receipts">
-              {exportState.receipts.map(receipt => <li key={receipt.id}>{receipt.format.toUpperCase()}：{receipt.displayName}
-                <small>（{receipt.rowCount} 条有效结果，{receipt.destination === "resource_data" ? "资源目录" : "手选目录"}）</small></li>)}
-            </ul>}
-          </div>
+    <section aria-labelledby={labelledBy} className="ig-main ig-combine-view" id={panelId}>
+      <header className="ig-work-heading">
+        <div>
+          <h2>组合导出</h2>
+          <p>{session.template.name} · {rows.length} 条有效组合</p>
         </div>
-      </section>
-      <section className="ig-combined-list" aria-label="有效组合结果">
-        {visibleRows.map(({ round, row, entry }) => {
-          const key = `${round.round_id}:${row.row_entry_id}:${row.candidate_revision}`;
-          return (
-            <article className="ig-combined-item ig-panel" key={key}>
-              <div className="ig-combined-meta">
-                <span>第 {round.round_index} 轮</span>
-                <b>{entry?.label}</b>
-              </div>
+      </header>
+      <div className="ig-combine-layout">
+        <section aria-label="有效组合结果" className="ig-combined-list">
+          {current ? (
+            <div className="ig-combined-item">
+              <label className="ig-label">
+                当前组合
+                <select value={current.key} onChange={(event) => setSelected(event.target.value)}>
+                  {visibleRows.map(({ key, round, entry }) => (
+                    <option key={key} value={key}>第 {round.round_index} 轮 · {entry?.label ?? "未知条目"}</option>
+                  ))}
+                </select>
+              </label>
               <textarea
-                aria-label={`第 ${round.round_index} 轮 ${entry?.label ?? ""} 的组合结果`}
-                value={row.combined_text}
+                aria-label={`第 ${current.round.round_index} 轮 ${current.entry?.label ?? ""} 的组合结果`}
+                value={current.row.combined_text}
                 readOnly
               />
-            </article>
-          );
-        })}
-        {!rows.length ? (
-          <div className="ig-empty-state">
-            <Cat aria-hidden="true" size={28} />
-            <h2>目前没有可复制的有效结果</h2>
-            <p>被否决或校验失败的条目不会进入最终组合。</p>
+              <InspirationPagination label="组合结果分页" page={currentPage} pageCount={pageCount} onPage={setPage} />
+            </div>
+          ) : <p className="ig-empty-hint">目前没有可复制的有效结果。</p>}
+        </section>
+        <aside aria-label="导出设置" className="ig-export-settings">
+          <h3>导出设置</h3>
+          <div className="ig-save-controls">
+            <label className="ig-label ig-file-name">
+              文件名
+              <input aria-label="保存文件名" disabled={exportState.busy} value={preferences.fileName} maxLength={256}
+                onChange={event => onPreferences({ ...preferences, fileName: event.target.value })} />
+            </label>
+            <div aria-label="保存格式" className="ig-field-options" role="group">
+              <label>
+                <input aria-label="保存 TXT" disabled={exportState.busy} type="checkbox" checked={preferences.txt}
+                  onChange={event => onPreferences({ ...preferences, txt: event.target.checked })} />
+                TXT
+              </label>
+              <label>
+                <input aria-label="保存 XLSX" disabled={exportState.busy} type="checkbox" checked={preferences.xlsx}
+                  onChange={event => onPreferences({ ...preferences, xlsx: event.target.checked })} />
+                XLSX
+              </label>
+            </div>
+            <label className="ig-label">
+              保存位置
+              <select aria-label="保存位置" value={preferences.destination} disabled={exportState.busy}
+                onChange={event => onPreferences({ ...preferences, destination: event.target.value === "user_selected" ? "user_selected" : "resource_data" })}>
+                <option value="resource_data">资源目录</option>
+                <option value="user_selected">手选目录</option>
+              </select>
+            </label>
+            <button aria-busy={exportState.busy} className="ig-primary-button"
+              disabled={exportState.busy || !rows.length || !preferences.fileName.trim() || (!preferences.txt && !preferences.xlsx) ||
+                Boolean(snapshot.active_execution_ref) || session.phase === "generating" || session.phase === "stopping"}
+              type="button" onClick={save}>
+              <Save aria-hidden="true" size={15} />
+              {exportState.busy ? "正在保存" : "保存所选格式"}
+            </button>
+            <div className="ig-save-feedback">
+              {exportState.outcome && (
+                <div className={exportState.outcome.status === "saved" ? "ig-valid-note" : "ig-info-box"} role="status" aria-live="polite">
+                  <p>{exportState.outcome.message}</p>
+                  {exportState.outcome.outcomes.length ? (
+                    <ul>{exportState.outcome.outcomes.map(file => <li key={file.format}>{file.format.toUpperCase()}：{file.message}</li>)}</ul>
+                  ) : null}
+                </div>
+              )}
+              {exportState.receipts.length ? (
+                <ul aria-label="已保存文件回执" className="ig-save-receipts">
+                  {exportState.receipts.map(receipt => (
+                    <li key={receipt.id}>
+                      {receipt.format.toUpperCase()}：{receipt.displayName}
+                      <small>（{receipt.rowCount} 条有效结果，{receipt.destination === "resource_data" ? "资源目录" : "手选目录"}）</small>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
           </div>
-        ) : null}
-        {rows.length > RESULT_PAGE_SIZE ? (
-          <nav className="ig-pagination" aria-label="组合结果分页">
-            <button
-              aria-label="上一页"
-              className="ig-icon-button"
-              disabled={currentPage === 0}
-              type="button"
-              onClick={() => setPage(Math.max(0, currentPage - 1))}
-            >
-              <ChevronLeft aria-hidden="true" size={15} />
-            </button>
-            <span>
-              第 {currentPage + 1}/{pageCount} 页，共 {rows.length} 条
-            </span>
-            <button
-              aria-label="下一页"
-              className="ig-icon-button"
-              disabled={currentPage >= pageCount - 1}
-              type="button"
-              onClick={() => setPage(Math.min(pageCount - 1, currentPage + 1))}
-            >
-              <ChevronRight aria-hidden="true" size={15} />
-            </button>
-          </nav>
-        ) : null}
-      </section>
-    </main>
+        </aside>
+      </div>
+    </section>
   );
 }
 
@@ -1492,6 +536,9 @@ export function InspirationGeneratorView({
   const [stage, setStage] = useState<InspirationViewStage>(
     () => restoredView?.stage ?? "setup",
   );
+  const [setupSection, setSetupSection] = useState<InspirationSetupSection>(
+    () => draft.row_axis.entries.length ? "rows" : "task",
+  );
   const [savePreferences, setSavePreferences] = useState<CombinationSavePreferences>(() => ({
     fileName: snapshot.session?.template.name ?? initialTemplate.name,
     txt: true, xlsx: true, destination: "resource_data",
@@ -1513,7 +560,7 @@ export function InspirationGeneratorView({
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [templateLibrary, setTemplateLibrary] = useState<TemplateDefinition[]>(
     () => {
-      if (restoredView?.template_library.length)
+      if (restoredView)
         return restoredView.template_library.map(cloneTemplate);
       const defaults = BUILT_IN_TEMPLATES.map((template) =>
         cloneTemplate(template),
@@ -1658,9 +705,15 @@ export function InspirationGeneratorView({
         "combine",
       ].includes(snapshot.session.phase),
   );
-  const selectedTemplate = templateLibrary.find(
-    (template) => template.template_id === selectedTemplateId,
-  );
+  // Offer new bundled templates without changing a saved draft or its library on open.
+  const availableTemplates = new Map(templateLibrary.map((template) => [template.template_id, template]));
+  if (selectedTemplateId === draft.template_id && !availableTemplates.has(selectedTemplateId)) {
+    availableTemplates.set(selectedTemplateId, draft);
+  }
+  for (const template of BUILT_IN_TEMPLATES) {
+    if (!availableTemplates.has(template.template_id)) availableTemplates.set(template.template_id, template);
+  }
+  const selectedTemplate = availableTemplates.get(selectedTemplateId);
   const applyTemplate = (template: TemplateDefinition) => {
     if (busy) return;
     const nextLibrary = templateLibrary.some(
@@ -1677,6 +730,7 @@ export function InspirationGeneratorView({
     setDraft(cloneTemplate(template));
     setSelectedTemplateId(template.template_id);
     setTemplateLibrary(nextLibrary);
+    setSetupSection(template.row_axis.entries.length ? "rows" : "task");
     setDeleteConfirmOpen(false);
     setErrors([]);
   };
@@ -1709,6 +763,7 @@ export function InspirationGeneratorView({
     setTemplateLibrary(nextLibrary.length ? nextLibrary : [fallback]);
     setDraft(cloneTemplate(fallback));
     setSelectedTemplateId(fallback.template_id);
+    setSetupSection(fallback.row_axis.entries.length ? "rows" : "task");
     setDeleteConfirmOpen(false);
     setErrors([]);
     host.notify("模板已从当前组件实例删除。", "success");
@@ -1807,156 +862,93 @@ export function InspirationGeneratorView({
       );
     }
   };
-  const tabIds = {
-    setup: `${viewId}-tab-setup`,
-    results: `${viewId}-tab-results`,
-    combine: `${viewId}-tab-combine`,
-  };
-  const panelIds = {
-    setup: `${viewId}-panel-setup`,
-    results: `${viewId}-panel-results`,
-    combine: `${viewId}-panel-combine`,
-  };
-  const resultCount =
-    snapshot.session?.rounds.reduce(
-      (count, round) => count + round.rows.length,
-      0,
-    ) ?? 0;
+  const tabId = (id: InspirationViewStage) => `${viewId}-tab-${id}`;
+  const panelId = (id: InspirationViewStage) => `${viewId}-panel-${id}`;
+  const tabs = [
+    { id: "setup", label: "模板编排", icon: SlidersHorizontal },
+    { id: "results", label: "中间结果", icon: Table2 },
+    { id: "combine", label: "组合导出", icon: FileOutput },
+  ] as const;
+  const resultCount = snapshot.session?.rounds.reduce(
+    (count, round) => count + round.rows.filter((row) => row.status === "valid").length, 0,
+  );
+  const templateToolbar = (
+    <div className="ig-template-toolbar">
+      <label className="ig-template-select">
+        <span>模板</span>
+        <select aria-label="当前模板" disabled={busy} value={selectedTemplateId}
+          onChange={(event) => {
+            const template = availableTemplates.get(event.target.value);
+            if (template) applyTemplate(template);
+          }}>
+          {[...availableTemplates.values()].map((template) => (
+            <option key={template.template_id} value={template.template_id}>
+              {template.name}{template.built_in ? " · 内置" : " · 当前实例"}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="ig-action-row">
+        <button aria-label="新建模板" className="ig-icon-button" disabled={busy} title="新建模板" type="button"
+          onClick={() => applyTemplate(createEmptyTemplate())}>
+          <FilePlus2 aria-hidden="true" size={16} />
+        </button>
+        <button aria-label="复制当前模板" className="ig-icon-button" disabled={busy} title="复制当前模板" type="button"
+          onClick={copyDraftTemplate}>
+          <Copy aria-hidden="true" size={16} />
+        </button>
+        <button aria-label="删除当前模板" className="ig-icon-button danger"
+          disabled={busy || Boolean(selectedTemplate?.built_in)} title={selectedTemplate?.built_in ? "内置模板不能删除" : "删除模板"}
+          type="button" onClick={() => setDeleteConfirmOpen(true)}>
+          <Trash2 aria-hidden="true" size={16} />
+        </button>
+      </div>
+      {deleteConfirmOpen ? (
+        <div className="ig-delete-confirm">
+          <span role="status">确认删除当前模板？</span>
+          <button className="ig-small-button" type="button" onClick={() => setDeleteConfirmOpen(false)}>取消</button>
+          <button className="ig-small-button danger" disabled={busy} type="button" onClick={deleteSelectedTemplate}>确认删除</button>
+        </div>
+      ) : null}
+    </div>
+  );
   return (
     <div className="ig-shell">
       <header className="ig-header">
-        <div className="ig-brand">
-          <div className="ig-brand-mark">
-            <Cat aria-hidden="true" size={22} />
-          </div>
-          <div>
-            <div className="ig-eyebrow">YICHEN COMPONENT</div>
-            <h1>灵感生成组件</h1>
-            <p>把字段、行主题和一点想象力交给认真记笔记的小猫。</p>
-          </div>
-        </div>
-        <div className="ig-header-tools">
-          <label className="ig-template-select">
-            <span>当前模板</span>
-            <select
-              disabled={busy}
-              value={selectedTemplateId}
-              onChange={(event) => {
-                const template = templateLibrary.find(
-                  (item) => item.template_id === event.target.value,
-                );
-                if (template) applyTemplate(template);
-              }}
-            >
-              {templateLibrary.map((template) => (
-                <option key={template.template_id} value={template.template_id}>
-                  {template.name}
-                  {template.built_in ? " · 内置" : " · 当前实例"}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="ig-template-actions">
-            <button
-              aria-label="新建模板"
-              className="ig-secondary-button"
-              type="button"
-              disabled={busy}
-              onClick={() => applyTemplate(createEmptyTemplate())}
-            >
-              <Plus aria-hidden="true" size={15} />
-              新建
-            </button>
-            <button
-              aria-label="复制当前模板"
-              className="ig-secondary-button"
-              type="button"
-              disabled={busy}
-              onClick={copyDraftTemplate}
-            >
-              <Copy aria-hidden="true" size={15} />
-              复制
-            </button>
-            <button
-              aria-label="删除当前模板"
-              className="ig-secondary-button danger"
-              type="button"
-              disabled={busy || Boolean(selectedTemplate?.built_in)}
-              title={
-                selectedTemplate?.built_in ? "内置模板不能删除" : "删除模板"
-              }
-              onClick={() => setDeleteConfirmOpen(true)}
-            >
-              <Trash2 aria-hidden="true" size={15} />
-              删除
-            </button>
-          </div>
-          {deleteConfirmOpen ? (
-            <div className="ig-delete-confirm" role="alert">
-              <span>确认删除当前模板？</span>
-              <button
-                className="ig-small-button"
-                type="button"
-                onClick={() => setDeleteConfirmOpen(false)}
-              >
-                取消
-              </button>
-              <button
-                className="ig-small-button danger"
-                type="button"
-                onClick={deleteSelectedTemplate}
-              >
-                确认删除
-              </button>
-            </div>
-          ) : null}
+        <span className="ig-brand-mark"><Layers aria-hidden="true" size={22} /></span>
+        <div>
+          <span className="ig-breadcrumb">易辰工作区 / 创作组件</span>
+          <h1>灵感生成</h1>
         </div>
       </header>
-      <div className="ig-tabs" aria-label="组件页面" role="tablist">
-        <button
-          aria-controls={panelIds.setup}
-          aria-selected={stage === "setup"}
-          className={stage === "setup" ? "is-active" : ""}
-          id={tabIds.setup}
-          role="tab"
-          type="button"
-          onClick={() => setStage("setup")}
-        >
-          <Sparkles aria-hidden="true" size={15} />
-          模板设置
-        </button>
-        <button
-          aria-controls={panelIds.results}
-          aria-selected={stage === "results"}
-          className={stage === "results" ? "is-active" : ""}
-          id={tabIds.results}
-          role="tab"
-          type="button"
-          onClick={() => setStage("results")}
-        >
-          <Cat aria-hidden="true" size={15} />
-          中间结果{snapshot.session ? <span>{resultCount}</span> : null}
-        </button>
-        <button
-          aria-controls={panelIds.combine}
-          aria-selected={stage === "combine"}
-          className={stage === "combine" ? "is-active" : ""}
-          disabled={!sessionTerminal || busy}
-          id={tabIds.combine}
-          role="tab"
-          type="button"
-          onClick={openCombine}
-        >
-          <Check aria-hidden="true" size={15} />
-          组合
-        </button>
+      <div aria-label="组件页面" className="ig-tabs" role="radiogroup">
+        {tabs.map(({ id, label, icon: Icon }) => {
+          const disabled = id === "combine" && (!sessionTerminal || busy);
+          return (
+          <label data-active={stage === id} data-disabled={disabled} id={tabId(id)} key={id}>
+            <input aria-controls={panelId(id)} checked={stage === id} className="ig-sr-only ig-tab-radio"
+              disabled={disabled} name={`${viewId}-stage`} type="radio"
+              onChange={id === "combine" ? openCombine : () => setStage(id)} />
+            <Icon aria-hidden="true" size={16} />
+            {label}
+            {id === "results" && resultCount !== undefined ? <span aria-hidden="true">{resultCount}</span> : null}
+          </label>
+          );
+        })}
       </div>
       {taskRecovery}
+      {tabs.filter(({ id }) => id !== stage).map(({ id }) => (
+        <div hidden id={panelId(id)} key={id} />
+      ))}
       {stage === "setup" ? (
-        <SetupView
+        <InspirationTemplateEditor
           host={host}
-          panelId={panelIds.setup}
-          labelledBy={tabIds.setup}
+          panelId={panelId("setup")}
+          labelledBy={tabId("setup")}
+          toolbar={templateToolbar}
+          section={setupSection}
+          setSection={setSetupSection}
+          key={selectedTemplateId}
           draft={draft}
           setDraft={setDraft}
           extraPrompt={extraPrompt}
@@ -1979,8 +971,8 @@ export function InspirationGeneratorView({
           snapshot={snapshot}
           host={host}
           launching={launching}
-          panelId={panelIds.results}
-          labelledBy={tabIds.results}
+          panelId={panelId("results")}
+          labelledBy={tabId("results")}
           onCombine={openCombine}
           refreshOriginal={statePort?.refreshOriginal}
           runOwned={async (operation) => {
@@ -1991,8 +983,8 @@ export function InspirationGeneratorView({
       {stage === "combine" ? (
         <CombineView
           snapshot={snapshot}
-          panelId={panelIds.combine}
-          labelledBy={tabIds.combine}
+          panelId={panelId("combine")}
+          labelledBy={tabId("combine")}
           host={host}
           controller={controller}
           statePort={statePort}
@@ -2000,13 +992,6 @@ export function InspirationGeneratorView({
           onPreferences={setSavePreferences}
         />
       ) : null}
-      <footer className="ig-footer">
-        <span>
-          <Cat aria-hidden="true" size={14} />
-          魔法小猫工作台
-        </span>
-        <span>模板和结果保留于当前来源</span>
-      </footer>
     </div>
   );
 }

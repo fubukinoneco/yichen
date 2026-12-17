@@ -25,7 +25,7 @@ function ownerJson(value: SharedInspirationDraft): SharedInspirationDraft {
   })) as SharedInspirationDraft;
 }
 
-async function fixture(t: TestContext, previousGeneration = false) {
+async function fixture(t: TestContext, previousGeneration = false, persistedDraft?: SharedInspirationDraft) {
   const { JSDOM } = createRequire(import.meta.url)("jsdom");
   const dom = new JSDOM("<!doctype html><main id='root'></main>");
   const doc = dom.window.document as Document;
@@ -37,18 +37,19 @@ async function fixture(t: TestContext, previousGeneration = false) {
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(doc.getElementById("root")!);
   const template = DEFAULT_INSPIRATION_TEMPLATE;
+  const frozenTemplate = persistedDraft?.template_library[0] ?? template;
   const previousResult: ComponentSnapshot | null = previousGeneration ? {
-    template: cloneTemplate(template), extra_prompt: emptyRichDocument(), rounds_input: 1,
+    template: cloneTemplate(frozenTemplate), extra_prompt: emptyRichDocument(), rounds_input: 1,
     active_execution_ref: null, delivery_timing: null, reattach_required_asset_ids: [],
     session: {
-      schema_version: "1", generation_session_id: "previous-generation", template: cloneTemplate(template),
+      schema_version: "1", generation_session_id: "previous-generation", template: cloneTemplate(frozenTemplate),
       extra_prompt: emptyRichDocument(), target_rounds: 1, phase: "stopped", rounds: [],
       stop_requested: true, cache_limit_reached: false, created_at: "2026-11-17T00:00:00Z", updated_at: "2026-11-17T00:00:00Z",
     },
   } : null;
   let document: InspirationDurableState<SharedInspirationDraft, ComponentSnapshot> = {
     revision: previousResult ? 2 : 1, draft_revision: 1, result_revision: previousResult ? 1 : 0,
-    draft: { draft: cloneTemplate(template), extra_prompt: emptyRichDocument(), rounds_input: 5,
+    draft: persistedDraft ?? { draft: cloneTemplate(template), extra_prompt: emptyRichDocument(), rounds_input: 5,
       template_library: [cloneTemplate(template)], selected_template_id: template.template_id },
     result: previousResult, pending: null, last_ack: null, last_unconfirmed: null,
   };
@@ -135,7 +136,7 @@ async function fixture(t: TestContext, previousGeneration = false) {
   await act(async () => root.render(<InspirationGeneratorView host={host} controller={controller}
     statePort={store} requireProjectionCurrent={requireCurrent} />));
   return {
-    controller, store, begins, submits, notices,
+    controller, store, begins, submits, notices, doc,
     owner: () => document,
     holdDraftReply: () => (nextDraftReply = gate()),
     holdProjectionProof: () => (nextProjectionProof = gate()),
@@ -145,14 +146,60 @@ async function fixture(t: TestContext, previousGeneration = false) {
       assert.ok(button && !button.disabled, text);
       button.click();
     }),
-    changeTemplateName: (value: string) => act(async () => {
+    changeTemplateName: async (value: string) => {
+      const task = [...doc.querySelectorAll("button")].find((item) => item.textContent?.trim() === "任务设定");
+      assert.ok(task);
+      await act(async () => task.click());
+      await act(async () => {
       const input = [...doc.querySelectorAll("label")].find((item) => item.firstChild?.textContent?.trim() === "模板名称")?.querySelector("input");
       assert.ok(input);
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set?.call(input, value);
       input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+    },
+    selectTemplate: (id: string) => act(async () => {
+      const select = doc.querySelector<HTMLSelectElement>('select[aria-label="当前模板"]');
+      assert.ok(select && !select.disabled);
+      select.value = id;
+      assert.equal(select.value, id);
+      select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
     }),
   };
 }
+
+test("opening the built-in table keeps an edited legacy draft and frozen result; the new template is opt-in", async (t) => {
+  const legacy = cloneTemplate(DEFAULT_INSPIRATION_TEMPLATE);
+  legacy.template_id = "builtin.novel_character";
+  legacy.name = "小说角色生成模板";
+  legacy.row_axis = { axis_id: "culture_archetype", label: "文化原型",
+    entries: [{ row_entry_id: "tidal_port", label: "潮汐港邦", description: "旧版已有定义", order: 0 }] };
+  legacy.fields[0]!.label = "角色名";
+  legacy.fields = legacy.fields.slice(0, 1);
+  legacy.combination_pattern = "{角色名}｜{文化原型}";
+  const edited = cloneTemplate(legacy);
+  edited.name = "我改过的旧小说模板";
+  edited.row_axis.entries[0]!.label = "自己的行条目";
+  const savedCopy = { ...cloneTemplate(edited), template_id: "template_saved", built_in: false, name: "我的另存模板" };
+  const view = await fixture(t, true, {
+    draft: edited, extra_prompt: emptyRichDocument(), rounds_input: 5,
+    template_library: [legacy, savedCopy], selected_template_id: legacy.template_id,
+  });
+  const original = structuredClone(view.owner());
+  await view.click("表格形式展示");
+  assert.match(view.doc.querySelector("table")?.textContent ?? "", /文化原型.*角色名.*自己的行条目/u);
+  assert.doesNotMatch(view.doc.querySelector("table")?.textContent ?? "", /第一次出场|潮汐港邦/u);
+  assert.equal(view.doc.querySelector('select[aria-label="当前模板"] option:checked')?.getAttribute("value"), legacy.template_id);
+  assert.deepEqual(view.owner(), original, "opening the view and table must not write the owner document");
+  assert.deepEqual(view.submits, []);
+
+  await view.selectTemplate(DEFAULT_INSPIRATION_TEMPLATE.template_id);
+  assert.equal(view.owner().draft_revision, original.draft_revision + 1);
+  assert.deepEqual(view.owner().draft?.draft, DEFAULT_INSPIRATION_TEMPLATE);
+  assert.deepEqual(view.owner().draft?.template_library.slice(0, 2), [legacy, savedCopy]);
+  assert.deepEqual(view.owner().result, original.result);
+  assert.equal(view.owner().result_revision, original.result_revision);
+  assert.deepEqual(view.submits, []);
+});
 
 test("one-round generation does not consume or overwrite the saved five-round preference", async (t) => {
   const view = await fixture(t);

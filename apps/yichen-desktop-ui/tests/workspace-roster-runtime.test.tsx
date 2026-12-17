@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { WorkspaceMemberList } from "../src/components/server/workspace-member-list.js";
+import { DesktopRuntimeError } from "../src/core/desktop-runtime-error.js";
+import { createAuthenticatedServerRuntimeBundle } from "../src/platform/authenticated-server-runtime-bundle.js";
 import { createPersonalConversationRuntime } from "../src/platform/personal-conversation-runtime.js";
 import {
   createWorkspaceRosterRuntime,
@@ -11,6 +13,7 @@ import {
   rosterConnectionState,
   serverRosterRows,
 } from "../src/platform/workspace-roster-runtime.js";
+import type { WorkspaceInterconnectSnapshot } from "../src/platform/workspace-interconnect-runtime.js";
 
 const workspace = "1".repeat(32);
 const person = "a".repeat(64);
@@ -122,6 +125,23 @@ function serverPage() {
 const unusedServer = async () => {
   throw new Error("unexpected server reader");
 };
+const flushPoll = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function personalContext(bindingFence: string) {
+  return {
+    workspace_id: workspace,
+    binding_fence: bindingFence,
+    can_manage_groups: true,
+    native_author: {
+      actor_id: person,
+      actor_kind: "human",
+      display_name: "Synthetic user",
+      source_device_id: host.device_id,
+      source_workspace_id: workspace,
+      avatar_data_url: null,
+    },
+  };
+}
 
 test("personal roster rejects cross-person, duplicate sources and false host attribution", () => {
   const page = personalPage();
@@ -154,6 +174,29 @@ test("personal roster rejects cross-person, duplicate sources and false host att
   assert.throws(() => parsePersonalRoster(page, "9".repeat(32)));
 });
 
+test("connected personal devices with the same assistant name retain separate receive states", () => {
+  const page = personalPage();
+  const peer = {
+    ...page.entries[0],
+    source_ref: { ...host, device_id: "e".repeat(32), source_workspace_id: "peer" },
+    device_name: "Phone",
+    is_current_host: false,
+    beichen: { ...page.entries[0]?.beichen, actor_id: "d".repeat(32), accepting: false },
+  };
+  const rows = personalRosterRows(
+    parsePersonalRoster({ ...page, entries: [...page.entries, peer] }, workspace),
+    () => "connected",
+  );
+  assert.equal(rows[0]?.personalActor?.accepting, true);
+  assert.equal(rows[1]?.state, "connected");
+  assert.deepEqual(rows[1]?.personalActor, {
+    actor_id: peer.beichen.actor_id,
+    source_device_id: peer.source_ref.device_id,
+    source_workspace_id: peer.source_ref.source_workspace_id,
+    accepting: false,
+  });
+});
+
 test("personal current projection cannot show revoked history or fabricate its connection", () => {
   const page = personalPage();
   const entry = {
@@ -177,12 +220,11 @@ test("personal current projection cannot show revoked history or fabricate its c
     { ...page, entries: [entry] },
     workspace,
   );
-  assert.equal(
-    personalRosterRows(accepted, () => {
-      throw new Error("revoked source must not read presence");
-    })[0]?.state,
-    "revoked",
-  );
+  const revoked = personalRosterRows(accepted, () => {
+    throw new Error("revoked source must not read presence");
+  })[0];
+  assert.equal(revoked?.state, "revoked");
+  assert.equal(revoked?.personalActor, undefined);
 });
 
 test("source-clock observations preserve the 20-minute equality and reject malformed clocks", () => {
@@ -244,19 +286,7 @@ test("personal roster uses one cold context then one bounded readonly action per
         action: value.action,
         data:
           value.action === "personal.context"
-            ? {
-                workspace_id: workspace,
-                binding_fence: fence,
-                can_manage_groups: true,
-                native_author: {
-                  actor_id: person,
-                  actor_kind: "human",
-                  display_name: "Synthetic user",
-                  source_device_id: host.device_id,
-                  source_workspace_id: workspace,
-                  avatar_data_url: null,
-                },
-              }
+            ? personalContext(fence)
             : personalPage(),
       } as TResponse;
     },
@@ -380,6 +410,131 @@ test("three subscribed views and simultaneous refresh share exactly one native r
   assert.equal(runtime.snapshot(source).rows.length, 1);
   for (const stop of stops) stop();
   assert.equal(calls, 1);
+});
+
+test("local roster parks only automatic reads when personal trust is absent and resynchronizes after enabling or reconnecting", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const wake of ["enable", "reconnect"] as const) {
+    const actions: string[] = [];
+    let hosting = false;
+    const snapshot = (): WorkspaceInterconnectSnapshot => ({
+      schema_version: 1,
+      workspaces: { schema_version: 1, entries: [{
+        workspace_id: workspace, display_name: "Synthetic desktop", kind: "local_personal", is_current: true,
+        connection_state: "connected",
+      }] },
+      personal_hosting: {
+        supported: true, enabled: hosting, beichen_enabled: true, join_password_configured: false,
+        listener_state: hosting ? "listening" : "stopped", listen_addresses: [],
+      },
+      hosting_mode: hosting ? "both" : "server",
+    });
+    const bundle = createAuthenticatedServerRuntimeBundle(wake, async <TRequest, TResponse>(
+      _command: string, protocol: string, payload: TRequest,
+    ) => {
+      if (protocol === "workspace.interconnect.snapshot") return snapshot() as TResponse;
+      if (protocol === "workspace.interconnect.personal_hosting_set" || protocol === "workspace.interconnect.reconnect") {
+        hosting = true;
+        return snapshot() as TResponse;
+      }
+      assert.equal(protocol, "conversation.personal.invoke");
+      const { action } = payload as { action: string };
+      actions.push(action);
+      if (action === "personal.context") {
+        return { content_id: "conversation.personal", action, data: personalContext("f".repeat(64)) } as TResponse;
+      }
+      assert.equal(action, "personal.roster");
+      if (!hosting) throw new DesktopRuntimeError("personal.hosting_required", "fixture");
+      return { content_id: "conversation.personal", action, data: personalPage() } as TResponse;
+    });
+    const stop = bundle.roster.subscribe(source, () => {});
+    try {
+      await flushPoll();
+      assert.deepEqual(actions, ["personal.context", "personal.roster"]);
+      assert.equal(bundle.roster.snapshot(source).error, "成员名单暂不可用");
+      await bundle.workspaceInterconnect.snapshot();
+      context.mock.timers.tick(40_000);
+      await flushPoll();
+      assert.equal(actions.length, 2);
+
+      await bundle.roster.refresh(source);
+      assert.equal(actions.length, 3, "a manual refresh still reaches the native reader");
+      if (wake === "enable") await bundle.personalDeviceControl.setHosting(true);
+      else await bundle.workspaceInterconnect.reconnect("2".repeat(32));
+      await flushPoll();
+      assert.equal(actions.length, 4, "host changes resume a paused read immediately");
+      assert.equal(bundle.roster.snapshot(source).error, null);
+      assert.equal(bundle.roster.snapshot(source).rows[0]?.assistants[0]?.name, "Synthetic Beichen");
+      context.mock.timers.tick(8_000);
+      await flushPoll();
+      assert.equal(actions.length, 5);
+    } finally {
+      stop();
+    }
+  }
+});
+
+test("local roster parks neither a real native error nor the same error on a remote projection", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const localHost of [true, false]) {
+    let calls = 0;
+    const roster = createWorkspaceRosterRuntime({
+      personal: async () => {
+        calls += 1;
+        if (calls === 1) throw new DesktopRuntimeError(
+          localHost ? "personal.trust_operation_busy" : "personal.hosting_required", "fixture",
+        );
+        return localHost ? personalPage() : { ...personalPage(), audience: "current_projection" };
+      },
+      server: unusedServer,
+    });
+    const selected = { ...source, localHost };
+    const stop = roster.subscribe(selected, () => {});
+    try {
+      await flushPoll();
+      assert.equal(roster.snapshot(selected).error, "成员名单暂不可用");
+      context.mock.timers.tick(8_000);
+      await flushPoll();
+      assert.equal(calls, 2);
+      assert.equal(roster.snapshot(selected).error, null);
+      assert.equal(roster.snapshot(selected).rows.length, 1);
+    } finally {
+      stop();
+    }
+  }
+});
+
+test("a host-ready observation during an older failed read cannot leave the roster parked", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let hostReady: (() => void) | undefined;
+  let rejectFirst!: (cause: unknown) => void;
+  let calls = 0;
+  const roster = createWorkspaceRosterRuntime({
+    personal: () => {
+      calls += 1;
+      return calls === 1
+        ? new Promise((_resolve, reject) => { rejectFirst = reject; })
+        : Promise.resolve(personalPage());
+    },
+    subscribeLocalPersonalHosting(_workspaceId, listener) {
+      hostReady = listener;
+      return () => { hostReady = undefined; };
+    },
+    server: unusedServer,
+  });
+  const stop = roster.subscribe(source, () => {});
+  try {
+    await flushPoll();
+    hostReady?.();
+    rejectFirst(new DesktopRuntimeError("personal.hosting_required", "fixture"));
+    await flushPoll();
+    context.mock.timers.tick(8_000);
+    await flushPoll();
+    assert.equal(calls, 2);
+    assert.equal(roster.snapshot(source).error, null);
+  } finally {
+    stop();
+  }
 });
 
 test("late source read after the last view closes is not published", async () => {

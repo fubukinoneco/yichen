@@ -7,6 +7,7 @@ import { AiAvatarSurfaceRoot } from "./modules/ai-avatar/ai-avatar-surface-root.
 import { Live2dBubbleSurface } from "./modules/live2d/live2d-bubble-surface.js";
 import { NotificationLayer } from "./notifications/notification-views.js";
 import { startNativeComponentLocalBundleComposition } from "./platform/component-local-bundle-composition.js";
+import { startResourceContentLoanListener } from "./platform/resource-content-loan-listener.js";
 
 const root = document.getElementById("root");
 if (root === null) {
@@ -23,6 +24,9 @@ if (live2dSurface || live2dBubbleSurface !== null) {
 if (!live2dSurface && live2dBubbleSurface === null) {
   void startNativeComponentLocalBundleComposition().catch((error: unknown) => {
     console.error("component.local_bundle.host_start_failed", error);
+  });
+  void startResourceContentLoanListener().catch((error: unknown) => {
+    console.error("resource.content_index.loan_listener_unavailable", error);
   });
 }
 

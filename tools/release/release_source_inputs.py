@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from collections.abc import Iterable
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -21,13 +22,13 @@ CHART_VENDOR_INPUTS = {
 CHART_VENDOR_DIRS = frozenset(
     parent.as_posix() for name in CHART_VENDOR_INPUTS for parent in PurePosixPath(name).parents if "vendor" in parent.parts
 )
+NOTE_CONVERSION_RECIPE = "tools/sidecar/pyinstaller_note_conversion.py"
+NOTE_CONVERSION_INPUTS = {
+    path.as_posix(): digest for path, digest in
+    run_path(str(ROOT / NOTE_CONVERSION_RECIPE))["NOTE_CONVERSION_PINS"].items()
+}
 SOURCE_ROOTS = {"apps", "crates", "core", "components", "tool_packages", "architecture", "assets", "browser-extension"}
 BUILD_TOOL_PREFIXES = ("tools/frontend/", "tools/contracts/", "tools/sidecar/", "tools/runtime/", "tools/powershell/")
-# These handbooks are compiled into the warehouse review source via include_bytes!.
-EMBEDDED_BUILD_DOCUMENTS = {
-    "00_project_guidance/handbooks/beichen_capability_protocol_install.md",
-    "00_project_guidance/handbooks/conversation_plugin_install.md",
-}
 RELEASE_BUILD_INPUTS = {"tools/release/build-windows-test-candidate.ps1", "tools/release/build-windows-test-installer.ps1",
     "tools/release/windows-test-installer.nsi", "tools/release/windows-test-installer-contract.nsh",
     "tools/release/windows-test-installer-platform.nsh",
@@ -74,7 +75,9 @@ ROOT_INPUTS = {"Cargo.toml", "Cargo.lock", "package.json", "package-lock.json", 
 EXCLUDED_PARTS = {"data", "runtime_state", "runtime_traces", "logs", "backups", "uploads", "private", "credentials",
                   "secrets", "vendor", "third_party", "research", "node_modules", "dist", "target", "__pycache__",
                   ".validation", ".pytest_cache", "models", "tests"}
-EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".sqlite", ".sqlite3", ".db", ".log", ".pid", ".pem", ".key", ".yid", ".exe", ".dll"}
+PRIVATE_MEMBER_NAMES = frozenset({".secrets", ".minisign", ".ssh", ".gnupg"})
+PRIVATE_MEMBER_SUFFIXES = (".key", ".pfx", ".p12", ".jks", ".keystore", ".yid")
+EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".sqlite", ".sqlite3", ".db", ".log", ".pid", ".pem", ".exe", ".dll"}
 RELEASE_VERSION_PATTERN = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)((?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)")
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -114,13 +117,30 @@ def override_release_version(version: str) -> str:
     return normalize_release_version(version)
 
 
+def maintenance_activation_fixture(path: PurePosixPath) -> bool:
+    return (path.parts[:2] == ("apps", "yichen-maintenance") and len(path.parts) >= 3
+            and re.fullmatch(r"\.program-activation-\d+-\d+-[0-9a-f]+", path.parts[2]) is not None)
+
+
+def private_release_member(parts: Iterable[str]) -> bool:
+    # Unlike source-only exclusions, these apply to sealed binaries and assets too.
+    for part in parts:
+        name = part.casefold().rstrip(" .")
+        if name in PRIVATE_MEMBER_NAMES or name.endswith(PRIVATE_MEMBER_SUFFIXES):
+            return True
+    return False
+
+
 def selected(name: str) -> bool:
     path = PurePosixPath(name)
     if not path.parts or path.is_absolute() or ".." in path.parts or "\\" in name or ":" in name:
         raise ValueError("release.source_path_invalid")
-    if any(part.casefold().rstrip(" .") == "resource-data" for part in path.parts):
+    if private_release_member(path.parts) or maintenance_activation_fixture(path) or any(
+        part.casefold().rstrip(" .") == "resource-data" for part in path.parts
+    ):
         return False
-    if name in ROOT_INPUTS or name in RELEASE_BUILD_INPUTS or name in EMBEDDED_BUILD_DOCUMENTS or name in CHART_VENDOR_INPUTS:
+    if (name in ROOT_INPUTS or name in RELEASE_BUILD_INPUTS
+            or name in CHART_VENDOR_INPUTS or name in NOTE_CONVERSION_INPUTS):
         return True
     build_source = path.parts[0] in SOURCE_ROOTS or name.startswith(BUILD_TOOL_PREFIXES) or name.startswith("tools/release/stage-")
     return (build_source and not set(path.parts) & EXCLUDED_PARTS
@@ -179,7 +199,8 @@ def write_new_json(path: Path, value):
 
 
 def _exported_program_names(root: Path):
-    names = {name for name in ROOT_INPUTS | RELEASE_BUILD_INPUTS | EMBEDDED_BUILD_DOCUMENTS if (root / name).exists()}
+    explicit = ROOT_INPUTS | RELEASE_BUILD_INPUTS | NOTE_CONVERSION_INPUTS.keys()
+    names = {name for name in explicit if (root / name).exists()}
     directories = [root / name for name in SOURCE_ROOTS | {name.rstrip('/') for name in BUILD_TOOL_PREFIXES}]
     for path in plain(root / "tools/release").glob("stage-*"):
         if selected(path.relative_to(root).as_posix()):
@@ -263,6 +284,14 @@ def snapshot(root: Path, *, source_export: tuple[Path, str] | None = None):
         revision = git("rev-parse", "HEAD").decode("ascii").strip()
     if not rows:
         raise ValueError("release.source_inputs_empty")
+    note_inputs = {row["path"]: row.get("sha256") for row in rows if row["path"] in NOTE_CONVERSION_INPUTS}
+    if note_inputs or any(row["path"] in (NOTE_CONVERSION_RECIPE, "core/shared/note_conversion/__init__.py")
+                          for row in rows):
+        for name, expected in NOTE_CONVERSION_INPUTS.items():
+            if note_inputs.get(name) is None:
+                raise ValueError(f"release.note_conversion_input_missing:{name}")
+            if note_inputs[name] != expected:
+                raise ValueError(f"release.note_conversion_input_digest_mismatch:{name}")
     content = {"schema_version": 1, "scope": "first_party_build_sources_and_locks",
                "source_revision": revision, "files": rows}
     content["inputs_sha256"] = hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -279,6 +308,16 @@ def check_version(root: Path, expected: str):
     for manifest in sorted((root / "components/system").glob("*/component.json")):
         if read_json(manifest)["component_version"] != expected:
             raise ValueError(f"release.version_mismatch:{manifest.relative_to(root).as_posix()}")
+    # The native built-in preview requires one exact host and component version.
+    component = "yichen.inspiration_generator"
+    embedded = root / "components/system" / component / "workbench-plugin/yichen-plugin.json"
+    plugin = read_json(embedded)
+    dependencies = plugin.get("dependencies")
+    if (plugin.get("compatible_host_versions") != [expected] or not isinstance(dependencies, list)
+            or len(dependencies) != 1 or not isinstance(dependencies[0], dict)
+            or dependencies[0].get("kind") != "component" or dependencies[0].get("ref_id") != component
+            or dependencies[0].get("version") != expected):
+        raise ValueError(f"release.version_mismatch:{embedded.relative_to(root).as_posix()}")
     cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
     python = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
     if cargo["workspace"]["package"]["version"] != expected or python["project"]["version"] != expected:

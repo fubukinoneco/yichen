@@ -110,6 +110,7 @@ fn publish(
         conversation_id: conversation.into(),
         mutation_id: mutation.into(),
         body: body.into(),
+        reply_to_message_id: None,
         author: PersonalConversationAuthor {
             actor_id: principal.native_principal_id().into(),
             actor_kind: PersonalConversationActorKind::Human,
@@ -236,7 +237,8 @@ fn original_owner_scope_upgrade_personal_receipts_and_exact_relay() {
         catalog.ensure_workspace_database(&key).unwrap();
         let target = DatabaseTarget::workspace(&key);
         let migrations = server_migration_set().unwrap();
-        assert_eq!(migrations.migrations().len(), 32);
+        let latest = migrations.migrations().last().unwrap().version();
+        assert!(latest >= 36, "exercise scope, relay, media, files, cache and sessions");
         let previous = MigrationSet::new(
             migrations.module().clone(),
             migrations.migrations()[..29].to_vec(),
@@ -307,7 +309,7 @@ fn original_owner_scope_upgrade_personal_receipts_and_exact_relay() {
                 .apply_migrations(&target, &migrations)
                 .unwrap()
                 .applied_versions,
-            vec![30, 31, 32]
+            (30..=latest).collect::<Vec<_>>()
         );
         assert!(
             catalog
@@ -317,7 +319,13 @@ fn original_owner_scope_upgrade_personal_receipts_and_exact_relay() {
                 .is_empty()
         );
         eprintln!("pdi-c stage=migration29_failure_rollback30_upgrade_repeat_passed");
-        assert_eq!(unchanged_constraints, constraint_snapshot(&mut client));
+        // V35 adds a receiver-only cache outside the conversation_* namespace.
+        let upgraded_constraints = constraint_snapshot(&mut client);
+        let (cache, legacy): (Vec<_>, Vec<_>) = upgraded_constraints
+            .iter()
+            .partition(|(table, _)| table == "yichen_server.remote_human_display_cache");
+        assert_eq!(legacy, unchanged_constraints.iter().collect::<Vec<_>>());
+        assert_eq!(cache.len(), 10, "display cache primary key and nine checks");
         assert_eq!(unchanged_roles,client.query_one("SELECT jsonb_agg(to_jsonb(r) ORDER BY role_id)::text FROM yichen_server.server_roles r",&[]).unwrap().get::<_,String>(0));
         assert_eq!(unchanged_rooms,client.query_one("SELECT jsonb_agg(to_jsonb(r) ORDER BY actor_id)::text FROM yichen_server.pixel_room_system_presence r",&[]).unwrap().get::<_,String>(0));
         assert_eq!(client.query_one("SELECT scope_kind FROM yichen_server.conversation_scopes WHERE workspace_id=$1",&[&workspace]).unwrap().get::<_,String>(0),"server");
@@ -706,6 +714,7 @@ fn original_owner_scope_upgrade_personal_receipts_and_exact_relay() {
             .personal_initialize(&human, &NativeFixture, 40)
             .unwrap();
         let mut fresh_client = catalog.connect(&fresh).unwrap();
+        assert_eq!(upgraded_constraints, constraint_snapshot(&mut fresh_client));
         assert_eq!(
             fresh_client
                 .query_one("SELECT count(*) FROM yichen_server.workspaces", &[])

@@ -216,6 +216,10 @@ impl PrivateToolSubmission {
             Some(Value::String(reference)) => Some(reference.clone()),
             _ => return Err(INVALID),
         };
+        self.state.broker.require_task_draft_external_ref(
+            &self.loan.handle,
+            external_task_ref.as_deref(),
+        )?;
         let mut submitted = self.loan.submitted_task.lock().map_err(|_| UNAVAILABLE)?;
         let identity = SubmittedTaskIdentity {
             external_task_ref,

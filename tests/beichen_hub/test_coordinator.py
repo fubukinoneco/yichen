@@ -3,6 +3,7 @@ from __future__ import annotations
 import threading
 import time
 import queue
+from dataclasses import replace
 
 import pytest
 
@@ -10,15 +11,22 @@ from core.beichen_hub import (
     HubRunStatus,
     HubRuntimeConfig,
     InMemoryRunRepository,
+    InteractionKind,
+    PendingInteraction,
     RunDirective,
     RunDirectiveKind,
 )
 from core.beichen_hub.confirmation_policy import SameActorConfirmationPolicy
+from core.beichen_hub.contracts import new_invocation_id
 from core.beichen_hub.coordinator import RunCoordinator, _public_error_message
+from core.beichen_hub.errors import HUB_INTERACTION_MODEL_UNAVAILABLE
 from core.beichen_hub.processor import RunCancelledError, RunModelSnapshot, current_run_model_scope
-from core.llm_core.llm_manager import RouteSnapshot
+from core.llm_core.artifacts import ArtifactManager
+from core.llm_core.config_store import ConfigStore
+from core.llm_core.contracts import ChannelConfig, ChannelsConfig, RuntimeConfig
+from core.llm_core.llm_manager import LLMManager, RouteSnapshot
 
-from .runtime_factories import message_event
+from .runtime_factories import interaction_event, message_event
 
 
 class _GateProcessor:
@@ -238,6 +246,85 @@ def test_ordinary_tool_continuations_belong_to_a_run_not_its_view_or_shared_rout
         assert admission.tool_continuation is None
     finally:
         coordinator.stop(graceful_timeout_seconds=0.1)
+
+
+@pytest.mark.parametrize("case", ["same", "hot", "rotated", "rerouted", "recreated", "role", "legacy"])
+def test_confirmation_never_executes_on_an_unproved_cold_model(tmp_path, case) -> None:
+    channel = ChannelConfig(
+        channel_id="review", provider_id="openai", adapter="openai", enabled=True,
+        base_url="https://example.invalid/v1", auth_kind="bearer", api_key="fixture-only",
+        models=[{"model_id": "m", "provider_model": "worker", "operations": ["chat"],
+                 "capabilities": ["vision_input", "tool_calling"]}],
+    )
+    config = ConfigStore.next_channels(ChannelsConfig(channels=[]), [channel])
+    if case == "legacy":
+        config = config.model_copy(update={"credential_generations": {}})
+    settings = RuntimeConfig()
+    settings.media.artifact_dir = str(tmp_path / "artifacts")
+    owner = LLMManager(config, settings, ArtifactManager(settings.media), shared_channel_store=ConfigStore(tmp_path))
+    primary = {"enabled": True, "channel_id": "review", "model_id": "m", "personality_generation": 1}
+    original = RunModelSnapshot(primary, None, owner.capture_routes())
+    current = original
+    pending = PendingInteraction(kind=InteractionKind.CONFIRMATION, requested_by_invocation_id=new_invocation_id(),
+                                 prompt="Approve?", subject="fixture")
+    repository = InMemoryRunRepository()
+    terminal = queue.Queue()
+    effects = []
+
+    class Processor:
+        def process(self, context):
+            if context.trigger_event == context.root_event:
+                return RunDirective(kind=RunDirectiveKind.WAIT_FOR_CONFIRMATION, pending_interaction=pending)
+            effects.append(context.model_snapshot)
+            return RunDirective(kind=RunDirectiveKind.COMPLETE)
+
+    def start():
+        coordinator = _coordinator(repository, Processor(), terminal_run_observer=terminal.put,
+                                   capture_model_snapshot=lambda: current)
+        coordinator.start()
+        return coordinator
+
+    worker = start()
+    try:
+        run_id = worker.submit(message_event("wait:root")).run_id
+        deadline = time.monotonic() + 3
+        while repository.get(run_id).state.pending_interaction is None and time.monotonic() < deadline:
+            time.sleep(.005)
+        waiting = repository.get(run_id)
+        assert waiting.state.pending_interaction == pending and not pending.metadata
+        assert bool(waiting.wait_model_binding) == (case != "legacy")
+        if case != "hot":
+            worker.stop(graceful_timeout_seconds=1)
+        if case in ("rotated", "hot"):
+            config = ConfigStore.next_channels(config, [channel.model_copy(update={"api_key": "new-fixture"})])
+        if case == "rerouted":
+            config = ConfigStore.next_channels(config, [channel.model_copy(update={"base_url": "https://new.invalid"})])
+        if case == "recreated":
+            config = ConfigStore.next_channels(ConfigStore.next_channels(config, []), [channel])
+        owner.publish(config)
+        current = replace(original, routes=owner.capture_routes(), vision={"enabled": True} if case == "role" else None)
+        if case != "hot":
+            worker = start()
+            assert worker.admitted_model_snapshot(run_id, interaction_id="other-wait") is None
+        restored = worker.admitted_model_snapshot(run_id, interaction_id=pending.interaction_id)
+        assert (restored is not None) == (case in ("same", "hot"))
+        answer = interaction_event("wait:approve", run_id=run_id, interaction_id=pending.interaction_id,
+                                   interaction_kind=pending.kind)
+        assert worker.submit(answer, admitted_model_snapshot=original).resumed
+        assert terminal.get(timeout=3) == run_id
+        assert worker.submit(answer).duplicate
+        record = repository.get(run_id)
+        assert record.interaction_events == (answer,) and record.wait_model_binding is None
+        if case in ("same", "hot"):
+            assert record.state.status == HubRunStatus.COMPLETED and len(effects) == 1
+            assert effects[0].routes is (original.routes if case == "hot" else current.routes)
+            assert (effects[0].tool_continuation is not None) == (case == "hot")
+        else:
+            assert not effects
+            assert record.state.failure_code == HUB_INTERACTION_MODEL_UNAVAILABLE
+    finally:
+        worker.stop(graceful_timeout_seconds=1)
+        owner.close()
 
 
 @pytest.mark.parametrize("probe_raises", [False, True])

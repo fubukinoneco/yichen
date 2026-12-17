@@ -835,7 +835,11 @@ class LegacyInboundEventAdapter:
                     )
         elif isinstance(event.payload, InteractionResponsePayload):
             source_parts.extend(event.payload.content)
-            if not source_parts:
+            # Input already carries the resolved option or free answer. The
+            # channel's raw selector stays on the event, not in the dialogue.
+            if event.payload.decision is not None and event.payload.reply_text is not None:
+                source_parts.append(TextContentPart(text=event.payload.reply_text))
+            if event.payload.decision is not None or not source_parts:
                 source_parts.append(
                     StructuredContentPart(
                         content_type="legacy.interaction_response",
@@ -848,6 +852,8 @@ class LegacyInboundEventAdapter:
                                 if event.payload.decision is not None
                                 else None
                             ),
+                            **({"decision_feedback": event.payload.decision_feedback}
+                               if event.payload.decision_feedback is not None else {}),
                         },
                     )
                 )
@@ -1130,6 +1136,7 @@ class LegacyHubResponseAdapter:
                     "interaction_id": item.interaction_id,
                     "prompt": item.prompt,
                     "expected_format": _safe_structured(item.expected_format),
+                    "options": item.options,
                     "expires_at": (
                         item.expires_at.isoformat() if item.expires_at else None
                     ),

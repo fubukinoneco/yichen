@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use yichen_contracts::{
     CommandEnvelope, CommandResponseEnvelope, DESKTOP_INTERCONNECT_SCHEMA_VERSION,
-    WindowsFirewallRuleState, WindowsFirewallServiceEnabledSetRequest, WindowsFirewallServiceScope,
+    InterconnectListenScope, WindowsFirewallRuleState, WindowsFirewallServiceEnabledSetRequest, WindowsFirewallServiceScope,
     WindowsFirewallStatus, WindowsFirewallStatusRequest,
 };
 use yichen_platform_windows::{
@@ -778,10 +778,14 @@ pub fn status(
     identity: &DesktopIdentityState,
     state: &DesktopWindowsFirewallState,
     ports: DesktopInterconnectFirewallPorts,
+    listen_scope: InterconnectListenScope,
     request: CommandEnvelope<WindowsFirewallStatusRequest>,
 ) -> Result<CommandResponseEnvelope<WindowsFirewallStatus>, &'static str> {
     let trace = validate_request(&request, WINDOWS_FIREWALL_STATUS_COMMAND)?;
     require_authentication(identity)?;
+    if !listen_scope.is_all_interfaces() {
+        return Err("windows.firewall.loopback_only");
+    }
     let result = state.status(
         ports,
         request.payload.service_scope,
@@ -795,10 +799,14 @@ pub fn set_service_enabled(
     identity: &DesktopIdentityState,
     state: &DesktopWindowsFirewallState,
     ports: DesktopInterconnectFirewallPorts,
+    listen_scope: InterconnectListenScope,
     request: CommandEnvelope<WindowsFirewallServiceEnabledSetRequest>,
 ) -> Result<CommandResponseEnvelope<WindowsFirewallStatus>, &'static str> {
     let trace = validate_request(&request, WINDOWS_FIREWALL_SERVICE_ENABLED_SET_COMMAND)?;
     require_authentication(identity)?;
+    if !listen_scope.is_all_interfaces() {
+        return Err("windows.firewall.loopback_only");
+    }
     let result = state.set_service_enabled(
         request.payload.enabled,
         ports,

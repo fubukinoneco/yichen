@@ -1,4 +1,10 @@
 import { DesktopRuntimeError } from "./ipc-client.js";
+import { createProjectPluginPagesRuntime, type ProjectPluginPagesRuntime } from "./project-plugin-pages-runtime.js";
+import { projectPluginCommittedReceipt, type ProjectPluginCommittedReceipt } from "./project-plugin-receipt.js";
+import {
+  createProjectPluginSkillRuntime, readProjectPluginBoundSkills, readProjectPluginSkillPending,
+  type ProjectPluginBoundSkill, type ProjectPluginSkillOperation, type ProjectPluginSkillRuntime,
+} from "./project-plugin-skill-runtime.js";
 
 export type ProjectPluginAccess = "read" | "read_write";
 export type ProjectPluginMarker = Readonly<{ plugin_id: string; state: "prepared" | "active"; name?: string }>;
@@ -10,8 +16,13 @@ type ProjectPluginBinding = ProjectPluginMarker & Readonly<{
   /** Present only when the owner has a persisted Skill registration. */
   skill_current?: boolean;
   skill_current_reason?: ProjectPluginSkillCurrentReason;
+  archive_skills?: readonly ProjectPluginBoundSkill[];
+  archive_draft_present?: boolean;
 }>;
-export type ProjectPluginView = Readonly<{ project_id: string; revision: number; binding: ProjectPluginBinding | null; pending?: ProjectPluginOperation }>;
+export type ProjectPluginView = Readonly<{
+  project_id: string; revision: number; binding: ProjectPluginBinding | null;
+  pending?: ProjectPluginOperation; skill_change_pending?: ProjectPluginSkillOperation;
+}>;
 
 type Mutation = Readonly<{ project_id: string; expected_revision: number; mutation_id: string }>;
 type Details = Readonly<{ name?: string | null; purpose: string }>;
@@ -24,13 +35,16 @@ export type ProjectPluginOperation =
   | Readonly<{ action: "delete"; request: Mutation & Readonly<{ plugin_id: string; confirm_internal_only: true }> }>;
 
 export type ProjectPluginRuntime = Readonly<{
+  pages?: ProjectPluginPagesRuntime;
   create?: (request: ProjectPluginCreateRequest) => Promise<Extract<ProjectPluginOperation, { action: "update" }>>;
+  skills?: ProjectPluginSkillRuntime;
   view: (projectId: string) => Promise<ProjectPluginView>;
-  mutate: (operation: ProjectPluginOperation) => Promise<void>;
-  receipt: (operation: ProjectPluginOperation) => Promise<"committed" | "pending" | "rejected" | "unknown">;
+  mutate: (operation: ProjectPluginOperation) => Promise<ProjectPluginCommittedReceipt>;
+  receipt: (operation: ProjectPluginOperation) => Promise<ProjectPluginCommittedReceipt | Readonly<{ status: "pending" | "rejected" | "unknown" }>>;
 }>;
 export type ProjectPluginCreateRequest = Readonly<{
   mutation_id: string; title: string; purpose: string; directory_selections: Readonly<Record<string, ProjectPluginAccess>>;
+  directory_order?: readonly string[];
 }>;
 
 type Invoke = <Request>(nativeName: string, protocolName: string, request: Request) => Promise<unknown>;
@@ -79,29 +93,37 @@ function readView(value: unknown, projectId: string): ProjectPluginView {
   if (!record(value) || value.project_id !== projectId || !revision(value.revision)) return unconfirmed();
   const base = { project_id: projectId, revision: value.revision,
     ...(value.pending == null ? {} : { pending: readPending(value.pending, projectId) }) };
-  if (value.binding === null) return { ...base, binding: null };
+  if (value.binding === null) return value.skill_change_pending == null ? { ...base, binding: null } : unconfirmed();
   const binding = value.binding;
   const marker = readProjectPluginMarker(binding);
   if (!record(binding) || typeof binding.grants_complete !== "boolean" ||
     (binding.skill_current !== undefined && typeof binding.skill_current !== "boolean") ||
+    (binding.archive_draft_present !== undefined && typeof binding.archive_draft_present !== "boolean") ||
     (binding.purpose != null && !text(binding.purpose))) return unconfirmed();
   const reason = skillCurrentReasons.find((entry) => entry === binding.skill_current_reason);
   if (binding.skill_current_reason !== undefined && (reason === undefined || binding.skill_current !== false)) return unconfirmed();
-  return { ...base, binding: { ...marker, directory_access: readAccess(binding.directory_access),
+  return { ...base, ...(value.skill_change_pending == null ? {} : {
+    skill_change_pending: readProjectPluginSkillPending(value.skill_change_pending, projectId, marker.plugin_id),
+  }), binding: { ...marker, directory_access: readAccess(binding.directory_access),
     grants_complete: binding.grants_complete, ...(binding.skill_current === undefined ? {} : { skill_current: binding.skill_current }),
     ...(reason === undefined ? {} : { skill_current_reason: reason }),
+    ...(binding.archive_skills === undefined ? {} : { archive_skills: readProjectPluginBoundSkills(binding.archive_skills) }),
+    ...(binding.archive_draft_present === undefined ? {} : { archive_draft_present: binding.archive_draft_present }),
     ...(typeof binding.purpose === "string" ? { purpose: binding.purpose } : {}) } };
 }
 
 export function createProjectPluginRuntime(invoke: Invoke): ProjectPluginRuntime {
   const call = (action: string, request: object) =>
     invoke(`conversation_framework_project_plugin_${action}`, `conversation.framework.project.plugin.${action}`, request);
-  function committed(value: unknown, { request }: ProjectPluginOperation) {
+  function committed(value: unknown, { action, request }: ProjectPluginOperation) {
     if (!record(value) || value.status !== "committed" || value.project_id !== request.project_id || value.mutation_id !== request.mutation_id ||
       !pluginId(value.plugin_id) || ("plugin_id" in request && value.plugin_id !== request.plugin_id) ||
       !revision(value.committed_revision) || value.committed_revision <= request.expected_revision) return unconfirmed();
+    return projectPluginCommittedReceipt(action === "release" || action === "delete" ? value.private_material_cleanup : undefined);
   }
   return {
+    pages: createProjectPluginPagesRuntime(invoke),
+    skills: createProjectPluginSkillRuntime(invoke),
     async create(request) {
       const value = await call("create", request);
       if (!record(value) || value.mutation_id !== request.mutation_id || !objectId(value.project_id) ||
@@ -113,12 +135,13 @@ export function createProjectPluginRuntime(invoke: Invoke): ProjectPluginRuntime
         purpose: request.purpose, directory_access: access } };
     },
     async view(projectId) { return readView(await call("view", { project_id: projectId }), projectId); },
-    async mutate(operation) { committed(await call(operation.action, operation.request), operation); },
+    async mutate(operation) { return committed(await call(operation.action, operation.request), operation); },
     async receipt(operation) {
       const value = await call("receipt", { operation: operation.action, request: operation.request });
-      if (record(value) && (value.status === "unknown" || value.status === "pending" || value.status === "rejected")) return value.status;
-      committed(value, operation);
-      return "committed";
+      if (record(value) && (value.status === "unknown" || value.status === "pending" || value.status === "rejected")) {
+        return { status: value.status };
+      }
+      return committed(value, operation);
     },
   };
 }

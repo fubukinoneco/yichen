@@ -1,15 +1,33 @@
 import { ArrowDown, ArrowUp, Clock3, Paperclip, Pencil, Play, RefreshCw, SendHorizontal, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { conversationSessionMutationId } from "../../platform/conversation-session-runtime.js";
-import type { InteractiveConversationRef } from "../../platform/interactive-conversation-runtime.js";
-import { checkedQueueMutationReceipt, type InteractiveQueue, type InteractiveQueueRuntime, type QueueEntry, type QueueMutation, type QueueMutationReceipt } from "../../platform/interactive-queue-runtime.js";
+import { isOfficialCliModelRef, type InteractiveConversationRef, type InteractiveTurnRef } from "../../platform/interactive-conversation-runtime.js";
+import { checkedQueueMutationReceipt, isQueuePromotion, type InteractiveQueue, type InteractiveQueueRuntime, type QueueEntry,
+  type QueueMutation, type QueueMutationReceipt } from "../../platform/interactive-queue-runtime.js";
 import { interactiveMessageTextError } from "./interactive-message-input.js";
 import { interactiveErrorCode, interactiveMutationRefusalReason, type InteractivePendingQueue, type InteractiveSessionState } from "./interactive-session-state.js";
 
 type Edit = Readonly<{ id: string; text: string; revision: number; hasAttachments: boolean }>;
 type QueueCheck = Readonly<{ operation: InteractivePendingQueue; revision: number }>;
+export type QueueSendTarget = Readonly<{ kind: "start" }> | Readonly<{ kind: "steer"; turn: InteractiveTurnRef; modelRef: string | null }> |
+  Readonly<{ kind: "blocked"; reason: string }>;
+const promotionNotice = {
+  pending: "已接纳插话，等待纳入本轮。",
+  included: "插话已记入本轮记录。",
+  not_included: "本轮结束前未纳入插话。",
+} as const;
+type QueueAdmission = Readonly<{ revision: number; status: keyof typeof promotionNotice }>;
+const promotionRefusalReasons = new Map<string, string>([
+  ["llm.interactive.turn_stale", "目标轮次已结束或已切换"],
+  ["llm.interactive.turn_compacting", "目标轮次正在压缩上下文"],
+  ["llm.interactive.queue_steer_incompatible", "队列消息的模型或运行方式与本轮不兼容"],
+  ["llm.interactive.queue_steer_has_attachments", "带附件的消息不能插入本轮"],
+  ["llm.interactive.queue_steer_policy_changed", "队列消息的运行权限或设置已变化"],
+  ["llm.interactive.queue_full", "本轮待纳入的插话已满"],
+]);
 // The transcript's queue projection caps text at 256 Unicode code points, without a truncation flag.
 const queuePreviewLimit = 256;
+const previewLeaveDelayMs = 180;
 type ReadOriginal = (entryId: string, revision: number) => Promise<string | null>;
 
 function QueueOriginal({ id, anchor, popup, dismiss, entry, revision, original, readOriginal, model }: Readonly<{
@@ -32,6 +50,7 @@ function QueueOriginal({ id, anchor, popup, dismiss, entry, revision, original, 
     const element = popup.current;
     const view = target?.ownerDocument.defaultView;
     if (!target || !element || !view) return;
+    const queue = target.closest(".interactive-queue") ?? target;
     const place = () => {
       const rect = target.getBoundingClientRect();
       const list = target.closest(".interactive-queue__list")?.getBoundingClientRect();
@@ -40,25 +59,41 @@ function QueueOriginal({ id, anchor, popup, dismiss, entry, revision, original, 
         return;
       }
       const inset = 8;
-      const above = rect.top - inset;
-      const below = view.innerHeight - rect.bottom - inset;
+      const bounds = queue.getBoundingClientRect();
+      const top = Math.min(rect.top, bounds.top);
+      const bottom = Math.max(rect.bottom, bounds.bottom);
+      const above = top - inset;
+      const below = view.innerHeight - bottom - inset;
       const before = above >= 120 || above >= below;
-      const width = Math.min(440, Math.max(220, rect.width), view.innerWidth - inset * 2);
+      // The message column ends before every row's action buttons, even on narrow screens.
+      const left = Math.max(inset, rect.left);
+      const width = Math.min(440, rect.right - left, view.innerWidth - inset - left);
+      if (width <= 0 || Math.max(above, below) <= 0) {
+        dismiss();
+        return;
+      }
       element.style.width = width + "px";
-      element.style.left = Math.max(inset, Math.min(rect.left, view.innerWidth - width - inset)) + "px";
+      element.style.left = left + "px";
       element.style.maxHeight = Math.max(0, Math.min(240, before ? above : below)) + "px";
-      element.style.top = before ? "auto" : rect.bottom + "px";
-      element.style.bottom = before ? view.innerHeight - rect.top + "px" : "auto";
+      element.style.top = before ? "auto" : bottom + "px";
+      element.style.bottom = before ? view.innerHeight - top + "px" : "auto";
     };
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") dismiss(); };
+    const outside = (event: PointerEvent) => { if (!event.composedPath().includes(target)) dismiss(); };
     place();
     element.showPopover?.();
+    const resize = typeof view.ResizeObserver === "function" ? new view.ResizeObserver(place) : null;
+    resize?.observe(target);
+    resize?.observe(queue);
+    target.ownerDocument.addEventListener("pointerdown", outside, true);
     view.addEventListener("resize", place);
     view.addEventListener("scroll", place, true);
     view.addEventListener("keydown", escape);
     view.addEventListener("blur", dismiss);
     return () => {
       if (typeof element.hidePopover === "function" && element.matches(":popover-open")) element.hidePopover();
+      resize?.disconnect();
+      target.ownerDocument.removeEventListener("pointerdown", outside, true);
       view.removeEventListener("resize", place);
       view.removeEventListener("scroll", place, true);
       view.removeEventListener("keydown", escape);
@@ -82,17 +117,26 @@ function QueueExcerpt({ entry, revision, complete, active, onOpen, onClose, read
   const previewId = useId();
   const anchor = useRef<HTMLDivElement>(null);
   const popup = useRef<HTMLDivElement>(null);
-  const dismiss = useCallback(() => onClose(entry.entry_id), [entry.entry_id, onClose]);
+  const leaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelLeave = useCallback(() => {
+    if (leaveTimer.current !== null) clearTimeout(leaveTimer.current);
+    leaveTimer.current = null;
+  }, []);
+  useEffect(() => cancelLeave, [active, cancelLeave]);
+  const dismiss = useCallback(() => { cancelLeave(); onClose(entry.entry_id); }, [cancelLeave, entry.entry_id, onClose]);
   return <div className="interactive-queue__message" ref={anchor}
-    onPointerEnter={(event) => { if (event.pointerType !== "touch") onOpen(entry.entry_id); }}
+    onPointerEnter={(event) => { cancelLeave(); if (event.pointerType !== "touch") onOpen(entry.entry_id); }}
     onPointerLeave={(event) => {
-      if (!event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)) dismiss();
+      if (!active || event.currentTarget.contains(event.currentTarget.ownerDocument.activeElement)) return;
+      if (event.relatedTarget === null) { dismiss(); return; }
+      cancelLeave();
+      leaveTimer.current = setTimeout(dismiss, previewLeaveDelayMs);
     }}
     onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget) && !event.currentTarget.matches(":hover")) dismiss();
     }}>
-    <span className="interactive-queue__excerpt" tabIndex={0} aria-describedby={active ? previewId : undefined}
-      onFocus={() => onOpen(entry.entry_id)} onKeyDown={(event) => {
+    <button type="button" className="interactive-queue__excerpt" aria-expanded={active} aria-describedby={active ? previewId : undefined}
+      onClick={() => onOpen(entry.entry_id)} onFocus={() => onOpen(entry.entry_id)} onKeyDown={(event) => {
         const panel = popup.current;
         if (!panel || panel.scrollHeight <= panel.clientHeight) return;
         const steps: Record<string, number> = { ArrowDown: 20, ArrowUp: -20, PageDown: panel.clientHeight, PageUp: -panel.clientHeight,
@@ -100,7 +144,7 @@ function QueueExcerpt({ entry, revision, complete, active, onOpen, onClose, read
         if (!Object.hasOwn(steps, event.key)) return;
         event.preventDefault();
         panel.scrollTop += steps[event.key] ?? 0;
-      }}>{entry.text.replace(/\s+/gu, " ").trim() || "附件消息"}</span>
+      }}>{entry.text.replace(/\s+/gu, " ").trim() || "附件消息"}</button>
     {entry.attachment_ids.length === 0 ? null : <span className="interactive-queue__files" title={entry.attachment_ids.length + " 个附件"}>
       <Paperclip size={12} aria-hidden="true" />{entry.attachment_ids.length}</span>}
     {active ? <QueueOriginal key={revision} id={previewId} anchor={anchor} popup={popup} dismiss={dismiss} entry={entry} revision={revision}
@@ -108,9 +152,11 @@ function QueueExcerpt({ entry, revision, complete, active, onOpen, onClose, read
   </div>;
 }
 
-export function InteractiveQueuePanel({ runtime, scope, state, projection, canManage, idle, modelNames, onChanged }: Readonly<{
+export function InteractiveQueuePanel({ runtime, scope, state, projection, canManage, canReadReceipt, sendTarget, modelNames, onChanged,
+  holdStartTemplate }: Readonly<{
   runtime: InteractiveQueueRuntime; scope: InteractiveConversationRef; projection?: InteractiveQueue;
-  state: InteractiveSessionState; canManage: boolean; idle: boolean; modelNames?: ReadonlyMap<string, string>;
+  state: InteractiveSessionState; canManage: boolean; canReadReceipt: boolean; sendTarget: QueueSendTarget; modelNames?: ReadonlyMap<string, string>;
+  holdStartTemplate?: (() => (() => void) | null) | undefined;
   onChanged: () => void;
 }>) {
   const stored = useSyncExternalStore(state.subscribe, state.read, state.read);
@@ -122,6 +168,7 @@ export function InteractiveQueuePanel({ runtime, scope, state, projection, canMa
   const [checked, setChecked] = useState<QueueCheck | null>(null);
   const [readBusy, setReadBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [admission, setAdmission] = useState<QueueAdmission | null>(null);
   const [previewEntry, setPreviewEntry] = useState<string | null>(null);
   const live = useRef(false);
   const reading = useRef(false);
@@ -211,35 +258,41 @@ export function InteractiveQueuePanel({ runtime, scope, state, projection, canMa
     setChecked(null);
     setEdit(null);
     setError(null);
+    setAdmission(receipt.disposition === "queued" ? { revision: receipt.revision, status: receipt.promotion?.status ?? "pending" } : null);
   }
 
   async function apply(operation: QueueMutation) {
     const current = state.read();
-    if (!canManage || reading.current || operation.request.expected_revision < current.queueReceiptRevision || current.queueMutation !== null ||
+    if (!canManage || reading.current || operation.request.expected_revision < revisionFloor() || current.queueMutation !== null ||
         current.pending !== null || current.compaction !== null || current.stop !== null) return;
+    const release = operation.action === "start" && !isQueuePromotion(operation) ? holdStartTemplate?.() : undefined;
+    if (release === null) return;
     const submitted = { operation, state: "submitting" } as const;
-    state.update((current) => ({ ...current, queueMutation: submitted }));
-    setError(null);
     try {
+      state.update((current) => ({ ...current, queueMutation: submitted }));
+      setError(null);
+      setAdmission(null);
       finish(submitted, checkedQueueMutationReceipt(operation, await runtime.mutate(operation)));
     } catch (cause) {
       const code = interactiveErrorCode(cause);
+      const promotion = isQueuePromotion(operation);
       const stale = code === "llm.interactive.queue_conflict" || code === "llm.interactive.queue_entry_missing";
-      const refusal = interactiveMutationRefusalReason(cause);
+      const refusal = (promotion ? promotionRefusalReasons.get(code) : undefined) ?? interactiveMutationRefusalReason(cause);
       const uncertain = !stale && refusal === null;
       state.update((current) => current.queueMutation !== submitted ? current :
         { ...current, queueMutation: uncertain ? { operation, state: "unknown" } : null });
       if (live.current && !uncertain) {
-        if (stale) onChanged();
-        setError(stale ? "队列已变化，未提交修改。"
+        if (stale || (promotion && (code === "llm.interactive.turn_stale" || code === "llm.interactive.turn_compacting"))) onChanged();
+        setError(promotion ? `未插话：${refusal ?? "队列已变化"}。本次操作未改动队列。`
+          : stale ? "队列已变化，未提交修改。"
           : code === "llm.interactive.queue_entry_interrupted" ? "此项原有的执行设置已失效，未发送。可打开原文，另行确认后发送。"
           : "队列操作未接纳：" + refusal + "。");
       }
-    }
+    } finally { release?.(); }
   }
 
   async function reconcile(operation: InteractivePendingQueue) {
-    if (reading.current || operation.state !== "unknown" || state.read().queueMutation !== operation) return;
+    if (!canReadReceipt || reading.current || operation.state !== "unknown" || state.read().queueMutation !== operation) return;
     reading.current = true;
     setReadBusy(true);
     setError(null);
@@ -253,6 +306,10 @@ export function InteractiveQueuePanel({ runtime, scope, state, projection, canMa
         return;
       }
       if (!live.current || state.read().queueMutation !== operation) return;
+      if (isQueuePromotion(intent)) {
+        setError("暂未找到原队列操作的回执，插话结果未确认。未重新提交。");
+        return;
+      }
       receiptMissing = true;
       const result = await readQueue();
       if (!live.current || state.read().queueMutation !== operation || !acceptSnapshot(result, intent.request.expected_revision)) return;
@@ -271,7 +328,7 @@ export function InteractiveQueuePanel({ runtime, scope, state, projection, canMa
   }
 
   function release(check: QueueCheck) {
-    if (reading.current || state.read().queueMutation !== check.operation) return;
+    if (!canReadReceipt || reading.current || state.read().queueMutation !== check.operation) return;
     if (check.revision < revisionFloor()) {
       setChecked(null);
       setError("队列状态已变化，请重新核对。");
@@ -284,17 +341,33 @@ export function InteractiveQueuePanel({ runtime, scope, state, projection, canMa
   }
 
   const emptyPaused = snapshot?.paused === true && snapshot.entries.length === 0;
-  if (!emptyPaused && snapshot?.entries.length === 0 && pending === null && error === null && edit === null) return null;
-  if (snapshot === undefined && pending === null && error === null) return null;
+  const admitting = admission !== null && (projection?.revision ?? 0) < admission.revision ? admission : null;
+  if (!emptyPaused && snapshot?.entries.length === 0 && pending === null && error === null && edit === null && admitting === null) return null;
+  if (snapshot === undefined && pending === null && error === null && admitting === null) return null;
   const stale = (snapshot?.revision ?? 0) < stored.queueReceiptRevision;
   const locked = !canManage || readBusy || pending !== null || stale;
   const checkedPending = checked !== null && checked.operation === pending &&
     checked.revision >= Math.max(stored.queueReceiptRevision, snapshot?.revision ?? 0) ? checked : null;
-  const sendTitle = locked ? "队列状态尚未确认" : !idle ? "本轮结束后可立即发送" : "立即发送";
+  const sendBlock = sendTarget.kind === "blocked" ? sendTarget.reason : locked ? "队列状态尚未确认" : null;
+  const blockedForEntry = (entry: QueueEntry) => {
+    if (sendBlock !== null || sendTarget.kind !== "steer") return sendBlock;
+    if (entry.attachment_ids.length > 0) return "带附件的消息不能插入本轮";
+    if (isOfficialCliModelRef(entry.model_option_ref)) return "官方 CLI 任务只能作为新一轮发送";
+    if (entry.model_option_ref !== null && sendTarget.modelRef !== null && entry.model_option_ref !== sendTarget.modelRef)
+      return "队列消息与本轮使用的模型不同，不能插话";
+    return null;
+  };
   const entries = snapshot?.entries ?? [];
   const editTextError = edit === null ? null : interactiveMessageTextError(edit.text);
   const validEdit = edit !== null && editTextError === null && (edit.text === "" ? edit.hasAttachments : Boolean(edit.text.trim()));
   const base = (expected_revision: number) => ({ ...scope, request_id: conversationSessionMutationId(), expected_revision });
+  const sendNow = (entry: QueueEntry, revision: number) => {
+    if (blockedForEntry(entry) !== null || sendTarget.kind === "blocked") return;
+    const request = { ...base(revision), entry_id: entry.entry_id };
+    void apply({ action: "start", request: sendTarget.kind === "steer"
+      ? { ...request, expected_turn_id: sendTarget.turn.turn_id, expected_turn_epoch: sendTarget.turn.turn_epoch }
+      : request });
+  };
   const shift = (index: number, offset: number, revision: number) => {
     const ids = entries.map((item) => item.entry_id);
     const source = ids[index];
@@ -307,19 +380,21 @@ export function InteractiveQueuePanel({ runtime, scope, state, projection, canMa
   return <section className="interactive-queue" aria-label="队列操作">
     <header className="interactive-queue__heading">
       <span><Clock3 size={13} aria-hidden="true" />待发送 {snapshot === undefined ? "待核对" : entries.length}{snapshot?.paused ? " · 已暂停" : ""}</span>
-      {snapshot?.paused && entries.length > 0 ? <button type="button" className="interactive-session__control" disabled={locked || !idle}
+      {snapshot?.paused && entries.length > 0 ? <button type="button" className="interactive-session__control" disabled={locked || sendTarget.kind !== "start"}
         onClick={() => void apply({ action: "start", request: base(snapshot.revision) })}><Play size={13} aria-hidden="true" />继续队列</button> : null}
       {emptyPaused ? <button type="button" className="interactive-session__control" disabled={readBusy || pending !== null}
         onClick={() => void refreshQueue()}><RefreshCw size={13} aria-hidden="true" />刷新队列状态</button> : null}
     </header>
       {emptyPaused ? <p role="status">队列暂停不影响发送新消息或将新消息加入队列。</p> : null}
       {error === null ? null : <p role="alert">{error}</p>}
-      {stale && pending === null ? <p role="status">正在更新队列</p> : null}
+      {admitting !== null ? <p role="status">{promotionNotice[admitting.status]}</p>
+        : stale && pending === null ? <p role="status">正在更新队列</p> : null}
       {pending?.state === "unknown" ? <div className="interactive-queue__status" role="status">
-        <span>{checkedPending === null ? "队列操作结果未确认" : "已读取队列状态，但未找到原回执。不会重新提交原操作。"}</span>
-        <button type="button" className="interactive-session__control" disabled={readBusy} onClick={() => void reconcile(pending)}>
+        <span>{checkedPending !== null ? "已读取队列状态，但未找到原回执。不会重新提交原操作。"
+          : isQueuePromotion(pending.operation) ? "插话的原队列回执未确认" : "队列操作结果未确认"}</span>
+        <button type="button" className="interactive-session__control" disabled={readBusy || !canReadReceipt} onClick={() => void reconcile(pending)}>
           <RefreshCw size={14} aria-hidden="true" />核对原队列操作</button>
-        {checkedPending === null ? null : <button type="button" className="interactive-session__control" disabled={readBusy}
+        {checkedPending === null ? null : <button type="button" className="interactive-session__control" disabled={readBusy || !canReadReceipt}
           onClick={() => release(checkedPending)}>已核对，解除等待</button>}
       </div> : null}
       {pending?.state === "submitting" ? <p role="status">正在提交队列操作</p> : null}
@@ -340,8 +415,10 @@ export function InteractiveQueuePanel({ runtime, scope, state, projection, canMa
               onClick={() => shift(index, 1, snapshot.revision)}><ArrowDown size={13} aria-hidden="true" /></button>
             <button type="button" className="interactive-session__control" title="编辑" aria-label="编辑待发送消息" disabled={locked || edit?.id === entry.entry_id && edit.revision === snapshot.revision}
               onClick={() => void openEdit(entry.entry_id)}><Pencil size={13} aria-hidden="true" /></button>
-            <button type="button" className="interactive-session__control" title={sendTitle} aria-label="发送此项" disabled={locked || !idle}
-              onClick={() => void apply({ action: "start", request: { ...base(snapshot.revision), entry_id: entry.entry_id } })}><SendHorizontal size={13} aria-hidden="true" /></button>
+            <button type="button" className="interactive-session__control" aria-label="发送此项" disabled={blockedForEntry(entry) !== null}
+              aria-description={blockedForEntry(entry) ?? undefined}
+              title={blockedForEntry(entry) ?? (sendTarget.kind === "steer" ? "立即发送，插话到本轮" : "立即发送")}
+              onClick={() => sendNow(entry, snapshot.revision)}><SendHorizontal size={13} aria-hidden="true" /></button>
             <button type="button" className="interactive-session__control" title="删除" aria-label="删除待发送消息" data-tone="danger" disabled={locked}
               onClick={() => void apply({ action: "remove", request: { ...base(snapshot.revision), entry_id: entry.entry_id } })}><Trash2 size={13} aria-hidden="true" /></button>
           </div>

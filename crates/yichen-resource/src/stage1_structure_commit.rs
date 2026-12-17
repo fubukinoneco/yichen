@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
@@ -14,8 +14,10 @@ use yichen_contracts::{
     ResourceIndexDocumentProvenance, ResourceIndexFactProvenance, ResourceIndexFactProvenanceKind,
     ResourceIndexFactSnapshot, ResourceIndexFieldValueStatus, ResourceIndexPublishedSection,
     ResourceIndexSourceSnapshot, ResourceIndexStageExecutionMode, ResourceIndexStageState,
-    ResourceManagerIndexStatus, ResourceManagerItemSummary, ResourceManagerResourceInfo,
-    ResourceManagerResourceItem, ResourceManagerStage1StructureReplaceRequest,
+    ResourceManagerIconFallbackKind, ResourceManagerIndexStatus, ResourceManagerItemIconDescriptor,
+    ResourceManagerItemSummary, ResourceManagerResourceInfo, ResourceManagerResourceItem,
+    ResourceManagerStage1StructureLoadResult, ResourceManagerStage1StructureNode,
+    ResourceManagerStage1StructureNodeKind, ResourceManagerStage1StructureReplaceRequest,
 };
 
 use crate::credential_authority::{
@@ -24,7 +26,10 @@ use crate::credential_authority::{
 };
 use crate::database_index_authority::project_resource_database_gate_items;
 use crate::resource_boundary_index::{
-    ResourceBoundaryEntryKind, ResourceBoundaryItemProjection, ResourceBoundaryLightweightMetadata,
+    ResourceBoundaryEntryKind, ResourceBoundaryIndexError, ResourceBoundaryIndexErrorKind,
+    ResourceBoundaryItemProjection, ResourceBoundaryLightweightMetadata,
+    canonical_stage1_structure_root, resolve_stage1_structure_entry,
+    stage1_structure_entry_metadata_is_selectable, stage1_structure_entry_name_is_excluded,
 };
 use crate::resource_boundary_projection::materialize_resource_boundary_item_projection;
 use crate::temporary_index_commit::{
@@ -39,6 +44,129 @@ use crate::{
 
 const RESOURCE_BOUNDARY_SOURCE_ROLE: &str = "resource_boundary";
 const STRUCTURE_PIPELINE_ID: &str = "resource.stage1.structure";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage1StructureLoadError {
+    SourceUnavailable,
+    SourceUnsafe,
+    ResultInvalid,
+}
+
+/// Builds the manual selection view for an already authorized catalog row.
+pub fn build_stage1_structure_load_result(
+    resource: &ResourceManagerResourceInfo,
+) -> Result<ResourceManagerStage1StructureLoadResult, Stage1StructureLoadError> {
+    use Stage1StructureLoadError::{ResultInvalid, SourceUnavailable, SourceUnsafe};
+
+    let canonical_root = canonical_stage1_structure_root(Path::new(&resource.absolute_folder_path))
+        .map_err(|error| match error.kind() {
+            ResourceBoundaryIndexErrorKind::BoundaryOutsideRoot => SourceUnsafe,
+            _ => SourceUnavailable,
+        })?;
+    let presentation = crate::read_manager_item_user_metadata_projection(resource)
+        .map_err(|_| SourceUnavailable)?;
+    let mut formal_items = BTreeMap::new();
+    for item in &resource.items {
+        for source in &item.source_refs {
+            if source.role == RESOURCE_BOUNDARY_SOURCE_ROLE {
+                formal_items.entry(source.relative_ref.as_str()).or_insert(item);
+            }
+        }
+    }
+    let formal_icons = crate::manager::project_manager_item_icon_descriptors(resource, &presentation);
+    let revision = presentation.presentation_revision;
+    let mut nodes = vec![ResourceManagerStage1StructureNode {
+        item_id: None,
+        relative_path: ".".to_owned(),
+        parent_relative_path: String::new(),
+        display_name: resource.package_name.clone(),
+        kind: ResourceManagerStage1StructureNodeKind::Directory,
+        size_bytes: None,
+        selected: false,
+        selectable: false,
+        icon: ResourceManagerItemIconDescriptor {
+            fallback_kind: ResourceManagerIconFallbackKind::Archive,
+            has_custom_icon: false,
+            presentation_revision: revision,
+        },
+    }];
+    let ignored_root_entry_names = std::slice::from_ref(&resource.credential_file_name);
+    let mut directories = vec![(canonical_root, ".".to_owned())];
+    while let Some((directory, parent)) = directories.pop() {
+        for entry in fs::read_dir(&directory).map_err(|_| SourceUnavailable)? {
+            let entry = entry.map_err(|_| SourceUnavailable)?;
+            let name = entry.file_name().into_string().map_err(|_| SourceUnsafe)?;
+            if stage1_structure_entry_name_is_excluded(&name, parent == ".", ignored_root_entry_names) {
+                continue;
+            }
+            let metadata = entry.metadata().map_err(|_| SourceUnavailable)?;
+            if !stage1_structure_entry_metadata_is_selectable(&metadata) {
+                continue;
+            }
+            let relative_path = if parent == "." {
+                name.clone()
+            } else {
+                format!("{parent}/{name}")
+            };
+            let (kind, size_bytes) = if metadata.is_dir() {
+                directories.push((entry.path(), relative_path.clone()));
+                (ResourceManagerStage1StructureNodeKind::Directory, None)
+            } else {
+                (ResourceManagerStage1StructureNodeKind::File, Some(metadata.len()))
+            };
+            let item = formal_items.get(relative_path.as_str());
+            let fallback_kind = if kind == ResourceManagerStage1StructureNodeKind::Directory {
+                ResourceManagerIconFallbackKind::Archive
+            } else {
+                crate::manager::icon_fallback_kind_for_source_name(Some(&relative_path))
+            };
+            let icon = item.and_then(|item| formal_icons.get(&item.item_id)).map_or(
+                ResourceManagerItemIconDescriptor {
+                    fallback_kind,
+                    has_custom_icon: false,
+                    presentation_revision: revision,
+                },
+                |icon| icon.clone(),
+            );
+            let item_id = item.map(|item| item.item_id.clone());
+            let has_custom_icon = item_id.as_ref().is_some_and(|item_id| {
+                presentation.items.get(item_id).is_some_and(|metadata| metadata.icon_source_path.is_some())
+            });
+            nodes.push(ResourceManagerStage1StructureNode {
+                item_id,
+                relative_path,
+                parent_relative_path: parent.clone(),
+                display_name: name,
+                kind,
+                size_bytes,
+                selected: false,
+                selectable: true,
+                icon: ResourceManagerItemIconDescriptor { has_custom_icon, ..icon },
+            });
+        }
+    }
+    nodes.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    let mut selected = BTreeSet::new();
+    for node in &mut nodes {
+        if node.selectable
+            && node.item_id.is_some()
+            && !node.relative_path.match_indices('/').any(|(length, _)| {
+                selected.contains(&node.relative_path[..length])
+            })
+        {
+            node.selected = true;
+            selected.insert(node.relative_path.as_str());
+        }
+    }
+    let result = ResourceManagerStage1StructureLoadResult {
+        entry_id: resource.entry_id.clone(),
+        package_name: resource.package_name.clone(),
+        selected_paths: selected.into_iter().map(str::to_owned).collect(),
+        nodes,
+    };
+    result.validate().map_err(|_| ResultInvalid)?;
+    Ok(result)
+}
 
 pub struct Stage1StructureCommitRequest<'a> {
     pub credential_path: &'a Path,
@@ -150,10 +278,12 @@ pub(crate) fn begin_stage1_structure_selection(
         .iter()
         .map(|item| (item.item_id.as_str(), item))
         .collect::<BTreeMap<_, _>>();
+    let ignored_root_entry_names = std::slice::from_ref(&request.source_resource.credential_file_name);
+    let canonical_root = canonical_stage1_structure_root(package_root).map_err(map_structure_source_error)?;
     let projections = request
         .selected_paths
         .iter()
-        .map(|path| build_live_boundary_projection(package_root, request.credential_path, path))
+        .map(|path| build_live_boundary_projection(&canonical_root, path, ignored_root_entry_names))
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let prelock_source_fingerprint_sha256 = structure_source_fingerprint(
         request.source_resource.resource_id,
@@ -168,6 +298,7 @@ pub(crate) fn begin_stage1_structure_selection(
         request.source_resource.credential_revision,
     )
     .map_err(|_| commit_error(Stage1StructureCommitErrorKind::CredentialUnavailable))?;
+    credential_stamp(request.credential_path)?;
     let mut package = read_package(request.credential_path)
         .map_err(|_| commit_error(Stage1StructureCommitErrorKind::CredentialUnavailable))?;
     if package.credential.resource_id != request.source_resource.resource_id
@@ -179,10 +310,13 @@ pub(crate) fn begin_stage1_structure_selection(
             Stage1StructureCommitErrorKind::ResourceIdentityChanged,
         ));
     }
+    if canonical_stage1_structure_root(package_root).map_err(map_structure_source_error)? != canonical_root {
+        return Err(commit_error(Stage1StructureCommitErrorKind::SourceChanged));
+    }
     let locked_projections = request
         .selected_paths
         .iter()
-        .map(|path| build_live_boundary_projection(package_root, request.credential_path, path))
+        .map(|path| build_live_boundary_projection(&canonical_root, path, ignored_root_entry_names))
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     if structure_source_fingerprint(
         request.source_resource.resource_id,
@@ -229,7 +363,8 @@ pub(crate) fn begin_stage1_structure_selection(
         return Err(commit_error(Stage1StructureCommitErrorKind::SourceChanged));
     }
     if existing_document.is_none()
-        && (!request.source_resource.artifact_refs.is_empty()
+        && (!request.source_resource.items.is_empty()
+            || !request.source_resource.artifact_refs.is_empty()
             || !request.source_resource.orphaned_artifacts.is_empty())
     {
         return Err(commit_error(
@@ -422,57 +557,27 @@ fn formal_items_by_path(
 }
 
 fn build_live_boundary_projection(
-    package_root: &Path,
-    credential_path: &Path,
+    canonical_root: &Path,
     relative_path: &str,
+    ignored_root_entry_names: &[String],
 ) -> Result<(String, ResourceBoundaryItemProjection), Stage1StructureCommitError> {
-    let canonical_root = package_root
-        .canonicalize()
-        .map_err(|_| commit_error(Stage1StructureCommitErrorKind::SourceChanged))?;
-    let relative = if relative_path == "." {
-        PathBuf::new()
-    } else {
-        relative_path.split('/').collect::<PathBuf>()
-    };
-    let unresolved = canonical_root.join(&relative);
-    let metadata = fs::symlink_metadata(&unresolved)
-        .map_err(|_| commit_error(Stage1StructureCommitErrorKind::SourceChanged))?;
-    if crate::metadata_is_link_like(&metadata) {
-        return Err(commit_error(Stage1StructureCommitErrorKind::SourceUnsafe));
-    }
-    let canonical_source = unresolved
-        .canonicalize()
-        .map_err(|_| commit_error(Stage1StructureCommitErrorKind::SourceChanged))?;
-    if !canonical_source.starts_with(&canonical_root) {
-        return Err(commit_error(Stage1StructureCommitErrorKind::SourceUnsafe));
-    }
+    let (canonical_source, metadata) = resolve_stage1_structure_entry(
+        canonical_root,
+        Path::new(relative_path),
+        ignored_root_entry_names,
+    )
+    .map_err(map_structure_source_error)?;
     let modified_at_unix_ms = modified_time(&metadata);
-    let source_label = if relative_path == "." {
-        package_root
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_owned)
-            .ok_or_else(|| commit_error(Stage1StructureCommitErrorKind::SourceUnsafe))?
-    } else {
-        canonical_source
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_owned)
-            .ok_or_else(|| commit_error(Stage1StructureCommitErrorKind::SourceUnsafe))?
-    };
+    let source_label = canonical_source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_owned)
+        .ok_or_else(|| commit_error(Stage1StructureCommitErrorKind::SourceUnsafe))?;
     let containing_group = relative_path
         .rsplit_once('/')
         .and_then(|(parent, _)| parent.rsplit('/').next())
         .map(str::to_owned);
     let metadata = if metadata.is_file() {
-        if canonical_source == credential_path
-            || canonical_source
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("ycr"))
-        {
-            return Err(commit_error(Stage1StructureCommitErrorKind::SourceUnsafe));
-        }
         ResourceBoundaryLightweightMetadata {
             kind: ResourceBoundaryEntryKind::File,
             size_bytes: Some(metadata.len()),
@@ -490,10 +595,7 @@ fn build_live_boundary_projection(
             size_bytes: None,
             modified_at_unix_ms,
             file_extension: None,
-            immediate_entry_count: Some(safe_direct_child_count(
-                &canonical_source,
-                credential_path,
-            )?),
+            immediate_entry_count: Some(safe_direct_child_count(&canonical_source)?),
         }
     } else {
         return Err(commit_error(Stage1StructureCommitErrorKind::SourceUnsafe));
@@ -509,27 +611,30 @@ fn build_live_boundary_projection(
     ))
 }
 
-fn safe_direct_child_count(
-    directory: &Path,
-    credential_path: &Path,
-) -> Result<u32, Stage1StructureCommitError> {
+fn map_structure_source_error(error: ResourceBoundaryIndexError) -> Stage1StructureCommitError {
+    commit_error(match error.kind() {
+        ResourceBoundaryIndexErrorKind::InvalidBoundary
+        | ResourceBoundaryIndexErrorKind::BoundaryOutsideRoot
+        | ResourceBoundaryIndexErrorKind::UnsupportedEntryName => Stage1StructureCommitErrorKind::SourceUnsafe,
+        _ => Stage1StructureCommitErrorKind::SourceChanged,
+    })
+}
+
+fn safe_direct_child_count(directory: &Path) -> Result<u32, Stage1StructureCommitError> {
     let mut count = 0_u32;
     let entries = fs::read_dir(directory)
         .map_err(|_| commit_error(Stage1StructureCommitErrorKind::SourceChanged))?;
     for entry in entries {
         let entry =
             entry.map_err(|_| commit_error(Stage1StructureCommitErrorKind::SourceChanged))?;
-        let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)
+        let name = entry.file_name();
+        let name = name.to_str().ok_or_else(|| commit_error(Stage1StructureCommitErrorKind::SourceUnsafe))?;
+        if stage1_structure_entry_name_is_excluded(name, false, &[]) {
+            continue;
+        }
+        let metadata = entry.metadata()
             .map_err(|_| commit_error(Stage1StructureCommitErrorKind::SourceChanged))?;
-        if crate::metadata_is_link_like(&metadata)
-            || path == credential_path
-            || path
-                .extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("ycr"))
-            || (!metadata.is_file() && !metadata.is_dir())
-        {
+        if !stage1_structure_entry_metadata_is_selectable(&metadata) {
             continue;
         }
         count = count
@@ -1029,7 +1134,7 @@ fn project_catalog_resource(
     // evidence as a fresh credential read, not stale catalog flags.
     let information_completed =
         project_resource_information_completion_item_ids(document, source.resource_id);
-    let database_completed = project_resource_database_gate_items(document)
+    let database_completed = project_resource_database_gate_items(document, source.resource_id)
         .map(|items| {
             items
                 .into_iter()
@@ -1103,6 +1208,7 @@ const fn commit_error(kind: Stage1StructureCommitErrorKind) -> Stage1StructureCo
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::time::SystemTime;
 
     use yichen_contracts::{
@@ -1198,9 +1304,17 @@ mod tests {
         credential_path: &Path,
         selected_paths: &[String],
     ) -> BTreeMap<String, ResourceBoundaryItemProjection> {
+        let canonical_root = canonical_stage1_structure_root(root).expect("fixture root");
+        let credential_name = credential_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("fixture credential name")
+            .to_owned();
         selected_paths
             .iter()
-            .map(|path| build_live_boundary_projection(root, credential_path, path))
+            .map(|path| {
+                build_live_boundary_projection(&canonical_root, path, std::slice::from_ref(&credential_name))
+            })
             .collect::<Result<_, _>>()
             .expect("live fixture projections")
     }
@@ -1254,6 +1368,112 @@ mod tests {
             extension_ref: None,
             availability: ResourceIndexArtifactAvailability::SourceOnly,
         }
+    }
+
+    #[test]
+    fn stage1_structure_browsing_and_commit_share_selectable_paths_and_formal_count() {
+        let (root, credential_path, _) = write_structure_package_fixture(
+            "shared-selection",
+            &[("a-keep.txt", b"second"), ("Thumbs.db", b"excluded")],
+        );
+        fs::create_dir_all(root.join("a/.private")).expect("hidden directory");
+        fs::create_dir_all(root.join("a/other.ycr")).expect("credential-named directory");
+        for path in [
+            "a/visible.txt",
+            "a/nested.YCR",
+            "a/.private/secret.txt",
+            "a/other.ycr/secret.txt",
+        ] {
+            fs::write(root.join(path), b"fixture").expect("test source file");
+        }
+        let mut excluded = vec![
+            "Thumbs.db",
+            "a/nested.YCR",
+            "a/.private/secret.txt",
+            "a/other.ycr/secret.txt",
+        ];
+        if cfg!(windows) {
+            fs::write(root.join("a/system.txt"), b"fixture").expect("system fixture");
+            assert!(std::process::Command::new("attrib.exe")
+                .args(["+H", "+S", "a\\system.txt"])
+                .current_dir(&root)
+                .status()
+                .expect("set test-only Windows file attributes")
+                .success());
+            excluded.push("a/system.txt");
+        }
+
+        let source = crate::read_manager_resource_at_credential_path(&credential_path, 10)
+            .expect("fresh credential projection");
+        let load = build_stage1_structure_load_result(&source).expect("manual selection view");
+        assert!(!load.nodes[0].selectable);
+        assert_eq!(
+            load.nodes.iter().filter(|node| node.selectable)
+                .map(|node| node.relative_path.as_str()).collect::<Vec<_>>(),
+            ["a", "a-keep.txt", "a/visible.txt"],
+        );
+        let auto = crate::resource_boundary_index::scan_resource_boundary_stage1_snapshot(
+            &root, Path::new("a"), &[],
+        ).expect("automatic shallow view");
+        assert_eq!(auto.entries.len(), 1);
+        assert_eq!(auto.entries[0].entry.relative_path, "a/visible.txt");
+        for dir in ["a/.private", "a/other.ycr"] {
+            assert!(crate::resource_boundary_index::scan_resource_boundary_stage1_snapshot(
+                &root, Path::new(dir), &[],
+            ).is_err());
+        }
+        for relative_path in excluded {
+            let denied = commit_stage1_structure_selection(Stage1StructureCommitRequest {
+                credential_path: &credential_path,
+                source_resource: &source,
+                selected_paths: &[relative_path.to_owned()],
+                icon_source_paths_by_relative_path: &BTreeMap::new(),
+                now_unix_ms: 11,
+            }).expect_err("excluded path must not reach the credential");
+            assert_eq!(denied.kind(), Stage1StructureCommitErrorKind::SourceUnsafe);
+        }
+
+        let committed = commit_stage1_structure_selection(Stage1StructureCommitRequest {
+            credential_path: &credential_path,
+            source_resource: &source,
+            selected_paths: &["a/visible.txt".to_owned()],
+            icon_source_paths_by_relative_path: &BTreeMap::new(),
+            now_unix_ms: 12,
+        }).expect("write the selected path");
+        let readback = crate::read_manager_resource_at_credential_path(&credential_path, 13)
+            .expect("read the formal roster from credential");
+        assert_eq!(readback.items, committed.resource.items);
+        assert_eq!(readback.items.len(), 1);
+        assert_eq!(build_stage1_structure_load_result(&readback).unwrap().selected_paths,
+            ["a/visible.txt"]);
+
+        let mut legacy = readback.clone();
+        legacy.items.extend([item("legacy-root", "."), item("legacy-parent", "a")]);
+        legacy.items.sort_by(|left, right| left.item_id.cmp(&right.item_id));
+        legacy.item_count = legacy.items.len() as u64;
+        legacy.stage2_admissions.clear();
+        legacy.index_stage = source.index_stage.clone();
+        assert_eq!(build_stage1_structure_load_result(&legacy).unwrap().selected_paths, ["a"]);
+
+        let cleared = commit_stage1_structure_selection(Stage1StructureCommitRequest {
+            credential_path: &credential_path,
+            source_resource: &committed.resource,
+            selected_paths: &[],
+            icon_source_paths_by_relative_path: &BTreeMap::new(),
+            now_unix_ms: 14,
+        }).expect("explicit manual clearing is a valid replacement");
+        assert!(cleared.resource.items.is_empty());
+        assert!(root.join("a/visible.txt").is_file(), "clear only the formal roster");
+        let reread = crate::read_manager_resource_at_credential_path(&credential_path, 15)
+            .expect("read back the empty formal roster");
+        assert!(reread.source_issue.is_none());
+        assert!(reread.items.is_empty());
+        #[cfg(windows)]
+        let _ = std::process::Command::new("attrib.exe")
+            .args(["-H", "-S", "a\\system.txt"])
+            .current_dir(&root)
+            .status();
+        fs::remove_dir_all(root).expect("remove owned test fixture");
     }
 
     #[test]

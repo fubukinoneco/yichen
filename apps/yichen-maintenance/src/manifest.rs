@@ -39,6 +39,7 @@ pub(crate) mod a08_reviewed_20261104;
 pub(crate) mod fast_program;
 pub(crate) mod local_020_to_021;
 mod local_021_to_022;
+mod local_023_to_024;
 mod managed_reviewed;
 pub(crate) mod p17_bootstrap;
 pub(crate) mod short_reviewed;
@@ -55,13 +56,14 @@ pub(crate) enum ProgramOnlyTransition {
     ReviewedBrowserModuleV2OwnerForward,
     ReviewedLocal020To021,
     ReviewedLocal021To022,
+    ReviewedLocal023To024,
     ReviewedP17DeferredServerMigration,
 }
 
 impl ProgramOnlyTransition {
     pub(crate) fn uses_browser_module_v2_scope(self) -> bool {
         self.is_browser_module_v2_first_switch() || matches!(self, Self::SameBrowserModuleV2Contract
-            | Self::ReviewedLocal020To021 | Self::ReviewedLocal021To022)
+            | Self::ReviewedLocal020To021 | Self::ReviewedLocal021To022 | Self::ReviewedLocal023To024)
     }
 
     pub(crate) fn is_browser_module_v2_first_switch(self) -> bool {
@@ -72,7 +74,9 @@ impl ProgramOnlyTransition {
 // Only callers that have established the archive binding or authenticated its
 // retained data-only recovery point may use the local Setup review edges.
 pub(crate) fn classify_verified_setup_transition(target: &PortableRelease, current: &PortableRelease) -> MaintenanceResult<ProgramOnlyTransition> {
-    if local_021_to_022::reserves(current, target) {
+    if local_023_to_024::targets(target) {
+        local_023_to_024::classify_bound_pair(target, current)
+    } else if local_021_to_022::reserves(current, target) {
         local_021_to_022::classify_bound_pair(target, current)
     } else {
         local_020_to_021::classify_bound_pair(target, current)
@@ -742,8 +746,12 @@ impl PortableRelease {
         self.validate_header()?;
         let support = self.maintenance.as_ref()
             .ok_or("maintenance.package_support_declaration_missing")?;
-        let declaration = if previous { self.validate_previous_support(support) }
-            else { support.validate_sidecar_declaration() };
+        let declaration = if previous {
+            if !reviewed_predecessor && local_023_to_024::validate_archived_source(self, support)? {
+                // Permit readback of the exact old package, not a general forward declaration.
+                Ok(())
+            } else { self.validate_previous_support(support) }
+        } else { support.validate_sidecar_declaration() };
         if let Err(error) = declaration {
             if error != "maintenance.package_support_declaration_invalid" {
                 return Err(error);
@@ -1064,6 +1072,9 @@ impl PortableRelease {
     }
 
     pub(crate) fn classify_program_only_transition(&self, current: &Self) -> MaintenanceResult<ProgramOnlyTransition> {
+        if local_023_to_024::reserves(current, self) {
+            return Err(local_023_to_024::VERIFIED_SETUP_REQUIRED.into());
+        }
         if local_021_to_022::reserves(current, self) {
             return Err(local_021_to_022::VERIFIED_SETUP_REQUIRED.into());
         }

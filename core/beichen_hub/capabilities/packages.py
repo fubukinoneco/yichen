@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from core.shared.note_skill_contract import NOTE_TOOLS_GROUP
 from core.shared.sequence_tool_groups import DATA_CHART_PACKAGE_ID
 from core.shared.workbench_control_wire import (
     WORKBENCH_CONTROL_GROUP, WORKBENCH_HEADLESS_TASK_GROUP, WORKBENCH_SCHEDULE_GROUP, workbench_control_package_id,
@@ -53,6 +54,7 @@ NAVIGATION_CAPABILITY_IDS = D0_CAPABILITY_IDS
 # remains authoritative and rewrites their package assignment into the behavior tree.
 XINGSHI_PACKAGE_ID = "beichen.behavior.memory"
 XINGSHI_MEMORY_PACKAGE_ID = "beichen.behavior.memory.formal"
+XINGSHI_KNOWLEDGE_PACKAGE_ID = "beichen.behavior.memory.knowledge"
 XINGSHI_TABLE_PACKAGE_ID = "beichen.behavior.information.documents"
 XINGSHI_YANXIAN_PACKAGE_ID = "beichen.behavior.memory.graph_runtime"
 XINGSHI_SYSTEM_PACKAGE_ID = "beichen.behavior.system.logs"
@@ -60,6 +62,7 @@ BEICHEN_PACKAGE_ID = "beichen.behavior.system.runtime"
 ENGINEERING_PACKAGE_ID = "beichen.behavior.creation.engineering"
 AUTHORED_TOOL_PACKAGE_ID = "beichen.tools.authored"
 MULTIMEDIA_PACKAGE_ID = "beichen.tools.multimedia"
+EXTERNAL_CLI_PACKAGE_ID = "beichen.behavior.creation.external_cli"
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,9 +74,10 @@ class _PackageSpec:
 
 
 _ROOTS = (
-    _PackageSpec(WORKBENCH_CONTROL_GROUP, "对话工作台控制", "控制获准工作台会话；定时任务和无头一次性 Task 分属独立子分支。"),
+    _PackageSpec(WORKBENCH_CONTROL_GROUP, "对话工作台控制", "管理获准会话、队列、进度，受托查批审批卡、回答提问；工作台计划和一次性 Task 各有子分支。"),
     _PackageSpec(MULTIMEDIA_PACKAGE_ID, "北辰多媒体工具包", "读取受权音视频、原文时间片段和批量PNG抽帧；不另建模型或任务运行时。"),
     _PackageSpec(DATA_CHART_PACKAGE_ID, "基础图表工具包", "独立的固定图表工具：登记内容到 PNG，不调用模型或代替事实讲解。"),
+    _PackageSpec(NOTE_TOOLS_GROUP, "笔记整理工具包", "识别原始笔记、机械合订和导出带真实表格的可编辑成稿。只在当前文件权限内执行，不调用模型。"),
     _PackageSpec("beichen.behavior.memory", "记忆、认知与关系", "回想、精读、关系和星识运行完整性。"),
     _PackageSpec("beichen.behavior.current_work", "当前工作与自我管理", "线程任务、主动笔记、工作状态和持续事项。"),
     _PackageSpec("beichen.behavior.information", "查找、观察与使用资料", "信息、文档、结构化资料和执行证据。"),
@@ -106,11 +110,11 @@ _SPECS = _ROOTS + (
         ("formal", "正式记忆", "正式记忆的快速定位、精读和证据。"),
         ("events", "事件与周期记录", "事件、周记、月记和年记。"),
         ("cognition", "认知与临时知识", "认知索引、精读和临时知识。"),
+        ("knowledge", "星识知识库", "按权限查阅临时与正式知识，登记或修订临时条目；内化由用户从知识库发起。"),
         ("people", "人物与关系", "人物记录和有向关系。"),
         ("organizations", "组织与成员", "组织记录、成员和组织关系图。"),
         ("graph_runtime", "画布运行完整性", "current/last-good 图和运行验证。"),
         ("maintenance", "整理、审慎修订与恢复", "整理水位、上层认知库审慎修订、备份和恢复状态。"),
-        ("graph_candidates", "画布候选读取", "候选、验证和差异证据。"),
     ),
 ) + (_PackageSpec(
     AUTHORED_TOOL_PACKAGE_ID,
@@ -146,6 +150,7 @@ _SPECS = _ROOTS + (
         ("engineering", "工程工作", "源码浏览、文件修改和受控测试。"),
         ("governed_structure", "受治理结构变更", "星识表和画布候选构造。"),
         ("media", "媒体生成", "图像等媒体能力协议入口。"),
+        ("external_cli", "外部 CLI", "按用户要求委派文字任务给已启用的官方 CLI，或调用 GPT 绘画并返回实际图片。"),
     ),
 ) + _children(
     "beichen.behavior.automation",
@@ -226,7 +231,9 @@ _PACKAGE_OPERATION_GUIDES = {
     ),
     "beichen.behavior.information.documents": (
         "普通网络搜索使用本包的 xsy.network.search，按需精读后调用 xsy_network_search，"
-        "不依赖历史 general_search.search 协议。搜索渠道由北辰设置决定，只传 query/limit。"
+        "不依赖历史 general_search.search 协议。搜索渠道由北辰设置决定；新查和快照续页按工具定义传参。"
+        "需要配图或视频时，先选真实来源页，再按需调用 beichen_discover_public_media；它只给候选。"
+        "确需把选中的素材交付本对话，单独申请 beichen_download_public_media；原来同意搜索和公开阅读不等于同意下载。"
         "普通搜索与宿主浏览器按任务场景选择，不设机械先后顺序；阅读、操作真实网页，"
         "或搜索难以快速满足目标时，可通过 yichen_current_capabilities 发现 browser.service。"
         "无结果和失败应如实报告，不自动换渠道或开浏览器后冒称原搜索成功。"
@@ -492,6 +499,8 @@ def capability_operation_guide(capability_id: str) -> str:
             "发送对象、内容和方式由北辰自行判断。确认目标对应的发送接口，并使用当前有效的"
             " route_id；需要时可先查询主动路由，也可查询社会关系库帮助"
             "理解接收者。关系查询不是发送前置条件，未查询或没有关系记录都不阻止发送。"
+            "需要在已授权群内明确点名时，单独填写 mention_target：qq_group 使用已知数字 QQ 号，"
+            "framework_group 使用群内准确显示名。禁用全体与私聊点名；不要在正文重复加 @。"
         )
     if (
         capability_id.startswith("beichen.xingshi.relationship.")
@@ -509,12 +518,19 @@ def capability_operation_guide(capability_id: str) -> str:
 
 
 def package_id_for_capability(capability_id: str) -> str | None:
+    if capability_id.startswith("beichen.external_cli."):
+        return EXTERNAL_CLI_PACKAGE_ID
     if capability_id.startswith("beichen.workbench.control."):
         return workbench_control_package_id(capability_id.rsplit(".", 1)[-1])
     if capability_id in NAVIGATION_CAPABILITY_IDS:
         return None
     if capability_id.startswith("beichen.multimedia."):
         return MULTIMEDIA_PACKAGE_ID
+    if capability_id.startswith("beichen.notes."):
+        return NOTE_TOOLS_GROUP
+    if capability_id in {"beichen.history.read_attachment", "beichen.browser.public_read",
+                         "beichen.web_media.discover", "beichen.web_media.download"}:
+        return _package("information", "documents")
     if capability_id.startswith(("beichen.tools.", "user.tools.")):
         return AUTHORED_TOOL_PACKAGE_ID
     if capability_id.startswith("beichen.governance."):
@@ -544,6 +560,8 @@ def package_id_for_capability(capability_id: str) -> str | None:
         return _package("memory", "organizations")
     if capability_id.startswith("beichen.xingshi.formal_task."):
         return _package("memory", "formal")
+    if capability_id.startswith("beichen.xingshi.knowledge."):
+        return XINGSHI_KNOWLEDGE_PACKAGE_ID
     if capability_id == "beichen.xingshi.context_diagnostics":
         return _package("memory", "maintenance")
     if capability_id.startswith("xsy.notebook.ledger_"):

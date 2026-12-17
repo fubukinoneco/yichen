@@ -34,6 +34,7 @@ mod production_transfer_host {
     use appearance_fixture::AppearanceInputs;
     mod native_file_fixture { include!("transfer_host_fixture/native_file.rs"); }
     use native_file_fixture::{NativeFileInputs, native_file_upload};
+    mod ordered_conversation_fixture { include!("transfer_host_fixture/ordered_conversation.rs"); }
     mod terminal_fixture { include!("transfer_host_fixture/terminal.rs"); }
     mod file_projection_fixture { include!("transfer_host_fixture/file_projection.rs"); }
     mod file_consumer_fixture { include!("transfer_host_fixture/file_consumer/mod.rs"); }

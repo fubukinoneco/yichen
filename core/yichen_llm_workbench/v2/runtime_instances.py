@@ -15,6 +15,7 @@ _INSTANCE_REF_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._:-]{7,127}$")
 _KERNEL_DIRECTORY = "v2_kernel"
 _DISCARD_DIRECTORY = "v2_discarded_runtime"
 _INSTANCE_MARKER = "v2_runtime_instance.json"
+_PASSIVE_HISTORY_DIRECTORIES = ("business-history", "current-artifacts", "final_ledger")
 _TRANSACTION_PATTERN = re.compile(r"^discard-[0-9]+-[0-9a-f]{12}(?:-[0-9]+)?$")
 _CLEANUP_MAX_ENTRIES = 512
 _CLEANUP_MAX_ELAPSED_MS = 50
@@ -145,6 +146,21 @@ def _transaction_paths(discard_root: Path, transaction_id: str) -> tuple[Path, P
     )
 
 
+def _isolate_old_kernel(kernel_root: Path, payload: Path, *, old_kind: str) -> None:
+    if old_kind != "directory":
+        # Move the redirect itself out of the active path without traversing it.
+        os.replace(kernel_root, payload)
+        return
+    # History stays in place, including across interruption between individual
+    # moves. Only the startup lock owner can publish a clean runtime marker.
+    payload.mkdir()
+    owner_names = {os.path.normcase(name) for name in _PASSIVE_HISTORY_DIRECTORIES}
+    for child in tuple(kernel_root.iterdir()):
+        if os.path.normcase(child.name) in owner_names and _entry_kind(child) == "directory":
+            continue
+        os.replace(child, payload / child.name)
+
+
 def _next_transaction(discard_root: Path, *, now_unix_ms: int, instance_ref: str) -> str:
     stem = f"discard-{now_unix_ms}-{canonical_sha256(instance_ref)[:12]}"
     ordinal = 0
@@ -191,7 +207,7 @@ def _cleanup_managed_transactions(
     max_elapsed_ms: int,
     monotonic_clock: Callable[[], float],
 ) -> tuple[bool, str | None, int]:
-    """Delete only entries authenticated by a direct, valid manifest."""
+    """Clean owned discard entries without deleting ambiguous old history."""
 
     budget = _CleanupBudget(
         max_entries=max_entries,
@@ -229,6 +245,16 @@ def _cleanup_managed_transactions(
         if expected_manifest != manifest:
             continue
         try:
+            if _entry_kind(payload) == "directory" and any(
+                _entry_kind(payload / name) == "directory" for name in _PASSIVE_HISTORY_DIRECTORIES
+            ):
+                # Older code moved the whole kernel. A leftover of that move can
+                # hold the only copy of history, or conflict with a newer one.
+                # Leave it isolated rather than deleting or merging either copy.
+                cleanup_complete = False
+                error_kind = error_kind or "RetainedHistoryReviewRequired"
+                retained += 1
+                continue
             if not _safe_remove_entry(payload, budget=budget):
                 cleanup_complete = False
                 error_kind = "CleanupBudgetExceeded"
@@ -295,11 +321,11 @@ def begin_clean_runtime_instance(
     _cleanup_deadline_ms: int | None = None,
     _monotonic_clock: Callable[[], float] | None = None,
 ) -> tuple[()]:
-    """Start an empty executor and discard every prior Workbench task state.
+    """Start an empty executor, preserving only the existing passive owner leaves.
 
     Configuration stored outside ``v2_kernel`` is deliberately untouched. Old
-    task stores are never opened or interpreted, so corrupt state cannot trigger
-    replay or block a new executor merely because its contents are unreadable.
+    executable task stores are never interpreted or resumed. The history and
+    artifact owners keep their normal readback, scope and retention rules.
     """
 
     instance_ref = validate_runtime_instance_ref(runtime_instance_ref)
@@ -367,7 +393,7 @@ def begin_clean_runtime_instance(
             ),
         )
         fault("discard_manifest_committed")
-        os.replace(kernel_root, payload_path)
+        _isolate_old_kernel(kernel_root, payload_path, old_kind=old_kind)
         fault("old_kernel_isolated")
 
     kernel_root.mkdir(parents=True, exist_ok=True)

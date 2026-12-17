@@ -1,4 +1,4 @@
-import { ChevronRight, RefreshCw, Search, X } from "lucide-react";
+import { ChevronRight, CircleAlert, RefreshCw, Search, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import type { ExternalIndexV2Entry } from "../../../../../.tmp/yichen-contracts/index.js";
 import {
@@ -28,6 +28,7 @@ import {
   ResourceColumnPicker,
   useResourceColumns,
 } from "./resource-table-columns.js";
+import { ResourceTable } from "./resource-table.js";
 import { useSearchExpansion } from "./search-expansion.js";
 import "./external-resource-tables.css";
 
@@ -45,6 +46,11 @@ type Column =
   | (typeof EXTERNAL_OVERVIEW_COLUMNS)[number]["id"]
   | "select"
   | "database";
+const projectionWidths: Record<Column, readonly [number, number]> = {
+  package: [154, 86], icon: [54, 46], name: [174, 86], source: [108, 64],
+  description: [200, 96], comments: [176, 76], view: [56, 48],
+  select: [48, 44], database: [104, 72],
+};
 const DATABASE_COLUMNS: readonly ResourceColumnDefinition<Column>[] = [
   { id: "select", label: "选择", defaultVisible: true },
   { id: "package", label: "资源包", defaultVisible: true },
@@ -191,6 +197,7 @@ function ExternalPackageProjection({
           hasPrevious={page.hasPrevious}
           hasNext={page.hasNext}
           loading={page.loading}
+          error={page.error}
           onPrevious={page.previousPage}
           onNext={page.nextPage}
         />
@@ -241,14 +248,29 @@ function ExternalProjection({
     [page.entries, page.query],
   );
   const expansion = useSearchExpansion<string>({ query: page.query });
+  const degradedModules = page.moduleStatus.filter((status) => status.status !== "healthy");
+  const pager = (
+    <ExternalPageControls
+      pageNumber={page.pageNumber}
+      entryCount={page.entries.length}
+      totalCount={page.totalCount}
+      hasPrevious={page.hasPrevious}
+      hasNext={page.hasNext}
+      loading={page.loading}
+      error={page.error}
+      onPrevious={page.previousPage}
+      onNext={page.nextPage}
+    />
+  );
   return (
     <section
       className={`external-projection${database ? " external-projection--database" : ""}`}
       aria-label={database ? "外部数据库索引控制表" : "外部资源索引表"}
     >
       <header className="external-projection__toolbar">
-        <h3>外部资源索引表</h3>
-        <form
+        {database ? <h3>外部资源索引表</h3> : <h2>外部资源索引表</h2>}
+        <div className="external-projection__tools">
+          <form
           onSubmit={(event) => {
             event.preventDefault();
             page.search(query);
@@ -261,39 +283,38 @@ function ExternalProjection({
             placeholder="搜索资源"
           />
           <button type="submit" title="搜索">
-            <Search size={14} />
+            <Search size={14} aria-hidden="true" />
           </button>
-          {page.query === "" ? null : (
-            <button
-              type="button"
-              title="清除搜索"
-              onClick={() => {
-                setQuery("");
-                page.search("");
-              }}
-            >
-              <X size={14} />
-            </button>
-          )}
-        </form>
-        {database ? (
           <button
             type="button"
-            title="手动刷新外部资源表"
-            disabled={page.loading}
-            onClick={page.reload}
+            title="清除搜索"
+            disabled={query === "" && page.query === ""}
+            onClick={() => {
+              setQuery("");
+              page.search("");
+            }}
           >
-            <RefreshCw size={14} />
+            <X size={14} aria-hidden="true" />
           </button>
-        ) : null}
-        {database ? null : (
-          <ResourceColumnPicker
-            columns={EXTERNAL_OVERVIEW_COLUMNS}
-            selected={columns.selected}
-            onChange={columns.setSelected}
-            onReset={columns.reset}
-          />
-        )}
+          </form>
+          {database ? (
+            <button
+              type="button"
+              title="手动刷新外部资源表"
+              disabled={page.loading}
+              onClick={page.reload}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+            </button>
+          ) : (
+            <ResourceColumnPicker
+              columns={EXTERNAL_OVERVIEW_COLUMNS}
+              selected={columns.selected}
+              onChange={columns.setSelected}
+              onReset={columns.reset}
+            />
+          )}
+        </div>
       </header>
       {unsupported ? (
         <div className="external-projection__unsupported" role="alert">
@@ -307,37 +328,35 @@ function ExternalProjection({
           </button>
         </div>
       ) : null}
-      {page.error === null ? null : <p role="alert">{page.error}</p>}
-      {page.moduleStatus
-        .filter((status) => status.status !== "healthy")
-        .map((status) => (
-          <p role="alert" key={status.module_id}>
-            {status.module_id}：{status.error_message ?? status.status}
-          </p>
-        ))}
+      {page.error === null ? null : (
+        <p className="external-projection__error" role="alert"><CircleAlert size={14} aria-hidden="true" />{page.error}</p>
+      )}
+      {degradedModules.map((status) => (
+        <p className="external-projection__error" role="alert" key={status.module_id}>
+          <CircleAlert size={14} aria-hidden="true" />
+          <span>{status.module_id}：{status.error_message ?? (status.status === "degraded" ? "部分记录不可用" : "子表未取得")}</span>
+        </p>
+      ))}
       {visible.length === 0 ? (
-        <p className="external-projection__empty">未选择显示字段</p>
+        <><p className="external-projection__empty">未选择显示字段</p>{pager}</>
       ) : (
-        <div className="external-projection__scroll" aria-busy={page.loading}>
-          <table>
-            <thead>
-              <tr>
-                {visible.map((column) => (
-                  <th
-                    key={column.id}
-                    scope="col"
-                    className={`external-projection__cell--${column.id}`}
-                  >
-                    {column.label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
+        <ResourceTable
+          label="外部资源表格"
+          viewportClassName="external-projection__scroll"
+          loading={page.loading}
+          scrollKey={page.pageKey}
+          columns={visible.map(({ id, label }, index) => {
+            const [width, min] = projectionWidths[id];
+            return { id, label, width, min: min + (index === 0 ? 30 : 0), className: `external-projection__cell--${id}` };
+          })}
+          pager={pager}
+        >
             <tbody>
               {page.entries.length === 0 ? (
                 <tr>
-                  <td colSpan={visible.length}>
-                    {page.loading ? "正在读取资源" : "没有符合条件的资源"}
+                  <td className="external-projection__empty" colSpan={visible.length}>
+                    {page.loading ? "正在读取资源" : page.error !== null ? "未取得外部资源结果" :
+                      degradedModules.length > 0 ? "可用来源中没有可显示的资源" : "没有符合条件的资源"}
                   </td>
                 </tr>
               ) : (
@@ -400,19 +419,8 @@ function ExternalProjection({
                 })
               )}
             </tbody>
-          </table>
-        </div>
+        </ResourceTable>
       )}
-      <ExternalPageControls
-        pageNumber={page.pageNumber}
-        entryCount={page.entries.length}
-        totalCount={page.totalCount}
-        hasPrevious={page.hasPrevious}
-        hasNext={page.hasNext}
-        loading={page.loading}
-        onPrevious={page.previousPage}
-        onNext={page.nextPage}
-      />
     </section>
   );
 }

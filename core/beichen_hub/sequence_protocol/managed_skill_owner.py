@@ -7,6 +7,7 @@ from threading import Lock
 from time import monotonic
 from typing import Any
 
+from core.shared.project_bound_skill_wire import bound_skill_package
 from core.shared.provider_observation import ModelRequestCollector
 
 from ..capabilities.execution_evidence import ToolEffectReceipt
@@ -60,7 +61,9 @@ class ManagedSkillOwner:
     def allows_current_use(self, definition: ToolPackageDefinition, context: ToolExecutionContext) -> bool:
         if context.is_cancelled():
             return False
-        return self._current_use is None or self._current_use(definition, context) is True
+        if self._current_use is None:
+            return bound_skill_package(definition.package_id) is None
+        return self._current_use(definition, context) is True
 
     def _original_monitor_outcome(self, invocation_id: str) -> str | None:
         if re.fullmatch(r"skill-child:run_[0-9a-f]{32}", invocation_id) is None:
@@ -214,6 +217,8 @@ class _ManagedSkillHandler:
         })
 
     def execute(self, arguments: dict[str, Any], context: ToolExecutionContext) -> CapabilityHandlerResult:
+        if bound_skill_package(self.definition.package_id) and not self.owner.allows_current_use(self.definition, context):
+            raise HubRuntimeError("beichen.project_bound_skill_denied", "The exact original project Skill is not available in this run.")
         binding_hash = _binding_hash(self.definition, self.manifest)
         protocol = self._protocol(binding_hash)
         if "resume_invocation_id" in arguments:

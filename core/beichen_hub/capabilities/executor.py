@@ -53,6 +53,7 @@ from ..diagnostic_evidence import collect_safe_exception_evidence, valid_safe_di
 from ..errors import (
     HUB_AGENT_CONFIRMATION_EXPIRED,
     HUB_AGENT_CONFIRMATION_REJECTED,
+    HUB_AGENT_CONFIRMATION_APPROVED_FOLLOWUP,
     HUB_AGENT_REPEATED_TOOL_CALL,
     HUB_CAPABILITY_ARGUMENTS_INVALID,
     HUB_CAPABILITY_CATALOG_MISMATCH,
@@ -91,6 +92,8 @@ from ..recovery.self_repair_policy import (
     active_self_repair_state,
     is_self_repair_capability,
 )
+from ..public_media import PUBLIC_MEDIA_DISCOVER
+from ..public_web import PUBLIC_WEB_CAPABILITY, PUBLIC_WEB_CONVERSATION_CONFIRMATION, PUBLIC_WEB_CONVERSATION_SUBJECT
 from ..tool_failure_diagnostics import FAILURE_OUTPUT_FIELDS, failure_output, safe_failure_metadata
 from .config import CapabilitiesConfig
 from .execution_repository import (
@@ -112,11 +115,13 @@ from .provider import (
     ToolExecutionContext,
 )
 from .registry import CapabilityRegistry
+from ..vision_observer import VISION_OBSERVER_CAPABILITY_IDS, is_vision_observer_context, vision_observer_context_scope
 from .approval_review import REVIEW_REQUIRED, ToolApprovalReviews, conversation_binding
 from .host_command_approval import (
     TERMINAL_APPROVAL_SCOPE, TerminalApprovalLeases, has_full_host_approval, has_native_host_confirmation,
     is_local_core_approver, local_host_command_scope, pending_host_command_plan,
 )
+from .public_web import PublicWebApprovals, PublicWebProvider
 
 
 _DIRECTORY_FAILURE_REASONS = {
@@ -195,6 +200,7 @@ class CapabilityExecutor:
         self._native_host_command_operator = native_host_command_operator
         self._terminal_software_authorizer = terminal_software_authorizer
         self._terminal_approvals = TerminalApprovalLeases(terminal_approval_clock)
+        self._public_web_approvals = PublicWebApprovals()
         self._approval_reviews = approval_reviews or ToolApprovalReviews()
         self._execution_outcome_observer = execution_outcome_observer
         self._tool_group_observer = tool_group_observer
@@ -264,6 +270,7 @@ class CapabilityExecutor:
             self._accepting = False
             self._executor = None
             self._terminal_approvals.clear()
+            self._public_web_approvals.clear()
             self._project_creates.clear()
         deadline = time.monotonic() + self.config.shutdown_wait_seconds
         while time.monotonic() < deadline:
@@ -273,6 +280,9 @@ class CapabilityExecutor:
             time.sleep(min(self.config.cancellation_poll_seconds, 0.05))
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
+
+    def revoke_public_web_approval(self, owner: str, workspace: str, conversation: str) -> None:
+        self._public_web_approvals.revoke(owner, workspace, conversation)
 
     def health(self) -> Mapping[str, Any]:
         with self._lock:
@@ -469,17 +479,23 @@ class CapabilityExecutor:
             raise ValueError("invalid confirmation result batch")
         results = list(initial_results)
         target = results[confirmation_index]
+        approved_followup = code == HUB_AGENT_CONFIRMATION_APPROVED_FOLLOWUP
         reason = {
             HUB_AGENT_CONFIRMATION_REJECTED: "confirmation_rejected",
             HUB_AGENT_CONFIRMATION_EXPIRED: "confirmation_expired",
         }.get(code, "unknown")
         replacement = target.model_copy(
             update={
-                "status": ToolExecutionStatus.DENIED,
+                "status": ToolExecutionStatus.SKIPPED if approved_followup else ToolExecutionStatus.DENIED,
                 "error_code": code,
                 "error_message": message,
-                "output": {**(target.output if isinstance(target.output, dict) else {}),
-                           **failure_output("confirmation", reason)},
+                "output": (
+                    {"decision": "accepted", "effect_started": False, "outcome": "approved_followup_pending"}
+                    if approved_followup else {
+                        **(target.output if isinstance(target.output, dict) else {}),
+                        **failure_output("confirmation", reason),
+                    }
+                ),
                 "confirmation_subject": None,
                 "finished_at": utc_now(),
             }
@@ -487,6 +503,8 @@ class CapabilityExecutor:
         proposed = ToolExecutionResult.model_validate(replacement)
         resolved, changed = self._repository.resolve_confirmation(target, proposed)
         if changed:
+            if target.capability_id in {PUBLIC_WEB_CAPABILITY, PUBLIC_MEDIA_DISCOVER}:
+                self._public_web_approvals.forget_offer((str(target.run_id), str(target.tool_call_id)))
             self._recorder.record_tool_execution_result(
                 resolved,
                 root_event=root_event,
@@ -652,6 +670,15 @@ class CapabilityExecutor:
                 stop=True,
             )
 
+        observer = is_vision_observer_context(context)
+        if observer and (
+            request.is_host_command() or capability_id not in VISION_OBSERVER_CAPABILITY_IDS
+            or vision_observer_context_scope(context) is None
+        ):
+            return self._finish(request, self._error_result(request, status=ToolExecutionStatus.DENIED,
+                code=HUB_CAPABILITY_POLICY_DENIED, message="Vision observation is limited to its local desktop alert.",
+                output=failure_output("policy", "denied")), root_event=context.root_event, stop=True)
+
         if reject_repeated:
             return self._finish(
                 request,
@@ -737,6 +764,7 @@ class CapabilityExecutor:
                     output={"outcome": "not_started", "disposition": "no_effect"})
                 return self._finish(request, result, root_event=context.root_event, stop=True)
 
+        policy_decision = None
         try:
             if request.is_host_command():
                 # Do not materialize a local path preview for a caller who has
@@ -786,6 +814,12 @@ class CapabilityExecutor:
                     "exception_message": str(exc),
                 },
             )
+        if observer and decision.outcome != CapabilityPolicyOutcome.ALLOW:
+            # A private observer cannot begin a human or automatic approval flow.
+            return self._finish(request, self._error_result(request, status=ToolExecutionStatus.DENIED,
+                code=decision.code if decision.outcome == CapabilityPolicyOutcome.DENY and decision.code else HUB_CAPABILITY_POLICY_DENIED,
+                message="Vision observation cannot request additional authority.", output=failure_output("policy", "denied")),
+                root_event=context.root_event, stop=True)
         if decision.outcome == CapabilityPolicyOutcome.DENY:
             result = self._error_result(
                 request,
@@ -801,9 +835,17 @@ class CapabilityExecutor:
                 stop=definition.failure_policy == CapabilityFailurePolicy.STOP,
             )
         if request.is_host_command():
+            confirmation = context.confirmation_grant
+            exact_approved_followup = (
+                context.confirmation_followup_call_id is not None
+                and confirmation is not None and confirmation.host_command_plan_sha256 is not None
+                and request.tool_call_id == confirmation.tool_call_id
+                and request.capability_id == confirmation.capability_id
+                and request.arguments_hash == confirmation.arguments_hash
+            )
             return self._decide_host_command(request, registration, context,
                 plan=decision.host_command_plan, subject=decision.confirmation_subject,
-                resuming=prepared_request is not None)
+                resuming=prepared_request is not None or exact_approved_followup)
         if decision.outcome == CapabilityPolicyOutcome.REQUIRE_CONFIRMATION:
             try:
                 review_reference = (self._approval_reviews.validate_record(request.arguments, context)
@@ -825,8 +867,13 @@ class CapabilityExecutor:
                     output={**self._approval_reviews.require(request, definition, context),
                             **failure_output("confirmation", "review_required")})
                 return self._finish(request, result, root_event=context.root_event, stop=True)
+            if (request.capability_id in {PUBLIC_WEB_CAPABILITY, PUBLIC_MEDIA_DISCOVER}
+                    and isinstance(registration.guard, PublicWebProvider)):
+                return self._decide_public_web(request, registration, context, registration.guard, review_reference,
+                    can_offer_scope=policy_decision is not None and policy_decision.outcome == CapabilityPolicyOutcome.ALLOW)
             automatic = False
-            if not registration.manual_confirmation_only and self._automatic_tool_approval is not None:
+            if (context.confirmation_followup_call_id is None and not registration.manual_confirmation_only
+                    and self._automatic_tool_approval is not None):
                 try:
                     automatic = self._automatic_tool_approval(context) is True
                 except Exception:
@@ -854,11 +901,86 @@ class CapabilityExecutor:
                 stop=True,
             )
 
+        if context.confirmation_followup_call_id is not None and not context.authorize_confirmation(request):
+            result = self._error_result(request, status=ToolExecutionStatus.DENIED,
+                code=HUB_AGENT_CONFIRMATION_EXPIRED,
+                message="The bound approval was no longer available before dispatch.",
+                output=failure_output("confirmation", "confirmation_expired"))
+            return self._finish(request, result, root_event=context.root_event, stop=True)
+
         return self._run_handler(
             request,
             registration,
             context,
         )
+
+    def _decide_public_web(
+        self, request: ToolExecutionRequest, registration: CapabilityRegistration, context: ToolExecutionContext,
+        provider: PublicWebProvider, review_reference: str, *, can_offer_scope: bool,
+    ) -> tuple[ToolExecutionResult, bool]:
+        try:
+            generation = provider.site_policy_generation(request.arguments, context)
+        except HubRuntimeError as error:
+            result = self._error_result(request, status=ToolExecutionStatus.DENIED,
+                code=error.code, message=error.message, output=failure_output("policy", "denied"))
+            return self._finish(request, result, root_event=context.root_event, stop=True)
+
+        approvals = self._public_web_approvals
+        scope = provider.local_scope(context) if can_offer_scope else None
+        execution_id = str(request.execution_id)
+        # Reopening a pending tool allocates a new execution ID. The one-shot
+        # grant and reopened record still bind the original Run and tool call.
+        offer_key = (str(request.run_id), str(request.tool_call_id))
+        confirmed = context.authorize_confirmation(request)
+        source_id = None
+        if confirmed:
+            if not context.public_web_conversation_confirmed:
+                # Old cards and mutation-free fallback prompts authorize only their exact URL.
+                return self._run_approved_handler(request, registration, context, review_reference, automatic=False)
+            if (scope is not None and generation is not None and has_native_host_confirmation(context)
+                    and approvals.is_current_offer(offer_key, scope, generation)):
+                source_id = execution_id
+        elif scope is not None and generation is not None:
+            source_id = approvals.active(scope, generation)
+
+        if source_id is not None:
+            assert scope is not None and generation is not None
+
+            def assert_current(executing: ToolExecutionRequest) -> int:
+                if (executing is not request or provider.local_scope(context) != scope
+                        or self._registry.generation != request.catalog_generation
+                        or self._policy.evaluate(request, registration.definition, context).outcome != CapabilityPolicyOutcome.ALLOW
+                        or (confirmed and not has_native_host_confirmation(context))):
+                    raise HubRuntimeError(HUB_AGENT_CONFIRMATION_EXPIRED, "公开网页读取授权已变化，未读取。")
+                # This fence runs only in the audited handler, never from the
+                # model's tool input or just from an approval preview.
+                allowed = (approvals.activate(offer_key, scope, generation, execution_id) if confirmed
+                           else approvals.active(scope, generation) == source_id)
+                if not allowed:
+                    raise HubRuntimeError(HUB_AGENT_CONFIRMATION_EXPIRED, "公开网页读取授权已撤回，未读取。")
+                return generation
+
+            return self._run_approved_handler(request, registration,
+                replace(context, assert_public_web_authorized=assert_current), review_reference, automatic=False,
+                approval_basis="native_public_web_grant" if confirmed else "native_public_web_scope",
+                source_approval_execution_id=None if confirmed else source_id)
+
+        if scope is not None and generation is not None:
+            approvals.offer(offer_key, scope, generation)
+            decision = self._error_result(request, status=ToolExecutionStatus.CONFIRMATION_REQUIRED,
+                code=PUBLIC_WEB_CONVERSATION_CONFIRMATION, message="需要本人批准本对话联网搜索与读取公开网页。",
+                confirmation_subject=PUBLIC_WEB_CONVERSATION_SUBJECT,
+                output=failure_output("confirmation", "confirmation_required"))
+        else:
+            approvals.forget_offer(offer_key)
+            exact = provider.evaluate(request, registration.definition, context)
+            decision = self._error_result(request, status=(ToolExecutionStatus.CONFIRMATION_REQUIRED
+                if exact.outcome == CapabilityPolicyOutcome.REQUIRE_CONFIRMATION else ToolExecutionStatus.DENIED),
+                code=exact.code or HUB_CAPABILITY_CONFIRMATION_REQUIRED, message=exact.message or "需确认当前网页读取。",
+                confirmation_subject=exact.confirmation_subject,
+                output=failure_output("confirmation", "confirmation_required")
+                if exact.outcome == CapabilityPolicyOutcome.REQUIRE_CONFIRMATION else failure_output("policy", "denied"))
+        return self._finish(request, decision, root_event=context.root_event, stop=True)
 
     def _validate_host_confirmation_admission(self, request: ToolExecutionRequest, context: ToolExecutionContext) -> None:
         confirmation = context.confirmation_grant
@@ -1002,7 +1124,7 @@ class CapabilityExecutor:
 
         result, stop = self._run_approved_handler(request, registration,
             replace(context, approved_host_command=plan, assert_host_command_authorized=assert_current),
-            review_reference=None, automatic=automatic, host_approval_basis=approval_basis,
+            review_reference=None, automatic=automatic, approval_basis=approval_basis,
             source_approval_execution_id=lease_id)
         # This is after the effect receipt and terminal result were recorded. A
         # timed-out, cancelled, or uncertain process cannot issue or renew a lease.
@@ -1015,7 +1137,7 @@ class CapabilityExecutor:
 
     def _run_approved_handler(self, request: ToolExecutionRequest, registration: CapabilityRegistration,
             context: ToolExecutionContext, review_reference: str | None, *, automatic: bool,
-            host_approval_basis: str | None = None,
+            approval_basis: str | None = None,
             source_approval_execution_id: str | None = None) -> tuple[ToolExecutionResult, bool]:
         formal_trace = (context.source.adapter == "xingshi_formal"
             or (context.root_event is not None and context.root_event.source.adapter == "xingshi_formal"))
@@ -1040,15 +1162,15 @@ class CapabilityExecutor:
                 "catalog_generation":request.catalog_generation, "catalog_hash":request.catalog_hash,
                 "arguments_sha256":canonical_json_hash(request.arguments),
                 "review_reference":review_reference,
-                "approval_mode":("leased" if host_approval_basis == "native_terminal_lease"
+                "approval_mode":("leased" if source_approval_execution_id is not None
                                  else "automatic" if automatic else "human"),
                 "approved":True, "caller":list(conversation_binding(context)),
                 "effect_started":False, "execution_receipt_required":True,
                 **({"source_approval_execution_id": source_approval_execution_id}
                    if source_approval_execution_id is not None else {}),
-                **({"execution": plan.execution, "command_preview_sha256": plan.digest,
-                    "approval_basis": host_approval_basis or ("explicit_full" if automatic else "native_human")}
-                   if plan is not None else {}),
+                **({"execution": plan.execution, "command_preview_sha256": plan.digest} if plan is not None else {}),
+                **({"approval_basis": approval_basis or ("explicit_full" if automatic else "native_human")}
+                   if plan is not None or approval_basis is not None else {}),
             })
         except Exception as exc:
             result = self._error_result(request, status=ToolExecutionStatus.FAILED,
@@ -1566,7 +1688,7 @@ class CapabilityExecutor:
                 )
                 if validation_error is None and model_attachments and (
                     response_attachments
-                    or not can_supply_model_attachments(registration.definition.capability_id, output, len(model_attachments))
+                    or not can_supply_model_attachments(registration.definition.capability_id, output, model_attachments)
                 ):
                     validation_error = (
                         HUB_CAPABILITY_RESULT_INVALID,
@@ -1708,6 +1830,9 @@ class CapabilityExecutor:
 
     def _observe_completed(self, request: ToolExecutionRequest, result: ToolExecutionResult) -> None:
         self._approval_reviews.finish(request, result.status.value)
+        if (request.capability_id in {PUBLIC_WEB_CAPABILITY, PUBLIC_MEDIA_DISCOVER}
+                and result.status != ToolExecutionStatus.CONFIRMATION_REQUIRED):
+            self._public_web_approvals.forget_offer((str(request.run_id), str(request.tool_call_id)))
         with self._lock:
             observed = self._observed_group_attempts.pop(request.execution_id, None)
         if observed is not None:

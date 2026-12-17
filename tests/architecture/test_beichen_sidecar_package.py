@@ -31,6 +31,8 @@ def test_sidecar_build_is_locked_and_uses_a_reviewable_directory_bundle() -> Non
 
     assert "pyinstaller==6.21.0" in lock
     assert "tzdata==2026.2" in lock
+    [timezone_pin] = [line for line in lock.splitlines() if line.startswith("tzdata==")]
+    assert timezone_pin in tomllib.loads(project)["project"]["dependencies"]
     assert "websockets==16.0" in lock
     assert "pillow==12.0.0" in lock
     assert '"websockets>=16,<17"' in project
@@ -40,7 +42,8 @@ def test_sidecar_build_is_locked_and_uses_a_reviewable_directory_bundle() -> Non
     assert 'collect_submodules("websockets")' in spec
     assert 'collect_data_files("core")' not in spec
     assert 'collect_submodules("core")' not in spec
-    assert 'collect_data_files("core.beichen_hub")' in spec
+    assert 'collect_data_files("core.beichen_hub", excludes=["data_chart_toolkit/assets/vendor"])' in spec
+    assert "*chart_vendor_datas," in spec
     assert 'collect_data_files("core.llm_core")' in spec
     assert '"core.yichen_llm_workbench"' in spec
     assert 'Path(source).suffix not in {".py", ".pyc"}' in spec

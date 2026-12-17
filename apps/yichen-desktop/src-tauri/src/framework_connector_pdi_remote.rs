@@ -11,6 +11,7 @@ use yichen_contracts::{PdiIssuedEventSourceV3,PdiRelayEventsV3,PdiRelayAckV3,Pdi
 #[derive(Default)]
 pub(crate) struct RemotePersonalPump {
     epoch: Option<String>,
+    rejections: IngressCooldown,
     stopped_sources: BTreeMap<String, String>,
     reproof_cursors:BTreeMap<String,(String,bool,Option<String>,WorkbenchFeedbackReproofCursor)>,
     receive_edges:BTreeMap<String,(String,bool,bool)>,
@@ -226,7 +227,8 @@ fn drain_relay(app:&AppHandle,identity:&DesktopIdentityState,beichen:&DesktopBei
 }
 
 fn ingress_relay(app:&AppHandle,beichen:&DesktopBeichenState,scope:&AuthenticatedInterconnectScope,
-    target:&pdi_client::VerifiedPdiTarget,receive:bool,unsupported:&mut BTreeMap<String,String>)->Result<(),&'static str> {
+    target:&pdi_client::VerifiedPdiTarget,receive:bool,unsupported:&mut BTreeMap<String,String>,
+    rejections:&mut IngressCooldown)->Result<(),&'static str> {
     let known=|(code,_)|code;
     if !receive {
         let stopped=invoke_relay(app,scope,target,"pdi.stop_accepting",json!({"accepting":false}),true).map(|_|()).map_err(known);
@@ -250,12 +252,14 @@ fn ingress_relay(app:&AppHandle,beichen:&DesktopBeichenState,scope:&Authenticate
         if sidecar(beichen,&scope.native.owner_person_id,"framework.settings.read",json!({}))?["join_connected_servers"]!=true {break;}
         let batch:PdiRelayEventsV3=serde_json::from_value(invoke_relay(app,scope,target,"pdi.pull",json!({"scope":relay_scope,"cursor":null,"limit":8}),false).map_err(known)?)
             .map_err(|_|"beichen.framework_response_invalid")?;
-        for pulled in batch.events {
+        rejections.personal_batch(target.stable_namespace(), &batch.events,
+            |item| (&item.event.conversation.id, &item.event.event_id), |pulled| {
             let issued=relay_source(app,scope,target,&pulled.delivery).map_err(known)?;
-            if issued!=pulled {return Err("beichen.framework_ingress_rejected");}
+            if &issued!=pulled {return Err("beichen.framework_ingress_rejected");}
             let result=native_operation(app,beichen,scope,Some(target),Some(relay_payload(target,&issued)?),"framework.pdi.message.submit",json!({}))?;
             if result.get("accepted")!=Some(&json!(true)) || result.get("accepted_event_ids")!=Some(&json!([issued.event.event_id])) {return Err("beichen.framework_ingress_rejected");}
-        }
+            Ok(())
+        })?;
     }
     pending_ack.and(recover_relay_ack(app,beichen,scope,target))
 }
@@ -472,6 +476,7 @@ fn ingress(
     target: &pdi_client::VerifiedPdiTarget,
     receive: bool,
     stopped_sources: &mut BTreeMap<String, String>,
+    rejections: &mut IngressCooldown,
 ) -> Result<(), &'static str> {
     let known = |(code, _)| code;
     if !receive {
@@ -555,9 +560,10 @@ fn ingress(
         .map_err(known)?,
     )
     .map_err(|_| "beichen.framework_response_invalid")?;
-    for event in batch.events {
+    rejections.personal_batch(target.stable_namespace(), &batch.events,
+        |event| (&event.conversation.id, &event.event_id), |event| {
         let verified = source(app, scope, target, &event.event_id).map_err(known)?;
-        if verified.0.event != event {
+        if &verified.0.event != event {
             return Err("beichen.framework_ingress_rejected");
         }
         identity.check_interconnect_scope(scope)?;
@@ -568,7 +574,8 @@ fn ingress(
         {
             return Err("beichen.framework_ingress_rejected");
         }
-    }
+        Ok(())
+    })?;
     recover_ack(app,beichen,scope,target)?;
     Ok(())
 }
@@ -590,6 +597,7 @@ pub(crate) fn remote_tick(
         Err(code) => return Err(code),
     }
     if pump.epoch.as_deref() != Some(&scope.epoch) {
+        pump.rejections = IngressCooldown::default();
         pump.stopped_sources.clear();
         pump.reproof_cursors.clear();pump.receive_edges.clear();
         pump.restore_checked.clear();
@@ -680,8 +688,8 @@ pub(crate) fn remote_tick(
                 let feedback_reproof=reprove_workbench_feedback(app,&beichen,&scope,Some(&target),
                     if relay {RELAY_ROUTE_VERSION} else {ROUTE_VERSION},&mut cursor.3);
                 let reproof=root_reproof.and(feedback_reproof);
-                let incoming=if relay {ingress_relay(app,&beichen,&scope,&target,receive,&mut pump.scope_status_unsupported)} else {
-                    ingress(app,&identity,&beichen,&scope,&target,receive,&mut pump.stopped_sources)};
+                let incoming=if relay {ingress_relay(app,&beichen,&scope,&target,receive,&mut pump.scope_status_unsupported,&mut pump.rejections)} else {
+                    ingress(app,&identity,&beichen,&scope,&target,receive,&mut pump.stopped_sources,&mut pump.rejections)};
                 reproof.and(incoming)
             })();
             if relay && (outbound==Err("workspace.legacy_settlement_required") || ingress==Err("workspace.legacy_settlement_required")) {

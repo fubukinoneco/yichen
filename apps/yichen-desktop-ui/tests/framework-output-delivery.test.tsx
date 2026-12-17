@@ -263,14 +263,22 @@ test("complete presentation requires every ordinal and delivered evidence on eve
     renderToStaticMarkup(<FrameworkOutputDeliveryNotice {...gap} />),
     /回复内容尚未完整加载/,
   );
-  const mismatchedCount = present(
+  const mismatchedCount = presentFrameworkOutputs(
     parts.map((part, index) => ({
       ...part,
       response_segment_count: index === 0 ? 4 : 3,
     })),
+    (row) => row.text,
+    () => true,
   );
-  assert.equal(mismatchedCount.complete, false);
-  assert.equal(mismatchedCount.contentComplete, false);
+  assert.deepEqual(mismatchedCount.map((row) => row.text), parts.map((part) => part.text));
+  for (const row of mismatchedCount) {
+    assert.equal(row.segments.length, 1);
+    assert.equal(row.responseId, null);
+    assert.equal(row.complete, false);
+    assert.equal(row.contentComplete, false);
+    assert.equal(row.deliveryStatus, null);
+  }
 });
 
 test("legacy or mixed evidence stays objectively unconfirmed even when all content is loaded", () => {

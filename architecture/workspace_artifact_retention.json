@@ -38,6 +38,20 @@
   },
   "completed_explicit_retirements": [
     {
+      "receipt": ".validation/qa1214-retire/retire-qa14-remainder-apply.jsonl",
+      "descriptor_sha256_by_build": {
+        "r1212t3": "4a17d5a0d4bab32940079ff3eff03a27e158982fc6cfae2429c7323841b75599",
+        "r1213u1": "f6e75cf3ca5ccd145eff9942d77f9944233cb1f46d581e8bbff64d42fb2f6218"
+      }
+    },
+    {
+      "receipt": ".validation/qa1212-build/retire-qa12-apply.jsonl",
+      "descriptor_sha256_by_build": {
+        "r1211s3": "126b8df70a13d9abf4c30058c8e2be7e1c2e78489f53dddc5a94294a9e93aef8",
+        "r1212t1": "9ec73fd7334d816173460a9d0b449024ace2a161fcc6cae9ddb034b8b820db03"
+      }
+    },
+    {
       "receipt": ".validation/u22-owner-review-plan-20261125/formal-retirement-20261127.json",
       "descriptor_sha256_by_build": {
         "p22u1": "874ebc96ab774752c474301465e3ee3925922edf8b5336ea848603d4b8d9a3a2",

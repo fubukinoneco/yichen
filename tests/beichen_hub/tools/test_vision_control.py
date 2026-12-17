@@ -25,7 +25,6 @@ def _load_module_paths() -> None:
 _load_module_paths()
 
 from vision_control.cache import cleanup_capture_cache  # noqa: E402
-from vision_control import input_control  # noqa: E402
 from vision_control import screen_capture  # noqa: E402
 from vision_control.prompts import prepend_visual_prompt, render_conversation_prompt, render_module_prompt  # noqa: E402
 from vision_control.settings import VisionControlSettings, VisionControlSettingsStore  # noqa: E402
@@ -102,7 +101,7 @@ def test_missing_snapshot_is_stated_explicitly() -> None:
     result = prepend_visual_prompt("继续", settings=settings, has_snapshot=False)
     assert "本次未附带视觉快照" in result
     assert "已自动附带" not in result
-    assert "按需调用 yichen.vision_control.capture" in result
+    assert "yichen.vision_control.capture" not in result
 
 
 def test_manifest_lists_selected_target_capture() -> None:
@@ -162,125 +161,16 @@ def test_conversation_prompt_always_uses_passive_prompt() -> None:
     assert "主动专用提示" not in result
 
 
-def test_active_prompt_is_not_user_speech_and_full_control_appends_shortcuts() -> None:
+def test_legacy_observation_mode_never_grants_input_in_prompt() -> None:
     settings = VisionControlSettings(enabled=True, mode_name="full_control")
     result = render_module_prompt(settings, active=True)
     assert "不是用户发言" in result
     assert "仅在确有必要时通知用户" in result
-    assert "yichen.vision_control.pointer_click" in result
-    assert "【控制模式快捷指令】" in result
-    assert "全控模式" not in result
-    assert "全局坐标" in result
+    assert "yichen.vision_control.capture" not in result
+    assert "pointer_click" not in result
+    assert "无需逐次确认" not in result
 
 
-def test_pointer_coordinates_are_mapped_from_captured_frame_to_target() -> None:
-    point = input_control._relative_point(  # noqa: SLF001
-        {"x": 50, "y": 25, "frame_width": 100, "frame_height": 50},
-        {"x": -100, "y": 200, "width": 200, "height": 100},
-    )
-    assert point == (0, 250)
-
-
-def test_window_input_refuses_to_focus_a_different_window() -> None:
-    class FakeUser32:
-        @staticmethod
-        def GetForegroundWindow() -> int:
-            return 200
-
-        @staticmethod
-        def IsWindow(_handle: int) -> bool:
-            return True
-
-        @staticmethod
-        def IsIconic(_handle: int) -> bool:
-            return False
-
-    target = {"kind": "window", "native_handle": 100, "bounds": {}}
-    try:
-        input_control._validate_focus(target, FakeUser32())  # noqa: SLF001
-    except input_control.VisionInputTargetNotFocusedError as error:
-        assert str(error) == "vision_control.target_not_focused"
-    else:
-        raise AssertionError("mismatched foreground window must be rejected")
-
-
-def test_display_keyboard_requires_foreground_window_mostly_on_target(monkeypatch) -> None:
-    class FakeUser32:
-        @staticmethod
-        def GetForegroundWindow() -> int:
-            return 200
-
-        @staticmethod
-        def IsWindow(_handle: int) -> bool:
-            return True
-
-        @staticmethod
-        def IsIconic(_handle: int) -> bool:
-            return False
-
-    monkeypatch.setattr(
-        input_control,
-        "_rect_for_window",
-        lambda _user32, _handle: {"x": 900, "y": 0, "width": 400, "height": 400},
-    )
-    target = {
-        "kind": "display",
-        "bounds": {"x": 0, "y": 0, "width": 1000, "height": 800},
-    }
-    try:
-        input_control._validate_focus(target, FakeUser32())  # noqa: SLF001
-    except input_control.VisionInputTargetNotFocusedError:
-        pass
-    else:
-        raise AssertionError("foreground window mostly outside the display must be rejected")
-
-
-def test_display_text_input_executes_only_after_focus_fence(monkeypatch) -> None:
-    target = {
-        "kind": "display",
-        "target_id": "display:one",
-        "native_handle": 1,
-        "bounds": {"x": 0, "y": 0, "width": 1000, "height": 800},
-    }
-    events: list[str] = []
-    monkeypatch.setattr(input_control, "resolve_capture_target", lambda *_args: target)
-    monkeypatch.setattr(input_control, "read_display_target", lambda *_args: target)
-    monkeypatch.setattr(input_control, "_user32", lambda: object())
-    monkeypatch.setattr(input_control, "_validate_focus", lambda *_args: events.append("focus"))
-    monkeypatch.setattr(input_control, "_send_inputs", lambda _user32, _inputs: events.append("send"))
-    result = input_control.execute_input_control(
-        "display", "display:one", "text_input", {"text": "hello"}
-    )
-    assert result == {"ok": True, "operation": "text_input", "target_kind": "display", "executed_input_events": 10}
-    assert events == ["focus", "send"] * 5
-
-
-def test_display_pointer_is_bounded_without_requiring_foreground_window(monkeypatch) -> None:
-    target = {
-        "kind": "display",
-        "target_id": "display:one",
-        "native_handle": 1,
-        "bounds": {"x": 0, "y": 0, "width": 1000, "height": 800},
-    }
-    events: list[str] = []
-    monkeypatch.setattr(input_control, "resolve_capture_target", lambda *_args: target)
-    monkeypatch.setattr(input_control, "read_display_target", lambda *_args: target)
-    monkeypatch.setattr(input_control, "_user32", lambda: object())
-    monkeypatch.setattr(
-        input_control,
-        "_validate_focus",
-        lambda *_args: (_ for _ in ()).throw(AssertionError("display pointer must not need focus")),
-    )
-    monkeypatch.setattr(input_control, "_move_pointer", lambda _user32, _point: events.append("move"))
-    monkeypatch.setattr(input_control, "_absolute_point", lambda _user32, _point: (0, 0))
-    result = input_control.execute_input_control(
-        "display",
-        "display:one",
-        "pointer_move",
-        {"x": 10, "y": 20, "frame_width": 100, "frame_height": 80},
-    )
-    assert result["ok"] is True
-    assert events == ["move"]
 
 
 def _capture_window_target(
@@ -304,78 +194,138 @@ def _png_image(data: bytes):
     return screen_capture.Image.open(io.BytesIO(data))
 
 
-def _mock_window_geometry(monkeypatch, selected, client_bounds=None) -> None:
-    monkeypatch.setattr(screen_capture, "_target_user32", lambda: object())
-    monkeypatch.setattr(screen_capture, "read_window_bounds", lambda *_: dict(selected["bounds"]))
-    monkeypatch.setattr(screen_capture, "read_window_process_id", lambda *_: selected["process_id"])
-    monkeypatch.setattr(
-        screen_capture, "read_window_client_bounds", lambda *_: dict(client_bounds or selected["bounds"]),
-    )
+def _mock_bound_window(monkeypatch, selected):
+    class User32:
+        valid = visible = True
+        iconic = False
+        pid = selected["process_id"]
+        monitor = 17
+        cloak = 0
+        affinity = 0
+        class_name = "OtherWindowClass"
 
+        def IsWindow(self, _handle):
+            return self.valid
 
-def test_normal_window_native_capture_does_not_fallback(monkeypatch) -> None:
-    selected = _capture_window_target(x=-90, y=70, width=130, height=120)
-    client = {"x": -80, "y": 100, "width": 100, "height": 80}
-    _mock_window_geometry(monkeypatch, selected, client)
-    calls: list[dict[str, object]] = []
+        def IsWindowVisible(self, _handle):
+            return self.visible
 
-    class FakeImageGrab:
-        @staticmethod
-        def grab(**kwargs):
-            calls.append(kwargs)
-            return screen_capture.Image.new("RGB", (100, 80), (40, 80, 120))
+        def IsIconic(self, _handle):
+            return self.iconic
+
+        def GetWindowThreadProcessId(self, handle, output):
+            assert handle == selected["native_handle"]
+            ctypes.cast(output, ctypes.POINTER(screen_capture.wintypes.DWORD))[0] = self.pid
+            return 1
+
+        def GetClassNameW(self, handle, output, _length):
+            assert handle == selected["native_handle"]
+            output.value = self.class_name
+            return len(self.class_name)
+
+        def MonitorFromWindow(self, handle, flags):
+            assert handle == selected["native_handle"]
+            assert flags == screen_capture.MONITOR_DEFAULTTONULL
+            return self.monitor
+
+        def GetWindowDisplayAffinity(self, handle, output):
+            assert handle == selected["native_handle"]
+            if self.affinity is None:
+                return False
+            ctypes.cast(output, ctypes.POINTER(screen_capture.wintypes.DWORD))[0] = self.affinity
+            return True
+
+    user32 = User32()
+    user32.bounds = dict(selected["bounds"])
+    user32.client = dict(selected["bounds"])
+    user32.resolutions = []
+
+    def resolve(kind, target_id):
+        user32.resolutions.append((kind, target_id))
+        return selected
+
+    def dwm_attribute(handle, attribute, output, length):
+        assert handle == selected["native_handle"]
+        assert attribute == screen_capture.DWMWA_CLOAKED
+        assert length == ctypes.sizeof(screen_capture.wintypes.DWORD)
+        if user32.cloak is None:
+            return -1
+        ctypes.cast(output, ctypes.POINTER(screen_capture.wintypes.DWORD))[0] = user32.cloak
+        return 0
+
+    def client_bounds(*_args):
+        if user32.client is None:
+            raise screen_capture.VisionCaptureTargetUnavailableError("client unavailable")
+        return dict(user32.client)
 
     monkeypatch.setattr(screen_capture, "available", lambda: True)
-    monkeypatch.setattr(screen_capture, "resolve_capture_target", lambda *_args: selected)
-    monkeypatch.setattr(screen_capture, "ImageGrab", FakeImageGrab)
-    monkeypatch.setattr(screen_capture, "_window_class_name", lambda _handle: "OtherWindowClass")
-    monkeypatch.setattr(
-        screen_capture,
-        "_capture_window_with_print_window",
-        lambda _target: (_ for _ in ()).throw(AssertionError("non-Firefox must use Pillow")),
-    )
-    monkeypatch.setattr(
-        screen_capture,
-        "enumerate_capture_targets",
-        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("normal window must not enumerate displays")),
-    )
+    monkeypatch.setattr(screen_capture, "resolve_capture_target", resolve)
+    monkeypatch.setattr(screen_capture, "_target_user32", lambda: user32)
+    monkeypatch.setattr(screen_capture, "_configure_window_capture_user32", lambda _user32: None)
+    monkeypatch.setattr(screen_capture, "_load_dwm_window_attribute", lambda: dwm_attribute)
+    monkeypatch.setattr(screen_capture, "read_window_bounds", lambda *_: dict(user32.bounds))
+    monkeypatch.setattr(screen_capture, "read_window_client_bounds", client_bounds)
+    monkeypatch.setattr(screen_capture.ImageGrab, "grab", lambda **_: pytest.fail("window must not read desktop pixels"))
+    return user32
+
+
+def test_normal_window_encodes_only_bound_client_without_requiring_focus(monkeypatch) -> None:
+    selected = _capture_window_target(x=-90, y=-70, width=130, height=120)
+    user32 = _mock_bound_window(monkeypatch, selected)
+    client = user32.client = {"x": -80, "y": -40, "width": 100, "height": 80}
+    captures = []
+    encoded = []
+
+    def print_window(target, native_api):
+        assert native_api is user32
+        captures.append(target)
+        frame = screen_capture.Image.new("RGB", (130, 120), (120, 20, 20))
+        frame.paste((40, 80, 120), (10, 30, 110, 110))
+        return frame
+
+    original_save = screen_capture.Image.Image.save
+
+    def save(image, *args, **kwargs):
+        encoded.append(image.size)
+        return original_save(image, *args, **kwargs)
+
+    monkeypatch.setattr(screen_capture, "_capture_window_with_print_window", print_window)
+    monkeypatch.setattr(screen_capture.Image.Image, "save", save)
 
     metadata = {}
     data = screen_capture.capture_target_png(
         target_kind="window", target_id=str(selected["target_id"]), target=(50, 40), metadata=metadata,
     )
 
-    assert calls == [{"window": 100}]
-    assert metadata["target"]["bounds"] == selected["bounds"]
-    assert metadata["target"]["frame_geometry"] == {"kind": "client", "bounds": client}
+    assert captures == [selected]
+    assert user32.resolutions == [("window", selected["target_id"])]
+    assert encoded == [(50, 40)]
+    assert metadata["target"] == {
+        **{key: value for key, value in selected.items() if key != "label"},
+        "frame_geometry": {"kind": "client", "bounds": client},
+    }
     assert (metadata["frame_width"], metadata["frame_height"]) == (50, 40)
     with _png_image(data) as image:
         assert image.size == (50, 40)
-        assert image.getpixel((25, 20)) == (40, 80, 120)
+        assert image.getpixel((0, 0)) == image.getpixel((49, 39)) == (40, 80, 120)
 
 
-def test_firefox_window_uses_print_window_capture(monkeypatch) -> None:
+@pytest.mark.parametrize("firefox", [True, False], ids=["firefox", "client-unavailable"])
+def test_bound_full_window_keeps_outer_geometry(monkeypatch, firefox) -> None:
     selected = _capture_window_target()
-    _mock_window_geometry(monkeypatch, selected)
+    user32 = _mock_bound_window(monkeypatch, selected)
+    if firefox:
+        user32.class_name = screen_capture.FIREFOX_WINDOW_CLASS
+        user32.client = {"x": 15, "y": 35, "width": 90, "height": 60}
+    else:
+        user32.client = None
     printed: list[dict[str, object]] = []
 
-    class FakeImageGrab:
-        @staticmethod
-        def grab(**_kwargs):
-            raise AssertionError("Firefox must not use Pillow's window GDI capture")
-
-    def print_window(target):
+    def print_window(target, native_api):
+        assert native_api is user32
         printed.append(target)
         return screen_capture.Image.new("RGB", (100, 80), (20, 160, 70))
 
-    monkeypatch.setattr(screen_capture, "available", lambda: True)
-    monkeypatch.setattr(screen_capture, "resolve_capture_target", lambda *_args: dict(selected))
-    monkeypatch.setattr(screen_capture, "ImageGrab", FakeImageGrab)
-    monkeypatch.setattr(
-        screen_capture,
-        "_window_class_name",
-        lambda _handle: screen_capture.FIREFOX_WINDOW_CLASS,
-    )
     monkeypatch.setattr(screen_capture, "_capture_window_with_print_window", print_window)
 
     metadata = {}
@@ -384,103 +334,66 @@ def test_firefox_window_uses_print_window_capture(monkeypatch) -> None:
     )
 
     assert printed == [selected]
+    assert user32.resolutions == [("window", selected["target_id"])]
+    assert metadata["target"]["bounds"] == selected["bounds"]
     assert metadata["target"]["frame_geometry"] == {"kind": "bounds"}
     with _png_image(data) as image:
         assert image.size == (100, 80)
         assert image.getpixel((50, 40)) == (20, 160, 70)
 
 
-def test_firefox_print_window_failure_uses_visible_bounds_fallback(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        ("no-frame", "capture_window_unavailable"),
+        ("black-full-frame", "capture_window_unavailable"),
+        ("black-client-with-colored-border", "capture_window_unavailable"),
+        ("wrong-native-size", "capture_bounds_mismatch"),
+    ],
+)
+def test_invalid_window_frame_never_reads_or_encodes_the_desktop(monkeypatch, failure, reason) -> None:
     selected = _capture_window_target()
-    _mock_window_geometry(monkeypatch, selected)
-    calls: list[dict[str, object]] = []
+    user32 = _mock_bound_window(monkeypatch, selected)
+    captures = []
+    if failure == "black-full-frame":
+        user32.class_name = screen_capture.FIREFOX_WINDOW_CLASS
 
-    class FakeImageGrab:
-        @staticmethod
-        def grab(**kwargs):
-            calls.append(kwargs)
-            if "window" in kwargs:
-                raise AssertionError("Firefox must not retry Pillow's window GDI capture")
-            return screen_capture.Image.new("RGB", (100, 80), (30, 120, 210))
+    def print_window(target, _user32):
+        captures.append(target)
+        if failure == "no-frame":
+            return None
+        if failure == "wrong-native-size":
+            return screen_capture.Image.new("RGB", (80, 64), (40, 80, 120))
+        if failure == "black-full-frame":
+            return screen_capture.Image.new("RGB", (100, 80), (0, 0, 0))
+        frame = screen_capture.Image.new("RGB", (100, 80), (20, 160, 70))
+        frame.paste((0, 0, 0), (5, 15, 95, 75))
+        return frame
 
-    monkeypatch.setattr(screen_capture, "available", lambda: True)
-    monkeypatch.setattr(screen_capture, "resolve_capture_target", lambda *_args: dict(selected))
-    monkeypatch.setattr(screen_capture, "ImageGrab", FakeImageGrab)
-    monkeypatch.setattr(
-        screen_capture,
-        "_window_class_name",
-        lambda _handle: screen_capture.FIREFOX_WINDOW_CLASS,
-    )
-    monkeypatch.setattr(screen_capture, "_capture_window_with_print_window", lambda _target: None)
-    monkeypatch.setattr(
-        screen_capture,
-        "enumerate_capture_targets",
-        lambda **_kwargs: {
-            "displays": [{"bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080}}]
-        },
-    )
-
-    data = screen_capture.capture_target_png(
-        target_kind="window", target_id=str(selected["target_id"])
-    )
-
-    assert calls == [{"bbox": (10, 20, 110, 100), "all_screens": True}]
-    with _png_image(data) as image:
-        assert image.getpixel((50, 40)) == (30, 120, 210)
-
-
-def test_firefox_black_print_window_capture_uses_visible_bounds_fallback(monkeypatch) -> None:
-    selected = _capture_window_target()
-    _mock_window_geometry(monkeypatch, selected)
-    calls: list[dict[str, object]] = []
-
-    class FakeImageGrab:
-        @staticmethod
-        def grab(**kwargs):
-            calls.append(kwargs)
-            return screen_capture.Image.new("RGB", (100, 80), (90, 180, 30))
-
-    monkeypatch.setattr(screen_capture, "available", lambda: True)
-    monkeypatch.setattr(screen_capture, "resolve_capture_target", lambda *_args: dict(selected))
-    monkeypatch.setattr(screen_capture, "ImageGrab", FakeImageGrab)
-    monkeypatch.setattr(
-        screen_capture,
-        "_window_class_name",
-        lambda _handle: screen_capture.FIREFOX_WINDOW_CLASS,
-    )
-    monkeypatch.setattr(
-        screen_capture,
-        "_capture_window_with_print_window",
-        lambda _target: screen_capture.Image.new("RGB", (100, 80), (0, 0, 0)),
-    )
-    monkeypatch.setattr(
-        screen_capture,
-        "enumerate_capture_targets",
-        lambda **_kwargs: {
-            "displays": [{"bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080}}]
-        },
-    )
-
-    data = screen_capture.capture_target_png(
-        target_kind="window", target_id=str(selected["target_id"])
-    )
-
-    assert calls == [{"bbox": (10, 20, 110, 100), "all_screens": True}]
-    with _png_image(data) as image:
-        assert image.getpixel((50, 40)) == (90, 180, 30)
+    if failure == "black-client-with-colored-border":
+        user32.client = {"x": 15, "y": 35, "width": 90, "height": 60}
+    monkeypatch.setattr(screen_capture, "_capture_window_with_print_window", print_window)
+    monkeypatch.setattr(screen_capture.Image.Image, "save", lambda *_, **__: pytest.fail("invalid frame encoded"))
+    metadata = {}
+    with pytest.raises(screen_capture.VisionCaptureUnavailableError, match=reason):
+        screen_capture.capture_target_png(
+            target_kind="window", target_id=str(selected["target_id"]), metadata=metadata,
+        )
+    assert captures == [selected]
+    assert metadata == {}
 
 
 @pytest.mark.parametrize(
-    "print_window_failure",
-    [0, OSError("print window failed")],
-    ids=["false", "exception"],
+    ("print_result", "flush_result"),
+    [(0, 1), (OSError("print window failed"), 1), (1, 0), (1, 1)],
+    ids=["false", "exception", "flush-failed", "success"],
 )
-def test_print_window_failure_releases_native_resources(
-    monkeypatch, print_window_failure
-) -> None:
+def test_print_window_renders_into_private_memory_and_releases_resources(monkeypatch, print_result, flush_result) -> None:
     selected = _capture_window_target()
+    selected["native_handle"] = 0x100000001
     calls: list[tuple[str, tuple[object, ...]]] = []
     backing = ctypes.create_string_buffer(100 * 80 * 4)
+    ctypes.memset(backing, 0xFF, len(backing))
 
     class FakeFunction:
         def __init__(self, name, callback):
@@ -492,13 +405,17 @@ def test_print_window_failure_releases_native_resources(
             return self.callback(*args)
 
     def print_window(*_args):
-        if isinstance(print_window_failure, BaseException):
-            raise print_window_failure
-        return print_window_failure
+        assert backing.raw == bytes(len(backing))
+        if isinstance(print_result, OSError):
+            raise print_result
+        return print_result
+
+    def flush():
+        if flush_result:
+            ctypes.memmove(ctypes.addressof(backing), b"\x78\x50\x28\x00", 4)
+        return flush_result
 
     class FakeUser32:
-        GetDC = FakeFunction("GetDC", lambda *_args: 100)
-        ReleaseDC = FakeFunction("ReleaseDC", lambda *_args: 1)
         PrintWindow = FakeFunction("PrintWindow", print_window)
 
     class FakeGdi32:
@@ -506,208 +423,101 @@ def test_print_window_failure_releases_native_resources(
 
         @staticmethod
         def _create_dib_section(*args):
+            info = ctypes.cast(args[1], ctypes.POINTER(screen_capture._BitmapInfo)).contents
+            assert (info.bmiHeader.biWidth, info.bmiHeader.biHeight) == (100, -80)
             bits = ctypes.cast(args[3], ctypes.POINTER(ctypes.c_void_p))
             bits[0] = ctypes.c_void_p(ctypes.addressof(backing))
             return 300
 
         CreateDIBSection = FakeFunction("CreateDIBSection", _create_dib_section)
         SelectObject = FakeFunction("SelectObject", lambda *_args: 400)
+        GdiFlush = FakeFunction("GdiFlush", flush)
         DeleteObject = FakeFunction("DeleteObject", lambda *_args: 1)
         DeleteDC = FakeFunction("DeleteDC", lambda *_args: 1)
 
     monkeypatch.setattr(screen_capture, "MODULE_PLATFORM", "Windows")
-    monkeypatch.setattr(
-        screen_capture,
-        "_load_windows_capture_apis",
-        lambda: (FakeUser32(), FakeGdi32()),
-    )
+    monkeypatch.setattr(screen_capture, "_load_window_capture_gdi32", FakeGdi32)
 
-    assert screen_capture._capture_window_with_print_window(selected) is None
+    frame = screen_capture._capture_window_with_print_window(selected, FakeUser32())
+    if print_result == flush_result == 1:
+        with frame:
+            assert frame.size == (100, 80)
+            assert frame.getpixel((0, 0)) == (40, 80, 120)
+            assert frame.getpixel((0, 79)) == (0, 0, 0)
+    else:
+        assert frame is None
     assert [name for name, _args in calls] == [
-        "GetDC",
         "CreateCompatibleDC",
         "CreateDIBSection",
         "SelectObject",
         "PrintWindow",
+        *(["GdiFlush"] if print_result == 1 else []),
         "SelectObject",
         "DeleteObject",
         "DeleteDC",
-        "ReleaseDC",
     ]
+    assert calls[0] == ("CreateCompatibleDC", (None,))
     print_call = next(args for name, args in calls if name == "PrintWindow")
-    assert print_call[2] == screen_capture.PW_RENDERFULLCONTENT
+    assert print_call == (0x100000001, 200, screen_capture.PW_RENDERFULLCONTENT)
 
 
-def test_black_window_native_capture_uses_visible_bounds_fallback(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"valid": False}, "capture_target_changed"),
+        ({"visible": False}, "capture_target_changed"),
+        ({"iconic": True}, "capture_target_changed"),
+        ({"pid": 201}, "capture_target_changed"),
+        ({"monitor": 0}, "capture_window_not_visible"),
+        ({"cloak": 2}, "capture_window_not_visible"),
+        ({"cloak": None}, "capture_window_unavailable"),
+        ({"affinity": 0x11}, "capture_window_protected"),
+        ({"affinity": None}, "capture_window_unavailable"),
+        ({"client": {"x": 5, "y": 20, "width": 100, "height": 80}}, "capture_bounds_mismatch"),
+    ],
+)
+def test_invalid_window_binding_does_not_render(monkeypatch, changes, reason) -> None:
     selected = _capture_window_target()
-    _mock_window_geometry(monkeypatch, selected)
-    resolve_count = 0
-    calls: list[dict[str, object]] = []
-
-    def resolve(*_args):
-        nonlocal resolve_count
-        resolve_count += 1
-        return dict(selected)
-
-    class FakeImageGrab:
-        @staticmethod
-        def grab(**kwargs):
-            calls.append(kwargs)
-            if "window" in kwargs:
-                return screen_capture.Image.new("RGB", (100, 80), (0, 0, 0))
-            return screen_capture.Image.new("RGB", (100, 80), (180, 30, 20))
-
-    monkeypatch.setattr(screen_capture, "available", lambda: True)
-    monkeypatch.setattr(screen_capture, "resolve_capture_target", resolve)
-    monkeypatch.setattr(screen_capture, "ImageGrab", FakeImageGrab)
+    user32 = _mock_bound_window(monkeypatch, selected)
+    for attribute, value in changes.items():
+        setattr(user32, attribute, value)
     monkeypatch.setattr(
-        screen_capture,
-        "enumerate_capture_targets",
-        lambda **_kwargs: {
-            "displays": [
-                {"bounds": {"x": 0, "y": 0, "width": 1920, "height": 1080}}
-            ]
-        },
+        screen_capture, "_capture_window_with_print_window", lambda *_: pytest.fail("unusable window rendered"),
     )
-
-    data = screen_capture.capture_target_png(
-        target_kind="window", target_id=str(selected["target_id"])
-    )
-
-    assert resolve_count == 2
-    assert calls == [
-        {"window": 100},
-        {"bbox": (10, 20, 110, 100), "all_screens": True},
-    ]
-    with _png_image(data) as image:
-        assert image.getpixel((50, 40)) == (180, 30, 20)
+    with pytest.raises(screen_capture.VisionCaptureUnavailableError, match=reason):
+        screen_capture.capture_target_png(target_kind="window", target_id=str(selected["target_id"]))
 
 
-def test_black_window_partial_negative_bounds_are_padded_to_window_frame(monkeypatch) -> None:
-    selected = _capture_window_target(x=-50, y=-20, width=100, height=80)
-    _mock_window_geometry(monkeypatch, selected)
-    calls: list[dict[str, object]] = []
-
-    class FakeImageGrab:
-        @staticmethod
-        def grab(**kwargs):
-            calls.append(kwargs)
-            if "window" in kwargs:
-                return screen_capture.Image.new("RGB", (100, 80), (0, 0, 0))
-            return screen_capture.Image.new("RGB", (50, 60), (20, 100, 200))
-
-    monkeypatch.setattr(screen_capture, "available", lambda: True)
-    monkeypatch.setattr(screen_capture, "resolve_capture_target", lambda *_args: dict(selected))
-    monkeypatch.setattr(screen_capture, "ImageGrab", FakeImageGrab)
-    monkeypatch.setattr(
-        screen_capture,
-        "enumerate_capture_targets",
-        lambda **_kwargs: {
-            "displays": [{"bounds": {"x": 0, "y": 0, "width": 100, "height": 100}}]
-        },
-    )
-
-    metadata = {}
-    data = screen_capture.capture_target_png(
-        target_kind="window", target_id=str(selected["target_id"]), metadata=metadata,
-    )
-
-    assert calls[1] == {"bbox": (0, 0, 50, 60), "all_screens": True}
-    assert metadata["target"]["bounds"] == selected["bounds"]
-    assert metadata["target"]["frame_geometry"] == {"kind": "bounds"}
-    with _png_image(data) as image:
-        assert image.size == (100, 80)
-        assert image.getpixel((49, 19)) == (0, 0, 0)
-        assert image.getpixel((50, 20)) == (20, 100, 200)
-        assert image.getpixel((99, 79)) == (20, 100, 200)
-
-
-def test_black_window_fallback_rejects_target_that_disappears(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("attribute", "value", "reason"),
+    [
+        ("valid", False, "capture_target_changed"),
+        ("bounds", {"x": 20, "y": 20, "width": 100, "height": 80}, "capture_target_changed"),
+        ("client", {"x": 10, "y": 23, "width": 100, "height": 75}, "capture_target_changed"),
+        ("affinity", 1, "capture_window_protected"),
+    ],
+)
+def test_window_change_during_render_discards_the_frame(monkeypatch, attribute, value, reason) -> None:
     selected = _capture_window_target()
-    _mock_window_geometry(monkeypatch, selected)
-    resolve_count = 0
+    user32 = _mock_bound_window(monkeypatch, selected)
+    frame = screen_capture.Image.new("RGB", (100, 80), (40, 80, 120))
 
-    def resolve(*_args):
-        nonlocal resolve_count
-        resolve_count += 1
-        if resolve_count == 1:
-            return selected
-        raise RuntimeError("window disappeared")
+    def print_window(*_args):
+        setattr(user32, attribute, value)
+        return frame
 
-    class FakeImageGrab:
-        @staticmethod
-        def grab(**_kwargs):
-            return screen_capture.Image.new("RGB", (100, 80), (0, 0, 0))
-
-    monkeypatch.setattr(screen_capture, "available", lambda: True)
-    monkeypatch.setattr(screen_capture, "resolve_capture_target", resolve)
-    monkeypatch.setattr(screen_capture, "ImageGrab", FakeImageGrab)
-
-    try:
-        screen_capture.capture_target_png(
-            target_kind="window", target_id=str(selected["target_id"])
-        )
-    except screen_capture.VisionCaptureUnavailableError as error:
-        assert str(error) == "vision_control.capture_target_changed"
-    else:
-        raise AssertionError("a disappeared fallback target must be rejected")
-    assert resolve_count == 2
-
-
-def test_pillow_dpi_size_mismatch_uses_outer_frame_without_guessing_scale(monkeypatch) -> None:
-    selected = _capture_window_target(x=-120, y=20, width=150, height=120)
-    client = {"x": -112, "y": 50, "width": 134, "height": 82}
-    _mock_window_geometry(monkeypatch, selected, client)
-    calls = []
-
-    def grab(**kwargs):
-        calls.append(kwargs)
-        if "window" in kwargs:
-            return screen_capture.Image.new("RGB", (107, 66), (40, 80, 120))
-        return screen_capture.Image.new("RGB", (150, 120), (20, 160, 70))
-
-    monkeypatch.setattr(screen_capture, "available", lambda: True)
-    monkeypatch.setattr(screen_capture, "resolve_capture_target", lambda *_: selected)
-    monkeypatch.setattr(screen_capture, "_window_class_name", lambda _: None)
-    monkeypatch.setattr(screen_capture.ImageGrab, "grab", grab)
-    monkeypatch.setattr(
-        screen_capture, "enumerate_capture_targets",
-        lambda **_: {"displays": [{"bounds": {"x": -1920, "y": 0, "width": 3840, "height": 1080}}]},
-    )
+    monkeypatch.setattr(screen_capture, "_capture_window_with_print_window", print_window)
     metadata = {}
-    data = screen_capture.capture_target_png(
-        target_kind="window", target_id=str(selected["target_id"]), metadata=metadata,
-    )
-    assert calls == [{"window": 100}, {"bbox": (-120, 20, 30, 140), "all_screens": True}]
-    assert metadata["target"]["bounds"] == selected["bounds"]
-    assert metadata["target"]["frame_geometry"] == {"kind": "bounds"}
-    with _png_image(data) as image:
-        assert image.size == (150, 120)
-        assert image.getpixel((0, 0)) == (20, 160, 70)
-
-
-def test_capture_rejects_client_rect_change_during_grab_even_with_stable_outer_frame(monkeypatch) -> None:
-    selected = _capture_window_target(width=150, height=120)
-    client = {"x": 18, "y": 50, "width": 134, "height": 82}
-    _mock_window_geometry(monkeypatch, selected, client)
-
-    def grab(**_):
-        client["y"] += 3
-        return screen_capture.Image.new("RGB", (134, 82), (40, 80, 120))
-
-    monkeypatch.setattr(screen_capture, "available", lambda: True)
-    monkeypatch.setattr(screen_capture, "resolve_capture_target", lambda *_: selected)
-    monkeypatch.setattr(screen_capture, "_window_class_name", lambda _: None)
-    monkeypatch.setattr(screen_capture.ImageGrab, "grab", grab)
-    metadata = {}
-    with pytest.raises(screen_capture.VisionCaptureUnavailableError, match="capture_target_changed"):
+    with pytest.raises(screen_capture.VisionCaptureUnavailableError, match=reason):
         screen_capture.capture_target_png(
             target_kind="window", target_id=str(selected["target_id"]), metadata=metadata,
         )
     assert metadata == {}
+    with pytest.raises(ValueError, match="closed image"):
+        frame.getpixel((0, 0))
 
 
-def test_black_display_capture_never_uses_window_fallback(monkeypatch) -> None:
+def test_black_display_capture_uses_the_selected_display_unchanged(monkeypatch) -> None:
     selected = {
         "kind": "display",
         "target_id": "display:one",
@@ -727,8 +537,8 @@ def test_black_display_capture_never_uses_window_fallback(monkeypatch) -> None:
     monkeypatch.setattr(screen_capture, "ImageGrab", FakeImageGrab)
     monkeypatch.setattr(
         screen_capture,
-        "enumerate_capture_targets",
-        lambda **_kwargs: (_ for _ in ()).throw(AssertionError("display capture must not fallback")),
+        "_target_user32",
+        lambda: pytest.fail("display capture must not probe window status"),
     )
 
     data = screen_capture.capture_target_png(

@@ -43,9 +43,9 @@
 | workbench-transcript-diagnostics | GET /api/agent/v1/workbench/transcript-diagnostics?execution_ref=... | 检查单条任务历史可读性及安全字段级失败；不返回对话文本，只读取一页的计数和失败位置 |
 | workbench-task-failures | GET /api/agent/v1/workbench/task-failures?execution_ref=... | 当前身份单条任务的运行期首个异常及收尾异常安全投影，内存容量与十分钟留存受限；不返回原始消息或路径 |
 | workbench-request-failures | GET /api/agent/v1/workbench/request-failures?limit= | 只读内存中最近最多 8 项、10 分钟 TTL 的安全失败投影；覆盖任务提交校验及渠道、设置、搜索/OCR 管理失败，只返回固定错误码、字段位置/类型和安全调用坐标，无 prompt/业务值/原始 trace，不触发采样 |
-| activity | GET /api/agent/v1/resource/index/activity | 资源索引活动、控制意图语义与终态 Stage1 工作台错误链关联 |
+| activity | GET /api/agent/v1/resource/index/activity | 资源索引活动、控制意图语义与终态 Stage1 工作台错误链关联。stage1_direct_v1 的 resource-index-run- 父号按当前身份、批次、父号读 stage1_direct，不是工作台公开 Run 号；仅 stage1_run_ 沿用原工作台错误链。旧安装缺失此投影不证明未提交。 |
 | control | GET /api/agent/v1/control | 控制接口自述端点目录 |
-| ready | GET /api/agent/v1/resource/index/ready | 索引就绪状态（作用域/方案/绑定修订与资源清单） |
+| ready | GET /api/agent/v1/resource/index/ready | 结构判断输入（作用域、方案修订、资源清单）；workbench_managed 的绑定修订为 0，不探测旧模型渠道，也不保证标准 Task 已接纳 |
 | file-import | POST /api/agent/v1/resource/file/import | 从私有收件箱导入一个带大小和 SHA-256 围栏的文本文件 |
 | resource-use-status | GET /api/agent/v1/resource/use/{use_id} | 当前身份和工作区的 Resource Use Coordinator 脱敏状态 |
 | resource-use-prepare | POST /api/agent/v1/resource/use/prepare | 通过统一 Coordinator 准备资源使用操作 |
@@ -55,12 +55,12 @@
 | external-login-start | POST /api/agent/v1/resource/external/login/start | 启动仅支持二维码的身份绑定登录会话 |
 | external-login-poll | POST /api/agent/v1/resource/external/login/poll | 轮询登录会话并在成功时安全保存凭据 |
 | external-login-cancel | POST /api/agent/v1/resource/external/login/cancel | 取消扫码会话，不删除已有凭据 |
-| start | POST /api/agent/v1/resource/index/start | 启动资源索引 |
-| force | POST /api/agent/v1/resource/index/force | 强制重索引所选资源 |
+| start | POST /api/agent/v1/resource/index/start | 仅结构判断：`stage1_structure_only=true`、`execution_mode=facts_only`、`prompt=""`（使用冻结提示目录）。通过 ready 取范围、代次和修订；限定单包时 selections 传该包 entry_id、expected_revision 与空 target_item_ids，不传空 selections。成功接纳还须按批次核终态和正式项。 |
+| force | POST /api/agent/v1/resource/index/force | 旧全量重索引已停用，不自动改投结构任务 |
 | cancel | POST /api/agent/v1/resource/index/cancel | 取消资源索引批次 |
-| control-plane-list | POST /api/agent/v1/resource/control-plane/list | 按服务端筛选和游标读取资源三阶段摘要 |
-| control-plane-detail | GET /api/agent/v1/resource/control-plane/detail?resource_id= | 读取一个资源及其资源项的阶段详情 |
-| control-plane-tasks | POST /api/agent/v1/resource/control-plane/tasks | 读取跨资源的有界任务页 |
+| resource-control-plane-list | POST /api/agent/v1/resource/control-plane/list | 按服务端筛选和游标读取资源三阶段摘要；无筛选也要传 `{"review_states":[],"review_slots":[],"task_states":[],"task_stages":[],"page_size":10}` |
+| resource-control-plane-detail | GET /api/agent/v1/resource/control-plane/detail?resource_id= | 读取一个资源及其资源项的阶段详情 |
+| resource-control-plane-task-list | POST /api/agent/v1/resource/control-plane/tasks | 读取跨资源的有界任务页 |
 | stage1-review-load | POST /api/agent/v1/resource/stage1/review/load | 读取第一阶段审核队列与恢复草稿 |
 | stage1-review-save | POST /api/agent/v1/resource/stage1/review/save | 使用逐项修订围栏保存第一阶段审核决定 |
 | review-list/detail/events | POST/GET /api/agent/v1/resource/review/... | 读取统一审核队列、详情与脱敏事件 |
@@ -69,8 +69,8 @@
 | review-claim/release/draft-save | POST /api/agent/v1/resource/review/... | 领取、释放并保存有修订围栏的审核草稿 |
 | review-return/reject/publish/reconcile | POST /api/agent/v1/resource/review/... | 通过完整审核头围栏执行阶段拥有的决定 |
 | review-quarantine | POST /api/agent/v1/resource/review/quarantine | 按来源、记录标签、修订和指纹显式隔离异常行 |
-| stage2-start/status/cancel/pause/resume/retry | GET/POST /api/agent/v1/resource/stage2/... | 按权威修订批量启动资源包或资源项，并按会话控制与观察第二阶段长任务 |
-| stage3-settings/start/status/cancel | GET/POST /api/agent/v1/resource/stage3/... | 读取冻结选项并控制一个第三阶段长任务 |
+| stage2-start/status/cancel/pause/resume/retry | GET/POST /api/agent/v1/resource/stage2/... | 信息索引停用，不受理新建、恢复或重试；可按原身份观察历史会话 |
+| stage3-settings/start/status/cancel | GET/POST /api/agent/v1/resource/stage3/... | 数据库构建停用；历史配置和结果的读取不是构建准入 |
 | stage3-review-detail/test-query | GET/POST /api/agent/v1/resource/stage3/... | 读取第三阶段候选并显式查询 TEST corpus |
 | stage3-ocr-capabilities | GET /api/agent/v1/resource/stage3/ocr-capabilities | 只读经过 LLM 工作台投影的星核熔炉 OCR 渠道能力快照 |
 
@@ -117,7 +117,7 @@ beichen-conversation-diagnostics（模型工具 yichen.agent_control.beichen_con
 
 框架页面截图使用 Desktop 侧的受管临时缓存，单进程最多保留 10 个仍在租期内的产物。`consume` 后不会立即删除物理文件，以免与下一次模型读取竞态；当前桥接没有读取完成回调，因此由 5 分钟租期和下一次 capture 的过期清理回收。10 个租期都仍有效时，新 capture 明确返回 `page_capture.cache_full`；桌面启动时会清理上一进程遗留的不可重放文件。
 
-原 `yichen.agent_control.screen_capture` 通用 Windows 整屏工具已退役，不以“保底屏幕截图”继续描述框架工具包。用户手动开启视觉会话后，另由 `yichen.vision_control.capture` 空参数重拍已选目标，控制模式才追加五个有界输入工具；它不能另选窗口、区域或路径，也不依赖对话框的“传递当前页信息”。内部截图暂存和实现文件的 `screen_capture` 名称不代表旧工具仍被注册。现行工具与截图上提合同见[标准工具与渐进披露](../../../../00_project_guidance/modules/yichen_tool_registry.md#61-视觉授权与工具组)。
+原通用 `yichen.agent_control.screen_capture` 与手动视觉工具入口已退役。手动视觉会话由用户选择目标并持续观察，不是可发现工具，也不提供输入授权。外部目标的截图和单步控制属于独立的 `yichen.computer_use` 工具组；指定窗口或显示器的只读截图不签发动作帧。现行工具与截图上提合同见[标准工具与渐进披露](../../../../00_project_guidance/modules/yichen_tool_registry.md#61-视觉授权与工具组)。
 
 `file-import` 只接受 `<data>\system\agent-bridge\import-inbox` 下的单段文件名，以及调用方预先计算的文件大小和小写 SHA-256。绝对路径、父级跳转、链接/重解析点、空文件、超限文件和非文本扩展名都会被拒绝；成功响应只包含 disposition、entry_id、resource_id 与 boundary_kind。
 

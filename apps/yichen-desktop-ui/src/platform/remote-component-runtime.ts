@@ -227,6 +227,7 @@ export class RemoteComponentRuntime {
             (slot) =>
               slot.component_id === component.component_id &&
               slot.required_version === component.component_version &&
+              slot.service_mode === "workspace_service" &&
               slot.availability === "available",
           ),
       )

@@ -5,11 +5,19 @@ import json
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from core.web_search.research_policy import (
+    SEARCH_FETCH_LIMIT,
+    SEARCH_STRATEGY_GUIDANCE,
+    SearchPageNotice,
+    SearchPages,
+)
+
 from ..contracts import (
     CapabilityDefinition,
     CapabilitySideEffect,
     ControlMode,
 )
+from ..contracts.capability import TOOL_RESULT_INLINE_MAX_BYTES
 from ..errors import (
     HUB_XINGSHI_DESIGN_WORKSPACE_DENIED,
     HubRuntimeError,
@@ -26,6 +34,9 @@ _SYSTEM_EVENTS_MAX_LIMIT = 20
 _SYSTEM_EVENTS_DEFAULT_BYTES = 24_576
 _SYSTEM_EVENT_SUMMARY_MAX_BYTES = 512
 _SYSTEM_EVENT_READ_DEFAULT_BYTES = 16_384
+# The selected channel may wait 30s for a permit, run for 60s, and finish
+# an in-flight synchronous read on its 60s socket timeout before returning an error.
+_NETWORK_SEARCH_TIMEOUT_SECONDS = 155.0
 _DEFAULT_FORMAL_BUSINESS_TABLE_NAMES = frozenset(
     {
         "formal_memory_records",
@@ -82,6 +93,30 @@ class _Handler:
         return self._callback(arguments, context)
 
 
+def _model_search_output(page: dict[str, Any]) -> dict[str, Any]:
+    pagination = page["pagination"]
+    rows = page["rows"]
+    output = {
+        **page["metadata"],
+        "success": bool(pagination["total_results"]),
+        "result_count": pagination["total_results"],
+        "top_5": rows,
+        "pagination": pagination,
+    }
+
+    def encoded_size(value: Any) -> int:
+        return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+    if encoded_size(output) > TOOL_RESULT_INLINE_MAX_BYTES:
+        # Preserve structured pagination, titles and snippets. Never shorten a URL into a new target.
+        links = (row for row in rows if isinstance(row.get("href"), str))
+        for row in sorted(links, key=lambda item: encoded_size(item["href"]), reverse=True):
+            row.update(href=None, url_omitted=True)
+            if encoded_size(output) <= TOOL_RESULT_INLINE_MAX_BYTES:
+                break
+    return output
+
+
 class XingshiCapabilityProvider:
     provider_id = "xingshi.graph"
 
@@ -94,6 +129,7 @@ class XingshiCapabilityProvider:
     ) -> None:
         self._workspace = workspace
         self._search_provider = search_provider
+        self._search_pages = SearchPages()
         self._system_event_access = system_event_access
         self._workspace_availability_provider = workspace_availability_provider
 
@@ -158,19 +194,28 @@ class XingshiCapabilityProvider:
                 "xsy_network_search",
                 (
                     "执行常规网络搜索，检索公开网页资料与来源，也可用于星识索引。"
-                    "渠道由北辰搜索设置决定，只传 query/limit，不传 provider、端点或 Key；"
+                    "渠道由北辰搜索设置决定，不传 provider、端点或 Key；"
                     "DeepSeek 搜索词最多128个Unicode字符。普通搜索与宿主浏览器按任务场景选择，"
                     "阅读、操作真实网页或搜索难以快速满足目标时可用浏览器，不设机械先后顺序。"
                     "无结果和失败如实返回，不自动换渠道、开浏览器或伪造证据。"
                     "backend/search_source只说明本次来源；local_no_api不表示未配置其他渠道或凭据。"
+                    "新查传 query（可选 limit）；续页只传 pagination 中的 snapshot_id 和下一页 page，"
+                    "只读同一快照，不再请求渠道。top_5 只含本页；url_omitted 表示链接过长未交付，不要猜补。\n"
+                    f"{SEARCH_STRATEGY_GUIDANCE}"
                 ),
                 {
                     "query": {"type": "string", "minLength": 1, "maxLength": 512},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 10},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": SEARCH_FETCH_LIMIT},
+                    "snapshot_id": {"type": "string", "minLength": 1, "maxLength": 128},
+                    "page": {"type": "integer", "minimum": 2},
+                    "after_miss": {
+                        "type": "string", "minLength": 1, "maxLength": 128,
+                        "description": "判断前次未命中、需要更换检索方案时，与新 query 一起传前次 snapshot_id。",
+                    },
                 },
                 self._network_search,
-                required=("query",),
                 strict=False,
+                timeout_seconds=_NETWORK_SEARCH_TIMEOUT_SECONDS,
             ),
             self._cap(
                 "xsy.text.segment",
@@ -393,6 +438,7 @@ class XingshiCapabilityProvider:
         required: tuple[str, ...] = (),
         side_effect: CapabilitySideEffect = CapabilitySideEffect.READ,
         strict: bool = True,
+        timeout_seconds: float | None = None,
     ) -> CapabilityRegistration:
         return CapabilityRegistration(
             definition=CapabilityDefinition(
@@ -409,6 +455,7 @@ class XingshiCapabilityProvider:
                 strict=strict,
                 foundational=True,
                 side_effect=side_effect,
+                timeout_seconds=timeout_seconds,
                 allowed_control_modes=(ControlMode.WORKSPACE, ControlMode.PROJECT),
             ),
             handler=_Handler(callback),
@@ -419,10 +466,33 @@ class XingshiCapabilityProvider:
         arguments: dict[str, Any],
         context: ToolExecutionContext,
     ) -> Any:
-        del context
-        if self._search_provider is None:
-            raise HubRuntimeError("hub.search.unavailable", "Search channel owner is not configured.")
-        return self._search_provider(query=str(arguments["query"]), limit=arguments.get("limit"))
+        thread = context.logical_work_thread
+        scope = (
+            context.run_id, context.runtime_generation, context.source.adapter, context.source.instance_id,
+            context.session.session_id, thread.thread_id if thread is not None else None,
+            thread.generation if thread is not None else None,
+        )
+        try:
+            if arguments.keys() == {"snapshot_id", "page"}:
+                page = self._search_pages.read(scope, arguments["snapshot_id"], arguments["page"])
+            elif "query" in arguments and arguments.keys() <= {"query", "limit", "after_miss"}:
+                if self._search_provider is None:
+                    raise HubRuntimeError("hub.search.unavailable", "未配置北辰搜索渠道。")
+                attempt = self._search_pages.begin(scope, after_miss=arguments.get("after_miss"))
+                result = self._search_provider(query=arguments["query"], limit=arguments.get("limit", SEARCH_FETCH_LIMIT))
+                page = self._search_pages.first(
+                    scope, result["_full_results"], attempt=attempt,
+                    metadata={key: result[key] for key in (
+                        "query", "backend", "search_source", "is_mock", "warning", "truncated",
+                    ) if key in result},
+                )
+            else:
+                raise HubRuntimeError(
+                    "hub.search.arguments_invalid", "新查只传 query、可选的 limit 和 after_miss；续页只传 snapshot_id 和 page。",
+                )
+        except SearchPageNotice as exc:
+            raise HubRuntimeError(f"hub.{exc.code}", exc.feedback) from None
+        return _model_search_output(page)
 
     def _text_segment(
         self,

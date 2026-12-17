@@ -390,7 +390,7 @@ impl PostgresConversationStore {
             let profile=tx.query_one("SELECT display_name,avatar_data_url FROM yichen_server.conversation_native_profiles
                 WHERE workspace_id=$1 AND actor_id=$2 FOR SHARE",&[&context.scope_id,&actor_id])
                 .map_err(|_|ServerConversationError::database())?;
-            let mut first_message=None;
+            let mut published = Vec::with_capacity(texts.len());
             let mut latest=thread;
             let live_key=personal_live_scope_key(&principal.host,&context.scope_id)?;
             for (index,(body,is_live)) in texts.into_iter().enumerate() {
@@ -406,10 +406,11 @@ impl PostgresConversationStore {
                 }
                 if is_live && let Some(body)=message.live_body(&principal.host.source_workspace_id,
                     yichen_contracts::BeichenActivityChannel::PersonalFramework) {live.push((live_key.clone(),body));}
-                if first_message.is_none() {first_message=Some(message.message_id.clone());}
+                published.push(message.message_id);
                 latest.latest_thread_sequence=message.thread_sequence;
             }
-            let first_message=first_message.ok_or_else(ServerConversationError::invalid)?;
+            publication::record(tx, &self.crypto, &context.scope_id, &latest.thread_id, &actor_id, &published)?;
+            let first_message = published.first().ok_or_else(ServerConversationError::invalid)?;
             let receipt=PersonalConversationPublicationReceipt {publication_id:request.publication_id.clone(),
                 receipt_id:random_hex::<16>(&self.crypto)?,source_workspace_id:principal.host.source_workspace_id.clone(),
                 source_device_id:principal.host.device_id.clone(),event_id:request.event_id.clone(),
@@ -768,22 +769,9 @@ pub(super) fn validate_public_output_for_scope_with_live(
             return Err(ServerConversationError::invalid());
         }
         let live=part["part_type"]=="text" && output["metadata"]["response_kind"]!="error";
-        let mut chunk = String::new();
-        let mut units = 0;
-        for character in text.chars() {
-            if units + character.len_utf16() > 4000 {
-                if !chunk.trim().is_empty() {
-                    texts.push((std::mem::take(&mut chunk),live));
-                } else {
-                    chunk.clear();
-                }
-                units = 0;
-            }
-            units += character.len_utf16();
-            chunk.push(character);
-        }
-        if !chunk.trim().is_empty() {
-            texts.push((chunk,live));
+        let body = yichen_contracts::ConversationContentV1::from_legacy_text(&expected, text);
+        for segment in body.message_segments().map_err(|_| ServerConversationError::invalid())? {
+            texts.push((segment.legacy_body(), live));
         }
         if texts.len() > 40 {
             return Err(ServerConversationError::invalid());

@@ -39,6 +39,7 @@ pub enum ResourceDatabaseAuthorityErrorKind {
     FormalItemChanged,
     SectionInvalid,
     CompletionConflict,
+    CommitAdmissionDenied,
     ManagedPathInvalid,
     ArtifactUnavailable,
     ArtifactDigestMismatch,
@@ -83,6 +84,9 @@ impl ResourceDatabaseAuthorityError {
             }
             ResourceDatabaseAuthorityErrorKind::CompletionConflict => {
                 "resource.database_index.completion_conflict"
+            }
+            ResourceDatabaseAuthorityErrorKind::CommitAdmissionDenied => {
+                "resource.database_index.commit_admission_denied"
             }
             ResourceDatabaseAuthorityErrorKind::ManagedPathInvalid => {
                 "resource.database_index.managed_path_invalid"
@@ -278,6 +282,7 @@ pub fn inspect_resource_database_completion(
     let root = package_root(credential_path)?;
     let current_source = resolve_current_source(
         &root,
+        resource_id,
         formal_item(&document.items, item_id)?,
         source_relative_ref,
     )?;
@@ -340,6 +345,7 @@ pub fn resolve_current_resource_database_source(
         .ok_or_else(|| authority_error(ResourceDatabaseAuthorityErrorKind::FormalItemMissing))?;
     resolve_current_source(
         &package_root(credential_path)?,
+        resource_id,
         formal_item(&document.items, item_id)?,
         source_relative_ref,
     )
@@ -349,6 +355,15 @@ pub fn resolve_current_resource_database_source(
 /// A failed YCR write may leave unreferenced files but can never claim success.
 pub fn commit_resource_database_index(
     request: ResourceDatabaseCommitRequest<'_>,
+) -> Result<ResourceDatabaseCommitResult, ResourceDatabaseAuthorityError> {
+    commit_resource_database_index_with_admission(request, || Some(()))
+}
+
+/// Prepare immutable artifacts outside the session fence. The desktop owner
+/// holds its current identity lease only across the credential replacement.
+pub fn commit_resource_database_index_with_admission<G>(
+    request: ResourceDatabaseCommitRequest<'_>,
+    enter: impl FnOnce() -> Option<G>,
 ) -> Result<ResourceDatabaseCommitResult, ResourceDatabaseAuthorityError> {
     validate_commit_request(&request)?;
     let _lock = lock_and_recover(request.credential_path)?;
@@ -365,6 +380,7 @@ pub fn commit_resource_database_index(
     let root = package_root(request.credential_path)?;
     let current_source = resolve_current_source(
         &root,
+        request.resource_id,
         formal_item(&existing.items, &request.expected_source.item_id)?,
         &request.expected_source.source_relative_ref,
     )?;
@@ -521,9 +537,13 @@ pub fn commit_resource_database_index(
         &ResourceIndexArtifactCommitPolicy::Preserve,
     )
     .map_err(|_| authority_error(ResourceDatabaseAuthorityErrorKind::IndexDocumentInvalid))?;
-    replace_package(request.credential_path, &package)
-        .map_err(|_| authority_error(ResourceDatabaseAuthorityErrorKind::WriteFailed))?;
-
+    {
+        let _admitted = enter().ok_or_else(|| {
+            authority_error(ResourceDatabaseAuthorityErrorKind::CommitAdmissionDenied)
+        })?;
+        replace_package(request.credential_path, &package)
+            .map_err(|_| authority_error(ResourceDatabaseAuthorityErrorKind::WriteFailed))?;
+    }
     if let Some(previous) = previous {
         remove_unreferenced_old_artifacts(&root, &next.published_sections, &previous, &section);
     }
@@ -581,6 +601,7 @@ pub fn publish_resource_database_index(
     let root = package_root(request.credential_path)?;
     let current_source = resolve_current_source(
         &root,
+        request.resource_id,
         formal_item(&existing.items, &request.expected_source.item_id)?,
         &request.expected_source.source_relative_ref,
     )?;
@@ -743,6 +764,7 @@ pub fn read_resource_database_published_document(
     let root = package_root(credential_path)?;
     let current_source = resolve_current_source(
         &root,
+        resource_id,
         formal_item(&document.items, item_id)?,
         &section.source.source_relative_ref,
     )?;
@@ -760,8 +782,78 @@ pub fn read_resource_database_published_document(
     }))
 }
 
-/// Enumerates every currently valid package-local database document. This is
-/// sufficient to rebuild a disposable central query cache after migration.
+/// Read the credential's current generation for a compare-and-swap. This is
+/// not a completion proof: opening a published document also verifies its source and artifacts.
+pub fn read_resource_database_publication_head(
+    credential_path: &Path,
+    resource_id: u64,
+    item_id: &str,
+) -> Result<Option<ResourceDatabaseIndexSection>, ResourceDatabaseAuthorityError> {
+    if !credential_path.is_absolute() || resource_id == 0 || item_id.trim().is_empty() {
+        return Err(authority_error(
+            ResourceDatabaseAuthorityErrorKind::InvalidRequest,
+        ));
+    }
+    let _lock = lock_and_recover(credential_path)?;
+    let package = read_package(credential_path)
+        .map_err(|_| authority_error(ResourceDatabaseAuthorityErrorKind::CredentialUnavailable))?;
+    if package.credential.resource_id != resource_id {
+        return Err(authority_error(
+            ResourceDatabaseAuthorityErrorKind::CredentialMismatch,
+        ));
+    }
+    let document = read_existing_index_document(&package)
+        .map_err(|_| authority_error(ResourceDatabaseAuthorityErrorKind::IndexDocumentInvalid))?
+        .ok_or_else(|| authority_error(ResourceDatabaseAuthorityErrorKind::FormalItemMissing))?;
+    formal_item(&document.items, item_id)?;
+    database_section_for_item(&document.published_sections, item_id).map_err(authority_error)
+}
+
+/// Results are per item, including any malformed or duplicate section.
+pub type ResourceDatabasePublicationHeads =
+    BTreeMap<String, Result<ResourceDatabaseIndexSection, ResourceDatabaseAuthorityErrorKind>>;
+
+/// A list view reads one credential, not the whole source and artifacts for
+/// every item. A broken section with a known owner does not hide its siblings.
+pub fn read_resource_database_publication_heads(
+    credential_path: &Path,
+    resource_id: u64,
+) -> Result<ResourceDatabasePublicationHeads, ResourceDatabaseAuthorityError> {
+    let _lock = lock_and_recover(credential_path)?;
+    let pkg = read_package(credential_path)
+        .map_err(|_| authority_error(ResourceDatabaseAuthorityErrorKind::CredentialUnavailable))?;
+    if pkg.credential.resource_id != resource_id {
+        return Err(authority_error(
+            ResourceDatabaseAuthorityErrorKind::CredentialMismatch,
+        ));
+    }
+    let mut result = BTreeMap::new();
+    let Some(doc) = read_existing_index_document(&pkg)
+        .map_err(|_| authority_error(ResourceDatabaseAuthorityErrorKind::IndexDocumentInvalid))?
+    else {
+        return Ok(result);
+    };
+    for raw in &doc.published_sections {
+        if raw["schema_id"] != RESOURCE_DATABASE_INDEX_SECTION_SCHEMA_ID {
+            continue;
+        }
+        let id = raw
+            .pointer("/source/item_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| authority_error(ResourceDatabaseAuthorityErrorKind::SectionInvalid))?;
+        let section = serde_json::from_value::<ResourceDatabaseIndexSection>(raw.clone())
+            .ok()
+            .filter(|section| section.validate().is_ok())
+            .ok_or(ResourceDatabaseAuthorityErrorKind::SectionInvalid);
+        result
+            .entry(id.to_owned())
+            .and_modify(|old| *old = Err(ResourceDatabaseAuthorityErrorKind::SectionInvalid))
+            .or_insert(section);
+    }
+    Ok(result)
+}
+
+/// Enumerates verified contents for rebuilding a disposable search cache.
 pub fn read_all_resource_database_documents(
     credential_path: &Path,
     resource_id: u64,
@@ -805,6 +897,7 @@ pub fn read_all_resource_database_documents(
         }
         let current_source = resolve_current_source(
             &root,
+            resource_id,
             formal_item(&document.items, &section.source.item_id)?,
             &section.source.source_relative_ref,
         )?;
@@ -884,7 +977,7 @@ pub fn read_resource_database_gate_items(
     let document = read_existing_index_document(&package)
         .map_err(|_| authority_error(ResourceDatabaseAuthorityErrorKind::IndexDocumentInvalid))?
         .ok_or_else(|| authority_error(ResourceDatabaseAuthorityErrorKind::IndexDocumentInvalid))?;
-    project_resource_database_gate_items(&document)
+    project_resource_database_gate_items(&document, resource_id)
 }
 
 /// Fast credential-only database completion projection shared by the task gate
@@ -892,6 +985,7 @@ pub fn read_resource_database_gate_items(
 /// but does not touch source files or material artifacts.
 pub(crate) fn project_resource_database_gate_items(
     document: &ResourceIndexDocument,
+    resource_id: u64,
 ) -> Result<Vec<ResourceDatabaseGateItem>, ResourceDatabaseAuthorityError> {
     let formal_items = document
         .items
@@ -934,10 +1028,11 @@ pub(crate) fn project_resource_database_gate_items(
         }
         let current_item_projection = resource_database_item_projection_sha256(formal_item)?;
         if section.source.item_projection_sha256 != current_item_projection
-            || !formal_item
-                .source_refs
-                .iter()
-                .any(|source| source.relative_ref == section.source.source_relative_ref)
+            || !source_ref_matches(
+                resource_id,
+                formal_item,
+                &section.source.source_relative_ref,
+            )
         {
             continue;
         }
@@ -977,16 +1072,68 @@ fn formal_item<'a>(
         .ok_or_else(|| authority_error(ResourceDatabaseAuthorityErrorKind::FormalItemMissing))
 }
 
+/// Returns one exact file boundary. Labels alone (including containment labels)
+/// are not paths: when no machine ref survived, require the original stable ID.
+#[must_use]
+pub fn resource_database_single_file_ref(
+    resource_id: u64,
+    item: &ResourceManagerResourceItem,
+) -> Option<String> {
+    if item.boundary_kind != Some(yichen_contracts::ResourceBoundaryKind::SingleFile) {
+        return None;
+    }
+    let mut boundaries = item
+        .source_refs
+        .iter()
+        .filter(|source| source.role == "resource_boundary");
+    if let Some(one) = boundaries.next() {
+        return boundaries
+            .next()
+            .is_none()
+            .then(|| one.relative_ref.clone());
+    }
+    if let [one] = item.source_refs.as_slice() {
+        return Some(one.relative_ref.clone());
+    }
+    if !item.source_refs.is_empty() {
+        return None;
+    }
+    let [label] = item.source_labels.as_slice() else {
+        return None;
+    };
+    let group_candidate = item
+        .containing_group
+        .as_ref()
+        .map(|group| format!("{group}/{label}"));
+    std::iter::once(label.clone())
+        .chain(group_candidate)
+        .find(|candidate| {
+            crate::resource_boundary_index::resource_boundary_item_id(resource_id, candidate)
+                .ok()
+                .as_deref()
+                == Some(&item.item_id)
+        })
+}
+
+fn source_ref_matches(
+    resource_id: u64,
+    item: &ResourceManagerResourceItem,
+    relative: &str,
+) -> bool {
+    item.source_refs
+        .iter()
+        .any(|source| source.relative_ref == relative)
+        || (item.source_refs.is_empty()
+            && resource_database_single_file_ref(resource_id, item).as_deref() == Some(relative))
+}
+
 fn resolve_current_source(
     root: &Path,
+    resource_id: u64,
     item: &ResourceManagerResourceItem,
     source_relative_ref: &str,
 ) -> Result<ResourceDatabaseSourceBinding, ResourceDatabaseAuthorityError> {
-    if !item
-        .source_refs
-        .iter()
-        .any(|source| source.relative_ref == source_relative_ref)
-    {
+    if !source_ref_matches(resource_id, item, source_relative_ref) {
         return Err(authority_error(
             ResourceDatabaseAuthorityErrorKind::FormalItemMissing,
         ));
@@ -1007,6 +1154,13 @@ fn database_section_for_item(
     for raw in sections {
         if raw.get("schema_id").and_then(serde_json::Value::as_str)
             != Some(RESOURCE_DATABASE_INDEX_SECTION_SCHEMA_ID)
+        {
+            continue;
+        }
+        if raw
+            .pointer("/source/item_id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| id != item_id)
         {
             continue;
         }
@@ -1699,6 +1853,10 @@ mod tests {
         let mut corrupt = valid;
         corrupt.classification_id = "changed-without-digest".to_owned();
         let corrupt_raw = serde_json::to_value(corrupt).expect("corrupt JSON");
+        assert_eq!(
+            database_section_for_item(std::slice::from_ref(&corrupt_raw), "other-item").unwrap(),
+            None
+        );
         assert!(raw_database_section_fence(std::slice::from_ref(&corrupt_raw), "item-1").is_some());
         assert_eq!(
             database_section_for_item(&[corrupt_raw], "item-1"),
@@ -1710,7 +1868,7 @@ mod tests {
     fn gate_projection_uses_only_validated_typed_database_sections() {
         let mut document = gate_document();
         document.items[0].knowledge_indexed = true;
-        let gate = project_resource_database_gate_items(&document).expect("empty section list");
+        let gate = project_resource_database_gate_items(&document, 1).expect("empty section list");
         assert!(
             !gate[0].database_indexed,
             "item booleans are never authority"
@@ -1721,11 +1879,11 @@ mod tests {
             serde_json::to_value(current_database_section(&document, "item-1"))
                 .expect("typed section serializes"),
         ];
-        let gate = project_resource_database_gate_items(&document).expect("valid typed section");
+        let gate = project_resource_database_gate_items(&document, 1).expect("valid typed section");
         assert!(gate[0].database_indexed);
 
         document.items[0].source_refs[0].relative_ref = "renamed.txt".to_owned();
-        let gate = project_resource_database_gate_items(&document)
+        let gate = project_resource_database_gate_items(&document, 1)
             .expect("a stale source is reindexable rather than complete");
         assert!(!gate[0].database_indexed);
         document.items[0].source_refs[0].relative_ref = "source.txt".to_owned();
@@ -1735,7 +1893,7 @@ mod tests {
         document.published_sections =
             vec![serde_json::to_value(malformed).expect("tampered section serializes")];
         assert_eq!(
-            project_resource_database_gate_items(&document)
+            project_resource_database_gate_items(&document, 1)
                 .expect_err("an invalid typed section cannot pass the gate")
                 .kind(),
             ResourceDatabaseAuthorityErrorKind::SectionInvalid
@@ -1756,5 +1914,22 @@ mod tests {
             resource_database_item_projection_sha256(&item).expect("changed source fence"),
             initial
         );
+    }
+
+    #[test]
+    fn label_only_file_requires_the_original_identity_not_a_guessed_path() {
+        let mut item = formal_item("initial");
+        item.source_refs.clear();
+        item.containing_group = Some("group".into());
+        item.item_id =
+            crate::resource_boundary_index::resource_boundary_item_id(17, "group/source.txt")
+                .unwrap();
+        assert_eq!(
+            resource_database_single_file_ref(17, &item).as_deref(),
+            Some("group/source.txt")
+        );
+        assert!(resource_database_single_file_ref(18, &item).is_none());
+        item.containing_group = Some("similar".into());
+        assert!(resource_database_single_file_ref(17, &item).is_none());
     }
 }

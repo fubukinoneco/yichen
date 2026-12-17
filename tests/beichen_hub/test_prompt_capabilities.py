@@ -1,4 +1,5 @@
 import pytest
+from jsonschema import Draft202012Validator
 
 from core.beichen_hub import (
     AbilityGroup,
@@ -198,9 +199,15 @@ def test_request_input_tool_description_limits_lookup_to_the_missing_information
     tool = definition.to_tool_definition()
     assert tool.name == "beichen_request_input"
     assert tool.parameters["required"] == ["prompt"]
-    assert set(tool.parameters["properties"]) == {"prompt", "expected_format"}
+    assert set(tool.parameters["properties"]) == {"prompt", "expected_format", "options"}
     assert tool.parameters["additionalProperties"] is False
     assert tool.strict is True
+    validator = Draft202012Validator(tool.parameters)
+    question = {"prompt": "Which file?"}
+    assert validator.is_valid(question)
+    assert validator.is_valid({**question, "expected_format": {"type": "string"}, "options": ["A", "B", "C"]})
+    for invalid_options in ("A", ["A", "B", "C", "D"], [1], [" \t"], ["A" * 241]):
+        assert not validator.is_valid({**question, "options": invalid_options})
     assert "只核对有望补足当前缺口的可信来源，已有合用证据直接复用" in tool.description
     assert "仍缺只有用户能提供的必要信息" in tool.description
     assert "能力/记忆/状态检索" not in tool.description

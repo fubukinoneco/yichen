@@ -33,16 +33,25 @@ pub(crate) fn conversation_user_display_text(payload: &Value) -> String {
         return text.to_owned();
     }
     let interaction = payload.get("interaction_response").and_then(|value| {
-        serde_json::from_value::<BeichenConversationInteractionResponse>(value.clone()).ok()
+        let response =
+            serde_json::from_value::<BeichenConversationInteractionResponse>(value.clone()).ok()?;
+        response.validate().ok()?;
+        Some(response)
     });
     // This is a display receipt, not text to submit to the model or the approval parser.
-    match interaction.map(|value| (value.kind, value.decision)) {
-        Some((Kind::Confirmation, Some(Decision::Accepted))) => "确认执行",
-        Some((Kind::Confirmation, Some(Decision::Rejected))) => "拒绝执行",
-        Some((_, Some(Decision::Cancelled))) => "取消任务",
-        _ => text,
+    let Some(interaction) = interaction else {
+        return text.to_owned();
+    };
+    let label = match (interaction.kind, interaction.decision) {
+        (Kind::Confirmation, Some(Decision::Accepted)) => "确认执行",
+        (Kind::Confirmation, Some(Decision::Rejected)) => "拒绝执行",
+        (_, Some(Decision::Cancelled)) => "取消任务",
+        _ => return text.to_owned(),
+    };
+    match interaction.decision_feedback {
+        Some(feedback) => format!("{label}：{}", feedback.trim()),
+        None => label.to_owned(),
     }
-    .to_owned()
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -994,6 +1003,18 @@ mod tests {
             assert_eq!(
                 conversation_user_display_text(&serde_json::json!({"text": text})),
                 text
+            );
+        }
+        for (decision, label) in [("accepted", "确认执行"), ("rejected", "拒绝执行")] {
+            assert_eq!(
+                conversation_user_display_text(&serde_json::json!({
+                    "text": "", "interaction_response": {
+                        "run_id": "run-1", "interaction_id": "interaction-1",
+                        "kind": "confirmation", "decision": decision,
+                        "decision_feedback": "请核一下结果"
+                    }
+                })),
+                format!("{label}：请核一下结果")
             );
         }
         assert_eq!(

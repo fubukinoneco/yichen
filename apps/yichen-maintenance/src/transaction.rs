@@ -24,6 +24,7 @@ const REVIEWED_SHORT_PROGRAM_SCOPE: &str = "whole_release_program_only_reviewed_
 const BROWSER_MODULE_V2_PROGRAM_SCOPE: &str = "whole_release_program_only_reviewed_browser_module_v2";
 const LOCAL_021_PROGRAM_SCOPE: &str = "whole_release_program_only_reviewed_local_020_to_021";
 const LOCAL_022_PROGRAM_SCOPE: &str = "whole_release_program_only_reviewed_local_021_to_022";
+const LOCAL_024_PROGRAM_SCOPE: &str = "whole_release_program_only_reviewed_local_023_to_024";
 const P17_BOOTSTRAP_SCOPE: &str = "whole_release_program_only_deferred_p17_server_schema_35_to_36";
 const SHORT_JOURNAL: u32 = 3;
 
@@ -37,6 +38,8 @@ pub use retention::{BackupFormat, BackupRetentionApproval, BackupRetentionOffer,
 mod p17_recovery;
 #[cfg(windows)]
 pub use p17_recovery::{P17RecoveryReceipt, recover_p17_bootstrap};
+#[cfg(windows)]
+pub use p17_recovery::{Local023To024RecoveryReceipt, recover_local_023_to_024};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,10 +105,21 @@ pub(crate) struct P17BootstrapBinding {
     original_activation_json: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Local023To024Binding {
+    schema_version: u32,
+    recovery_owner: DirectoryIdentity,
+    old_data_members_dacl_sha256: String,
+    live_data_root_dacl_sha256: String,
+    helper_sha256: String,
+}
+
 impl MaintenanceJournal {
     pub(crate) fn retains_deferred_owner_backup(&self) -> bool {
         self.p17_bootstrap.is_some() || self.program_only_validation.as_ref()
-            .is_some_and(|validation| validation.scope == P17_BOOTSTRAP_SCOPE)
+            .is_some_and(|validation| matches!(validation.scope.as_str(), P17_BOOTSTRAP_SCOPE | LOCAL_024_PROGRAM_SCOPE))
+            || self.recovery_point.as_ref().is_some_and(|point| point.local_023_to_024.is_some())
     }
 }
 
@@ -277,6 +291,9 @@ fn classify_new_transaction(candidate: &PortableRelease, current: &PortableRelea
     if transition == ProgramOnlyTransition::ReviewedBrowserModuleV2OwnerForward && !matches!(entry, UpdateEntry::Installer(_)) {
         return Err("maintenance.reviewed_owner_forward_requires_installer".into());
     }
+    if transition == ProgramOnlyTransition::ReviewedLocal023To024 && !matches!(entry, UpdateEntry::Installer(_)) {
+        return Err("maintenance.local_023_to_024_verified_setup_required".into());
+    }
     let formal_desktop = formal_upgrade::targets(&candidate.version)
         && transition == ProgramOnlyTransition::SameBrowserModuleV2Contract;
     match entry {
@@ -304,6 +321,7 @@ fn inspect_start(request: &MaintenanceRequest, entry: UpdateEntry<'_>) -> Mainte
     candidate_release.validate_update_package()?;
     let transition = classify_new_transaction(&candidate_release, &current_release, entry)?;
     let backup_format = retention::format(&request, &current_release, &candidate_release)?;
+    require_local_024_backup_plan(transition, backup_format, &current_release, &candidate_release)?;
     if candidate_release.build_id.as_deref() != Some(&request.expected_build_id) {
         return Err("maintenance.selected_build_changed".into());
     }
@@ -316,6 +334,19 @@ fn inspect_start(request: &MaintenanceRequest, entry: UpdateEntry<'_>) -> Mainte
     Ok(MaintenancePreview { pending: read_pending(&request.program_root, &request.data_root)?,
         request, current_release, candidate_release, postgres_major_version, retention_offer: plan.retention_offer().cloned(),
         backup_format, data_scope: UpdateBackupPlan::for_transition(backup_format, transition).scope, transition })
+}
+
+fn require_local_024_backup_plan(transition: ProgramOnlyTransition, format: BackupFormat,
+    current: &PortableRelease, candidate: &PortableRelease) -> MaintenanceResult<()> {
+    if transition == ProgramOnlyTransition::ReviewedLocal023To024 {
+        if format != BackupFormat::DataOnlyV2 {
+            return Err("maintenance.local_023_to_024_native_cold_backup_required".into());
+        }
+        if candidate.has_detached_builtin_models() != current.has_detached_builtin_models() {
+            return Err("maintenance.local_023_to_024_model_storage_transition_not_reviewed".into());
+        }
+    }
+    Ok(())
 }
 
 struct ActivationPlan {
@@ -886,12 +917,17 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
     let candidate_manifest = PortableRelease::read(&request.candidate_root)?;
     let transition = classify(&candidate_manifest, &current)?;
     let format = retention::format(&request, &current, &candidate_manifest)?;
+    require_local_024_backup_plan(transition, format, &current, &candidate_manifest)?;
     let backup = UpdateBackupPlan::for_transition(format, transition);
     if expected_backup.is_some_and(|expected| expected != backup) {
         return Err("maintenance.backup_format_changed".into());
     }
     let data_only = format == BackupFormat::DataOnlyV2;
     let data_scope = backup.scope;
+    let local_024 = transition == ProgramOnlyTransition::ReviewedLocal023To024;
+    if local_024 && (expected_installer.is_none() || archive.is_none()) {
+        return Err("maintenance.local_023_to_024_verified_setup_required".into());
+    }
     let detached_models = candidate_manifest.has_detached_builtin_models();
     if detached_models && (archive.is_none() || !data_only) {
         return Err("maintenance.builtin_models.verified_archive_update_required".into());
@@ -903,7 +939,11 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
     }
     progress::range(51, 55);
     progress::stage("verifying_program");
-    if archive.is_some() {
+    if local_024 {
+        // This exact predecessor is also the only runnable recovery program.
+        // A critical-only check would allow a bad noncritical member through.
+        current.verify_installed_program_for_update(&request.program_root, installation, detached_models)
+    } else if archive.is_some() {
         crate::manifest::fast_program::verify_previous_critical_program_for_update(&current, &request.program_root, installation, detached_models)
     } else { current.verify_installed_program(&request.program_root) }
         .map_err(|_| "maintenance.program_extensions_require_manual_preservation")?;
@@ -920,7 +960,7 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
     #[cfg(windows)]
     let retirement = plan.retirement;
     prove_space_budget(&request, old_base.as_ref(), &candidate_manifest, data_only, data_scope,
-        archive.as_ref().map(|source| source.framework_size_bytes()))?;
+        archive.as_ref().map(|source| source.framework_size_bytes()), local_024)?;
     let p17 = transition == ProgramOnlyTransition::ReviewedP17DeferredServerMigration;
     #[cfg(not(windows))]
     if p17 || !data_scope.is_full() { return Err("maintenance.p17_recovery_platform_unsupported".into()); }
@@ -949,7 +989,7 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
     let release = candidate_manifest;
     save_journal(path, journal, MaintenancePhase::BackingUp)?;
     #[cfg(windows)]
-    let mut p17_dacl_sha256 = None;
+    let mut recovery_dacl_sha256 = None;
     for (name, source, data) in [("old-program", &request.program_root, false), ("old-data", &request.data_root, true)] {
         if !data && data_only { continue; }
         let target = session.join(name); fs::create_dir(&target).map_err(|_| "maintenance.backup_directory_unavailable")?;
@@ -965,7 +1005,7 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
             if p17 || !data_scope.is_full() {
                 let digest = if !data_scope.is_full() { tree::copy_scoped_cold_data(source, &target, data_scope)? }
                     else { tree::copy_cold_data_for_p17(source, &target)? };
-                if p17 { p17_dacl_sha256 = Some(digest); }
+                if p17 || local_024 { recovery_dacl_sha256 = Some(digest); }
                 continue;
             }
             tree::copy_tree(source, &target, true)?;
@@ -1021,12 +1061,18 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
             } else { None };
             journal.recovery_point = Some(retention::capture_point(&request, session, &current, &release, original,
                 archive.as_ref().map(|source| source.manifest_bytes()), retirement.as_ref(), moves)?);
+            if local_024 {
+                let binding = p17_recovery::create_local_024_binding(&request, session, &release, &inventory,
+                    recovery_dacl_sha256.take().ok_or("maintenance.local_023_to_024_recovery_dacl_unproved")?)
+                    .map_err(p17_recovery::local_024_error)?;
+                journal.recovery_point.as_mut().ok_or("maintenance.recovery_point_invalid")?.local_023_to_024 = Some(binding);
+            }
             retention::validate_layout(journal)?;
         }
         if p17 {
             p17_recovery::validate_restore_names(&inventory)?;
             journal.p17_bootstrap = Some(p17_recovery::create_binding(&request, session, &retention::program_path(session, journal),
-                &release, p17_dacl_sha256.ok_or("maintenance.p17_recovery_dacl_unproved")?, original)?);
+                &release, recovery_dacl_sha256.ok_or("maintenance.p17_recovery_dacl_unproved")?, original)?);
         }
     }
     save_journal(path, journal, MaintenancePhase::BackupComplete)?;
@@ -1108,6 +1154,10 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
     #[cfg(windows)]
     if data_only {
         retention::require_precommit_selection(session, journal)?;
+        if local_024 {
+            crate::automatic_backup::verify_data_snapshot_identity(&request)?;
+            p17_recovery::verify_local_024_binding(journal, session, &installed, &inventory).map_err(p17_recovery::local_024_error)?;
+        }
         if let Some(movement) = journal.recovery_point.as_ref().and_then(|point| point.builtin_model_move.as_ref()) {
             progress::stage("preserving_builtin_models");
             movement.move_to_stable(installation, &request.program_root)?;
@@ -1133,6 +1183,7 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
             ProgramOnlyTransition::ReviewedBrowserModuleV2 | ProgramOnlyTransition::ReviewedBrowserModuleV2OwnerForward => BROWSER_MODULE_V2_PROGRAM_SCOPE,
             ProgramOnlyTransition::ReviewedLocal020To021 => LOCAL_021_PROGRAM_SCOPE,
             ProgramOnlyTransition::ReviewedLocal021To022 => LOCAL_022_PROGRAM_SCOPE,
+            ProgramOnlyTransition::ReviewedLocal023To024 => LOCAL_024_PROGRAM_SCOPE,
             ProgramOnlyTransition::ReviewedP17DeferredServerMigration => P17_BOOTSTRAP_SCOPE,
         }.into(), data_snapshot_unchanged: true,
         owner_contracts_unchanged: matches!(transition, ProgramOnlyTransition::SameContract | ProgramOnlyTransition::SameBrowserModuleV2Contract),
@@ -1140,7 +1191,7 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
         legacy_browser_cleanup: transition.is_browser_module_v2_first_switch()
             .then(|| legacy_browser_cleanup::retained_receipt(data_scope, &retained, &cold)).flatten(),
     });
-    if p17 || matches!(transition, ProgramOnlyTransition::ReviewedBrowserModuleV2OwnerForward
+    if p17 || local_024 || matches!(transition, ProgramOnlyTransition::ReviewedBrowserModuleV2OwnerForward
         | ProgramOnlyTransition::ReviewedLocal020To021 | ProgramOnlyTransition::ReviewedLocal021To022) {
         validate_program_only_receipt(journal, transition)?;
     }
@@ -1194,11 +1245,12 @@ fn validate_inspection(journal: &MaintenanceJournal, transition: ProgramOnlyTran
     if transition == ProgramOnlyTransition::ReviewedBrowserModuleV2OwnerForward { validate_owner_forward_inspection(report)?; }
     if transition == ProgramOnlyTransition::ReviewedLocal020To021 { validate_local_021_inspection(report)?; }
     if transition == ProgramOnlyTransition::ReviewedLocal021To022 { validate_local_022_inspection(report)?; }
+    if transition == ProgramOnlyTransition::ReviewedLocal023To024 { validate_local_024_inspection(report)?; }
     deferred_memes::inspect_evidence(report, transition)
 }
 
 fn prove_space_budget(request: &MaintenanceRequest, old_base: Option<&PortableRelease>, next: &PortableRelease,
-    data_only: bool, data_scope: BackupDataScope, expanded_archive_bytes: Option<u64>) -> MaintenanceResult<()> {
+    data_only: bool, data_scope: BackupDataScope, expanded_archive_bytes: Option<u64>, retain_independent_helper: bool) -> MaintenanceResult<()> {
     let total = |inventory: tree::TreeInventory| inventory.files.into_iter()
         .try_fold(0u64, |sum, entry| sum.checked_add(entry.size_bytes).ok_or("maintenance.space_budget_overflow"));
     let candidate = match expanded_archive_bytes { Some(bytes) => bytes, None => total(tree::inventory(&request.candidate_root, false)?)? };
@@ -1211,8 +1263,13 @@ fn prove_space_budget(request: &MaintenanceRequest, old_base: Option<&PortableRe
         .try_fold(0u64, |sum, entry| sum.checked_add(entry.size_bytes).ok_or("maintenance.space_budget_overflow"));
     let old_entrypoints = old_base.map(extra).transpose()?.unwrap_or(0);
     let new_entrypoints = if old_base.is_some() { extra(next)? } else { 0 };
+    let recovery_helper = if retain_independent_helper {
+        next.program_files.iter().find(|entry| entry.path == crate::manifest::HELPER_PATH)
+            .ok_or("maintenance.local_023_to_024_recovery_helper_unproved")?.size_bytes
+    } else { 0 };
     let backup = program.checked_add(data).and_then(|bytes| bytes.checked_mul(2))
         .and_then(|bytes| bytes.checked_add(old_entrypoints))
+        .and_then(|bytes| bytes.checked_add(recovery_helper))
         .and_then(|bytes| bytes.checked_add(if data_only { 0 } else { candidate })).and_then(|bytes| bytes.checked_add(64 * 1024 * 1024))
         .ok_or("maintenance.space_budget_overflow")?;
     let installation = candidate.checked_add(old_entrypoints).and_then(|bytes| bytes.checked_add(new_entrypoints))
@@ -1424,6 +1481,12 @@ pub fn complete_program_only_update(path: &Path, timeout: Duration) -> Maintenan
         p17_recovery::verify_cold_binding(request, session, &retention::program_path(session, &journal), &candidate, receipt, inventory.data_scope,
             journal.p17_bootstrap.as_ref().ok_or("maintenance.p17_recovery_evidence_missing")?)?;
     }
+    if transition == ProgramOnlyTransition::ReviewedLocal023To024 {
+        #[cfg(not(windows))]
+        return Err("maintenance.local_023_to_024_recovery_platform_unsupported".into());
+        #[cfg(windows)]
+        p17_recovery::verify_local_024_binding(&journal, session, &candidate, &inventory).map_err(p17_recovery::local_024_error)?;
+    }
     if let Some(base) = handoff_base(&journal, transition)? {
         #[cfg(windows)]
         handoff::verify(request.installation_root(), &base, &candidate,
@@ -1459,6 +1522,7 @@ fn validate_program_only_receipt(journal: &MaintenanceJournal, transition: Progr
             (BROWSER_MODULE_V2_PROGRAM_SCOPE, false),
         ProgramOnlyTransition::ReviewedLocal020To021 => (LOCAL_021_PROGRAM_SCOPE, false),
         ProgramOnlyTransition::ReviewedLocal021To022 => (LOCAL_022_PROGRAM_SCOPE, false),
+        ProgramOnlyTransition::ReviewedLocal023To024 => (LOCAL_024_PROGRAM_SCOPE, false),
         ProgramOnlyTransition::ReviewedP17DeferredServerMigration => (P17_BOOTSTRAP_SCOPE, false),
     };
     if receipt.scope != scope || receipt.owner_contracts_unchanged != unchanged || !receipt.data_snapshot_unchanged
@@ -1487,6 +1551,13 @@ fn validate_program_only_receipt(journal: &MaintenanceJournal, transition: Progr
             return Err("maintenance.program_only_commit_not_available".into());
         }
         validate_local_022_inspection(journal.read_only_inspection.as_ref().ok_or("maintenance.data_inspection_invalid")?)?;
+    }
+    if transition == ProgramOnlyTransition::ReviewedLocal023To024 {
+        if journal.recovery_point.as_ref().and_then(|point| point.local_023_to_024.as_ref()).is_none()
+            || journal.owner_validation.is_some() || journal.p17_bootstrap.is_some() {
+            return Err("maintenance.local_023_to_024_recovery_evidence_missing".into());
+        }
+        validate_local_024_inspection(journal.read_only_inspection.as_ref().ok_or("maintenance.data_inspection_invalid")?)?;
     }
     if reviewed_declaration(transition) {
         validate_reviewed_a08_inspection(journal.read_only_inspection.as_ref().ok_or("maintenance.data_inspection_invalid")?)?;
@@ -1539,6 +1610,15 @@ fn validate_local_022_inspection(inspection: &serde_json::Value) -> MaintenanceR
                 files.get(*name).and_then(serde_json::Value::as_u64).is_none_or(|count| count > 1024)
             })) {
         return Err("maintenance.local_021_to_022_read_only_inspection_unproved".into());
+    }
+    Ok(())
+}
+
+fn validate_local_024_inspection(inspection: &serde_json::Value) -> MaintenanceResult<()> {
+    validate_reviewed_a08_inspection(inspection)?;
+    if inspection["supported_design_layout"] != 5 || inspection["database_validation"] != "authenticated_owner_startup"
+        || inspection["custom_sql_schema_matching_required"] != false {
+        return Err("maintenance.local_023_to_024_read_only_inspection_unproved".into());
     }
     Ok(())
 }

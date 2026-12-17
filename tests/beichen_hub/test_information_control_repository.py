@@ -55,6 +55,7 @@ from core.beichen_hub.information_control.repository import (
 from core.beichen_hub.information_control.state import InformationRecordStatus
 
 from .runtime_factories import message_event
+from .runtime_state_fixtures import reverse_runtime_migrations_sql
 
 
 def _service(tmp_path) -> RuntimeStateService:
@@ -215,8 +216,7 @@ def test_fresh_schema_and_v9_migration_share_runtime_database(tmp_path) -> None:
     path = tmp_path / "runtime_state.sqlite3"
     with sqlite3.connect(path) as connection:
         connection.execute("PRAGMA foreign_keys = OFF")
-        connection.execute("ALTER TABLE response_outbox DROP COLUMN prepared_delivery")
-        connection.execute("DROP INDEX idx_agent_tasks_post_ack_release")
+        connection.executescript(reverse_runtime_migrations_sql(22))
         connection.execute("DROP INDEX idx_occurrence_notification")
         connection.execute("ALTER TABLE response_outbox DROP COLUMN sent_at")
         connection.execute(
@@ -235,24 +235,6 @@ def test_fresh_schema_and_v9_migration_share_runtime_database(tmp_path) -> None:
         connection.execute("ALTER TABLE agent_tasks DROP COLUMN task_kind")
         connection.execute("ALTER TABLE agent_tasks DROP COLUMN terminal_disposition")
         connection.execute("ALTER TABLE agent_tasks DROP COLUMN business_target_ref")
-        connection.execute("ALTER TABLE agent_tasks DROP COLUMN feedback_prompt")
-        connection.execute("ALTER TABLE agent_tasks DROP COLUMN related_to_hint")
-        connection.execute(
-            "ALTER TABLE capability_definition_receipts "
-            "DROP COLUMN invocation_target_json"
-        )
-        connection.execute(
-            "ALTER TABLE capability_definition_receipts "
-            "DROP COLUMN invocation_target_sha256"
-        )
-        connection.execute(
-            "ALTER TABLE capability_invocation_grants "
-            "DROP COLUMN invocation_projection_json"
-        )
-        connection.execute(
-            "ALTER TABLE capability_invocation_grants "
-            "DROP COLUMN invocation_projection_sha256"
-        )
         connection.execute("DROP TABLE logical_work_thread_outbox")
         connection.execute("DROP TABLE logical_work_thread_runs")
         connection.execute("DROP TABLE logical_work_threads")

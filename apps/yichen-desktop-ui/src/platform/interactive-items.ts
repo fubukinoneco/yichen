@@ -5,10 +5,15 @@ const itemTypes = ["user_message", "assistant_message", "reasoning", "tool_call"
 export type InteractiveItem = Readonly<{
   turn_id: string; turn_epoch: string; item_id: string; item_type: (typeof itemTypes)[number];
   channel?: "commentary" | "partial_answer" | "final_answer"; text?: string; attachment_ids?: readonly string[];
-  descriptor_ref?: string; call_id?: string; status?: "completed" | "failed" | "denied" | "unknown";
+  descriptor_ref?: string; call_id?: string; status?: "completed" | "failed" | "denied" | "approval_feedback_pending" | "unknown";
   part_index?: number; complete?: boolean;
 }>;
-export type InteractiveLiveSnapshot = Readonly<{ revision: number; items: readonly InteractiveItem[] }>;
+export type DesignWritingPreview = Readonly<{
+  format: "chat" | "docx" | "pptx" | null; title: string; page_number: number; page_title: string; body: string;
+}>;
+export type InteractiveLiveSnapshot = Readonly<{
+  revision: number; items: readonly InteractiveItem[]; designPreview?: DesignWritingPreview;
+}>;
 const id = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{32}$/u.test(value);
 function invalid(): never { throw new DesktopRuntimeError("llm.interactive.item_invalid", ""); }
 
@@ -30,7 +35,7 @@ export function checkedInteractiveItem(value: unknown, phase?: "started" | "comp
       (tool && (typeof descriptor_ref !== "string" || !descriptor_ref || descriptor_ref.length > 256 || !id(call_id))) ||
       (!tool && (descriptor_ref !== undefined || call_id !== undefined)) ||
       (status !== undefined && (itemType !== "tool_result" || phase === "started" ||
-        (status !== "completed" && status !== "failed" && status !== "denied" && status !== "unknown"))) ||
+        (status !== "completed" && status !== "failed" && status !== "denied" && status !== "approval_feedback_pending" && status !== "unknown"))) ||
       (itemType === "tool_result" && status === undefined)) return invalid();
   return {
     turn_id: item.turn_id, turn_epoch: item.turn_epoch, item_id: item.item_id, item_type: itemType,
@@ -43,7 +48,20 @@ export function checkedInteractiveItem(value: unknown, phase?: "started" | "comp
   };
 }
 
-export function checkedInteractiveLiveSnapshot(revision: unknown, values: unknown): InteractiveLiveSnapshot {
+// A bad optional preview must never invalidate the actual history or enter an assistant item.
+function writingPreview(value: unknown): DesignWritingPreview | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 5) return;
+  const { format, title, page_number, page_title, body } = value as Record<string, unknown>;
+  if ((format !== null && format !== "chat" && format !== "docx" && format !== "pptx") ||
+      typeof title !== "string" || typeof page_title !== "string" || typeof body !== "string" ||
+      typeof page_number !== "number" || !Number.isInteger(page_number) || page_number < 1 || page_number > 200 ||
+      [...title].length > 128 || [...page_title].length > 128 ||
+      body.length > 12 * 1024 || new TextEncoder().encode(body).length > 12 * 1024 ||
+      (!title && !page_title && !body)) return;
+  return { format, title, page_number, page_title, body };
+}
+
+export function checkedInteractiveLiveSnapshot(revision: unknown, values: unknown, preview?: unknown): InteractiveLiveSnapshot {
   if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0 ||
       !Array.isArray(values) || values.length > 32 || (revision === 0 && values.length !== 0)) return invalid();
   const items = values.map((value) => checkedInteractiveItem(value));
@@ -51,5 +69,6 @@ export function checkedInteractiveLiveSnapshot(revision: unknown, values: unknow
   if (items.some((item) => item.item_type !== "assistant_message" || item.text === undefined || item.part_index !== undefined ||
       item.turn_id !== first?.turn_id || item.turn_epoch !== first?.turn_epoch) ||
       new Set(items.map((item) => item.item_id)).size !== items.length) return invalid();
-  return { revision, items };
+  const designPreview = revision > 0 ? writingPreview(preview) : undefined;
+  return designPreview ? { revision, items, designPreview } : { revision, items };
 }

@@ -15,13 +15,11 @@ impl RemoteCapabilityAdapterRegistry {
         )>,
         &'static str,
     > {
-        if request.content_id != SERVER_CONVERSATION_CONTENT_ID
-            || windows_conversation_guest_media_operation(&request.action).is_none()
-        {
+        let Some(spec) = server_conversation_guest_media_operation(&request.action)
+            .filter(|spec| spec.content_id == request.content_id)
+        else {
             return Ok(None);
-        }
-        let spec = windows_conversation_guest_media_operation(&request.action)
-            .ok_or("remote.capability_operation_unsupported")?;
+        };
         require_effect(request.effect, spec.effect)?;
         let (data, origin) = match request.action.as_str() {
             CONVERSATION_GUEST_MEDIA_CAPABILITIES_ACTION => {
@@ -101,14 +99,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guest_media_is_windows_only_and_never_a_new_authority() {
+    fn guest_media_is_optional_for_both_profiles_and_never_a_new_authority() {
         for action in [
             CONVERSATION_GUEST_MEDIA_CAPABILITIES_ACTION,
             CONVERSATION_GUEST_MEDIA_SOURCE_ACTION,
             CONVERSATION_GUEST_MEDIA_RECEIPT_ACTION,
             CONVERSATION_GUEST_MEDIA_PUBLISH_ACTION,
         ] {
-            let spec = windows_conversation_guest_media_operation(action).unwrap();
+            let spec = server_conversation_guest_media_operation(action).unwrap();
             let request = WorkspaceRemoteCapabilityInvokeRequest {
                 workspace_id: "a".repeat(32),
                 content_id: SERVER_CONVERSATION_CONTENT_ID.into(),
@@ -122,9 +120,10 @@ mod tests {
                 Ok(spec.required_capability)
             );
             assert!(
-                !ServerContentProfile::Mobile
+                ServerContentProfile::Mobile
                     .permits_capability(SERVER_CONVERSATION_CONTENT_ID, action)
             );
+            assert!(!ServerContentProfile::Mobile.permits_capability(SERVER_PIXEL_ROOM_CONTENT_ID, action));
             assert!(
                 ServerContentProfile::Standard
                     .permits_capability(SERVER_CONVERSATION_CONTENT_ID, action)

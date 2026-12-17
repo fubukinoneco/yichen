@@ -31,7 +31,8 @@ use crate::auth::DesktopIdentityState;
 use crate::ipc;
 use crate::llm_workbench::{DesktopLlmWorkbenchRuntimeBridge, DesktopLlmWorkbenchState};
 use crate::resource_manager::{
-    authentication_required, failed, identity_unavailable, runtime_unavailable, validate_request,
+    LOCAL_INDEX_LATER_STAGES_ENABLED, STAGE3_EXECUTION_DISABLED, authentication_required, failed,
+    identity_unavailable, resource_index_execution_disabled, runtime_unavailable, validate_request,
 };
 use crate::resource_stage3_knowledge_runtime::{WorkbenchJsonShape, parse_unique_workbench_json};
 
@@ -310,6 +311,9 @@ pub async fn resource_manager_stage3_classification_design_start(
         Err(OwnerError::Required) => return authentication_required(trace, request.command_id),
         Err(OwnerError::Unavailable) => return identity_unavailable(trace, request.command_id),
     };
+    if !LOCAL_INDEX_LATER_STAGES_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, STAGE3_EXECUTION_DISABLED);
+    }
     let command_id = request.command_id;
     let design_request = request.payload;
     let workbench = llm_workbench.runtime_bridge();
@@ -329,7 +333,7 @@ pub async fn resource_manager_stage3_classification_design_start(
 #[tauri::command]
 pub async fn resource_manager_stage3_classification_design_status(
     identity: State<'_, DesktopIdentityState>,
-    llm_workbench: State<'_, DesktopLlmWorkbenchState>,
+    _llm_workbench: State<'_, DesktopLlmWorkbenchState>,
     runtime: State<'_, DesktopResourceStage3ClassificationState>,
     request: CommandEnvelope<Stage3ClassificationDesignStatusRequest>,
 ) -> Result<CommandResponseEnvelope<ResourceStage3ClassificationDesignStatus>, &'static str> {
@@ -342,22 +346,11 @@ pub async fn resource_manager_stage3_classification_design_status(
         Err(OwnerError::Required) => return authentication_required(trace, request.command_id),
         Err(OwnerError::Unavailable) => return identity_unavailable(trace, request.command_id),
     };
-    let now_unix_ms = match ipc::unix_time_ms() {
-        Ok(value) => value.max(1),
-        Err(_) => return runtime_unavailable(trace, request.command_id),
-    };
     let command_id = request.command_id;
     let request_id = request.payload.request_id;
-    let workbench = llm_workbench.runtime_bridge();
     let runtime = runtime.inner().clone();
     complete_registry_command(trace, command_id, move || {
-        with_registry(&runtime, &owner_id, |registry| {
-            Stage3ClassificationDesignService::new(
-                registry,
-                DesktopStage3ClassificationWorkbench::new(owner_id.clone(), workbench),
-            )
-            .status(&request_id, now_unix_ms)
-        })
+        with_registry(&runtime, &owner_id, |registry| registry.design_status(&request_id))
     })
     .await
 }

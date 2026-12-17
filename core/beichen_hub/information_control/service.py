@@ -6,6 +6,10 @@ from collections.abc import Callable, Iterable
 import threading
 from typing import Mapping, Protocol
 
+from ..automation_event_policy import (
+    is_registered_automation_trigger_event,
+    is_trusted_automation_trigger_event,
+)
 from ..contracts import (
     InboundEvent,
     InteractionResponsePayload,
@@ -273,6 +277,22 @@ class InformationControlService:
                 else None
             ),
         )
+
+    def project_journaled_root(self, event_id: str, run_id: str) -> ModelVisibleInformation:
+        """Recover the original model input without admitting or observing it again."""
+        record = self._repository.query(event_id=event_id)
+        if (
+            record is None
+            or record.run_id != run_id
+            or record.status != InformationRecordStatus.JOURNALED
+            or record.final_information is None
+            or not self._main_prompt_projection_requested(record.final_information)
+        ):
+            raise HubRuntimeError(
+                INFORMATION_NOT_READY,
+                "The original input has no journaled model projection for this Run.",
+            )
+        return self._model_projection(record.final_information)
 
     def reconcile_pending_journal(self, *, limit: int = 1_000) -> int:
         reconciled = 0
@@ -1025,7 +1045,12 @@ class InformationControlService:
                 INFORMATION_NOT_READY,
                 "The claimed information boundary is incomplete.",
             )
-        if not self._main_prompt_projection_requested(information):
+        if is_trusted_automation_trigger_event(event) or is_registered_automation_trigger_event(event):
+            # A free-plan message enters M01 and the model, but its sender is the scheduler,
+            # not a person. Any registered grant is revalidated by the plan owner at the effect boundary.
+            identity = self._not_requested_identity("automation-scheduler-not-person")
+            governance = self._not_requested_governance("automation-scheduler-not-person")
+        elif not self._main_prompt_projection_requested(information):
             identity = self._not_requested_identity("main-prompt-not-requested")
             governance = self._not_requested_governance("main-prompt-not-requested")
             if LegacyInboundEventAdapter.is_napcat_self_echo(event, information):

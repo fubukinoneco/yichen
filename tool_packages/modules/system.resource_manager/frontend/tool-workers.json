@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "module_id": "system.resource_manager",
+  "modules": [{
+    "module_ref": "system.resource_manager.content_worksheet",
+    "entry": "frontend/content-worksheet.ts",
+    "exports": [{
+      "package_id": "system.resource_manager.content",
+      "package_version": 1,
+      "handler_ref": "resource.content.prepare_fields",
+      "host_operation": "llm.workbench.tool_packages.call",
+      "export_name": "prepareFields"
+    }]
+  }]
+}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from core.shared.note_skill_contract import NOTE_SKILL_ID
 from core.shared.workbench_control_wire import WORKBENCH_CONTROL_GUIDE_ID
 
 from ..contracts import AbilityProtocol, sequence_canonical_hash
@@ -15,6 +16,7 @@ ROOT = Path(__file__).resolve().parent / "official_skills"
 _NAMES = {
     "beichen.data_chart.design": "data-chart-design",
     "beichen.media.reading": "media-reading",
+    NOTE_SKILL_ID: "note-organizing",
     "beichen.sequence.authoring_guide": "sequence-authoring",
     "beichen.hub.operating_guide": "beichen-operating",
     "yichen.framework.operating_guide": "yichen-operating",
@@ -49,4 +51,6 @@ def read_official_skill(protocol: AbilityProtocol) -> tuple[str, StandardSkill] 
         body = next((node.instruction for node in protocol.nodes if node.node_id == WORKBENCH_USE_PURPOSE), "")
         if skill.body.strip() != body.strip():
             raise ValueError("The Workbench Skill package differs from its compiled guidance")
+    if protocol.protocol_id == NOTE_SKILL_ID and skill.body != protocol.nodes[0].instruction:
+        raise ValueError("The Notes Skill package differs from its registered instructions")
     return name, skill

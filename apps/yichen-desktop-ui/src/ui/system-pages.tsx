@@ -6,6 +6,7 @@ const startupStatusCopy = {
   pending: "等待",
   loading: "正在加载",
   ready: "已完成",
+  configuration_only: "仅配置模式",
   repair: "修复模式",
   failed: "加载失败",
   unavailable: "未就绪",
@@ -19,12 +20,15 @@ export function StartupProgress({
   label,
 }: Readonly<{ observed?: boolean; rows: ReadonlyArray<StartupProgressRow>; label: string }>) {
   const { applicable, planned, ready, remaining } = summarizeStartup(rows);
+  const configurationPending = applicable.filter(({ status }) => status === "configuration_only").length;
   return (
     <div className="startup-progress">
       {observed && planned > 0 ? (
         <>
           <p className="startup-progress-summary" aria-live="polite">
-            已完成 {ready} / {planned} 项 · 剩余约 {remaining}%
+            {configurationPending > 0
+              ? `已就绪 ${ready} / ${planned} 项 · ${configurationPending} 项待配置`
+              : `已完成 ${ready} / ${planned} 项 · 剩余约 ${remaining}%`}
           </p>
           <progress aria-label={label} value={ready} max={planned} />
         </>

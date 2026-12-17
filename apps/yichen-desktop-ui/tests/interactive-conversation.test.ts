@@ -3,11 +3,12 @@ import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { siblingCreationSequence } from "../src/modules/conversation/interactive-directory.js";
-import { InteractiveMessages } from "../src/modules/conversation/interactive-messages.js";
+import { InteractiveMessages, interactiveTurnStatus } from "../src/modules/conversation/interactive-messages.js";
 import { interactiveCompletedRounds } from "../src/modules/conversation/interactive-rounds.js";
-import { InteractiveApprovalCard } from "../src/modules/conversation/interactive-approval-card.js";
-import { interactiveApprovalClosure, interactiveMutationUnconfirmed } from "../src/modules/conversation/interactive-session-state.js";
-import { emptyInteractiveTranscript, hasInteractiveWork, hasNoInteractiveReceiptAtTail, mergeInteractiveEvents } from "../src/modules/conversation/interactive-transcript.js";
+import { InteractiveApprovalCard, type ApprovalDisplayLanguage } from "../src/modules/conversation/interactive-approval-card.js";
+import { InteractiveQuestionCard } from "../src/modules/conversation/interactive-question-card.js";
+import { interactiveApprovalClosure, interactiveMutationUnconfirmed, type InteractiveApprovalDecisionState } from "../src/modules/conversation/interactive-session-state.js";
+import { currentInteractiveQuestion, emptyInteractiveTranscript, hasInteractiveWork, hasNoInteractiveReceiptAtTail, mergeInteractiveEvents } from "../src/modules/conversation/interactive-transcript.js";
 import { checkedInteractiveEventPage, checkedInteractiveReceipt, createInteractiveConversationRuntime, validInteractiveTitle } from "../src/platform/interactive-conversation-runtime.js";
 import { DesktopRuntimeError } from "../src/platform/ipc-client.js";
 
@@ -46,6 +47,75 @@ test("native turn adapter checks request identity, selected model and in-flight 
     revision: 7, entry_id: id(9) });
   assert.equal(queued.action === "queue" && queued.revision, 7);
   assert.throws(() => checkedInteractiveReceipt({ action: "queue", request }, { ...receipt, action: "queue", disposition: "queued", revision: 7 }));
+});
+
+test("clarification replies bind the original turn, question, and option without inheriting an approval", () => {
+  const source = { turn_id: id(700), turn_epoch: id(701), question_id: id(702) };
+  const request = { ...scope, request_id: receipt.request_id, text: "", model_option_ref: receipt.model_option_ref,
+    question_reply: { ...source, option_id: "b" as const } };
+  const returned = { ...receipt, question_reply: request.question_reply, text: "Keep the original" };
+  assert.equal(checkedInteractiveReceipt({ action: "start", request }, returned).action, "start");
+  for (const reply of [undefined, { ...request.question_reply, turn_epoch: id(1) },
+    { ...request.question_reply, question_id: id(2) }, { ...request.question_reply, option_id: "a" }]) {
+    assert.throws(() => checkedInteractiveReceipt({ action: "start", request }, { ...returned, question_reply: reply }));
+  }
+  assert.throws(() => checkedInteractiveReceipt({ action: "start", request }, { ...returned, attachment_ids: [id(703)] }));
+  const typed = { ...request, text: "Use the new name", question_reply: source };
+  assert.equal(checkedInteractiveReceipt({ action: "start", request: typed }, { ...receipt, question_reply: source, text: typed.text }).action, "start");
+  assert.throws(() => checkedInteractiveReceipt({ action: "start", request: typed }, { ...receipt, question_reply: source }));
+});
+
+test("a cold suffix leaves an unmatched first input neutral until its exact question reply is loaded", () => {
+  const source = { turn_id: id(700), turn_epoch: id(701), question_id: id(702) };
+  const answer = { ...receipt, question_reply: source, answer_source: "beichen", text: "Use the new name" };
+  const item = { ...turn, item_id: receipt.request_id, item_type: "user_message", text: answer.text, part_index: 0, complete: true };
+  const suffix = page(1, event(2, "item.started", { ...turn, item_id: item.item_id, item_type: item.item_type }),
+    event(3, "item.completed", item),
+    event(4, "item.completed", { ...item, item_id: id(703), text: "My later input" }));
+  const render = (view: ReturnType<typeof emptyInteractiveTranscript>) =>
+    renderToStaticMarkup(createElement(InteractiveMessages, { rows: view.rows }));
+  const cold = mergeInteractiveEvents({ ...emptyInteractiveTranscript(), cursor: 1,
+    history: { startSequence: 1, confirmed: true, events: suffix.events } }, suffix);
+  const coldMarkup = render(cold);
+  assert.match(coldMarkup, /<strong>会话输入<\/strong>.*Use the new name.*<strong>我<\/strong>.*My later input/su);
+  assert.doesNotMatch(coldMarkup, /北辰代答/u);
+
+  const readAnswer = (raw: unknown) => mergeInteractiveEvents(
+    mergeInteractiveEvents(emptyInteractiveTranscript(), page(0, event(1, "turn.command", raw))), suffix);
+  const restored = readAnswer(answer);
+  assert.match(render(restored), /<strong>北辰代答<\/strong>.*Use the new name.*<strong>我<\/strong>.*My later input/su);
+  for (const raw of [
+    { ...answer, answer_source: undefined },
+    { ...answer, answer_source: "other" },
+    { ...answer, question_reply: undefined },
+    { ...answer, turn_epoch: id(704) },
+  ]) {
+    const markup = render(readAnswer(raw));
+    assert.match(markup, /<strong>我<\/strong>.*Use the new name/su);
+    assert.doesNotMatch(markup, /北辰代答|会话输入/u);
+  }
+});
+
+test("a valid clarification stays outside folded work; malformed optional metadata does not break conversation history", () => {
+  const item = id(710);
+  const question = { question_id: item, prompt: "Which <layout>?", options: [{ option_id: "a", label: "Compact" }, { option_id: "b", label: "Spacious" }] };
+  const completed = { ...turn, state: "completed", final_item_id: item, working_ms: 1_000, workbench_question: question };
+  const transcript = mergeInteractiveEvents(emptyInteractiveTranscript(), page(0,
+    event(1, "item.completed", { ...turn, item_id: item, item_type: "assistant_message", channel: "final_answer",
+      text: "I need one detail.", part_index: 0, complete: true }),
+    event(2, "turn.state", completed)));
+  const active = currentInteractiveQuestion(transcript);
+  assert.equal(active?.question.question_id, item);
+  const rounds = interactiveCompletedRounds(transcript.rows, transcript.turns, transcript.receipts);
+  assert.equal(rounds[0]?.workIndexes.length, 0);
+  const html = renderToStaticMarkup(createElement(InteractiveMessages, { rows: transcript.rows, turns: transcript.turns, rounds,
+    renderQuestion: (row) => createElement(InteractiveQuestionCard, { row, current: true, answered: false, allowed: true, onAnswer() {} }) }));
+  assert.match(html, /I need one detail\..*Which &lt;layout&gt;\?.*Compact.*Spacious.*其他（自行填写）.*发送回答/su);
+  assert.doesNotMatch(html, /<layout>|审批/u);
+  const broken = mergeInteractiveEvents(emptyInteractiveTranscript(), page(0,
+    event(1, "turn.state", { ...completed, workbench_question: { ...question, options: [question.options[0], question.options[0]] } })));
+  assert.equal(currentInteractiveQuestion(broken), undefined);
+  assert.equal(broken.cursor, 1);
 });
 
 test("a command receipt never becomes transcript text, and ordered message parts and tool updates render once", () => {
@@ -274,7 +344,7 @@ test("automatic review escalation reuses the exact approval instead of showing a
   assert.match(render(pending), /自动审查已超时，原模型请求结果未确认.*人工审批最多等待 30 分钟/u);
   const reviewing = first.rows.at(-1);
   assert(reviewing?.kind === "approval");
-  assert.doesNotMatch(render(reviewing), /30 分钟|请在.*前决定|允许这次操作/u);
+  assert.doesNotMatch(render(reviewing), /30 分钟|请在.*前决定|<button/u);
   const done = mergeInteractiveEvents(next, page(2, event(3, "approval.resolved", { ...approval, status: "denied" }))).rows.at(-1);
   assert(done?.kind === "approval");
   assert.match(render(done), /已拒绝.*原模型请求结果未确认.*操作详情/u);
@@ -361,9 +431,10 @@ test("approval defaults to Chinese independently of prompt language and settles 
   const firstScreen = markup.split("<details")[0] ?? "";
   assert.match(firstScreen, /lang="zh".*操作审批.*待审批.*只读命令.*运行位置：<bdi>资料<\/bdi>.*不会修改项目文件。不会联网。.*只允许这一次操作/su);
   assert.doesNotMatch(firstScreen, /Get-ChildItem|private/u);
-  assert.match(markup, /操作详情.*Get-ChildItem.*拒绝.*允许这次操作/su);
+  assert.match(firstScreen, /模型未说明为何需要这项操作/u);
+  assert.match(markup, /操作详情.*Get-ChildItem.*批准<\/button>.*拒绝<\/button>.*拒绝理由（可选）/su);
   assert.doesNotMatch(markup, /Operation approval|Awaiting approval|Operation details/u);
-  assert.match(render(at, "en"), /lang="en".*Operation approval.*Awaiting approval.*read-only command.*Deny.*Allow once/su);
+  assert.match(render(at, "en"), /lang="en".*Operation approval.*Awaiting approval.*read-only command.*Approve<\/button>.*Deny<\/button>.*Reason for denying/su);
   assert.doesNotMatch(markup, /<details[^>]*\sopen/u);
   const done = mergeInteractiveEvents(opened, page(3, event(4, "approval.resolved", { ...asked, status: "approved" }),
     event(5, "approval.resolved", { ...asked, status: "consumed" })));
@@ -377,6 +448,129 @@ test("approval defaults to Chinese independently of prompt language and settles 
   assert.match(render(receiptRow, "en"), /data-settled="true".*Allowed this operation/u);
 });
 
+function directoryApprovalFixture(access: "read" | "write") {
+  return { ...turn, approval_id: id(185), action_sha256: hash(186), permission_revision: hash(187),
+    action: "tool", ref: "workbench.common.conversation-engineering.request-directory.v1", mode: "user_approval",
+    expires_at_unix_ms: Date.now() + 30 * 60_000, preview: { operation: "request_directory", access,
+      target: "I:\\private-parent\\资料", scope: "this_conversation_only", reason: "fixture directory request" } };
+}
+
+function renderDirectoryApproval(view: ReturnType<typeof emptyInteractiveTranscript>, language: ApprovalDisplayLanguage,
+  pending?: InteractiveApprovalDecisionState) {
+  const row = view.rows.at(-1);
+  assert(row?.kind === "approval");
+  return renderToStaticMarkup(createElement(InteractiveApprovalCard, { row, language, pending, allowed: true, onDecision() {} }));
+}
+
+test("exact directory approval shows the native confirmation step without exposing the full path outside details", () => {
+  for (const language of ["zh", "en"] as const) {
+    for (const access of ["read", "write"] as const) {
+      const asked = directoryApprovalFixture(access);
+      const opened = mergeInteractiveEvents(emptyInteractiveTranscript(), page(0,
+        event(1, "approval.requested", asked)));
+      const markup = renderDirectoryApproval(opened, language);
+      const [main = "", tail = ""] = markup.split("<details", 2);
+      const [details = "", actions = ""] = tail.split("</details>", 2);
+      if (language === "zh") {
+        assert.match(main, /目录访问审批.*待审批.*文件夹：<bdi>资料<\/bdi>.*本请求不读取或修改文件内容。授权仅限此会话，可撤销。/u);
+        assert.match(main, access === "read" ? /只读权限/u : /读写权限/u);
+        assert.match(main, /系统目录选择框，并定位到此文件夹。请确认同一文件夹；取消不会授予本次权限。/u);
+        assert.match(details, /<summary>操作详情<\/summary>/u);
+        assert.match(main, /模型说明：.*fixture directory request/u);
+        assert.match(actions, /批准<\/button>.*拒绝<\/button>.*拒绝理由（可选）/u);
+      } else {
+        assert.match(main, /Folder access approval.*Awaiting approval.*Folder: <bdi>资料<\/bdi>.*This request does not read or change file contents\. Access is limited to this conversation and can be revoked\./u);
+        assert.match(main, access === "read" ? /read-only/u : /read and write access/u);
+        assert.match(main, /system folder picker at this folder\. Confirm the same folder; canceling does not grant this access\./u);
+        assert.match(details, /<summary>Operation details<\/summary>/u);
+        assert.match(main, /Model explanation: .*fixture directory request/u);
+        assert.match(actions, /Approve<\/button>.*Deny<\/button>.*Reason for denying \(optional\)/u);
+      }
+      const descriptionIds = actions.match(/interactive-approval__accept" aria-describedby="([^"]+)"/u)?.[1]?.split(" ");
+      assert.equal(descriptionIds?.length, 3);
+      assert(descriptionIds?.every((id) => main.includes(`<p id="${id}">`)));
+      assert.doesNotMatch(main + actions, /private-parent|只允许这一次操作|Permission is for this operation only|disabled=""/u);
+      assert.doesNotMatch(details, /^[^>]*\sopen/u);
+      assert.match(details, /fixture directory request/u);
+      assert(details.includes(JSON.stringify(asked.preview.target).slice(1, -1)));
+    }
+  }
+});
+
+test("directory approval states do not claim the picker ran or the folder was granted", () => {
+  const asked = directoryApprovalFixture("read");
+  const opened = mergeInteractiveEvents(emptyInteractiveTranscript(), page(0, event(1, "approval.requested", asked)));
+  const submitting = renderDirectoryApproval(opened, "zh", "submitting");
+  assert.match(submitting, /正在提交审批决定/u);
+  assert.match(submitting, /interactive-approval__accept" disabled=""/u);
+  const unknown = renderDirectoryApproval(opened, "en", "unknown");
+  assert.match(unknown, /Approval receipt unconfirmed.*interactive-approval__accept" disabled=""/su);
+  assert.doesNotMatch(unknown, /interactive-approval__accept"[^>]*aria-describedby=|Approving opens|picker was approved/u);
+
+  const approved = mergeInteractiveEvents(opened, page(1, event(2, "approval.resolved", { ...asked, status: "approved" })));
+  const consumed = mergeInteractiveEvents(approved, page(2, event(3, "approval.resolved", { ...asked, status: "consumed" })));
+  const denied = mergeInteractiveEvents(opened, page(1, event(2, "approval.resolved", { ...asked, status: "denied" })));
+  const zhApproved = renderDirectoryApproval(approved, "zh");
+  assert.equal(zhApproved, renderDirectoryApproval(opened, "zh", "approved"));
+  assert.match(zhApproved, /已批准打开选择框（不代表目录已授权）/u);
+  assert.match(renderDirectoryApproval(approved, "en"), /Opening the picker was approved; this is not a folder grant/u);
+  assert.match(renderDirectoryApproval(consumed, "zh"), /<summary><span role="status">目录审批已使用（不代表目录已授权）<\/span><\/summary>/u);
+  assert.match(renderDirectoryApproval(consumed, "en"), /Folder approval used; this does not confirm folder access/u);
+  assert.match(renderDirectoryApproval(denied, "zh"), /已拒绝/u);
+  for (const view of [approved, consumed, denied]) {
+    assert.doesNotMatch(renderDirectoryApproval(view, "zh"), /<button|批准后会打开|已允许这次操作/u);
+  }
+});
+
+test("only an explicit Beichen decision labels an approval, and consumption preserves that decision", () => {
+  const asked = directoryApprovalFixture("read");
+  const opened = mergeInteractiveEvents(emptyInteractiveTranscript(), page(0, event(1, "approval.requested", asked)));
+  const provenance = { decision_source: "beichen", _beichen_operation_id: id(193) };
+  const approvalPage = page(1, event(2, "approval.resolved", { ...asked, ...provenance, status: "approved" }));
+  const frame = approvalPage.events[0];
+  assert(frame?.kind === "approval.resolved");
+  assert.equal(frame.payload.decision_source, "beichen");
+  assert.equal(Object.hasOwn(frame.payload, "_beichen_operation_id"), false);
+  const approved = mergeInteractiveEvents(opened, approvalPage);
+  const consumed = mergeInteractiveEvents(approved, page(2, event(3, "approval.resolved", { ...asked, status: "consumed" })));
+  const denied = mergeInteractiveEvents(opened, page(1, event(2, "approval.resolved", { ...asked, ...provenance, status: "denied" })));
+  const unlabeledConsumption = mergeInteractiveEvents(opened,
+    page(1, event(2, "approval.resolved", { ...asked, ...provenance, status: "consumed" })));
+  assert.match(renderDirectoryApproval(approved, "zh"), /北辰批准打开选择框（不代表目录已授权）/u);
+  assert.match(renderDirectoryApproval(consumed, "zh"), /北辰批准 · 目录审批已使用（不代表目录已授权）/u);
+  assert.match(renderDirectoryApproval(denied, "en"), /Denied by Beichen/u);
+  assert.doesNotMatch(renderDirectoryApproval(unlabeledConsumption, "zh"), /北辰/u);
+  for (const view of [approved, consumed, denied]) {
+    assert.doesNotMatch(renderDirectoryApproval(view, "zh"), /<button|_beichen_operation_id/u);
+  }
+});
+
+test("an unrelated approval with a directory operation tag does not get native picker copy", () => {
+  const asked = { ...directoryApprovalFixture("write"), ref: "tool:other" };
+  const view = mergeInteractiveEvents(emptyInteractiveTranscript(), page(0, event(1, "approval.requested", asked)));
+  const markup = renderDirectoryApproval(view, "en");
+  assert.match(markup, /Operation approval.*Operation details.*Approve<\/button>.*Deny<\/button>/su);
+  assert.doesNotMatch(markup, /Folder access approval|folder picker|interactive-approval__accept"[^>]*aria-describedby=/u);
+});
+
+test("a sidebar click is not public reading, and only a closed click permits an explicit queue restart", () => {
+  const asked = { ...directoryApprovalFixture("read"), ref: "tool:fixture",
+    preview: { operation: "browser_service.act", browser_scope: "conversation_sidebar", action: "click",
+      element_ref: "el-42", page_ref: "browser-page-example" } };
+  const view = mergeInteractiveEvents(emptyInteractiveTranscript(), page(0, event(1, "approval.requested", asked)));
+  const before = renderDirectoryApproval(view, "zh").split("<details")[0] ?? "";
+  assert.match(before, /点击一次网页元素.*本对话的浏览器侧栏.*提交数据.*不代表执行成功/su);
+  assert.doesNotMatch(before, /el-42|执行一次工具操作|搜索与公开网页审批/u);
+  const after = mergeInteractiveEvents(view, page(1, event(2, "turn.state", {
+    ...turn, state: "unknown", code: "llm.interactive.browser_click_outcome_unknown",
+  })));
+  const terminal = [...after.turns.values()].at(-1);
+  assert(terminal);
+  assert.equal(hasInteractiveWork(after), false);
+  assert.match(interactiveTurnStatus(terminal), /未重复点击.*手动继续队列/u);
+  assert.equal(interactiveTurnStatus({ ...terminal, code:"llm.interactive.outcome_unknown" }), "结果未确认");
+});
+
 test("chart approval describes submit in the display language and keeps the exact arguments collapsed", () => {
   const asked = { ...turn, approval_id: id(182), action_sha256: hash(183), permission_revision: hash(184),
     action: "tool", ref: "tool:fixture", mode: "user_approval", expires_at_unix_ms: Date.now() + 10_000,
@@ -386,8 +580,62 @@ test("chart approval describes submit in the display language and keeps the exac
   const render = (language: "zh" | "en") => renderToStaticMarkup(createElement(InteractiveApprovalCard,
     { row, allowed: true, pending: "unknown", onDecision() {}, language }));
   assert.match(render("zh"), /决定未确认.*制图操作.*对象：<bdi>提交生成图表<\/bdi>.*操作详情.*制图会话：<code>qa_03<\/code>.*<pre>.*owned_chart/su);
-  assert.match(render("zh"), /<button[^>]*disabled=""[^>]*>.*拒绝.*<button[^>]*disabled=""[^>]*>.*允许这次操作/su);
+  assert.match(render("zh"), /<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*批准<\/button>.*<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*拒绝<\/button>/su);
+  assert.match(render("zh"), /<input(?=[^>]*aria-label="拒绝理由（可选）")(?=[^>]*\bdisabled="")[^>]*>/u);
   assert.match(render("en"), /Decision unconfirmed.*chart design operation.*Target: <bdi>Submit chart generation<\/bdi>.*Operation details.*Chart session: <code>qa_03<\/code>/su);
+});
+
+test("approval distinguishes model explanation from owner facts and leaves redacted views inert", () => {
+  const request = { ...directoryApprovalFixture("read"), ref: "tool:fixture", approval_id: id(189) };
+  for (const preview of [
+    { operation: "read_text", target: "I:\\private\\sample.txt", reason: "not an explanation" },
+    { operation: "write_text", target: "report.txt", backs_up_existing_file: true },
+    { operation: "external_mcp_call", target: "https://example.invalid/path", transport: "streamable_http", tool: "publish" },
+  ]) {
+    const projected = mergeInteractiveEvents(emptyInteractiveTranscript(), page(0, event(1, "approval.requested", {
+      ...request, preview: { ...preview, model_explanation: "For a current <draft>, use this operation without promising a result." },
+    })));
+    const markup = renderDirectoryApproval(projected, "en");
+    const summary = markup.split("<details")[0] ?? "";
+    assert.match(summary, /Operation: .*Impact: .*Model explanation: .*current &lt;draft&gt;/su);
+    assert.doesNotMatch(summary, /private|not an explanation|example\.invalid\/path|<draft>/u);
+  }
+  const projected = mergeInteractiveEvents(emptyInteractiveTranscript(), page(0,
+    event(1, "approval.requested", { ...request, preview: {} })));
+  assert.doesNotMatch(renderDirectoryApproval(projected, "en"), /<button|Reason for denying|Model explanation/u);
+});
+
+test("approval feedback still returns an approval; executor purpose and review reason stay separate", async () => {
+  const asked = { ...directoryApprovalFixture("read"), ref: "workbench.common.conversation-control-history.v1",
+    reason_code: "review_escalated", reviewer_reason: "The cited <scope> could include another conversation.",
+    preview: { operation: "history", source_project_id: scope.project_id, conversation_id: id(722),
+      model_explanation: "Compare the prior outline." } };
+  const opened = mergeInteractiveEvents(emptyInteractiveTranscript(), page(0, event(1, "approval.requested", asked)));
+  const html = renderDirectoryApproval(opened, "zh");
+  assert.match(html, /读取指定对话的消息。.*模型说明：.*Compare the prior outline\..*审批模型意见：.*&lt;scope&gt;/su);
+  assert.match(html, /批准<\/button>.*执行指示（可选）.*拒绝<\/button>.*拒绝理由（可选）/su);
+  const identity = { approval_id: asked.approval_id, action_sha256: asked.action_sha256, permission_revision: asked.permission_revision };
+  const result = { ...identity, status: "approved", feedback_pending: true };
+  const operation = { ...scope, ...identity, decision: "approve" as const, approval_feedback: "Only the outline" };
+  const runtime = createInteractiveConversationRuntime(async (_native, _protocol, request) => {
+    assert.deepEqual(request, operation);
+    return result;
+  });
+  assert.equal((await runtime.resolveApproval(operation)).status, "approved");
+  const masked = mergeInteractiveEvents(opened, page(1, event(2, "approval.resolved", result)));
+  assert.match(renderDirectoryApproval(masked, "zh"), /已批准并附执行指示/u);
+  assert.doesNotMatch(renderDirectoryApproval(masked, "zh"), /已拒绝|<button/u);
+  const done = mergeInteractiveEvents(masked, page(2, event(3, "approval.resolved", { ...identity, status: "consumed" })));
+  assert.match(renderDirectoryApproval(done, "zh"), /已允许这次操作/u);
+  assert.doesNotMatch(renderDirectoryApproval(done, "zh"), /已批准并附执行指示/u);
+  const effect = { ...turn, effect_id: id(723), descriptor_ref: asked.ref };
+  const work = mergeInteractiveEvents(done, page(3,
+    event(4, "tool.state", { ...effect, state: "approval_feedback_pending" }),
+    event(5, "item.completed", { ...turn, item_id: id(724), call_id: effect.effect_id, descriptor_ref: effect.descriptor_ref,
+      item_type: "tool_result", status: "approval_feedback_pending" })));
+  const tool = renderToStaticMarkup(createElement(InteractiveMessages, { rows: work.rows }));
+  assert.match(tool, /已批准并附指示，原调用未执行/u);
+  assert.doesNotMatch(tool, /未获批准|已拒绝/u);
 });
 
 test("consecutive reasoning and tools group without folding an agent action into the group", () => {
@@ -428,7 +676,7 @@ test("trusted hard denial remains on the one tool row after the matching typed r
     event(2, "tool.state", { ...effect, state: "denied", reason_code: "protected_path" })));
   const adjacentTools = renderToStaticMarkup(createElement(InteractiveMessages, { rows: protectedPath.rows }));
   assert.match(adjacentTools, /受保护路径，未执行/u);
-  assert.doesNotMatch(adjacentTools, /<details/u);
+  assert.doesNotMatch(adjacentTools, /<details[^>]*interactive-activity-group--round/u);
   assert.throws(() => page(0, event(1, "tool.state", { ...effect, state: "running", reason_code: "backup_required" })));
   assert.throws(() => page(0, event(1, "tool.state", { ...effect, state: "denied", reason_code: "untrusted message" })));
 });
@@ -436,7 +684,7 @@ test("trusted hard denial remains on the one tool row after the matching typed r
 test("approval and policy denial details survive replay without trusting arbitrary reasons", () => {
   const effect = { ...turn, effect_id: id(71), descriptor_ref: "tool:example" };
   for (const [reason_code, label] of [
-    ["approval_denied", "真人已拒绝，未执行"], ["approval_expired", "审批已到期，未执行"],
+    ["approval_denied", "审批已拒绝，未执行"], ["approval_expired", "审批已到期，未执行"],
     ["approval_invalidated", "原审批已失效，未执行"], ["policy_denied", "当前权限或策略不允许，未执行"],
   ] as const) {
     const state = mergeInteractiveEvents(emptyInteractiveTranscript(), page(0,

@@ -111,10 +111,62 @@ pub(crate) struct FrameworkPump {
     owner_id: Option<String>,
     owner_epoch: Option<String>,
     profile: Option<FrameworkPublicProfile>,
+    personal_rejections: IngressCooldown,
+    server_rejections: IngressCooldown,
     personal_pdi_reproof_cursor: Option<(String,Option<String>,pdi::WorkbenchFeedbackReproofCursor)>,
     received_cache_cursor:Option<String>,
     chart_source_cursor:Option<String>,
     received_cache_after:u64,
+}
+
+// A rejected capture remains pending at its source. Throttle only that exact
+// event, never the publisher, ACK recovery or a transient transport error.
+#[derive(Default)]
+pub(crate) struct IngressCooldown {
+    until: BTreeMap<(String, String), std::time::Instant>,
+}
+
+impl IngressCooldown {
+    pub(crate) fn submit(
+        &mut self, source: &str, event: &str, now: std::time::Instant,
+        run: impl FnOnce() -> Result<(), &'static str>,
+    ) -> Result<bool, &'static str> {
+        self.until.retain(|_, deadline| *deadline > now);
+        let key = (source.to_owned(), event.to_owned());
+        if self.until.contains_key(&key) {
+            return Ok(false);
+        }
+        let result = run();
+        if result == Err("beichen.framework_ingress_rejected") && self.until.len() < 128 {
+            self.until.insert(key, now + std::time::Duration::from_secs(30));
+        }
+        result.map(|()| true)
+    }
+
+    // Personal ACKs are per event. Keep order within the failed conversation
+    // while allowing other conversations in this batch to proceed.
+    fn personal_batch<T>(
+        &mut self, source: &str, events: &[T],
+        key: impl Fn(&T) -> (&str, &str),
+        mut submit: impl FnMut(&T) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        let mut blocked = std::collections::BTreeSet::new();
+        let mut result = Ok(());
+        for item in events {
+            let (thread, event) = key(item);
+            if blocked.contains(thread) {
+                continue;
+            }
+            match self.submit(source, event, std::time::Instant::now(), || submit(item)) {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(code @ "beichen.framework_ingress_rejected") => result = Err(code),
+                Err(other) => return Err(other),
+            }
+            blocked.insert(thread);
+        }
+        result
+    }
 }
 
 fn chart_maintenance_cursor(value: Value) -> Result<Option<String>, &'static str> {
@@ -411,12 +463,14 @@ fn public_framework_failure_code(code: &str) -> &'static str {
         "beichen.not_running" => "beichen.not_running",
         "beichen.not_ready" => "beichen.not_ready",
         "beichen.request_timed_out" => "beichen.request_timed_out",
+        "beichen.ordinary_request_slots_exhausted" => "beichen.ordinary_request_slots_exhausted",
         "beichen.protocol_timed_out" => "beichen.protocol_timed_out",
         "beichen.protocol_disconnected" => "beichen.protocol_disconnected",
         "beichen.request_owner_mismatch" => "beichen.request_owner_mismatch",
         "beichen.request_cancelled" => "beichen.request_cancelled",
         "beichen.state_unavailable" => "beichen.state_unavailable",
         "beichen.conversation_history_busy" => "beichen.conversation_history_busy",
+        "beichen.connector_ingress_authority_scope_mismatch" => "beichen.framework_ingress_rejected",
         "framework.response_claim_busy" => "framework.response_claim_busy",
         "framework.run_scope_invalid" => "framework.run_scope_invalid",
         "framework.run_handle_stale" => "framework.run_handle_stale",
@@ -847,6 +901,8 @@ impl FrameworkPump {
             self.owner_id = Some(owner_id.to_owned());
             self.owner_epoch = Some(epoch.to_owned());
             self.profile = None;
+            self.personal_rejections = IngressCooldown::default();
+            self.server_rejections = IngressCooldown::default();
             self.personal_pdi_reproof_cursor = None;
             self.received_cache_cursor=None;
             self.chart_source_cursor=None;
@@ -908,7 +964,7 @@ impl FrameworkPump {
             settle_local_personal_media(app,identity,beichen,&scope,claimed,now)?;
         }
         let personal_result = pdi::tick(app, identity, beichen, postgres, &scope, &mut self.profile,
-            &mut self.personal_pdi_reproof_cursor, now);
+            &mut self.personal_pdi_reproof_cursor, &mut self.personal_rejections, now);
         identity.check_interconnect_scope(&scope)?;
         let inspection = DesktopServerRuntimeMaterial::inspect_root_read_only(
             &postgres.primary_server_root(),
@@ -980,7 +1036,9 @@ impl FrameworkPump {
                     .framework_ingress_batch(workspace_id)
                     .map_err(|_| "beichen.framework_store_unavailable")?
                 {
-                    process_server_ingress(
+                    // Server ACKs advance a shared watermark: never skip ahead.
+                    let id = ingress.message.message_id.clone();
+                    if !self.server_rejections.submit(workspace_id, &id, std::time::Instant::now(), || process_server_ingress(
                         workspace_id,
                         ingress,
                         creator.as_ref(),
@@ -1007,7 +1065,9 @@ impl FrameworkPump {
                         ).map(|_| ()).map_err(|_| "beichen.framework_store_unavailable"),
                         |sequence| store.acknowledge_framework_ingress(workspace_id, sequence)
                             .map_err(|_| "beichen.framework_store_unavailable"),
-                    )?;
+                    ))? {
+                        break;
+                    }
                 }
             }
             Ok(())
@@ -1094,6 +1154,29 @@ fn framework_publication_failure(error:yichen_server::ServerConversationError)->
     if matches!(error.kind(),ServerConversationErrorKind::AccessDenied|ServerConversationErrorKind::NotFound|ServerConversationErrorKind::InvalidInput|ServerConversationErrorKind::IdempotencyConflict){
         ("beichen.framework_publish_rejected",false)
     }else{("beichen.framework_publish_failed",true)}
+}
+
+#[cfg(test)]
+#[test]
+fn rejected_capture_does_not_spin_overtake_or_delay_unrelated_acks() {
+    let mut guard = IngressCooldown::default();
+    let events = [("first", "a"), ("first", "b"), ("second", "c")];
+    let mut observed = Vec::new();
+    let reject = public_framework_failure_code("beichen.connector_ingress_authority_scope_mismatch");
+    for expected in [Err("beichen.framework_ingress_rejected"), Ok(())] {
+        let result = guard.personal_batch("host", &events, |&(thread, id)| (thread, id), |&(_, id)| {
+            observed.push(id);
+            if id == "a" { Err(reject) } else { Ok(()) }
+        });
+        assert_eq!(result, expected);
+    }
+    assert_eq!(observed, ["a", "c", "c"]);
+    let now = std::time::Instant::now();
+    assert_eq!(guard.submit("other", "a", now, || Ok(())), Ok(true));
+    assert_eq!(guard.submit("host", "a", now, || panic!("too soon")), Ok(false));
+    assert_eq!(guard.submit("host", "b", now, || Err("beichen.operation_busy")), Err("beichen.operation_busy"));
+    assert_eq!(guard.submit("host", "b", now, || Ok(())), Ok(true));
+    assert_eq!(guard.submit("host", "a", now + std::time::Duration::from_secs(30), || Ok(())), Ok(true));
 }
 
 #[cfg(test)]
@@ -1228,12 +1311,13 @@ mod tests {
     }
 
     #[test]
-    fn framework_failures_preserve_only_public_stable_codes() {
+    fn bc01_framework_failures_preserve_only_public_stable_codes() {
         for code in [
             "beichen.operation_busy",
             "beichen.not_running",
             "beichen.not_ready",
             "beichen.request_timed_out",
+            "beichen.ordinary_request_slots_exhausted",
             "beichen.protocol_timed_out",
             "beichen.protocol_disconnected",
             "beichen.request_owner_mismatch",

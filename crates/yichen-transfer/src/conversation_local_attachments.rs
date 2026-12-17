@@ -15,6 +15,7 @@ pub use yichen_contracts::BEICHEN_CONVERSATION_LOCAL_COPY_LIMIT_BYTES as LOCAL_C
 const GRANT_ROOT: &str = "_native-local-conversation-attachments";
 const MAX_RECORD_BYTES: u64 = 32 * 1024;
 const MAX_TEXT_REPLY_BYTES: usize = 64 * 1024;
+const MAX_NOTE_RANGE_BYTES: u32 = 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,8 +58,16 @@ impl BeichenLocalAttachmentScope {
 #[derive(Serialize)]
 #[serde(untagged)]
 pub enum LocalConversationAttachmentPayload {
-    Cached(ConversationAttachmentSidecarPayload),
+    Cached(LocalCachedAttachmentPayload),
     Borrowed(LocalBorrowedAttachmentPayload),
+}
+
+#[derive(Serialize)]
+pub struct LocalCachedAttachmentPayload {
+    #[serde(flatten)]
+    attachment: ConversationAttachmentSidecarPayload,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_note_signature: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -265,9 +274,19 @@ impl ConversationAttachmentStore {
                     std::slice::from_ref(item),
                     now,
                 )?;
-                result.push(LocalConversationAttachmentPayload::Cached(
-                    cached.pop().ok_or_else(storage)?,
-                ));
+                let attachment = cached.pop().ok_or_else(storage)?;
+                let native_note_signature = if matches!(attachment.media_kind,
+                    BeichenConversationMediaKind::File | BeichenConversationMediaKind::Image)
+                {
+                    ExactLocalFileRead::capture_selected(Path::new(&attachment.local_path)).ok()
+                        .filter(|source| source.length() == attachment.size_bytes)
+                        .and_then(|source| note_source_signature(
+                            authority, &attachment.attachment_id, &attachment.transfer_id, &source,
+                        ).ok())
+                } else { None };
+                result.push(LocalConversationAttachmentPayload::Cached(LocalCachedAttachmentPayload {
+                    attachment, native_note_signature,
+                }));
             }
         }
         Ok(result)
@@ -288,6 +307,53 @@ impl ConversationAttachmentStore {
         record.source.verify().map_err(|_| rejected())?;
         let path = record.model_path()?.to_owned();
         Ok((path, record.source.length()))
+    }
+
+    /// Read the original selection under its exact, still-live conversation receipt.
+    /// A zero-length range at EOF revalidates the selection without exposing its path.
+    pub fn read_local_note_range(
+        &self,
+        authority: &BeichenLocalAttachmentScope,
+        attachment_id: &str,
+        transfer_id: &str,
+        size_bytes: u64,
+        offset: u64,
+        length: u32,
+        cached_signature: Option<&str>,
+        now: u64,
+    ) -> Result<Vec<u8>, TransferError> {
+        if length > MAX_NOTE_RANGE_BYTES || (length == 0 && offset != size_bytes)
+            || offset.checked_add(u64::from(length)).is_none_or(|end| end > size_bytes)
+        {
+            return Err(invalid());
+        }
+        fn read_exact(source: &ExactLocalFileRead, offset: u64, length: u32) -> Result<Vec<u8>, TransferError> {
+            if length == 0 {
+                source.verify().map_err(|_| rejected())?;
+                return Ok(Vec::new());
+            }
+            source.read_range(offset, length).map_err(|_| rejected())
+        }
+        let matches_input = |public: &BeichenConversationAttachment| {
+            public.transfer_id == transfer_id && public.size_bytes == size_bytes
+                && matches!(public.media_kind, BeichenConversationMediaKind::File | BeichenConversationMediaKind::Image)
+        };
+        if let Some(signature) = cached_signature {
+            let (source, public) = self.resolve_native_message_attachment(authority, attachment_id, now)?;
+            if public.capabilities.contains(&BeichenConversationAttachmentCapability::LocalBorrowedReadOnly)
+                || !matches_input(&public)
+                || note_source_signature(authority, attachment_id, transfer_id, &source)? != signature
+            {
+                return Err(rejected());
+            }
+            return read_exact(&source, offset, length);
+        }
+        let _guard = self.local_attachment_guard.lock().map_err(|_| storage())?;
+        let record = self.borrowed_record(&authority.person_id, attachment_id)?.ok_or_else(rejected)?;
+        if record.scope != *authority || !matches_input(&record.public) {
+            return Err(rejected());
+        }
+        read_exact(&record.source, offset, length)
     }
 
     /// The native presentation must first admit this exact message attachment.
@@ -470,6 +536,16 @@ impl ConversationAttachmentStore {
         }
         Ok(Some(value))
     }
+}
+
+fn note_source_signature(
+    authority: &BeichenLocalAttachmentScope,
+    attachment_id: &str,
+    transfer_id: &str,
+    source: &ExactLocalFileRead,
+) -> Result<String, TransferError> {
+    let proof = ("native-note-source-v1", authority, attachment_id, transfer_id, source);
+    Ok(crate::integrity::sha256(&serde_json::to_vec(&proof).map_err(|_| storage())?))
 }
 
 fn bounded_text(

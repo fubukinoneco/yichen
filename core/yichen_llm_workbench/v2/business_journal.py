@@ -16,14 +16,18 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 import hashlib
 from io import BufferedReader
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import threading
 from typing import BinaryIO, Mapping
+
+from core.shared.provider_observation import TOOL_IMAGE_MEDIA_TYPES
 
 from .store.store import _PinnedDirectoryAuthority, _open_windows_regular_file
 
@@ -37,6 +41,14 @@ EVENT_KINDS = frozenset({
 ATTEMPT_KINDS = frozenset({
     "model_request", "model_response", "tool_request", "tool_result",
     "external_outcome_unknown", "external_outcome_resolved",
+})
+BUSINESS_EVENT_SCHEMA = 1
+TOOL_IMAGE_RECEIPT_SCHEMA = 2
+_TOOL_IMAGE_RECEIPT_KIND = "tool_image_delivered"
+_TOOL_IMAGE_RECEIPT_SUFFIX = ".tool-images.v2.jsonl"
+_TOOL_IMAGE_RECEIPT_FIELDS = frozenset({
+    "attachment_ref", "sha256", "media_type", "tool_attempt_ref", "execution_id",
+    "provider_attempt_ref", "transport_call_id",
 })
 RETENTION = timedelta(days=7)
 _MAX_EVENT_BYTES = 32 * 1024 * 1024
@@ -68,6 +80,7 @@ class JournalLocation:
     sequence: int
     offset: int
     length: int
+    schema: int = BUSINESS_EVENT_SCHEMA
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,8 +170,27 @@ def _timestamp(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
 
-def _filename(root: str) -> str:
-    return hashlib.sha256(_identity(root, "root_execution_id").encode("utf-8")).hexdigest() + ".jsonl"
+def _filename(root: str, *, schema: int = BUSINESS_EVENT_SCHEMA) -> str:
+    digest = hashlib.sha256(_identity(root, "root_execution_id").encode("utf-8")).hexdigest()
+    if schema == BUSINESS_EVENT_SCHEMA:
+        return digest + ".jsonl"
+    if schema == TOOL_IMAGE_RECEIPT_SCHEMA:
+        return digest + _TOOL_IMAGE_RECEIPT_SUFFIX
+    raise ValueError("invalid journal stream schema")
+
+
+def _validate_tool_image_receipt(payload: Mapping[str, object], execution_id: str, attempt_id: str | None) -> None:
+    if (payload.keys() != _TOOL_IMAGE_RECEIPT_FIELDS
+            or payload["execution_id"] != execution_id
+            or payload["provider_attempt_ref"] != attempt_id
+            or payload["tool_attempt_ref"] == attempt_id):
+        raise ValueError("image delivery receipt is not bound to its original attempts")
+    for key in _TOOL_IMAGE_RECEIPT_FIELDS:
+        _identity(payload[key], key)
+    if (payload["media_type"] not in TOOL_IMAGE_MEDIA_TYPES
+            or re.fullmatch(r"[a-f0-9]{64}", payload["sha256"]) is None
+            or re.fullmatch(r"model-wire:[a-f0-9]{32}", payload["transport_call_id"]) is None):
+        raise ValueError("invalid image delivery receipt")
 
 
 class BusinessJournal:
@@ -235,27 +267,29 @@ class BusinessJournal:
             stream.close()
             raise
 
+    def _create_writer(self, root_execution_id: str, *, schema: int) -> RootJournalWriter:
+        stream = self._open(_filename(root_execution_id, schema=schema), create=True)
+        try:
+            if self._directory_fd is not None:
+                os.fsync(self._directory_fd)
+        except BaseException:
+            stream.close()
+            raise
+        return RootJournalWriter(self, root_execution_id, stream, schema=schema)
+
     def create_root(self, root_execution_id: str) -> RootJournalWriter:
         """Create a new root only; an existing file is not an execution recovery."""
         with self._lock:
-            name = _filename(root_execution_id)
-            stream = self._open(name, create=True)
-            try:
-                if self._directory_fd is not None:
-                    os.fsync(self._directory_fd)
-            except BaseException:
-                stream.close()
-                raise
-            writer = RootJournalWriter(self, root_execution_id, stream)
+            writer = self._create_writer(root_execution_id, schema=BUSINESS_EVENT_SCHEMA)
             self._writers[root_execution_id] = writer
             return writer
 
-    def _decode(self, line: bytes, offset: int, root: str | None) -> JournalEvent:
+    def _decode(self, line: bytes, offset: int, root: str | None, *, schema: int = BUSINESS_EVENT_SCHEMA) -> JournalEvent:
         value = json.loads(line)
         if not isinstance(value, dict) or set(value) != {
             "schema", "root_execution_id", "execution_id", "parent_execution_id",
             "attempt_id", "event_id", "kind", "timestamp", "sequence", "payload",
-        } or value["schema"] != 1:
+        } or type(value["schema"]) is not int or value["schema"] != schema:
             raise ValueError("invalid journal schema")
         for key in ("root_execution_id", "execution_id", "event_id"):
             _identity(value[key], key)
@@ -264,9 +298,17 @@ class BusinessJournal:
                 _identity(value[key], key)
         if root is not None and value["root_execution_id"] != root:
             raise ValueError("root mismatch")
-        if value["kind"] not in EVENT_KINDS or not isinstance(value["payload"], dict):
+        kind, payload = value["kind"], value["payload"]
+        if not isinstance(payload, dict):
             raise ValueError("invalid business event")
-        if value["kind"] in ATTEMPT_KINDS and value["attempt_id"] is None:
+        if schema == TOOL_IMAGE_RECEIPT_SCHEMA:
+            if kind != _TOOL_IMAGE_RECEIPT_KIND:
+                raise ValueError("invalid tool image receipt event kind")
+            _validate_tool_image_receipt(payload, value["execution_id"], value["attempt_id"])
+        elif kind not in EVENT_KINDS and kind != _TOOL_IMAGE_RECEIPT_KIND:
+            raise ValueError("invalid business event kind")
+        # Inline v1 delivery events are read-only development history.
+        if (kind in ATTEMPT_KINDS or kind == _TOOL_IMAGE_RECEIPT_KIND) and value["attempt_id"] is None:
             raise ValueError("missing attempt identity")
         if value["execution_id"] != value["root_execution_id"] and value["parent_execution_id"] is None:
             raise ValueError("missing child parent identity")
@@ -277,7 +319,7 @@ class BusinessJournal:
         return JournalEvent(JournalLocation(
             **{key: value[key] for key in JournalLocation.__dataclass_fields__
                if key not in {"offset", "length"}}, offset=offset, length=len(line),
-        ), value["payload"])
+        ), payload)
 
     @staticmethod
     def _index(value: object, root: str | None = None) -> tuple[str, datetime, int]:
@@ -299,6 +341,7 @@ class BusinessJournal:
     def read(self, root_execution_id: str, *, execution_id: str | None = None,
              attempt_id: str | None = None, offset: int = 0, limit: int = 100,
              scan_limit: int = 1000, scan_byte_limit: int = 4 * 1024 * 1024,
+             schema: int = BUSINESS_EVENT_SCHEMA,
              ) -> JournalReadPage:
         """Bounded history page, including pages with no matching events.
 
@@ -306,6 +349,9 @@ class BusinessJournal:
         scans at most scan_limit records and scan_byte_limit bytes plus one record
         (bounded separately by max_event_bytes). No directory lock spans the scan.
         A tail diagnostic never repairs history or resumes execution.
+
+        The private image-delivery stream has its own offsets and sequence. Missing
+        receipt data does not prove non-execution or native acknowledgement.
         """
         if (type(limit) is not int or not 1 <= limit <= 1000
                 or type(offset) is not int or offset < 0
@@ -313,8 +359,14 @@ class BusinessJournal:
                 or type(scan_byte_limit) is not int or not 1 <= scan_byte_limit <= 32 * 1024 * 1024):
             raise ValueError("invalid journal page bound")
         with self._lock:
-            stream = self._open(_filename(root_execution_id))
+            try:
+                stream = self._open(_filename(root_execution_id, schema=schema))
+            except FileNotFoundError:
+                if schema == TOOL_IMAGE_RECEIPT_SCHEMA:
+                    return JournalReadPage((), (), None)
+                raise
             writer = self._writers.get(root_execution_id)
+        decode = self._decode if schema == BUSINESS_EVENT_SCHEMA else partial(self._decode, schema=schema)
         with stream, (writer._lock if writer is not None else nullcontext()):
             if offset:
                 stream.seek(offset - 1)
@@ -341,7 +393,7 @@ class BusinessJournal:
                         if stream.read(1):
                             raise ValueError("index is not the final record")
                         return JournalReadPage(tuple(events), (), None)
-                    event = self._decode(line, start, root_execution_id)
+                    event = decode(line, start, root_execution_id)
                     if ((previous_sequence is None and offset == 0 and event.location.sequence != 1)
                             or (previous_sequence is not None
                                 and event.location.sequence != previous_sequence + 1)):
@@ -363,13 +415,14 @@ class BusinessJournal:
         if location.offset < 0 or not 1 <= location.length <= self.max_event_bytes:
             raise ValueError("invalid journal location")
         with self._lock:
-            stream = self._open(_filename(location.root_execution_id))
+            stream = self._open(_filename(location.root_execution_id, schema=location.schema))
+        decode = self._decode if location.schema == BUSINESS_EVENT_SCHEMA else partial(self._decode, schema=location.schema)
         with stream:
             stream.seek(location.offset)
             line = stream.read(location.length)
             if len(line) != location.length or not line.endswith(b"\n"):
                 raise JournalError("indexed record is incomplete")
-            event = self._decode(line, location.offset, location.root_execution_id)
+            event = decode(line, location.offset, location.root_execution_id)
             if event.location != location:
                 raise JournalError("indexed record identity changed")
             return event
@@ -430,6 +483,21 @@ class BusinessJournal:
                 return frozenset(executions)
             after = catalog.next_name
 
+    def _unlink_unchanged(self, name: str, identity: os.stat_result) -> None:
+        # Refuse a replaced/redirected leaf before the unlink boundary.
+        if os.name == "nt":
+            target = self.directory / name
+            current = target.lstat()
+        else:
+            current = os.stat(name, dir_fd=self._directory_fd, follow_symlinks=False)
+        if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
+                or (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino)):
+            raise JournalError("history changed before cleanup")
+        if os.name == "nt":
+            target.unlink()
+        else:
+            os.unlink(name, dir_fd=self._directory_fd)
+
     def cleanup(self, *, now: datetime, protection: RetentionProtection) -> JournalCleanupResult:
         """Delete expired histories under the caller's owner lock.
 
@@ -443,6 +511,7 @@ class BusinessJournal:
         deleted: list[str] = []
         deleted_names: list[str] = []
         retained: list[str] = []
+        expired_roots: set[str] = set()
         protected_names = {_filename(root) for root in protection.active_root_ids | protection.unresolved_root_ids | protection.unacknowledged_root_ids}
         with self._lock:
             self._ensure_open()
@@ -482,19 +551,28 @@ class BusinessJournal:
                             or name in {_filename(item) for item in self._writers}):
                         retained.append(name)
                         continue
-                    # Refuse a replaced/redirected leaf before the unlink boundary.
-                    current = os.stat(name, dir_fd=self._directory_fd, follow_symlinks=False) if os.name != "nt" else (self.directory / name).lstat()
-                    if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
-                            or (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino)):
-                        raise JournalError("history changed before cleanup")
-                    if os.name == "nt":
-                        (self.directory / name).unlink()
-                    else:
-                        os.unlink(name, dir_fd=self._directory_fd)
+                    self._unlink_unchanged(name, identity)
                     if root is not None:
                         deleted.append(root)
+                        expired_roots.add(name)
                     deleted_names.append(name)
                 except (OSError, JournalError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+                    retained.append(name)
+        # Retire receipts only alongside a root whose expiry this owner just
+        # established. A previously absent root is not deletion evidence.
+        for name in names:
+            if not name.endswith(_TOOL_IMAGE_RECEIPT_SUFFIX):
+                continue
+            if name.removesuffix(_TOOL_IMAGE_RECEIPT_SUFFIX) + ".jsonl" not in expired_roots:
+                retained.append(name)
+                continue
+            with self._lock:
+                try:
+                    with self._open(name) as stream:
+                        identity = os.fstat(stream.fileno())
+                    self._unlink_unchanged(name, identity)
+                    deleted_names.append(name)
+                except (OSError, JournalError):
                     retained.append(name)
         return JournalCleanupResult(tuple(deleted), tuple(retained), tuple(deleted_names))
 
@@ -524,11 +602,14 @@ class BusinessJournal:
 class RootJournalWriter:
     """Single root append stream; its index stores locations, never payloads."""
 
-    def __init__(self, journal: BusinessJournal, root: str, stream: BinaryIO):
+    def __init__(self, journal: BusinessJournal, root: str, stream: BinaryIO, *, schema: int = BUSINESS_EVENT_SCHEMA):
         self._journal = journal
         self.root_execution_id = root
         self._stream = stream
+        self._schema = schema
+        self._tool_images: RootJournalWriter | None = None
         self._index: dict[str, JournalLocation] = {}
+        self._receipted_tool_attempts: set[tuple[str, str]] = set()
         self._offset = 0
         self._sequence = 0
         self._closed = False
@@ -550,21 +631,35 @@ class RootJournalWriter:
                 raise JournalError("writer is closed or has an uncertain write")
             _identity(execution_id, "execution_id")
             _identity(event_id, "event_id")
-            if event_id in self._index:
+            if self.locate(event_id) is not None:
                 raise DuplicateJournalEvent(event_id)
-            if kind not in EVENT_KINDS:
+            if kind != _TOOL_IMAGE_RECEIPT_KIND and (self._schema != BUSINESS_EVENT_SCHEMA or kind not in EVENT_KINDS):
                 raise ValueError("not an actual business event kind")
             for name, value in (("parent_execution_id", parent_execution_id), ("attempt_id", attempt_id)):
                 if value is not None:
                     _identity(value, name)
             if execution_id != self.root_execution_id and parent_execution_id is None:
                 raise ValueError("child business events require their parent identity")
-            if kind in ATTEMPT_KINDS and attempt_id is None:
+            if (kind in ATTEMPT_KINDS or kind == _TOOL_IMAGE_RECEIPT_KIND) and attempt_id is None:
                 raise ValueError("external calls and outcomes require an attempt identity")
             if not isinstance(payload, Mapping):
                 raise ValueError("payload must be an already-safe business mapping")
             timestamp_text = _timestamp(timestamp)
-            value = dict(schema=1, root_execution_id=self.root_execution_id,
+            receipt_key = None
+            if kind == _TOOL_IMAGE_RECEIPT_KIND:
+                _validate_tool_image_receipt(payload, execution_id, attempt_id)
+                if self._schema == BUSINESS_EVENT_SCHEMA:
+                    # Keep image evidence on its own stream; older readers can
+                    # still reach the original terminal report and acknowledgement.
+                    if self._tool_images is None:
+                        self._tool_images = self._journal._create_writer(self.root_execution_id,
+                            schema=TOOL_IMAGE_RECEIPT_SCHEMA)
+                    return self._tool_images.append(kind=kind, execution_id=execution_id, event_id=event_id,
+                        timestamp=timestamp, payload=payload, parent_execution_id=parent_execution_id, attempt_id=attempt_id)
+                receipt_key = (execution_id, payload["tool_attempt_ref"])
+                if receipt_key in self._receipted_tool_attempts:
+                    raise DuplicateJournalEvent("tool image attempt already has a delivery receipt")
+            value = dict(schema=self._schema, root_execution_id=self.root_execution_id,
                          execution_id=execution_id, parent_execution_id=parent_execution_id,
                          attempt_id=attempt_id, event_id=event_id, kind=kind,
                          timestamp=timestamp_text, sequence=self._sequence + 1,
@@ -576,13 +671,15 @@ class RootJournalWriter:
             location = JournalLocation(self.root_execution_id, execution_id,
                                        parent_execution_id, attempt_id, event_id, kind,
                                        timestamp_text, self._sequence + 1,
-                                       self._offset, len(encoded))
+                                       self._offset, len(encoded), self._schema)
             try:
                 _write_record(self._stream, encoded)
             except BaseException as exc:
                 self._poisoned = True
                 raise JournalWriteUncertain("business write outcome uncertain; writer disabled") from exc
             self._index[event_id] = location
+            if receipt_key is not None:
+                self._receipted_tool_attempts.add(receipt_key)
             self._offset += len(encoded)
             self._sequence += 1
             if self._latest_timestamp is None or timestamp_text > self._latest_timestamp:
@@ -591,7 +688,7 @@ class RootJournalWriter:
 
     def locate(self, event_id: str) -> JournalLocation | None:
         with self._lock:
-            return self._index.get(event_id)
+            return self._index.get(event_id) or (None if self._tool_images is None else self._tool_images.locate(event_id))
 
     def close(self) -> None:
         try:
@@ -624,3 +721,6 @@ class RootJournalWriter:
                     self._stream.close()
                 finally:
                     self._index.clear()
+                    self._receipted_tool_attempts.clear()
+                    if self._tool_images is not None:
+                        self._tool_images._close_stream()

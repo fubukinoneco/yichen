@@ -29,6 +29,7 @@ param(
     [string]$SoVitsNativeAssetSourceRoot,
     [switch]$SoVitsNativeAssetsLocalOnly,
     [string]$SoVitsPublisherWheelhouse,
+    [string]$NoteConversionWheelhouse,
     [string]$SourceExportReceipt,
     [string]$SourceExportSha256,
     [string]$MaintenanceGateReceipt,
@@ -383,6 +384,20 @@ foreach ($nativeStage in $nativeStages) {
         -LocalOnly:$SoVitsNativeAssetsLocalOnly -ProgramOnly:$nativeStage.program_only -ReleaseVersion $ReleaseVersion
     if ($global:LASTEXITCODE -ne 0) { throw 'Native SoVITS manifest contract preflight failed.' }
 }
+
+if (-not $SkipSidecarBuild) {
+    if ([string]::IsNullOrWhiteSpace($NoteConversionWheelhouse)) {
+        if ($requiresMaintenanceGate) {
+            throw 'Internal v2 candidates require an explicit -NoteConversionWheelhouse.'
+        }
+        $NoteConversionWheelhouse = 'var/build-tools/note-conversion-wheels'
+    }
+    $NoteConversionWheelhouse = [IO.Path]::GetFullPath($NoteConversionWheelhouse, $projectRoot)
+    & python -I -B (Join-Path $projectRoot 'tools/sidecar/note_conversion_wheels.py') check-shape `
+        --wheelhouse $NoteConversionWheelhouse
+    if ($LASTEXITCODE -ne 0) { throw 'The offline Beichen note conversion wheelhouse is incomplete or invalid.' }
+}
+
 $sourceSnapshot = $null
 if ($PackageProfile -eq 'internal') {
     if (Test-Path -LiteralPath $candidateRoot) { throw 'Internal release candidates are create-only.' }
@@ -445,7 +460,7 @@ if ($LASTEXITCODE -ne 0) { throw "Production file worker staging failed." }
 if (-not $SkipSidecarBuild) {
     Write-BuildPhase 'beichen-sidecar'
     $global:LASTEXITCODE = 0
-    & (Join-Path $projectRoot "tools\sidecar\build-beichen-sidecar.ps1")
+    & (Join-Path $projectRoot "tools\sidecar\build-beichen-sidecar.ps1") -NoteConversionWheelhouse $NoteConversionWheelhouse
     $beichenBuildExitCode = $global:LASTEXITCODE
     if ($beichenBuildExitCode -ne 0) {
         throw "Beichen sidecar build failed with exit code $beichenBuildExitCode"

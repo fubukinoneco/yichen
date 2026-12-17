@@ -1,10 +1,11 @@
 import { DesktopRuntimeError } from "../../platform/ipc-client.js";
-import type { InteractiveApprovalClosure, InteractiveTurnCommand } from "../../platform/interactive-conversation-runtime.js";
+import type { InteractiveApprovalClosure, InteractiveTurnCommand, InteractiveTurnRef } from "../../platform/interactive-conversation-runtime.js";
 import type { QueueMutation } from "../../platform/interactive-queue-runtime.js";
 import type { InteractiveAttachment, InteractiveAttachmentRuntime } from "../../platform/interactive-attachment-runtime.js";
 import type { ConversationModelChoice } from "./conversation-model-picker.js";
 import type { InteractiveBackupExport } from "../../platform/interactive-inspector-runtime.js";
-import { PrivateComposer, PrivateComposerRecordTooLarge, type PrivateComposerPort } from "./private-composer.js";
+import { PrivateComposer, PrivateComposerAccessLost, PrivateComposerConflict, PrivateComposerRecordTooLarge,
+  type PrivateComposerPort } from "./private-composer.js";
 
 export type InteractivePendingTurn = Readonly<{
   command: InteractiveTurnCommand;
@@ -15,7 +16,8 @@ type InteractiveFirstSend = Readonly<{
   modelRef: string; draftRevision: number; choice: ConversationModelChoice; isCurrent: () => boolean;
 }>;
 export type InteractivePendingQueue = Readonly<{ operation: QueueMutation; state: "submitting" | "unknown" }>;
-export type InteractiveApprovalDecisionState = "submitting" | "approved" | "denied" | "unknown" | InteractiveApprovalClosure;
+type Followup = Readonly<{ mode: "queue" }> | Readonly<{ mode: "steer"; turn: InteractiveTurnRef }>;
+export type InteractiveApprovalDecisionState = "submitting" | "approved" | "approved_with_feedback" | "denied" | "unknown" | InteractiveApprovalClosure;
 export type InteractiveBackupExportState = Readonly<{ status: "submitting" | "unknown" | "unavailable" }> | InteractiveBackupExport;
 
 export type AttachmentCommand =
@@ -36,9 +38,9 @@ export const emptyInteractiveAttachments = (): InteractiveAttachmentDraft => ({
 });
 
 type Draft = Readonly<{
-  privateStatus: "ready" | "opening" | "unavailable";
+  privateStatus: "ready" | "opening" | "checking" | "unavailable" | "conflict" | "denied";
   privateDraftTooLarge: boolean;
-  text: string; revision: number; choice: ConversationModelChoice; followup: "queue" | "steer";
+  text: string; revision: number; choice: ConversationModelChoice; followup: Followup;
   firstSend: InteractiveFirstSend | null;
   pending: InteractivePendingTurn | null; stop: InteractivePendingTurn | null;
   compaction: InteractivePendingTurn | null;
@@ -50,12 +52,18 @@ type Draft = Readonly<{
   backupExports: ReadonlyMap<string, InteractiveBackupExportState>;
 }>;
 
+export function privateComposerDenied(code: string): boolean {
+  return code === "beichen.personal_mode_required" ||
+    /[_.](?:denied|identity_changed|context_changed|scope_changed|authentication_required|local_owner_required|local_owner_surface_required)$/u.test(code);
+}
+
 export function createInteractiveSessionState(port?: PrivateComposerPort) {
   const privateDraft = port ? new PrivateComposer(port) : null;
   let opening: Promise<void> | null = null;
+  let loadingSaved = false;
   let generation = 0;
   let state: Draft = { privateStatus: privateDraft ? "opening" : "ready", privateDraftTooLarge: false,
-    text: "", revision: 0, choice: { kind: "default" }, followup: "queue", firstSend: null,
+    text: "", revision: 0, choice: { kind: "default" }, followup: { mode: "queue" }, firstSend: null,
     pending: null, stop: null, compaction: null, queueMutation: null,
     queueReceiptRevision: 0, approvals: new Map(), error: null, attachments: emptyInteractiveAttachments(), backupExports: new Map() };
   const listeners = new Set<() => void>();
@@ -75,31 +83,69 @@ export function createInteractiveSessionState(port?: PrivateComposerPort) {
     });
   }
   function failed(cause: unknown) {
-    const denied = /(?:denied|context_changed|scope_changed|authentication_required|local_owner_surface_required)$/u.test(interactiveErrorCode(cause));
+    const code = interactiveErrorCode(cause);
+    const denied = cause instanceof PrivateComposerAccessLost || privateComposerDenied(code);
+    loadingSaved = false;
     if (denied) {
       generation++; opening = null; privateDraft?.revoke();
-      publish({ ...state, privateStatus: "unavailable", privateDraftTooLarge: false, text: "", revision: 0, pending: null, firstSend: null });
-    } else publish({ ...state, privateStatus: "unavailable", privateDraftTooLarge: false });
+      publish({ ...state, privateStatus: "denied", privateDraftTooLarge: false, text: "", revision: 0, pending: null, firstSend: null });
+    } else {
+      const conflict = cause instanceof PrivateComposerConflict || code === "desktop.private_composer_conflict";
+      publish({ ...state, privateStatus: conflict ? "conflict" : "unavailable", privateDraftTooLarge: false, firstSend: null });
+    }
+  }
+  function checkPrivate(loadSaved = false) {
+    if (!privateDraft || opening) return;
+    const ticket = generation;
+    const bound = privateDraft.authorized;
+    loadingSaved = loadSaved;
+    const read = bound ? privateDraft.recheck(loadSaved) : privateDraft.open();
+    opening = read.then(async (record) => {
+      if (ticket !== generation) return;
+      // A first-send transfer from the new-conversation composer is newer.
+      if (!bound && state.revision === 0) {
+        publish({ ...state, ...record, privateStatus: "ready" });
+        return;
+      }
+      if (loadSaved) publish({ ...state, text: record?.text ?? "", revision: record?.revision ?? 0, pending: record?.pending ?? null });
+      // The editor stays usable while a recheck is in flight. Confirm the
+      // newest edit, not the version that happened to be on screen at click.
+      while (ticket === generation) {
+        const { revision, pending } = state;
+        let tooLarge = false;
+        try { await flush(); }
+        catch (error) {
+          if (!(error instanceof PrivateComposerRecordTooLarge)) throw error;
+          tooLarge = true;
+        }
+        if (ticket !== generation) return;
+        if (revision === state.revision && pending === state.pending) {
+          loadingSaved = false;
+          publish({ ...state, privateStatus: "ready", privateDraftTooLarge: tooLarge });
+          return;
+        }
+      }
+    }).catch((error: unknown) => { if (ticket === generation) failed(error); })
+      .finally(() => { if (ticket === generation) opening = null; });
+    if (state.privateStatus !== "opening") publish({ ...state, privateStatus: "checking" });
+    return opening;
   }
   return {
     hasPrivate: privateDraft !== null,
+    canEditDraft: () => privateDraft === null || privateDraft.authorized && !loadingSaved,
     flush,
     openPrivate() {
-      if (!privateDraft || state.privateStatus !== "opening" || opening) return;
-      const ticket = generation;
-      opening = privateDraft.open().then((record) => {
-        if (ticket !== generation) return;
-        // A first-send transfer from the new-conversation composer is newer.
-        const restore = state.revision === 0 && record !== null;
-        publish({ ...state, ...(restore ? record : {}), privateStatus: "ready" });
-        if (!restore && state.revision !== 0) return autosave();
-      }).catch((error: unknown) => { if (ticket === generation) failed(error); })
-        .finally(() => { if (ticket === generation) opening = null; });
-      return opening;
+      if (state.privateStatus === "opening") return checkPrivate();
+    },
+    recoverPrivate(loadSaved = false) {
+      if (loadSaved
+        ? state.privateStatus !== "conflict" || state.pending !== null
+        : !["unavailable", "conflict", "denied"].includes(state.privateStatus)) return;
+      return checkPrivate(loadSaved);
     },
     revokePrivate() {
       if (!privateDraft) return;
-      generation++; opening = null; privateDraft.revoke();
+      generation++; opening = null; loadingSaved = false; privateDraft.revoke();
       publish({ ...state, privateStatus: "opening", privateDraftTooLarge: false, text: "", revision: 0, pending: null, firstSend: null });
     },
     read: () => state,
@@ -133,9 +179,11 @@ const preflightRefusals = new Map<string, string>([
   ["llm.interactive.queue_entry_missing", "该队列项已不存在"],
   ["llm.interactive.queue_conflict", "队列状态已变化"],
   ["llm.interactive.turn_compacting", "当前轮次正在压缩上下文"],
+  ["llm.interactive.cli_steer_unsupported", "官方 CLI 轮次不接收插话"],
   ["llm.interactive.turn_busy", "当前会话已有一轮正在运行"],
   ["llm.interactive.turn_stale", "目标轮次已变化"],
   ["llm.interactive.model_denied", "当前模型未获授权"],
+  ["llm.interactive.model_unavailable", "当前模型不可用"],
   ["llm.interactive.runtime_unavailable", "工作台暂不可用"],
   ["llm.workbench.runtime_unavailable", "工作台暂不可用"],
   ["llm.workbench.not_ready", "工作台尚未就绪"],

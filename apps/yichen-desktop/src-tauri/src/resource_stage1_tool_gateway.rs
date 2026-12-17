@@ -15,7 +15,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use yichen_contracts::{
     LlmWorkbenchToolExecutionAuthority, RESOURCE_STAGE1_MAX_CANDIDATES_PER_WRITE,
-    RESOURCE_STAGE1_MAX_REFERENCE_ITEMS, ResourceStage1BoundaryReadAction,
+    RESOURCE_STAGE1_MAX_REFERENCE_ITEMS, RESOURCE_STRUCTURE_TASK_ENGINE_ID, ResourceStage1BoundaryReadAction,
     ResourceStage1BoundaryState, ResourceStage1BoundaryWriteAction, ResourceStage1CandidateDraft,
     ResourceStage1CandidateValue, ResourceStage1FactCompleteness, ResourceStage1FactSource,
     ResourceStage1FactSourceKind, ResourceStage1FactState, ResourceStage1FactWriteAction,
@@ -24,6 +24,7 @@ use yichen_contracts::{
     ResourceStage1ToolAction, ResourceStage1ToolContext, ResourceStage1ToolName,
     ResourceStage1ToolRequest, ResourceStage1ToolResult, ResourceStage1ToolResultDisposition,
     ResourceStage1ToolValidationIssue, ResourceStage1TrustedToolCall, SidecarHostRequest,
+    pdi_relay_canonical_sha256,
 };
 use yichen_resource::resource_boundary_index::{
     ResourceBoundaryEntryKind, ResourceBoundaryShallowEntry,
@@ -63,6 +64,8 @@ const RESOURCE_STRUCTURE_PACKAGE_ID: &str = "resource_index.structure";
 const RESOURCE_STRUCTURE_PACKAGE_VERSION: u64 = 1;
 const RESOURCE_STRUCTURE_PACKAGE_DIGEST: &str =
     "69c14243e124c37384cbb57a364304a3f02a75982274d742ecb783bf4d66b63d";
+const RESOURCE_STRUCTURE_MAX_TOOL_TIMEOUT_MS: u64 = 3_600_000;
+const RESOURCE_STRUCTURE_TOOL_DEADLINE_EXCEEDED: &str = "resource.structure.tool_deadline_exceeded";
 
 const BUSINESS_DIRECTORY_PAGE_SIZE: usize = 30;
 const BUSINESS_STRUCTURE_MAX_ITEMS: usize = 4_095;
@@ -93,12 +96,23 @@ pub(crate) struct ResourceStage1HostToolDispatcher {
     context: Option<ResourceStage1ToolContext>,
     boundary_scan: ResourceStage1BoundaryScanContext,
     structure_directory_snapshots:
-        Arc<Mutex<BTreeMap<(String, String), ScannedStage1BoundarySnapshot>>>,
-    structure_attempt_receipts:
-        Arc<Mutex<BTreeMap<(String, String), ResourceStructureAttemptReceipt>>>,
+        Arc<Mutex<BTreeMap<(String, String), Arc<ScannedStage1BoundarySnapshot>>>>,
+    structure_dispatch: Arc<Mutex<ResourceStructureDispatch>>,
 }
 
-#[derive(Clone)]
+#[derive(Default)]
+struct ResourceStructureDispatch {
+    task: Option<ResourceStructureDispatchTask>,
+    attempt_receipts: BTreeMap<String, ResourceStructureAttemptReceipt>,
+}
+
+#[derive(PartialEq, Eq)]
+struct ResourceStructureDispatchTask {
+    public_execution_ref: String,
+    execution_id: String,
+    current_owner_epoch: String,
+}
+
 struct ResourceStructureAttemptReceipt {
     idempotency_key: String,
     handler_ref: String,
@@ -140,7 +154,7 @@ impl ResourceStage1HostToolDispatcher {
             context: Some(context),
             boundary_scan,
             structure_directory_snapshots: Arc::new(Mutex::new(BTreeMap::new())),
-            structure_attempt_receipts: Arc::new(Mutex::new(BTreeMap::new())),
+            structure_dispatch: Arc::default(),
         })
     }
 
@@ -155,7 +169,7 @@ impl ResourceStage1HostToolDispatcher {
             context: None,
             boundary_scan,
             structure_directory_snapshots: Arc::new(Mutex::new(BTreeMap::new())),
-            structure_attempt_receipts: Arc::new(Mutex::new(BTreeMap::new())),
+            structure_dispatch: Arc::default(),
         }
     }
 
@@ -192,10 +206,33 @@ impl ResourceStage1HostToolDispatcher {
         if now_unix_ms >= context.expires_at_unix_ms {
             return Err(STORAGE_REJECTED.to_owned());
         }
-        let payload: ResourceStructureHostAttemptPayload =
-            serde_json::from_value(host_request.payload.clone())
-                .map_err(|_| INVALID_REQUEST.to_owned())?;
+        let payload = ResourceStructureHostAttemptPayload::deserialize(&host_request.payload)
+            .map_err(|_| INVALID_REQUEST.to_owned())?;
         validate_resource_structure_host_attempt(host_request, context, &payload)?;
+
+        let deadline_unix_ms = now_unix_ms
+            .saturating_add(payload.request.timeout_ms)
+            .min(context.expires_at_unix_ms);
+        let mut deadline_clock = || {
+            let now = clock()?;
+            if now >= deadline_unix_ms {
+                return Err(RESOURCE_STRUCTURE_TOOL_DEADLINE_EXCEEDED.to_owned());
+            }
+            Ok(now)
+        };
+        let mut dispatch = self
+            .structure_dispatch
+            .lock()
+            .map_err(|_| STORAGE_UNAVAILABLE.to_owned())?;
+        let now_unix_ms = deadline_clock()?;
+        let task = ResourceStructureDispatchTask {
+            public_execution_ref: payload.public_execution_ref.clone(),
+            execution_id: payload.request.execution_id.clone(),
+            current_owner_epoch: payload.request.current_owner_epoch.clone(),
+        };
+        if dispatch.task.as_ref().is_some_and(|bound| bound != &task) {
+            return Err(INVALID_REQUEST.to_owned());
+        }
         self.store
             .bind_resource_structure_task_execution(
                 &context.owner_id,
@@ -204,47 +241,36 @@ impl ResourceStage1HostToolDispatcher {
                 now_unix_ms,
             )
             .map_err(|error| map_business_storage_error(error, "bind_task_execution"))?;
+        // Only the registered live Workbench route can supply the epoch. It
+        // fences continuity within this dispatcher, not standalone authority.
+        dispatch.task.get_or_insert(task);
 
-        let receipt_key = (
-            context.public_run_id.clone(),
-            payload.request.attempt_ref.clone(),
-        );
+        let receipt_key = payload.request.attempt_ref.clone();
+        let receipt = dispatch.attempt_receipts.get(&receipt_key);
         if payload.request.operation != ResourceStructureAttemptOperation::Execute {
-            let receipt = self
-                .structure_attempt_receipts
-                .lock()
-                .map_err(|_| STORAGE_UNAVAILABLE.to_owned())?
-                .get(&receipt_key)
-                .cloned();
             return match receipt {
-                Some(receipt) if resource_structure_attempt_matches(&receipt, &payload.request) => {
-                    Ok(receipt.response)
+                Some(receipt) if resource_structure_attempt_matches(receipt, &payload.request) => {
+                    Ok(receipt.response.clone())
                 }
                 Some(_) => Err(INVALID_REQUEST.to_owned()),
                 None => Ok(serde_json::json!({"state": "absent"})),
             };
         }
 
-        if let Some(receipt) = self
-            .structure_attempt_receipts
-            .lock()
-            .map_err(|_| STORAGE_UNAVAILABLE.to_owned())?
-            .get(&receipt_key)
-            .cloned()
-        {
-            if !resource_structure_attempt_matches(&receipt, &payload.request)
+        if let Some(receipt) = receipt {
+            if !resource_structure_attempt_matches(receipt, &payload.request)
                 || receipt.execute_request_sha256 != payload.request.request_sha256
             {
                 return Err(INVALID_REQUEST.to_owned());
             }
-            return Ok(receipt.response);
+            return Ok(receipt.response.clone());
         }
         let action = resource_structure_action_from_request(&payload.request)?;
         let business = match self.execute_business_boundary_action(
             context.clone(),
             action,
             now_unix_ms,
-            clock,
+            &mut deadline_clock,
         ) {
             Ok(result) => resource_structure_success_response(result),
             Err(error) => resource_structure_error_response(&error),
@@ -254,22 +280,19 @@ impl ResourceStage1HostToolDispatcher {
             "response": business,
             "attachments": [],
         });
-        self.structure_attempt_receipts
-            .lock()
-            .map_err(|_| STORAGE_UNAVAILABLE.to_owned())?
-            .insert(
-                receipt_key,
-                ResourceStructureAttemptReceipt {
-                    idempotency_key: payload.request.idempotency_key,
-                    handler_ref: payload.request.handler_ref,
-                    execution_id: payload.request.execution_id,
-                    generation: payload.request.generation,
-                    step_id: payload.request.step_id,
-                    controller_request_sha256: payload.request.controller_request_sha256,
-                    execute_request_sha256: payload.request.request_sha256,
-                    response: completed.clone(),
-                },
-            );
+        dispatch.attempt_receipts.insert(
+            receipt_key,
+            ResourceStructureAttemptReceipt {
+                idempotency_key: payload.request.idempotency_key,
+                handler_ref: payload.request.handler_ref,
+                execution_id: payload.request.execution_id,
+                generation: payload.request.generation,
+                step_id: payload.request.step_id,
+                controller_request_sha256: payload.request.controller_request_sha256,
+                execute_request_sha256: payload.request.request_sha256,
+                response: completed.clone(),
+            },
+        );
         Ok(completed)
     }
 
@@ -351,7 +374,6 @@ impl ResourceStage1HostToolDispatcher {
         page: Option<u32>,
     ) -> Result<Value, String> {
         validate_business_relative_path(relative_path, true)?;
-        self.verify_business_source_fence(context)?;
         let cache_key = (context.public_run_id.clone(), relative_path.to_owned());
         let cached = self
             .structure_directory_snapshots
@@ -359,16 +381,28 @@ impl ResourceStage1HostToolDispatcher {
             .map_err(|_| STORAGE_UNAVAILABLE.to_owned())?
             .get(&cache_key)
             .cloned();
-        let scan = match cached {
-            Some(scan) => scan,
-            None => self.scan_business_directory(relative_path)?,
+        if let Some(scan) = cached {
+            self.verify_business_source_fence(context)?;
+            return business_directory_result(&scan, page);
+        }
+        let scan = if relative_path == "." {
+            let root = self.scan_business_directory(".")?;
+            if root.preview.source_fence_sha256 != context.source_fence_sha256 {
+                return Err(BOUNDARY_SOURCE_CHANGED.to_owned());
+            }
+            root
+        } else {
+            self.verify_business_source_fence(context)?;
+            let scan = self.scan_business_directory(relative_path)?;
+            self.verify_business_source_fence(context)?;
+            scan
         };
-        self.verify_business_source_fence(context)?;
+        let scan = Arc::new(scan);
         self.structure_directory_snapshots
             .lock()
             .map_err(|_| STORAGE_UNAVAILABLE.to_owned())?
             .entry(cache_key)
-            .or_insert_with(|| scan.clone());
+            .or_insert_with(|| Arc::clone(&scan));
         business_directory_result(&scan, page)
     }
 
@@ -422,11 +456,7 @@ impl ResourceStage1HostToolDispatcher {
             let parent_snapshot_id = directory_snapshot_ids
                 .get(parent_path)
                 .ok_or_else(|| STORAGE_REJECTED.to_owned())?;
-            let observed = parent_scan
-                .entries
-                .iter()
-                .find(|candidate| candidate.entry.relative_path == relative_path)
-                .ok_or_else(|| format!("{BOUNDARY_PATH_NOT_FOUND}: {relative_path}"))?;
+            let observed = business_observed_entry(parent_scan, &relative_path)?;
             if observed.entry.kind != ResourceBoundaryEntryKind::Directory {
                 return Err(format!("{BOUNDARY_PATH_NOT_DIRECTORY}: {relative_path}"));
             }
@@ -452,43 +482,39 @@ impl ResourceStage1HostToolDispatcher {
         }
         self.verify_business_source_fence(context)?;
 
-        let mut observed_nodes = BTreeMap::<String, BusinessObservedNode>::new();
-        for (directory_path, scan) in &directory_scans {
-            let snapshot_id = directory_snapshot_ids
-                .get(directory_path)
+        let mut selected_nodes = Vec::with_capacity(selected_paths.len());
+        for relative_path in &selected_paths {
+            let parent_path = business_parent_path(relative_path);
+            let scan = directory_scans
+                .get(parent_path)
                 .ok_or_else(|| STORAGE_REJECTED.to_owned())?;
-            for observed in &scan.entries {
-                let node_ref =
-                    business_boundary_node_ref(snapshot_id, &observed.group_id, &observed.entry)?;
-                if observed_nodes
-                    .insert(
-                        observed.entry.relative_path.clone(),
-                        BusinessObservedNode {
-                            node_ref,
-                            entry: observed.entry.clone(),
-                        },
-                    )
-                    .is_some()
-                {
-                    return Err(STORAGE_REJECTED.to_owned());
+            let snapshot_id = directory_snapshot_ids
+                .get(parent_path)
+                .ok_or_else(|| STORAGE_REJECTED.to_owned())?;
+            let observed = business_observed_entry(scan, relative_path)?;
+            let node_ref = business_boundary_node_ref(snapshot_id, &observed.group_id, &observed.entry)?;
+            selected_nodes.push((node_ref, &observed.entry));
+        }
+
+        // The V2 task writes the selected roster, not a classification of
+        // every sibling. Only the historical Boundary engine needs exclusions.
+        let mut excluded_refs = Vec::new();
+        if snapshot.session.engine_id != RESOURCE_STRUCTURE_TASK_ENGINE_ID {
+            for (directory_path, scan) in &directory_scans {
+                let snapshot_id = directory_snapshot_ids
+                    .get(directory_path)
+                    .ok_or_else(|| STORAGE_REJECTED.to_owned())?;
+                for observed in &scan.entries {
+                    if selected_paths.binary_search(&observed.entry.relative_path).is_err() {
+                        excluded_refs.push(business_boundary_node_ref(
+                            snapshot_id,
+                            &observed.group_id,
+                            &observed.entry,
+                        )?);
+                    }
                 }
             }
         }
-
-        let mut selected_nodes = Vec::with_capacity(selected_paths.len());
-        let mut selected_refs = BTreeSet::new();
-        for relative_path in &selected_paths {
-            let observed = observed_nodes
-                .get(relative_path)
-                .ok_or_else(|| format!("{BOUNDARY_PATH_NOT_FOUND}: {relative_path}"))?;
-            selected_refs.insert(observed.node_ref.clone());
-            selected_nodes.push((relative_path.as_str(), observed));
-        }
-        let excluded_refs = observed_nodes
-            .values()
-            .filter(|observed| !selected_refs.contains(&observed.node_ref))
-            .map(|observed| observed.node_ref.clone())
-            .collect::<Vec<_>>();
         let mut candidates = business_structure_candidates(
             &root_snapshot_id,
             directory_scans
@@ -758,9 +784,14 @@ fn stage1_fact_write_business_result(result: ResourceStage1ToolResult) -> Value 
     })
 }
 
-struct BusinessObservedNode {
-    node_ref: String,
-    entry: ResourceBoundaryShallowEntry,
+fn business_observed_entry<'a>(
+    scan: &'a ScannedStage1BoundarySnapshot,
+    relative_path: &str,
+) -> Result<&'a yichen_resource::resource_boundary_index::ResourceStage1BoundarySnapshotEntry, String> {
+    scan.entries
+        .binary_search_by(|candidate| candidate.entry.relative_path.as_str().cmp(relative_path))
+        .map(|index| &scan.entries[index])
+        .map_err(|_| format!("{BOUNDARY_PATH_NOT_FOUND}: {relative_path}"))
 }
 
 #[derive(Serialize)]
@@ -919,25 +950,20 @@ fn validate_business_selected_paths(
     for relative_path in selected_paths {
         validate_business_relative_path(relative_path, false)?;
     }
-    let mut ordered = selected_paths
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>();
-    ordered.sort_unstable();
-    for adjacent in ordered.windows(2) {
-        let [previous, relative_path] = adjacent else {
-            unreachable!("windows(2) always contains two paths")
-        };
-        if relative_path == previous {
+    let mut paths = BTreeSet::new();
+    for relative_path in selected_paths {
+        if !paths.insert(relative_path.as_str()) {
             return Err(format!("{BOUNDARY_SELECTION_DUPLICATE}: {relative_path}"));
         }
-        if relative_path
-            .strip_prefix(previous)
-            .is_some_and(|remainder| remainder.starts_with('/'))
-        {
-            return Err(format!(
-                "{BOUNDARY_SELECTION_OVERLAP}: {previous} contains {relative_path}"
-            ));
+    }
+    for relative_path in selected_paths {
+        for (length, _) in relative_path.match_indices('/') {
+            let parent = &relative_path[..length];
+            if paths.contains(parent) {
+                return Err(format!(
+                    "{BOUNDARY_SELECTION_OVERLAP}: {parent} contains {relative_path}"
+                ));
+            }
         }
     }
     Ok(())
@@ -1062,7 +1088,7 @@ fn completed_business_structure_replay(
 fn business_structure_candidates(
     root_snapshot_id: &str,
     package_name: &str,
-    selected_nodes: &[(&str, &BusinessObservedNode)],
+    selected_nodes: &[(String, &ResourceBoundaryShallowEntry)],
     excluded_refs: &[String],
 ) -> Result<Vec<ResourceStage1CandidateDraft>, String> {
     let candidate_count = selected_nodes.len().saturating_add(1);
@@ -1091,17 +1117,17 @@ fn business_structure_candidates(
             boundary_note: None,
         },
     });
-    for (relative_path, observed) in selected_nodes {
-        let local_key = format!("item_{:x}", Sha256::digest(relative_path.as_bytes()));
+    for (node_ref, entry) in selected_nodes {
+        let local_key = format!("item_{:x}", Sha256::digest(entry.relative_path.as_bytes()));
         candidates.push(ResourceStage1CandidateDraft {
             local_key,
             candidate_value: ResourceStage1CandidateValue {
                 target_kind: ResourceStage1PendingResourceTargetKind::Item,
                 parent_candidate_ref: Some("package".to_owned()),
-                mechanical_label: observed.entry.name.clone(),
+                mechanical_label: entry.name.clone(),
                 relation: ResourceStage1PendingResourceRelation::Primary,
                 containing_group: None,
-                source_node_refs: vec![observed.node_ref.clone()],
+                source_node_refs: vec![node_ref.clone()],
                 component_refs: Vec::new(),
                 attachment_refs: Vec::new(),
                 excluded_refs: Vec::new(),
@@ -1260,6 +1286,7 @@ struct ResourceStructureGenericPackageRequest {
     attempt_ref: String,
     idempotency_key: String,
     effect_receipt_ref: Option<String>,
+    current_owner_epoch: String,
     arguments: Value,
     execution_id: String,
     generation: u64,
@@ -1310,16 +1337,28 @@ fn validate_resource_structure_host_attempt(
         || request.execution_id.is_empty()
         || request.generation == 0
         || request.step_id.is_empty()
-        || request.timeout_ms == 0
+        || !(1..=RESOURCE_STRUCTURE_MAX_TOOL_TIMEOUT_MS).contains(&request.timeout_ms)
         || !valid_lower_sha256(&request.controller_request_sha256)
         || !valid_lower_sha256(&request.request_sha256)
-        || execute != request.effect_receipt_ref.is_some()
-        || (!execute
-            && request
-                .arguments
-                .as_object()
-                .is_none_or(|value| !value.is_empty()))
+        || !(1..=192).contains(&request.current_owner_epoch.chars().count())
+        || request.effect_receipt_ref.is_some()
+        || request
+            .arguments
+            .as_object()
+            .is_none_or(|value| !execute && !value.is_empty())
     {
+        return Err(INVALID_REQUEST.to_owned());
+    }
+    let mut unsigned_request = host_request.payload["request"].clone();
+    unsigned_request
+        .as_object_mut()
+        .ok_or(INVALID_REQUEST)?
+        .remove("request_sha256");
+    // The three argument contracts use only JSON objects, strings, lists and
+    // an optional integer page; their sorted UTF-8 encoding matches Workbench.
+    let digest = pdi_relay_canonical_sha256(&unsigned_request)
+        .map_err(|_| INVALID_REQUEST.to_owned())?;
+    if digest != request.request_sha256 {
         return Err(INVALID_REQUEST.to_owned());
     }
     Ok(())
@@ -2028,6 +2067,10 @@ mod tests {
             false,
         )
         .expect("input order is not part of the business contract");
+        let non_adjacent_overlap = ["a", "a-keep.txt", "a/b.txt"].map(str::to_owned);
+        assert!(validate_business_selected_paths(&non_adjacent_overlap, false)
+            .unwrap_err()
+            .starts_with(BOUNDARY_SELECTION_OVERLAP));
     }
 
     #[test]
@@ -2497,7 +2540,7 @@ mod tests {
     }
 
     fn structure_attempt_request(operation: &str, handler_ref: &str, arguments: Value) -> Value {
-        json!({
+        let mut payload = json!({
             "kind": "attempt",
             "request": {
                 "schema_version": "1.0",
@@ -2509,22 +2552,25 @@ mod tests {
                 "host_operation": LLM_WORKBENCH_TOOL_PACKAGES_CALL_OPERATION,
                 "attempt_ref": "attempt-resource-structure-1",
                 "idempotency_key": "resource-structure-idempotency-1",
-                "effect_receipt_ref": if operation == "execute" {
-                    Some("effect-resource-structure-1")
-                } else {
-                    None
-                },
+                "effect_receipt_ref": null,
+                "current_owner_epoch": "0123456789abcdef0123456789abcdef",
                 "arguments": arguments,
                 "execution_id": "execution-resource-structure-1",
                 "generation": 1,
                 "step_id": "step-resource-structure-1",
                 "controller_request_sha256": "a".repeat(64),
                 "timeout_ms": 120_000,
-                "request_sha256": "b".repeat(64),
             },
             "public_execution_ref": format!("task:{}", "c".repeat(64)),
             "external_task_ref": "run_1",
-        })
+        });
+        sign_structure_request(&mut payload["request"]);
+        payload
+    }
+
+    fn sign_structure_request(request: &mut Value) {
+        request.as_object_mut().unwrap().remove("request_sha256");
+        request["request_sha256"] = json!(pdi_relay_canonical_sha256(request).unwrap());
     }
 
     fn structure_host_request(payload: Value) -> SidecarHostRequest {
@@ -2586,6 +2632,52 @@ mod tests {
                 serde_json::from_value(request.payload.clone()).expect("valid payload");
             validate_resource_structure_host_attempt(&request, &context(), &payload)
                 .expect("standard observation operation must be accepted");
+
+            let request = structure_host_request(structure_attempt_request(
+                operation,
+                "resource.structure.complete_structure",
+                json!({"selected_paths": ["documents"]}),
+            ));
+            let payload = ResourceStructureHostAttemptPayload::deserialize(&request.payload)
+                .expect("shape remains valid");
+            assert!(validate_resource_structure_host_attempt(&request, &context(), &payload).is_err());
+        }
+    }
+
+    #[test]
+    fn structure_current_attempt_rejects_legacy_mixed_or_tampered_wire() {
+        let fixture = structure_attempt_request(
+            "execute",
+            "resource.structure.complete_structure",
+            json!({"selected_paths": ["documents"]}),
+        );
+        let mut legacy = fixture.clone();
+        legacy["request"].as_object_mut().unwrap().remove("current_owner_epoch");
+        legacy["request"]["effect_receipt_ref"] = json!("legacy-effect-receipt");
+        sign_structure_request(&mut legacy["request"]);
+        assert!(ResourceStructureHostAttemptPayload::deserialize(&legacy).is_err());
+
+        for (field, value, resign) in [
+            ("current_owner_epoch", json!(""), true),
+            ("current_owner_epoch", json!("a".repeat(193)), true),
+            ("current_owner_epoch", json!("different-owner-epoch"), false),
+            ("effect_receipt_ref", json!("legacy-effect-receipt"), true),
+            ("timeout_ms", json!(0), true),
+            ("timeout_ms", json!(RESOURCE_STRUCTURE_MAX_TOOL_TIMEOUT_MS + 1), true),
+            ("arguments", json!({"selected_paths": ["other"]}), false),
+        ] {
+            let mut tampered = fixture.clone();
+            tampered["request"][field] = value;
+            if resign {
+                sign_structure_request(&mut tampered["request"]);
+            }
+            let request = structure_host_request(tampered);
+            let payload = ResourceStructureHostAttemptPayload::deserialize(&request.payload)
+                .expect("shape remains valid");
+            assert!(
+                validate_resource_structure_host_attempt(&request, &context(), &payload).is_err(),
+                "unexpected acceptance of {field}",
+            );
         }
     }
 

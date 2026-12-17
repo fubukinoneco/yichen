@@ -1,4 +1,5 @@
 import type { ConversationSessionSummaryV1 } from "../../../../.tmp/yichen-contracts/index.js";
+import { createInteractiveCitationRuntime, type InteractiveCitationRuntime } from "./interactive-citation-runtime.js";
 import { createInteractiveOriginalOutputRuntime, type InteractiveOriginalOutputRuntime } from "./interactive-original-output-runtime.js";
 import { DesktopRuntimeError, invokeDesktopCommand } from "./ipc-client.js";
 import { createWorkbenchPermissionRuntime, permissionModes, type PermissionDefaults } from "./workbench-permissions.js";
@@ -10,10 +11,12 @@ import { checkedInteractiveUsage, type InteractiveUsage } from "./interactive-us
 import { checkedInteractiveItem, checkedInteractiveLiveSnapshot, type InteractiveItem, type InteractiveLiveSnapshot } from "./interactive-items.js";
 import { checkedInteractiveCompaction, checkedInteractiveContext, checkedInteractiveContextCapacity, type InteractiveCompaction,
   type InteractiveContext, type InteractiveContextCapacity } from "./interactive-context.js";
-import { checkedInteractiveQueue, createInteractiveQueueRuntime, type InteractiveQueue, type InteractiveQueueRuntime } from "./interactive-queue-runtime.js";
+import { checkedInteractiveQueue, checkedQueuePromotion, createInteractiveQueueRuntime, type InteractiveQueue, type InteractiveQueueRuntime,
+  type QueuePromotion } from "./interactive-queue-runtime.js";
 import { checkedEmbeddedInteractiveTiming, checkedInteractiveTiming, type InteractiveTimingSegment } from "./interactive-timing.js";
 import { createInteractiveInspectorRuntime, type InteractiveInspectorRuntime } from "./interactive-inspector-runtime.js";
 import { createInteractivePresentationRuntime, type InteractivePresentationRuntime } from "./interactive-presentation-runtime.js";
+import { parseWorkbenchConversationLink } from "./workbench-conversation-link.js";
 import { WORKBENCH_SESSION_PIN_LIMIT, workbenchSessionPinKey, type WorkbenchSessionPin } from "./workbench-presentation-storage.js";
 
 export type InteractiveConversationRef = Readonly<{ project_id: string; conversation_id: string }>;
@@ -21,10 +24,19 @@ export type InteractiveTurnRef = Readonly<{ turn_id: string; turn_epoch: string 
 export type InteractiveSummaryBoundary = InteractiveTurnRef & Readonly<{ final_item_id: string }>;
 type Request = InteractiveConversationRef & Readonly<{ request_id: string }>;
 type TargetedRequest = Request & Readonly<{ expected_turn_id: string; expected_turn_epoch: string }>;
+const questionOptionIds = ["a", "b", "c"] as const;
+export type InteractiveQuestionOptionId = (typeof questionOptionIds)[number];
+export type InteractiveQuestion = Readonly<{ question_id: string; prompt: string;
+  options: readonly Readonly<{ option_id: InteractiveQuestionOptionId; label: string }>[] }>;
+export type InteractiveQuestionReply = InteractiveTurnRef & Readonly<{
+  question_id: string; option_id?: InteractiveQuestionOptionId;
+}>;
 
 export type InteractiveTurnCommand =
-  | Readonly<{ action: "start"; request: Request & Readonly<{ text: string; model_option_ref: string | null; attachment_ids?: readonly string[]; without_plugins?: boolean }> }>
-  | Readonly<{ action: "queue"; request: Request & Readonly<{ text: string; model_option_ref: string | null; attachment_ids?: readonly string[] }> }>
+  | Readonly<{ action: "start"; request: Request & Readonly<{ text: string; model_option_ref: string | null;
+      attachment_ids?: readonly string[]; without_plugins?: boolean; question_ui?: true; question_reply?: InteractiveQuestionReply }> }>
+  | Readonly<{ action: "queue"; request: Request & Readonly<{ text: string; model_option_ref: string | null;
+      attachment_ids?: readonly string[]; question_ui?: true }> }>
   | Readonly<{ action: "context.compact"; request: Request & Readonly<{ model_option_ref: string | null; without_plugins?: boolean }> }>
   | Readonly<{ action: "steer"; request: TargetedRequest & Readonly<{ text: string }> }>
   | Readonly<{ action: "interrupt"; request: TargetedRequest }>;
@@ -32,7 +44,7 @@ export type InteractiveTurnCommand =
 type Receipt = InteractiveTurnRef & Readonly<{ request_id: string; request_sha256: string }>;
 export type InteractiveTurnReceipt = Receipt & (
   | Readonly<{ action: "start"; disposition: "accepted"; text: string; model_option_ref: string; attachment_ids: readonly string[]; without_plugins?: true;
-      continuation_of?: InteractiveTurnRef }>
+      continuation_of?: InteractiveTurnRef; question_reply?: InteractiveQuestionReply; answer_source?: "beichen" }>
   | Readonly<{ action: "context.compact"; disposition: "accepted"; model_option_ref: string; without_plugins?: true }>
   | Readonly<{ action: "queue"; disposition: "queued" | "accepted"; text: string; model_option_ref: string | null; attachment_ids: readonly string[];
       entry_id?: string; revision?: number }>
@@ -44,10 +56,19 @@ const turnStates = [
   "queued", "running", "waiting_model", "waiting_tool", "waiting_approval", "cancelling",
   "completed", "failed", "interrupted", "unknown",
 ] as const;
-const toolStates = ["waiting_approval", "running", "completed", "failed", "denied", "unknown"] as const;
+const toolStates = ["waiting_approval", "running", "completed", "failed", "denied", "approval_feedback_pending", "unknown"] as const;
 const denialReasons = [
   "protected_path", "backup_required", "approval_denied", "approval_expired", "approval_invalidated", "policy_denied", "plugin_policy_denied",
 ] as const;
+const sequenceFailureCodes = {
+  skill_pin: "llm.interactive.sequence_skill_unavailable",
+  skill_offer: "llm.interactive.sequence_skill_unavailable",
+  mcp: "llm.interactive.sequence_catalog_changed",
+  browser: "llm.interactive.sequence_catalog_changed",
+  engineering: "llm.interactive.sequence_catalog_changed",
+  workbench_control: "llm.interactive.sequence_catalog_changed",
+} as const;
+export type InteractiveSequenceFailureSource = keyof typeof sequenceFailureCodes;
 export type InteractiveTurnState = (typeof turnStates)[number];
 export type InteractiveToolState = (typeof toolStates)[number];
 export type InteractiveDenialReason = (typeof denialReasons)[number];
@@ -65,7 +86,8 @@ export type PluginNotice = Readonly<{
   plugin_id: string; plugin_version: string; package_digest: string; hook_id: string; label: string;
 }>;
 export type InteractiveTurn = InteractiveTurnRef & Readonly<{ state: InteractiveTurnState; code: string | null;
-  final_item_id?: string; final_item_ids?: readonly string[]; working_ms?: number; continuable?: true }>;
+  final_item_id?: string; final_item_ids?: readonly string[]; working_ms?: number; continuable?: true; workbench_question?: InteractiveQuestion;
+  sequence_failure_source?: InteractiveSequenceFailureSource }>;
 
 export const interactivePermissionModes = permissionModes;
 export type InteractivePermissionMode = (typeof interactivePermissionModes)[number];
@@ -124,16 +146,23 @@ export type InteractiveApproval = Readonly<{
   review_failure_reason?: (typeof reviewFailureReasons)[number];
   review_http_status?: number;
   review_provider_code?: (typeof reviewProviderCodes)[number];
+  reviewer_reason?: string;
   turn?: InteractiveTurnRef;
   preview: Readonly<Record<string, unknown>>;
 }>;
+export const interactiveApprovalTextLimit = 512;
+export type InteractiveApprovalChoice = Readonly<{ decision: "approve"; approval_feedback?: string; denial_feedback?: never }>
+  | Readonly<{ decision: "deny"; denial_feedback?: string; approval_feedback?: never }>;
 export type InteractiveApprovalDecision = InteractiveConversationRef & Pick<InteractiveApproval, "approval_id" | "action_sha256" | "permission_revision"> &
-  Readonly<{ decision: "approve" | "deny" }>;
+  InteractiveApprovalChoice;
 type ApprovalIdentity = Pick<InteractiveApproval, "approval_id" | "action_sha256" | "permission_revision">;
 type ApprovalReceipt = ApprovalIdentity & Readonly<{ status: "approved" | "denied" }>;
 export type InteractiveApprovalClosure = "expired" | "invalidated" | "stopped";
 export type ApprovalSettlement = ApprovalIdentity & Readonly<{
   status: ApprovalReceipt["status"] | InteractiveApprovalClosure | "review_unavailable" | "consumed";
+  decision_source?: "beichen";
+  reviewer_reason?: string;
+  feedback_pending?: true;
 }>;
 
 type EventFrame = Readonly<{ sequence: number; eventId: string; inspectorIncomplete?: true }>;
@@ -149,7 +178,7 @@ export type InteractiveEvent = EventFrame & (
   | Readonly<{ kind: "compaction.state"; payload: InteractiveCompaction }>
   | Readonly<{ kind: "timing.segment"; payload: InteractiveTimingSegment }>
   | Readonly<{ kind: "item.started" | "item.completed"; payload: InteractiveItem }>
-  | (Readonly<{ kind: "queue.state"; payload: InteractiveQueue & Readonly<{ activated?: InteractiveTurnRef }> }> & TimingFrame)
+  | (Readonly<{ kind: "queue.state"; payload: InteractiveQueue & Readonly<{ activated?: InteractiveTurnRef; promotion?: QueuePromotion }> }> & TimingFrame)
   | (Readonly<{ kind: "approval.requested"; payload: InteractiveApproval }> & TimingFrame)
   | (Readonly<{ kind: "approval.resolved"; payload: ApprovalSettlement }> & TimingFrame)
   | (Readonly<{ kind: "other" }> & TimingFrame)
@@ -158,6 +187,18 @@ export type InteractiveEventPage = Readonly<{
   events: readonly InteractiveEvent[]; nextSequence: number; hasMore: boolean; tailIncomplete: boolean; retryAfterMs: number | null;
   queue?: InteractiveQueue; live?: InteractiveLiveSnapshot; canContinue?: boolean;
 }>;
+export type InteractiveHistoryRequest = (
+  | Readonly<{ mode: "preview" }>
+  | Readonly<{ mode: "before"; sequence: number }>
+  | Readonly<{ mode: "current"; receiptIds: readonly string[] }>
+  | Readonly<{ mode: "follow"; sequence: number; waitMs: number; afterLiveRevision: number; receiptIds: readonly string[] }>
+) & Readonly<{ limit: number }>;
+export type InteractiveWindowState = Readonly<{
+  activeTurns: readonly InteractiveTurn[]; approvals: readonly InteractiveApproval[];
+  terminal?: InteractiveTurn; context?: InteractiveContext; compacting: boolean;
+  receipts: ReadonlyMap<string, Readonly<{ receipt: InteractiveTurnReceipt | null; missing: boolean }>>;
+}>;
+export type InteractiveHistoryPage = Readonly<{ startSequence: number; page: InteractiveEventPage; state?: InteractiveWindowState }>;
 export type InteractiveModelOptions = Readonly<{
   default_model_option_ref: string | null;
   options: readonly (LlmWorkbenchModelOption & Readonly<{ capacity?: InteractiveContextCapacity }>)[];
@@ -189,9 +230,12 @@ export type InteractiveConversationRuntime = Readonly<{
   inspector?: InteractiveInspectorRuntime;
   presentation?: InteractivePresentationRuntime;
   originalOutputs?: InteractiveOriginalOutputRuntime;
+  citations?: InteractiveCitationRuntime;
   selectProjectDirectory: (request: Readonly<{ request_id: string; project_id?: string }>) => Promise<InteractiveProjectDirectorySelection>;
   listProjects: (cursor?: string | null) => Promise<Readonly<{ projects: readonly InteractiveProject[]; nextCursor: string | null }>>;
   listSessions: (cursor?: string | null, projectId?: string | null) => Promise<Readonly<{ sessions: readonly InteractiveSession[]; nextCursor: string | null }>>;
+  copySessionLink?: (session: InteractiveSession) => Promise<Readonly<{ link: string; shortId: string }>>;
+  resolveSessionLink?: (link: string, workspaceId: string) => Promise<InteractiveSession>;
   readSessionSidebar?: (workspaceId: string, pins: readonly WorkbenchSessionPin[], knownCatalogGeneration?: number) => Promise<InteractiveSessionSidebar>;
   mutateProject: (operation: InteractiveProjectCommand) => Promise<InteractiveProject>;
   mutateSession: (operation: InteractiveSessionCommand) => Promise<InteractiveSession>;
@@ -204,6 +248,7 @@ export type InteractiveConversationRuntime = Readonly<{
   readCompactionReceipt?: (scope: InteractiveConversationRef, requestId: string) => Promise<InteractiveTurnReceipt | null>;
   readEvents: (scope: InteractiveConversationRef, afterSequence: number, limit?: number, waitMs?: number,
     afterLiveRevision?: number) => Promise<InteractiveEventPage>;
+  readHistory?: (scope: InteractiveConversationRef, ownerEpoch: number, request: InteractiveHistoryRequest) => Promise<InteractiveHistoryPage>;
 }>;
 type Invoke = <Request>(nativeName: string, protocolName: string, request: Request) => Promise<unknown>;
 
@@ -222,6 +267,9 @@ function integer(value: unknown): value is number {
 function modelRef(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && value.length <= 256;
 }
+export function isOfficialCliModelRef(value: unknown): value is string {
+  return typeof value === "string" && /^official-cli:(codex|antigravity|claude_code)$/u.test(value);
+}
 function digest(value: unknown): value is string {
   return typeof value === "string" && /^[0-9a-f]{64}$/u.test(value);
 }
@@ -235,6 +283,30 @@ function readAttachmentIds(value: unknown): readonly string[] {
   return [...value];
 }
 
+function questionText(value: unknown, limit: number): value is string {
+  return typeof value === "string" && value.length <= limit * 2 && value.trim() !== "" &&
+    [...value].length <= limit && !/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFEFF]/u.test(value);
+}
+
+function readQuestion(value: unknown, finalItemId: unknown): InteractiveQuestion | undefined {
+  if (!record(value) || !objectId(value.question_id) || value.question_id !== finalItemId || !questionText(value.prompt, 2000) ||
+      !Array.isArray(value.options) || value.options.length < 1 || value.options.length > questionOptionIds.length) return undefined;
+  const options: Array<InteractiveQuestion["options"][number]> = [];
+  for (const [index, option] of value.options.entries()) {
+    const optionId = questionOptionIds[index];
+    if (optionId === undefined || !record(option) || option.option_id !== optionId || !questionText(option.label, 160)) return undefined;
+    options.push({ option_id: optionId, label: option.label });
+  }
+  return { question_id: value.question_id, prompt: value.prompt, options };
+}
+
+function readQuestionReply(value: unknown): InteractiveQuestionReply {
+  if (!record(value) || !objectId(value.question_id) || !objectId(value.turn_id) || !objectId(value.turn_epoch) ||
+      (value.option_id !== undefined && !oneOf(value.option_id, questionOptionIds))) return unconfirmed();
+  return { question_id: value.question_id, turn_id: value.turn_id, turn_epoch: value.turn_epoch,
+    ...(value.option_id === undefined ? {} : { option_id: value.option_id }) };
+}
+
 function readReceipt(value: unknown): InteractiveTurnReceipt {
   if (!record(value) || !objectId(value.turn_id) || !objectId(value.turn_epoch) ||
     !objectId(value.request_id) || !digest(value.request_sha256)) return unconfirmed();
@@ -244,6 +316,10 @@ function readReceipt(value: unknown): InteractiveTurnReceipt {
       (value.action !== "start" && value.action !== "context.compact"))) return unconfirmed();
   const plugins = value.without_plugins === true ? { without_plugins: true as const } : {};
   const previous = value.continuation_of;
+  const question = value.question_reply === undefined ? undefined : readQuestionReply(value.question_reply);
+  if (question !== undefined && (value.action !== "start" || attachment_ids.length !== 0 || previous !== undefined ||
+      question.turn_id === base.turn_id || (question.option_id === undefined ? typeof value.text !== "string" || !value.text.trim()
+        : !questionText(value.text, 160)))) return unconfirmed();
   if (previous !== undefined && (value.action !== "start" || !record(previous) || !objectId(previous.turn_id) ||
       !objectId(previous.turn_epoch) || previous.turn_id === base.turn_id)) return unconfirmed();
   if (value.action === "interrupt" && value.disposition === "accepted" && attachment_ids.length === 0) return { ...base, action: "interrupt", disposition: "accepted" };
@@ -255,6 +331,8 @@ function readReceipt(value: unknown): InteractiveTurnReceipt {
   if (value.action === "steer" && value.disposition === "queued" && attachment_ids.length === 0) return { ...base, action: "steer", disposition: "queued", text: value.text };
   if (value.action === "start" && value.disposition === "accepted" && modelRef(value.model_option_ref)) {
     return { ...base, action: "start", disposition: "accepted", text: value.text, model_option_ref: value.model_option_ref, attachment_ids, ...plugins,
+      ...(question === undefined ? {} : { question_reply: question,
+        ...(value.answer_source === "beichen" ? { answer_source: "beichen" as const } : {}) }),
       ...(record(previous) && objectId(previous.turn_id) && objectId(previous.turn_epoch)
         ? { continuation_of: { turn_id: previous.turn_id, turn_epoch: previous.turn_epoch } } : {}) };
   }
@@ -276,9 +354,14 @@ export function checkedInteractiveReceipt(operation: InteractiveTurnCommand, val
   const { request } = operation;
   const sentAttachments = "attachment_ids" in request ? request.attachment_ids ?? [] : [];
   const returnedAttachments = "attachment_ids" in receipt ? receipt.attachment_ids : [];
+  const requestedQuestion = "question_reply" in request ? request.question_reply : undefined;
+  const returnedQuestion = "question_reply" in receipt ? receipt.question_reply : undefined;
   if (receipt.action !== operation.action || receipt.request_id !== request.request_id ||
     (("without_plugins" in request && request.without_plugins === true) !== ("without_plugins" in receipt && receipt.without_plugins === true)) ||
-    ("text" in request && (!("text" in receipt) || receipt.text !== request.text)) ||
+    (requestedQuestion?.question_id !== returnedQuestion?.question_id || requestedQuestion?.turn_id !== returnedQuestion?.turn_id ||
+      requestedQuestion?.turn_epoch !== returnedQuestion?.turn_epoch || requestedQuestion?.option_id !== returnedQuestion?.option_id) ||
+    ("text" in request && (requestedQuestion?.option_id === undefined
+      ? (!("text" in receipt) || receipt.text !== request.text) : request.text !== "")) ||
     ("expected_turn_id" in request && (receipt.turn_id !== request.expected_turn_id || receipt.turn_epoch !== request.expected_turn_epoch)) ||
     (sentAttachments.length !== returnedAttachments.length || sentAttachments.some((id, index) => id !== returnedAttachments[index])) ||
     ("model_option_ref" in request && request.model_option_ref !== null &&
@@ -347,6 +430,12 @@ function readEvent(value: unknown, sequence: number): InteractiveEvent {
     const queue = checkedInteractiveQueue(payload);
     const { activated } = payload;
     const embedded = readTimingFrame(payload.timing, value.kind);
+    if (payload.promotion !== undefined) {
+      if (activated !== undefined) return unconfirmed();
+      const promotion = checkedQueuePromotion(payload.promotion);
+      if (queue.entries.some((entry) => entry.entry_id === promotion.entry_id)) return unconfirmed();
+      return { ...frame, ...embedded, kind: "queue.state", payload: { ...queue, promotion } };
+    }
     if (activated === undefined) return { ...frame, ...embedded, kind: "queue.state", payload: queue };
     if (!record(activated) || !objectId(activated.turn_id) || !objectId(activated.turn_epoch)) return unconfirmed();
     return { ...frame, ...embedded, kind: "queue.state", payload: { ...queue, activated: { turn_id: activated.turn_id, turn_epoch: activated.turn_epoch } } };
@@ -371,10 +460,17 @@ function readEvent(value: unknown, sequence: number): InteractiveEvent {
     if (finals !== undefined && (!Array.isArray(finals) || finals.length < 2 || finals.length > 128 ||
         !finals.every(objectId) || new Set(finals).size !== finals.length || finals.at(-1) !== payload.final_item_id)) return unconfirmed();
     const notices = oneOf(payload.state, ["completed", "failed", "interrupted"] as const) ? readPluginNoticeFrame(payload.plugin_notices) : {};
+    const question = payload.state === "completed" ? readQuestion(payload.workbench_question, payload.final_item_id) : undefined;
+    const source = payload.sequence_failure_source;
+    const sequenceFailure = payload.state === "failed" && typeof source === "string" &&
+      Object.hasOwn(sequenceFailureCodes, source) && sequenceFailureCodes[source as InteractiveSequenceFailureSource] === payload.code
+      ? source as InteractiveSequenceFailureSource : undefined;
     return { ...frame, ...notices, kind: "turn.state", payload: { ...turn, state: payload.state, code: payload.code ?? null,
       ...(payload.final_item_id === undefined ? {} : { final_item_id: payload.final_item_id }),
       ...(finals === undefined ? {} : { final_item_ids: finals }),
       ...(payload.working_ms === undefined ? {} : { working_ms: payload.working_ms }),
+      ...(sequenceFailure === undefined ? {} : { sequence_failure_source: sequenceFailure }),
+      ...(question === undefined ? {} : { workbench_question: question }),
       ...(payload.continuable === true ? { continuable: true as const } : {}) } };
   }
   if (value.kind === "message") {
@@ -417,8 +513,60 @@ export function checkedInteractiveEventPage(value: unknown, afterSequence: numbe
   return { events, nextSequence: value.next_sequence, hasMore: value.has_more, tailIncomplete: value.tail_incomplete,
     ...(value.can_continue === undefined ? {} : { canContinue: value.can_continue }),
     ...(value.queue === undefined ? {} : { queue: checkedInteractiveQueue(value.queue) }),
-    ...(value.live_revision === undefined && value.live_items === undefined ? {} : { live: checkedInteractiveLiveSnapshot(value.live_revision, value.live_items) }),
+    ...(value.live_revision === undefined && value.live_items === undefined ? {} : { live: checkedInteractiveLiveSnapshot(value.live_revision, value.live_items, value.design_preview) }),
     retryAfterMs: value.retry_after_ms === undefined ? null : Math.max(250, Math.min(1_000, value.retry_after_ms)) };
+}
+
+function checkedInteractiveHistoryPage(value: unknown, request: InteractiveHistoryRequest): InteractiveHistoryPage {
+  if (!record(value) || !Array.isArray(value.events) || !integer(value.next_sequence)) return unconfirmed();
+  const startSequence = value.next_sequence - value.events.length;
+  if (startSequence < 0 || (request.mode === "follow" && request.sequence !== startSequence) ||
+    (request.mode === "before" && request.sequence - 1 !== value.next_sequence) ||
+    (request.mode !== "follow" && (value.has_more !== false || (value.events.length === 0 && startSequence !== 0)))) return unconfirmed();
+  const page = checkedInteractiveEventPage(value, startSequence, request.limit);
+  if (request.mode === "preview" || request.mode === "before" || page.hasMore || page.tailIncomplete) {
+    if (value.window_state !== undefined) return unconfirmed();
+    return { startSequence, page };
+  }
+  const state = value.window_state;
+  if (!record(state) || !Array.isArray(state.active_turns) || state.active_turns.length > 101 ||
+    !Array.isArray(state.approvals) || state.approvals.length > 32 || typeof state.compacting !== "boolean" ||
+    !Array.isArray(state.receipts) || state.receipts.length !== request.receiptIds.length) return unconfirmed();
+  const turns = new Set<string>();
+  const activeTurns: InteractiveTurn[] = state.active_turns.map((raw) => {
+    if (!record(raw) || !objectId(raw.turn_id) || !objectId(raw.turn_epoch) || !oneOf(raw.state,
+      ["queued", "running", "waiting_model", "waiting_tool", "waiting_approval", "cancelling"] as const) ||
+      turns.has(raw.turn_id)) return unconfirmed();
+    turns.add(raw.turn_id);
+    return { turn_id: raw.turn_id, turn_epoch: raw.turn_epoch, state: raw.state, code: null };
+  });
+  function fact(raw: unknown) {
+    if (!record(raw) || !integer(raw.sequence) || raw.sequence === 0 || raw.sequence > page.nextSequence) return unconfirmed();
+    return readEvent(raw, raw.sequence);
+  }
+  const ids = new Set<string>();
+  const approvals = state.approvals.map((raw) => {
+    const event = fact(raw);
+    if (event.kind !== "approval.requested" || ids.has(event.payload.approval_id)) return unconfirmed();
+    ids.add(event.payload.approval_id);
+    return event.payload;
+  });
+  const terminal = state.terminal === null ? undefined : fact(state.terminal);
+  const context = state.context === null ? undefined : fact(state.context);
+  if ((terminal !== undefined && (terminal.kind !== "turn.state" ||
+      !oneOf(terminal.payload.state, ["completed", "failed", "interrupted", "unknown"] as const))) ||
+    (context !== undefined && context.kind !== "context.state" && context.inspectorIncomplete !== true)) return unconfirmed();
+  const receipts = new Map<string, Readonly<{ receipt: InteractiveTurnReceipt | null; missing: boolean }>>();
+  for (const [i, raw] of state.receipts.entries()) {
+    if (!record(raw) || !objectId(raw.request_id) || raw.request_id !== request.receiptIds[i] ||
+      typeof raw.missing !== "boolean" || (raw.missing && raw.receipt !== null)) return unconfirmed();
+    const receipt = raw.receipt === null ? null : readReceipt(raw.receipt);
+    if (receipt !== null && receipt.request_id !== raw.request_id) return unconfirmed();
+    receipts.set(raw.request_id, { receipt, missing: raw.missing });
+  }
+  return { startSequence, page, state: { activeTurns, approvals, compacting: state.compacting, receipts,
+    ...(terminal === undefined ? {} : { terminal: terminal.payload }),
+    ...(context?.kind === "context.state" ? { context: context.payload } : {}) } };
 }
 
 export const INTERACTIVE_TITLE_LIMIT = 128;
@@ -502,7 +650,7 @@ function displayPath(value: unknown): value is string {
   return typeof value === "string" && value.trim() !== "" && !value.includes("\0");
 }
 
-function readSession(value: unknown): InteractiveSession {
+export function readSession(value: unknown): InteractiveSession {
   if (!record(value) || !objectId(value.project_id) || typeof value.logical_project !== "boolean" || !integer(value.owner_epoch) ||
     !oneOf(value.permission_mode, interactivePermissionModes) || typeof value.title !== "string" || !integer(value.revision) ||
     !integer(value.created_at_unix_ms) || !integer(value.updated_at_unix_ms) || !oneOf(value.state, ["open", "closed"] as const) ||
@@ -527,11 +675,13 @@ function readApproval(value: unknown): InteractiveApproval {
       !oneOf(value.reason_code, ["review_escalated", "review_unavailable"] as const)))) return unconfirmed();
   const unavailable = value.reason_code === "review_unavailable";
   const providerFailed = unavailable && value.review_failure_reason === "provider_failed";
+  const explanation = value.reason_code === "review_escalated" ? readReviewerReason(value.reviewer_reason) : undefined;
   return { approval_id: value.approval_id, action_sha256: value.action_sha256, permission_revision: value.permission_revision,
     action: value.action, ref: value.ref, mode: value.mode, expires_at_unix_ms: value.expires_at_unix_ms, preview: value.preview,
     ...(typeof value.turn_id === "string" && typeof value.turn_epoch === "string"
       ? { turn: { turn_id: value.turn_id, turn_epoch: value.turn_epoch } } : {}),
     ...(value.reason_code === undefined ? {} : { reason_code: value.reason_code }),
+    ...(explanation === undefined ? {} : { reviewer_reason: explanation }),
     ...(unavailable && oneOf(value.review_decoder_reason, reviewDecoderReasons)
       ? { review_decoder_reason: value.review_decoder_reason } : {}),
     ...(unavailable && oneOf(value.review_failure_reason, reviewFailureReasons)
@@ -542,11 +692,20 @@ function readApproval(value: unknown): InteractiveApproval {
       ? { review_provider_code: value.review_provider_code } : {}) };
 }
 
+function readReviewerReason(value: unknown): string | undefined {
+  return typeof value === "string" && [...value].length <= interactiveApprovalTextLimit &&
+    !/[\u0000-\u0008\u000B-\u001F\u007F]/u.test(value) ? value.trim() || undefined : undefined;
+}
+
 function readApprovalSettlement(value: unknown): ApprovalSettlement {
   if (!record(value) || !objectId(value.approval_id) || !digest(value.action_sha256) || !digest(value.permission_revision) ||
     !oneOf(value.status, ["approved", "denied", "expired", "invalidated", "review_unavailable", "consumed"] as const)) return unconfirmed();
   const status = value.status === "invalidated" && value.reason_code === "approval_stopped" ? "stopped" : value.status;
-  return { approval_id: value.approval_id, action_sha256: value.action_sha256, permission_revision: value.permission_revision, status };
+  const explanation = status === "approved" ? readReviewerReason(value.reviewer_reason) : undefined;
+  return { approval_id: value.approval_id, action_sha256: value.action_sha256, permission_revision: value.permission_revision, status,
+    ...((status === "approved" || status === "denied") && value.decision_source === "beichen" ? { decision_source: "beichen" as const } : {}),
+    ...(explanation === undefined ? {} : { reviewer_reason: explanation }),
+    ...(status === "approved" && value.feedback_pending === true ? { feedback_pending: true as const } : {}) };
 }
 
 export function interactiveScopeOf(session: InteractiveSession): InteractiveConversationRef {
@@ -601,8 +760,8 @@ function readAgent(value: unknown): InteractiveAgent {
     ...(value.display_name === undefined ? {} : { display_name: value.display_name }) };
 }
 
-export function createInteractiveConversationRuntime(invoke: Invoke, { nativeMcp = false, nativeOriginalOutputs = false, nativeProjectPlugins = false, nativePresentation = false, nativeSessionSidebar = false, readControlSnapshot }:
-  Readonly<{ nativeMcp?: boolean; nativeOriginalOutputs?: boolean; nativeProjectPlugins?: boolean; nativePresentation?: boolean; nativeSessionSidebar?: boolean; readControlSnapshot?: () => Promise<unknown> }> = {}): InteractiveConversationRuntime {
+export function createInteractiveConversationRuntime(invoke: Invoke, { nativeMcp = false, nativeOriginalOutputs = false, nativeCitations = false, nativeProjectPlugins = false, nativePresentation = false, nativeSessionSidebar = false, nativeHistory = false, nativeSessionLinks = false, nativeCliModelOptions = false, readControlSnapshot }:
+  Readonly<{ nativeMcp?: boolean; nativeOriginalOutputs?: boolean; nativeCitations?: boolean; nativeProjectPlugins?: boolean; nativePresentation?: boolean; nativeSessionSidebar?: boolean; nativeHistory?: boolean; nativeSessionLinks?: boolean; nativeCliModelOptions?: boolean; readControlSnapshot?: () => Promise<unknown> }> = {}): InteractiveConversationRuntime {
   const framework = (resource: "project" | "session" | "approval" | "agent", action: string, request: unknown) =>
     invoke(`conversation_framework_${resource}_${action.replaceAll(".", "_")}`, `conversation.framework.${resource}.${action}`, request);
   return {
@@ -610,15 +769,55 @@ export function createInteractiveConversationRuntime(invoke: Invoke, { nativeMcp
     ...(nativeProjectPlugins ? { projectPlugins: createProjectPluginRuntime(invoke) } : {}),
     queue: createInteractiveQueueRuntime(invoke),
     inspector: createInteractiveInspectorRuntime(invoke),
+    ...(nativeHistory ? { async readHistory(scope: InteractiveConversationRef, ownerEpoch: number, request: InteractiveHistoryRequest) {
+      const response = await framework("session", "history.read", { ...scope, owner_epoch: ownerEpoch, mode: request.mode, limit: request.limit,
+        ...("sequence" in request ? { sequence: request.sequence } : {}),
+        ...(request.mode === "follow" ? { wait_ms: request.waitMs, after_live_revision: request.afterLiveRevision } : {}),
+        ...("receiptIds" in request ? { receipt_ids: request.receiptIds } : {}) });
+      return checkedInteractiveHistoryPage(response, request);
+    } } : {}),
     ...(nativePresentation ? { presentation: createInteractivePresentationRuntime(invoke) } : {}),
     ...(nativeOriginalOutputs ? { originalOutputs: createInteractiveOriginalOutputRuntime(invoke) } : {}),
+    ...(nativeCitations ? { citations: createInteractiveCitationRuntime(invoke) } : {}),
     ...(nativeSessionSidebar ? { async readSessionSidebar(workspaceId: string, pins: readonly WorkbenchSessionPin[], knownCatalogGeneration?: number) {
       if (pins.length > WORKBENCH_SESSION_PIN_LIMIT) return unconfirmed();
       const response = await framework("session", "sidebar", { pins, ...(knownCatalogGeneration === undefined ? {} : { known_catalog_generation: knownCatalogGeneration }) });
       return readSessionSidebar(response, workspaceId, pins, knownCatalogGeneration);
     } } : {}),
+    ...(nativeSessionLinks ? {
+      async copySessionLink(session: InteractiveSession) {
+        const value = await framework("session", "link.copy", { ...interactiveScopeOf(session), owner_epoch: session.owner_epoch });
+        if (!record(value) || typeof value.link !== "string") return unconfirmed();
+        const target = parseWorkbenchConversationLink(value.link);
+        if (target === null || !("shortId" in target) || target.conversation !== session.session.conversation_id) return unconfirmed();
+        return { link: value.link, shortId: target.shortId };
+      },
+      async resolveSessionLink(link: string, workspaceId: string) {
+        const target = parseWorkbenchConversationLink(link);
+        if (target === null || ("workspace" in target && target.workspace !== workspaceId)) {
+          throw new Error("conversation.framework.session_link_invalid");
+        }
+        const value = await framework("session", "link.resolve", { link });
+        if (!record(value)) return unconfirmed();
+        const session = readSession(value.session);
+        if (session.state !== "open" || session.session.source_workspace_id !== workspaceId ||
+            session.session.conversation_id !== target.conversation || ("project" in target && session.project_id !== target.project)) return unconfirmed();
+        return session;
+      },
+    } : {}),
     policyDefaults: createWorkbenchPermissionRuntime(invoke).defaults,
-    ...(readControlSnapshot === undefined ? {} : { draftModelOptions: async () => readDraftModelOptions(await readControlSnapshot()) }),
+    ...(readControlSnapshot === undefined ? {} : { draftModelOptions: async () => {
+      const base = readDraftModelOptions(await readControlSnapshot());
+      if (!nativeCliModelOptions) return base;
+      try {
+        const preview = readModelOptions(await invoke("llm_interactive_model_options", "llm.interactive.model_options", { draft: true }));
+        const extra = preview.options.filter((row) => isOfficialCliModelRef(row.model_option_ref) &&
+          row.capabilities.includes("official_cli_harness") && !base.options.some((option) => option.model_option_ref === row.model_option_ref));
+        return { ...base, options: [...base.options, ...extra] };
+      } catch {
+        return base;
+      }
+    } }),
     async selectProjectDirectory({ request_id, project_id }) {
       const response = await framework("project", "directory.select", { request_id, ...(project_id === undefined ? {} : { project_id }) });
       if (!record(response) || response.request_id !== request_id) return unconfirmed();
@@ -698,7 +897,7 @@ export function createInteractiveConversationRuntime(invoke: Invoke, { nativeMcp
     },
     async resolveApproval(operation) {
       const result = readApprovalSettlement(await framework("approval", "resolve", operation));
-      const status = operation.decision === "approve" ? "approved" : "denied";
+      const status = operation.decision === "deny" ? "denied" : "approved";
       if (result.approval_id !== operation.approval_id || result.action_sha256 !== operation.action_sha256 ||
         result.permission_revision !== operation.permission_revision || result.status !== status) return unconfirmed();
       return { ...result, status };
@@ -739,5 +938,7 @@ export function createInteractiveConversationRuntime(invoke: Invoke, { nativeMcp
 }
 
 export const interactiveConversationRuntime = createInteractiveConversationRuntime(invokeDesktopCommand, {
-  nativeMcp: true, nativeOriginalOutputs: true, nativeProjectPlugins: true, nativePresentation: true, nativeSessionSidebar: true, readControlSnapshot: llmWorkbenchRuntime.snapshot,
+  nativeMcp: true, nativeOriginalOutputs: true, nativeCitations: true, nativeProjectPlugins: true, nativePresentation: true, nativeSessionSidebar: true,
+  nativeHistory: true, nativeSessionLinks: true, nativeCliModelOptions: true,
+  readControlSnapshot: llmWorkbenchRuntime.snapshot,
 });

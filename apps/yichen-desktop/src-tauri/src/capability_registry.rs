@@ -17,7 +17,6 @@ use yichen_contracts::{
 };
 use yichen_runtime::{DataDirectory, DataRootLayout};
 
-use crate::agent_bridge::DesktopVisionControlState;
 use crate::auth::DesktopIdentityState;
 use crate::beichen::DesktopBeichenState;
 use crate::component_host::DesktopComponentState;
@@ -63,12 +62,16 @@ const CAPABILITY_ONLY_MODULE_CATALOG: [CapabilityModuleDescriptor; 4] = [
         provider_modules: &["module.llm_workbench"],
     },
     CapabilityModuleDescriptor {
-        module_id: "system.vision_control",
-        display_name: "视觉模块",
-        summary: "仅在用户开启后提供已选目标的重拍；控制模式另开放绑定目标的有界键鼠输入，不接受模型另选目标。",
-        availability: YichenCapabilityAvailability::Available,
+        module_id: "system.computer_use",
+        display_name: "Computer Use",
+        summary: "本机外部窗口或显示器的取像，以及外部窗口的独立受控输入。",
+        availability: if crate::beichen_computer_use::NATIVE_APPROVAL_AVAILABLE {
+            YichenCapabilityAvailability::Available
+        } else {
+            YichenCapabilityAvailability::Unavailable
+        },
         workspace_scope: YichenCapabilityWorkspaceScope::Personal,
-        provider_modules: &["module.vision_control"],
+        provider_modules: &["module.computer_use"],
     },
 ];
 
@@ -109,8 +112,6 @@ pub(crate) struct CapabilityRegistryPromptProjection {
     availability: CapabilityRegistryPromptAvailability,
     content: Option<String>,
     module_commands: BTreeMap<String, Vec<String>>,
-    vision_exposed: bool,
-    vision_control: DesktopVisionControlState,
 }
 
 impl CapabilityRegistryPromptProjection {
@@ -146,10 +147,6 @@ impl CapabilityRegistryPromptProjection {
             },
             content: available.then(|| render_saved_prompt(snapshot)),
             module_commands,
-            vision_exposed: snapshot.entries.iter().any(|entry| {
-                entry.source_id == "system.vision_control" && available_to_beichen(entry)
-            }),
-            vision_control: DesktopVisionControlState::default(),
         }
     }
 
@@ -157,12 +154,6 @@ impl CapabilityRegistryPromptProjection {
         self.availability = CapabilityRegistryPromptAvailability::Unavailable;
         self.content = None;
         self.module_commands.clear();
-        self.vision_exposed = false;
-        self
-    }
-
-    pub(crate) fn with_vision_control(mut self, state: DesktopVisionControlState) -> Self {
-        self.vision_control = state;
         self
     }
 
@@ -174,21 +165,13 @@ impl CapabilityRegistryPromptProjection {
         if person_id.is_empty() || workspace_id.is_empty() || self.person_id != person_id {
             return Err("yichen.capability_registry_scope_mismatch");
         }
-        let mut content = self.content.clone();
-        if self.vision_exposed {
-            if let Ok(Some(session)) = self.vision_control.session_for(person_id, workspace_id) {
-                if let Some(content) = content.as_mut() {
-                    append_vision_prompt(content, &session.mode_name);
-                }
-            }
-        }
         Ok(ScopedCapabilityRegistryPromptSnapshot {
             person_id: person_id.to_owned(),
             workspace_id: workspace_id.to_owned(),
             generation: self.generation,
             catalog_hash: self.catalog_hash.clone(),
             availability: self.availability,
-            content,
+            content: self.content.clone(),
         })
     }
 
@@ -198,19 +181,11 @@ impl CapabilityRegistryPromptProjection {
         workspace_id: &str,
         module_id: &str,
     ) -> Result<Vec<String>, &'static str> {
-        if self.person_id != person_id {
+        if self.person_id != person_id || workspace_id.is_empty() {
             return Err("yichen.capability_registry_scope_mismatch");
         }
         if self.availability != CapabilityRegistryPromptAvailability::Available {
             return Err("yichen.capability_registry_unavailable");
-        }
-        if module_id == "system.vision_control" {
-            let session = self
-                .vision_control
-                .session_for(person_id, workspace_id)?
-                .filter(|_| self.vision_exposed)
-                .ok_or("yichen.capability_registry.module_not_found")?;
-            return Ok(vision_commands(&session.mode_name));
         }
         self.module_commands
             .get(module_id)
@@ -232,8 +207,6 @@ impl CapabilityRegistryPromptProjection {
             availability: CapabilityRegistryPromptAvailability::Available,
             content: Some(content.to_owned()),
             module_commands: BTreeMap::new(),
-            vision_exposed: false,
-            vision_control: DesktopVisionControlState::default(),
         }
     }
 }
@@ -468,7 +441,6 @@ pub fn refresh(
 pub fn prompt_preview(
     identity: &DesktopIdentityState,
     registry: &DesktopCapabilityRegistryState,
-    beichen: &DesktopBeichenState,
     request: CommandEnvelope<YichenCapabilityRegistrySnapshotRequest>,
 ) -> Result<CommandResponseEnvelope<YichenCapabilityPromptPreview>, &'static str> {
     let trace = validate_request(&request, CAPABILITY_PROMPT_PREVIEW_COMMAND)?;
@@ -481,7 +453,6 @@ pub fn prompt_preview(
         .authenticated_component_context()?
         .ok_or("identity.authentication_required")?;
     let content = CapabilityRegistryPromptProjection::from_snapshot(&person_id, &snapshot)
-        .with_vision_control(beichen.vision_control())
         .scoped(&person_id, &workspace_id)?
         .content
         .ok_or("yichen.capability_registry_unavailable")?;
@@ -662,10 +633,6 @@ fn quick_commands(module_id: &str) -> Option<&'static [&'static str]> {
             "开关：搜索并描述 yichen.ai_avatar.enable / disable；开关仅修改当前身份已配置形象的 enabled，不切换模式或模型；当前状态读取注册表回执中的 ai_avatar_control。开启与关闭都须在实际提交时通过北辰核心 system.settings 当前硬权限；旧描述授权、用户管理员身份或自动审批不能绕过该权限。配置提交回执不是渲染器就绪或性能认证，状态未知或仍在切换时不要声称形象已正常运行。",
         ],
         "system.component_catalog" => &["组件：列出可控组件实例并读取状态（按需查询全量指令）"],
-        "system.vision_control" => &[
-            "未看清时调用 yichen.vision_control.capture 重拍用户已选目标，使用当前分辨率；无参数，不可另选窗口、屏幕、区域或路径",
-            "控制模式开放 yichen.vision_control.pointer_click / pointer_move / scroll / text_input / hotkey；使用最近截图尺寸或 1000x1000 坐标，目标变化先重拍；绑定窗口只前置一次，执行中失焦或会话结束立即停止，不自动重试部分执行",
-        ],
         "system.browser" => &[
             "浏览网页：搜索 browser.service 后按需描述并调用所需工具",
             "用户要求在当前本机会话的侧栏展示公网网页时，申请浏览器时明确选择 surface=conversation_sidebar；省略会走桌面浏览器。临时工具页会随租约关闭，不要把打开成功说成已保留给用户。",
@@ -678,28 +645,6 @@ fn quick_commands(module_id: &str) -> Option<&'static [&'static str]> {
         }
         _ => return None,
     })
-}
-
-fn vision_commands(mode_name: &str) -> Vec<String> {
-    quick_commands("system.vision_control")
-        .unwrap_or_default()
-        .iter()
-        .take(if mode_name == "full_control" { 2 } else { 1 })
-        .map(|command| (*command).to_owned())
-        .collect()
-}
-
-fn append_vision_prompt(content: &mut String, mode_name: &str) {
-    content.push_str("\n- 视觉模块（system.vision_control）：");
-    content.push_str(if mode_name == "full_control" {
-        "用户已开启控制模式。"
-    } else {
-        "用户已开启仅视觉模式。"
-    });
-    for command in vision_commands(mode_name) {
-        content.push_str("\n  - ");
-        content.push_str(&command);
-    }
 }
 
 pub(crate) fn apply_person_snapshot(
@@ -1182,10 +1127,11 @@ fn migrate_legacy_module_entries(store: &mut PersistedRegistryStore) -> Result<(
         person.snapshot.entries.retain(|entry| {
             entry.kind != YichenCapabilityKind::Module
                 || (!is_passive_room_module(&entry.source_id)
-                    && entry.source_id != "system.page_insight")
+                    && !matches!(entry.source_id.as_str(), "system.page_insight" | "system.vision_control"))
         });
         person.exposure_preferences.retain(|entry_id, _| {
             entry_id != "module.system_pixel_room"
+                && entry_id != "module.system_vision_control"
                 && entry_id != "module.server_pixel_room"
                 && entry_id != &retired_page_insight_entry_id
         });
@@ -1293,83 +1239,10 @@ mod tests {
     }
 
     #[test]
-    fn vision_prompt_and_module_commands_follow_enabled_mode_scope_and_exposure() {
-        let state = DesktopVisionControlState::default();
-        let mut projection = CapabilityRegistryPromptProjection::test_available(
-            "person-a",
-            1,
-            &"a".repeat(64),
-            "Current capabilities",
-        )
-        .with_vision_control(state.clone());
-        projection.vision_exposed = true;
-        assert!(
-            !projection
-                .scoped("person-a", "workspace-a")
-                .expect("off prompt")
-                .content
-                .expect("content")
-                .contains("system.vision_control")
-        );
-        assert!(
-            projection
-                .module_commands("person-a", "workspace-a", "system.vision_control")
-                .is_err()
-        );
-        state.test_activate("person-a", "workspace-a", "vision_only", &"1".repeat(32));
-        let visual = projection
-            .scoped("person-a", "workspace-a")
-            .expect("visual prompt")
-            .content
-            .expect("content");
-        assert!(visual.contains("yichen.vision_control.capture"));
-        assert!(!visual.contains("pointer_click"));
-        assert_eq!(
-            projection
-                .module_commands("person-a", "workspace-a", "system.vision_control")
-                .expect("visual commands")
-                .len(),
-            1
-        );
-        assert!(
-            !projection
-                .scoped("person-a", "workspace-b")
-                .expect("other scope")
-                .content
-                .expect("content")
-                .contains("system.vision_control")
-        );
-        state.test_activate("person-a", "workspace-a", "full_control", &"2".repeat(32));
-        assert!(
-            projection
-                .scoped("person-a", "workspace-a")
-                .expect("control prompt")
-                .content
-                .expect("content")
-                .contains("pointer_click")
-        );
-        assert_eq!(
-            projection
-                .module_commands("person-a", "workspace-a", "system.vision_control")
-                .expect("control commands")
-                .len(),
-            2
-        );
-        projection.vision_exposed = false;
-        assert!(
-            !projection
-                .scoped("person-a", "workspace-a")
-                .expect("hidden prompt")
-                .content
-                .expect("content")
-                .contains("system.vision_control")
-        );
-        assert!(
-            projection
-                .module_commands("person-a", "workspace-a", "system.vision_control")
-                .is_err()
-        );
-        state.clear().expect("stop vision");
+    fn manual_vision_is_not_a_discoverable_module() {
+        assert!(!CAPABILITY_ONLY_MODULE_CATALOG.iter().any(|d| d.module_id == "system.vision_control"));
+        assert!(!personal_fixed_module_descriptors().iter().any(|d| d.module_id == "system.vision_control"));
+        assert!(quick_commands("system.vision_control").is_none());
     }
 
     #[test]
@@ -2215,7 +2088,7 @@ mod tests {
         let expected_entries = snapshot
             .entries
             .iter()
-            .filter(|entry| entry.source_id != "system.page_insight")
+            .filter(|entry| !matches!(entry.source_id.as_str(), "system.page_insight" | "system.vision_control"))
             .cloned()
             .collect::<Vec<_>>();
         let old_hash = snapshot.catalog_hash.clone();
@@ -2238,7 +2111,6 @@ mod tests {
         assert_eq!(
             person.exposure_preferences,
             BTreeMap::from([
-                ("module.system_vision_control".to_owned(), false),
                 ("module.custom_unknown".to_owned(), true),
                 ("component.system_page_insight".to_owned(), true),
             ])

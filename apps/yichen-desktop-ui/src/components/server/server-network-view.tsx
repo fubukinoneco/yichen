@@ -1,5 +1,5 @@
 import { LoaderCircle, Network, RefreshCw, Save } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { effectAttributes } from "../../design/effects.js";
 import {
@@ -27,6 +27,8 @@ export function ServerNetworkView({
   runtime = interconnectNetworkRuntime,
   initialSettings = null,
   onSettingsChange,
+  onSettingsApplying,
+  onSettingsSettled,
   listener = null,
   onSetListenerCapacity,
 }: Readonly<{
@@ -34,6 +36,8 @@ export function ServerNetworkView({
   serviceScope: "personal_device" | "server";
   initialSettings?: InterconnectNetworkSettingsSnapshot | null;
   onSettingsChange?: (settings: InterconnectNetworkSettingsSnapshot) => void;
+  onSettingsApplying?: () => void;
+  onSettingsSettled?: () => void;
   listener?: ServerControlListener | null;
   onSetListenerCapacity?: (capacity: number) => Promise<ServerControlListener>;
 }>) {
@@ -42,11 +46,14 @@ export function ServerNetworkView({
       ? { phase: "loading" }
       : { phase: "ready", value: initialSettings },
   );
-  const [personalPort, setPersonalPort] = useState(
+  const [personalPortDraft, setPersonalPortDraft] = useState(
     () => initialSettings?.personal_device_port.toString() ?? "",
   );
-  const [serverPort, setServerPort] = useState(
+  const [serverPortDraft, setServerPortDraft] = useState(
     () => initialSettings?.circle_server_port.toString() ?? "",
+  );
+  const [listenScope, setListenScope] = useState<InterconnectNetworkSettingsSnapshot["listen_scope"]>(
+    () => initialSettings?.listen_scope ?? "all_interfaces",
   );
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -62,8 +69,9 @@ export function ServerNetworkView({
   const applySettings = useCallback(
     (next: InterconnectNetworkSettingsSnapshot) => {
       setState({ phase: "ready", value: next });
-      setPersonalPort(next.personal_device_port.toString());
-      setServerPort(next.circle_server_port.toString());
+      setPersonalPortDraft(next.personal_device_port.toString());
+      setServerPortDraft(next.circle_server_port.toString());
+      setListenScope(next.listen_scope);
       onSettingsChangeRef.current?.(next);
     },
     [],
@@ -85,15 +93,38 @@ export function ServerNetworkView({
     };
   }, [applySettings, initialSettings, runtime]);
 
-  const validation = useMemo(
-    () => validatePortDrafts(personalPort, serverPort),
-    [personalPort, serverPort],
-  );
-  const dirty =
-    state.phase === "ready" &&
-    (serviceScope === "personal_device"
-      ? personalPort !== state.value.personal_device_port.toString()
-      : serverPort !== state.value.circle_server_port.toString());
+  const settings = state.phase === "ready" ? state.value : null;
+  const scopeDirty = settings !== null && listenScope !== settings.listen_scope;
+  const savedPersonalPort = settings?.personal_device_port.toString() ?? "";
+  const savedServerPort = settings?.circle_server_port.toString() ?? "";
+  const personalPort = scopeDirty || serviceScope === "personal_device"
+    ? personalPortDraft
+    : savedPersonalPort;
+  const serverPort = scopeDirty || serviceScope === "server"
+    ? serverPortDraft
+    : savedServerPort;
+  const personalPortDirty = personalPort !== savedPersonalPort;
+  const serverPortDirty = serverPort !== savedServerPort;
+  const portDirty = personalPortDirty || serverPortDirty;
+  const validation = validatePortDrafts(personalPort, serverPort);
+  const canSave = settings !== null && !saving && !refreshing &&
+    (scopeDirty || portDirty) && validation.result !== null &&
+    !(personalPortDirty && settings.personal_device_port_locked) &&
+    !(serverPortDirty && settings.circle_server_port_locked);
+
+  function changeListenScope(next: typeof listenScope) {
+    setListenScope(next);
+    if (settings !== null && next === settings.listen_scope) {
+      // Discard the companion draft when it stops being part of this save.
+      if (serviceScope === "personal_device") {
+        setServerPortDraft(savedServerPort);
+      } else {
+        setPersonalPortDraft(savedPersonalPort);
+      }
+    }
+    setError(null);
+    setNotice(null);
+  }
 
   async function refresh() {
     if (refreshing || saving) return;
@@ -103,7 +134,7 @@ export function ServerNetworkView({
     try {
       applySettings(await runtime.status());
     } catch {
-      setError("无法读取互联端口设置");
+      setError("无法读取互联网络设置");
       if (state.phase !== "ready") setState({ phase: "failed" });
     } finally {
       setRefreshing(false);
@@ -111,36 +142,58 @@ export function ServerNetworkView({
   }
 
   async function save() {
-    if (
-      state.phase !== "ready" ||
-      saving ||
-      !dirty ||
-      validation.result === null
-    ) {
-      return;
-    }
+    if (settings === null || !canSave || validation.result === null) return;
     setSaving(true);
     setError(null);
     setNotice(null);
+    onSettingsApplying?.();
     try {
       applySettings(
         await runtime.update({
-          expected_revision: state.value.revision,
+          expected_revision: settings.revision,
           personal_device_port: validation.result.personal,
           circle_server_port: validation.result.server,
+          ...(scopeDirty ? { listen_scope: listenScope } : {}),
         }),
       );
       setFirewallEpoch((current) => current + 1);
       setNotice(
-        serviceScope === "personal_device"
-          ? "个人设备端口已保存"
-          : "服务器端口已保存",
+        scopeDirty ? "两项服务的监听范围已保存" : "端口已保存",
       );
     } catch (cause) {
-      setError(serverNetworkErrorMessage(cause));
+      setError(serverNetworkErrorMessage(cause, scopeDirty));
     } finally {
       setSaving(false);
+      onSettingsSettled?.();
     }
+  }
+
+  function renderPortField(
+    scope: typeof serviceScope,
+    current: InterconnectNetworkSettingsSnapshot,
+  ) {
+    const personal = scope === "personal_device";
+    const locked = personal
+      ? current.personal_device_port_locked
+      : current.circle_server_port_locked;
+    return (
+      <PortField
+        id={personal ? "personal-device-port" : "circle-server-port"}
+        label={personal ? "个人设备端口" : "服务器端口"}
+        value={personal ? personalPort : serverPort}
+        disabled={saving || locked}
+        locked={locked}
+        onChange={(value) => {
+          if (personal) {
+            setPersonalPortDraft(value);
+          } else {
+            setServerPortDraft(value);
+          }
+          setError(null);
+          setNotice(null);
+        }}
+      />
+    );
   }
 
   return (
@@ -152,9 +205,7 @@ export function ServerNetworkView({
         <header>
           <div>
             <h2 id={`interconnect-port-settings-title-${serviceScope}`}>
-              {serviceScope === "personal_device"
-                ? "个人设备端口"
-                : "服务器端口"}
+              {serviceScope === "personal_device" ? "个人设备端口与监听" : "服务器端口与监听"}
             </h2>
             <p>
               {serviceScope === "personal_device"
@@ -165,7 +216,7 @@ export function ServerNetworkView({
           <button
             className="icon-command"
             type="button"
-            aria-label="刷新互联端口设置"
+            aria-label="刷新互联网络设置"
             title="刷新"
             disabled={refreshing || saving}
             onClick={() => void refresh()}
@@ -182,12 +233,12 @@ export function ServerNetworkView({
         {state.phase === "loading" ? (
           <div className="interconnect-port-state" role="status">
             <LoaderCircle className="spin" size={20} aria-hidden="true" />
-            正在读取端口设置
+            正在读取网络设置
           </div>
         ) : state.phase === "failed" ? (
           <div className="interconnect-port-state" role="alert">
             <Network size={20} aria-hidden="true" />
-            <span>端口设置暂不可读</span>
+            <span>网络设置暂不可读</span>
             <button
               type="button"
               disabled={refreshing}
@@ -200,54 +251,46 @@ export function ServerNetworkView({
         ) : (
           <>
             <div className="interconnect-port-grid">
-              {serviceScope === "personal_device" ? (
-                <PortField
-                  id="personal-device-port"
-                  label="个人设备端口"
-                  value={personalPort}
-                  disabled={saving || state.value.personal_device_port_locked}
-                  locked={state.value.personal_device_port_locked}
-                  onChange={(value) => {
-                    setPersonalPort(value);
-                    setError(null);
-                    setNotice(null);
+              {renderPortField(serviceScope, state.value)}
+              <label className="interconnect-port-field">
+                <span>
+                  <strong>监听范围</strong>
+                  <small>
+                    {scopeDirty ? "更改范围时会一并检查两个端口" : "同时适用于个人设备和服务器"}
+                  </small>
+                </span>
+                <select
+                  value={listenScope}
+                  disabled={saving || refreshing}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    if (value === "all_interfaces" || value === "loopback_only") {
+                      changeListenScope(value);
+                    }
                   }}
-                />
-              ) : (
-                <PortField
-                  id="circle-server-port"
-                  label="服务器端口"
-                  value={serverPort}
-                  disabled={saving || state.value.circle_server_port_locked}
-                  locked={state.value.circle_server_port_locked}
-                  onChange={(value) => {
-                    setServerPort(value);
-                    setError(null);
-                    setNotice(null);
-                  }}
-                />
-              )}
+                >
+                  <option value="all_interfaces">所有网卡</option>
+                  <option value="loopback_only">仅本机</option>
+                </select>
+              </label>
+              {scopeDirty ? renderPortField(
+                serviceScope === "personal_device" ? "server" : "personal_device",
+                state.value,
+              ) : null}
             </div>
             <footer className="interconnect-port-savebar">
               <span role={validation.message === null ? "status" : "alert"}>
                 {validation.message ??
                   notice ??
-                  (dirty
-                    ? "端口修改尚未保存；保存时会先停止旧监听，失败会回滚并恢复服务"
-                    : "当前端口设置已保存")}
+                  (scopeDirty
+                    ? (listenScope === "loopback_only"
+                        ? "保存后将断开外部设备，现有防火墙规则保持不变"
+                        : "保存后两项服务可在所有网卡监听")
+                    : portDirty ? "端口修改尚未保存" : "当前网络设置已保存")}
               </span>
               <button
                 type="button"
-                disabled={
-                  saving ||
-                  !dirty ||
-                  validation.result === null ||
-                  (state.value.personal_device_port_locked &&
-                    personalPort !==
-                      state.value.personal_device_port.toString()) ||
-                  (state.value.circle_server_port_locked &&
-                    serverPort !== state.value.circle_server_port.toString())
-                }
+                disabled={!canSave}
                 onClick={() => void save()}
                 {...effectAttributes("press_feedback")}
               >
@@ -256,7 +299,7 @@ export function ServerNetworkView({
                 ) : (
                   <Save size={16} aria-hidden="true" />
                 )}
-                {saving ? "正在保存" : "保存端口"}
+                {saving ? "正在保存" : "保存网络设置"}
               </button>
             </footer>
           </>
@@ -276,14 +319,21 @@ export function ServerNetworkView({
           onSave={onSetListenerCapacity}
         />
       ) : null}
-      <ServerNetworkFirewallView
-        serviceScope={serviceScope}
-        key={`${state.phase === "ready" ? state.value.revision : "unavailable"}-${firewallEpoch}`}
-      />
+      {!saving && (state.phase === "ready" && state.value.listen_scope === "all_interfaces" ? (
+        <ServerNetworkFirewallView
+          serviceScope={serviceScope}
+          key={`${state.value.revision}-${firewallEpoch}`}
+        />
+      ) : (
+        <section className="interconnect-port-settings">
+          <header><h2>Windows 防火墙</h2></header>
+          <p>{state.phase === "ready" ? "仅本机监听不查询或更改防火墙规则。" : "等待读取监听范围"}</p>
+        </section>
+      ))}
       {saving ? (
         <ServerNetworkOperationProgress
-          title="正在保存互联端口"
-          detail="将停止受影响的旧监听并关闭旧端口，再保存新端口、更新服务器许可并恢复原服务；失败时自动回滚"
+          title="正在保存互联网络设置"
+          detail="将停止受影响的监听、更新邀请并恢复原有开放状态；失败时自动回滚"
           durationSeconds={60}
         />
       ) : null}
@@ -532,10 +582,13 @@ function parsePort(value: string): number | null {
     : null;
 }
 
-export function serverNetworkErrorMessage(cause: unknown): string {
+export function serverNetworkErrorMessage(
+  cause: unknown,
+  scopeChanged = false,
+): string {
   const code = networkSettingsErrorDetail(cause);
   if (code.includes("revision_conflict")) {
-    return "端口设置已在其他窗口改变，请刷新后重试";
+    return "网络设置已在其他窗口改变，请刷新后重试";
   }
   if (code.includes("port_conflict")) {
     return "个人设备端口和服务器端口不能相同";
@@ -547,16 +600,18 @@ export function serverNetworkErrorMessage(cause: unknown): string {
     return "服务器监听正在切换端口，请稍后重试";
   }
   if (code.includes("port_unavailable")) {
-    return "所选端口已被占用或被 Windows 保留，请更换端口";
+    return scopeChanged
+      ? "端口被占用或被 Windows 保留，请检查个人设备和服务器的两个端口"
+      : "所选端口已被占用或被 Windows 保留，请更换端口";
   }
   if (code.includes("license_candidate_update_failed")) {
-    return "服务器许可中的监听地址更新失败，端口已回滚";
+    return "服务器邀请地址更新失败，网络设置已回滚";
   }
   if (code.includes("listener_restart_failed")) {
-    return "新端口无法恢复原有服务，端口已回滚";
+    return "新设置下无法恢复原有监听，网络设置已回滚";
   }
   if (code.includes("rollback_failed")) {
-    return "端口切换和自动回滚均失败，请停止相关服务后检查端口设置";
+    return "网络切换和自动回滚均失败，请先恢复网络设置";
   }
   if (code.includes("network.busy")) {
     return "互联配置正在被其他操作使用，请稍后重试";
@@ -579,7 +634,7 @@ export function serverNetworkErrorMessage(cause: unknown): string {
   if (code.includes("firewall.operation_busy")) {
     return "另一项防火墙操作尚未结束，端口未保存";
   }
-  return "互联端口保存失败";
+  return "互联网络设置保存失败";
 }
 
 function networkSettingsErrorDetail(cause: unknown): string {

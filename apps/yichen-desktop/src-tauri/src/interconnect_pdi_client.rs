@@ -972,6 +972,7 @@ fn mutation_operation(operation: &str) -> Result<bool, &'static str> {
         | "pdi.relay_scopes" | "pdi.roster" | "workspace.connection.keepalive"
         | "pdi.ai_receipt" | "pdi.event_source" | "pdi.participants" | "pdi.groups"
         | "pdi.group_members" | "pdi.group_receipt" | "pdi.content_capabilities" | "pdi.content_history_v1" | "pdi.content_receipt_v1"
+        | "pdi.presentation_capabilities_v1" | "pdi.presentation_history_v1"
         | "pdi.file_capabilities_v1" | "pdi.file_prepare_v1" | "pdi.file_receipt_v1" | "pdi.file_metadata_v1"
         | "pdi.content_event_source_v1" => Ok(false),
         "pdi.session_create" | "pdi.session_rename" | "pdi.session_close" | "pdi.publish"
@@ -1215,6 +1216,17 @@ fn validate_result(
             if capabilities.version!=1||capabilities.capability!=yichen_contracts::CONVERSATION_CONTENT_CAPABILITY
                 ||capabilities.max_media_bytes==0||capabilities.max_images==0||capabilities.max_parts==0{return Err(invalid());}
         }
+        "pdi.presentation_capabilities_v1" => {
+            let capabilities: yichen_server::PersonalConversationPresentationCapabilitiesV1 =
+                serde_json::from_value(data.clone()).map_err(|_| invalid())?;
+            if capabilities.version != 1 { return Err(invalid()); }
+        }
+        "pdi.presentation_history_v1" => {
+            let args: pdi::History = serde_json::from_value(request.payload.clone()).map_err(|_| invalid())?;
+            let page: yichen_server::PersonalConversationPresentationHistoryV1 =
+                serde_json::from_value(data.clone()).map_err(|_| invalid())?;
+            page.validate_for(&args.conversation_id, args.cursor.as_deref(), args.limit).map_err(|_| invalid())?;
+        }
         "pdi.content_event_source_v1"=>{
             let source:yichen_contracts::PdiIssuedContentEventSourceV1=serde_json::from_value(data.clone()).map_err(|_|invalid())?;
             source.validate().map_err(|_|invalid())?;
@@ -1252,6 +1264,7 @@ fn validate_result(
                     message,
                 } => {
                     if mutation_id != requested || message.mutation_id.as_deref() != Some(requested)
+                        || !message.has_valid_reply_target_id()
                     {
                         return Err(invalid());
                     }
@@ -1259,10 +1272,7 @@ fn validate_result(
                         let sent: yichen_server::PersonalConversationPublish =
                             serde_json::from_value(request.payload.clone())
                                 .map_err(|_| invalid())?;
-                        if message.conversation_id != sent.conversation_id
-                            || message.body != sent.body
-                            || message.author != sent.author
-                        {
+                        if !sent.matches_message(&message) {
                             return Err(invalid());
                         }
                     }
@@ -1278,7 +1288,7 @@ fn validate_result(
             let page: yichen_server::PersonalConversationHistory =
                 serde_json::from_value(data.clone()).map_err(|_| invalid())?;
             if page.messages.iter().any(|message| {
-                Some(message.conversation_id.as_str())
+                message.reply_to_message_id.is_some() || Some(message.conversation_id.as_str())
                     != request
                         .payload
                         .get("conversation_id")
@@ -2601,6 +2611,9 @@ mod tests {
         let target = &fixture.target;
         let session = authentication(target).session;
         let payload = publish_payload(target);
+        let mut quoted = payload.clone();
+        quoted["reply_to_message_id"] = json!("a".repeat(32));
+        let quoted_request = request(target, &session, "pdi.publish", quoted.clone(), RemoteRequestEffect::Mutation).unwrap();
         let request = request(
             target,
             &session,
@@ -2616,6 +2629,12 @@ mod tests {
             session_response(target, &request, success(&request, receipt.clone())).unwrap(),
             receipt
         );
+        let mut quoted_receipt = receipt.clone();
+        quoted_receipt["message"]["reply_to_message_id"] = quoted["reply_to_message_id"].clone();
+        assert_eq!(session_response_for(target, &quoted_request, success(&quoted_request, quoted_receipt.clone()), ClientProtocol::Relay).unwrap(), quoted_receipt);
+        quoted_receipt["message"]["reply_to_message_id"] = json!("b".repeat(32));
+        assert_eq!(session_response_for(target, &quoted_request, success(&quoted_request, quoted_receipt), ClientProtocol::Relay), Err(("remote.response_binding_invalid", true)));
+        assert_eq!(session_response_for(target, &quoted_request, success(&quoted_request, receipt.clone()), ClientProtocol::Relay), Err(("remote.response_binding_invalid", true)));
         let mut altered = receipt.clone();
         altered["message"]["body"] = json!("Other body");
         assert_eq!(

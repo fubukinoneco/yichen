@@ -64,8 +64,31 @@ export type ConversationMediaPreviewContext = Readonly<{
   message_id: string;
 }>;
 
+export function conversationPreviewLeaseId(value: unknown): string | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value) || !("preview_id" in value)) return null;
+  const id = value.preview_id;
+  return typeof id === "string" && /^preview-[A-Za-z0-9_-]+$/u.test(id) ? id : null;
+}
+
+export function validBoundConversationPreview(
+  value: unknown,
+  reference: Readonly<{ byte_length: number; mime_type: string }>,
+): value is AttachmentPreview {
+  const id = conversationPreviewLeaseId(value);
+  if (id === null) return false;
+  const preview = value as AttachmentPreview;
+  return preview.size_bytes === reference.byte_length && preview.mime_type === reference.mime_type &&
+    (preview.url === `http://yichen-attachment.localhost/${id}` || preview.url === `yichen-attachment://localhost/${id}`);
+}
+
+async function releaseConversationPreview(previewId: string, invoke = invokeDesktopCommand): Promise<void> {
+  await invoke("beichen_conversation_attachment_preview_release", "beichen.conversation_attachment_preview_release",
+    { preview_id: previewId });
+}
+
 export function createConversationMediaPreviewPort(
   context: ConversationMediaPreviewContext,
+  invoke = invokeDesktopCommand,
 ) {
   return {
     open(media: ConversationMediaRefV1): Promise<AttachmentPreview> {
@@ -73,24 +96,17 @@ export function createConversationMediaPreviewPort(
         return Promise.reject(
           new Error("Invalid conversation media reference"),
         );
-      return invokeDesktopCommand(
+      return invoke(
         "beichen_conversation_media_preview_open",
         "beichen.conversation_media_preview_open",
         { ...context, media_ref: media },
       );
     },
-    async release(previewId: string): Promise<void> {
-      await invokeDesktopCommand(
-        "beichen_conversation_attachment_preview_release",
-        "beichen.conversation_attachment_preview_release",
-        { preview_id: previewId },
-      );
+    release: (previewId: string) => releaseConversationPreview(previewId, invoke),
+    download(media: ConversationMediaRefV1) {
+      if (!isConversationMediaRef(media)) return Promise.reject(new Error("Invalid conversation media reference"));
+      return downloadConversationFile(context, { kind: "image", media_ref: media }, invoke);
     },
-    ...(context.scope === "framework" ? {} : {
-      download(media: ConversationMediaRefV1) {
-        return downloadConversationFile(context, { kind: "image", media_ref: media });
-      },
-    }),
   };
 }
 
@@ -99,8 +115,12 @@ export function downloadConversationFile(
   reference:
     | Readonly<{ kind: "file"; file_ref: ConversationFileRefV1 }>
     | Readonly<{ kind: "image"; media_ref: ConversationMediaRefV1 }>,
+  invoke = invokeDesktopCommand,
 ): Promise<ConversationFileDownloadResultV1> {
-  return invokeDesktopCommand(
+  if (context.scope === "framework" && reference.kind !== "image") {
+    return Promise.reject(new Error("Framework conversation download is image-only"));
+  }
+  return invoke(
     "beichen_conversation_file_download",
     "beichen.conversation_file_download",
     { ...context, reference },
@@ -109,20 +129,24 @@ export function downloadConversationFile(
 
 export function createConversationFilePreviewPort(
   context: ConversationMediaPreviewContext,
-  file: ConversationFileAttachmentV1,
+  fileRef: ConversationFileRefV1,
   invoke = invokeDesktopCommand,
 ) {
   return {
-    openAttachmentPreview(attachmentId: string): Promise<AttachmentPreview> {
-      if (attachmentId !== file.file_ref.file_id || context.scope === "framework")
-        return Promise.reject(new Error("Invalid conversation file preview context"));
-      return invoke("beichen_conversation_file_preview_open", "beichen.conversation_file_preview_open",
-        { ...context, reference: { kind: "file" as const, file_ref: file.file_ref } });
+    async openAttachmentPreview(attachmentId: string): Promise<AttachmentPreview> {
+      if (attachmentId !== fileRef.file_id || context.scope === "framework")
+        throw new Error("Invalid conversation file preview context");
+      const payload = { ...context, reference: { kind: "file" as const, file_ref: fileRef } };
+      const preview = await invoke<typeof payload, AttachmentPreview>(
+        "beichen_conversation_file_preview_open", "beichen.conversation_file_preview_open", payload);
+      if (!validBoundConversationPreview(preview, fileRef)) {
+        const id = conversationPreviewLeaseId(preview);
+        if (id !== null) void releaseConversationPreview(id, invoke).catch(() => undefined);
+        throw new Error("Invalid conversation file preview receipt");
+      }
+      return preview;
     },
-    async releaseAttachmentPreview(previewId: string): Promise<void> {
-      await invoke("beichen_conversation_attachment_preview_release", "beichen.conversation_attachment_preview_release",
-        { preview_id: previewId });
-    },
+    releaseAttachmentPreview: (previewId: string) => releaseConversationPreview(previewId, invoke),
   };
 }
 

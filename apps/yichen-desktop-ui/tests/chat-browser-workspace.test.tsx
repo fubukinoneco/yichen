@@ -3,8 +3,8 @@ import { createRequire } from "node:module";
 import { test } from "node:test";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
 import { act } from "react";
-import { ConversationNativeAttachment } from "../src/ai/conversation-content.js";
-import { ConversationText, conversationTextLinks } from "../src/ai/conversation-targets.js";
+import { ConversationContentBody, ConversationFileCard, ConversationNativeAttachment, type ConversationMediaPreviewPort } from "../src/ai/conversation-content.js";
+import { ConversationTargets, ConversationText, conversationTextLinks } from "../src/ai/conversation-targets.js";
 import { desktopSurfaceFullyOccluded } from "../src/components/browser/browser-window-view.js";
 import { ChatBrowserWorkspace } from "../src/components/browser/chat-browser-workspace.js";
 import { NativeConversationBrowser } from "../src/modules/conversation/native-conversation-browser.js";
@@ -123,6 +123,8 @@ test("ordinary native chat opens message targets in its inspector and exposes on
   const { createRoot } = await import("react-dom/client");
   const root = createRoot(required(document.getElementById("root")));
   const calls: [string, unknown][] = [];
+  let saveCalls = 0;
+  const save = async () => { saveCalls++; return { status: "cancelled" }; };
   const session = { authority: "native" as const, source_workspace_id: "local", conversation_id: "local-chat" };
   const target = { kind: "native" as const, id: "att_file", requestId: "request-a", name: "report.html" };
   const attachment = { attachmentId: target.id, transferId: "transfer-a", displayName: target.name,
@@ -149,9 +151,13 @@ test("ordinary native chat opens message targets in its inspector and exposes on
   const rightClick = (element: HTMLElement) => act(async () => {
     element.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
   });
-  const file = () => required([...document.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes(target.name)));
+  const key = (element: Element, key: string, shiftKey = false) => act(async () => {
+    element.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, shiftKey, bubbles: true, cancelable: true }));
+  });
+  const file = () => required(document.querySelector<HTMLButtonElement>(`button[aria-label="查看${target.name}"]`));
   const render = (readonly = false, remote = false) => act(async () => {
     const children = <><p><ConversationText text={link} /></p><ConversationNativeAttachment target={target}
+      {...(remote ? {} : { save })}
       attachment={{ ...attachment, capabilities: readonly ? ["local_borrowed_read_only"] : attachment.capabilities }} /></>;
     root.render(remote ? children : <NativeConversationBrowser session={session}>{children}</NativeConversationBrowser>);
   });
@@ -163,9 +169,18 @@ test("ordinary native chat opens message targets in its inspector and exposes on
     assert.equal(preview.querySelector("b"), null);
     assert.ok(calls.some(([command, sent]) => command === "beichen_conversation_attachment_read_text" && JSON.stringify(sent) === JSON.stringify(payload)));
     await rightClick(file());
-    assert.deepEqual(menuItems().map((button) => button.textContent), ["复制文件", "用系统默认应用打开", "在资源管理器中显示"]);
+    assert.deepEqual(menuItems().map((button) => button.textContent), ["复制文件", "用系统默认应用打开", "在资源管理器中显示", "预览", "另存为"]);
     await click(required(menuItems()[0]));
     assert.deepEqual(calls.find(([command]) => command === "beichen_conversation_attachment_desktop")?.[1], { ...payload, action: "copy" });
+    assert.equal(document.activeElement, file());
+    await key(file(), "F10", true);
+    assert.equal(document.activeElement, menuItems()[0]);
+    await key(required(document.activeElement), "End");
+    assert.equal(document.activeElement?.textContent, "另存为");
+    await click(required(menuItems().at(-1)));
+    assert.equal(saveCalls, 1);
+    assert.equal(menuItems().length, 0);
+    assert.equal(document.activeElement, file());
     const anchor = required(document.querySelector<HTMLButtonElement>('[role="link"]'));
     await rightClick(anchor);
     assert.deepEqual(menuItems().map((button) => button.textContent), ["在右侧栏浏览器打开", "用系统默认浏览器打开", "复制网址"]);
@@ -177,13 +192,24 @@ test("ordinary native chat opens message targets in its inspector and exposes on
     await click(anchor);
     assert.ok(document.querySelector('[data-view="browser"]'));
     assert.ok(calls.some(([command, sent]) => command === "chat_browser_action" && JSON.stringify(sent).includes(`"initial_url":"${link}"`)));
-    await render(true);
-    await rightClick(file());
+    await key(file(), "ContextMenu");
+    assert.equal(document.activeElement, menuItems()[0]);
+    await key(required(document.activeElement), "ArrowDown");
+    assert.equal(document.activeElement, menuItems()[1]);
+    await key(required(document.activeElement), "Escape");
     assert.equal(menuItems().length, 0);
+    assert.equal(document.activeElement, file());
+    await rightClick(file());
+    await render(true);
+    assert.equal(menuItems().length, 0);
+    await rightClick(file());
+    assert.deepEqual(menuItems().map((button) => button.textContent), ["预览"]);
+    await key(required(document.activeElement), "Escape");
     await render(false, true);
     assert.equal(document.querySelector('[role="link"]'), null);
     await rightClick(file());
-    assert.equal(menuItems().length, 0);
+    assert.deepEqual(menuItems().map((button) => button.textContent), ["附件详情"]);
+    assert.equal(saveCalls, 1);
   } finally {
     await act(async () => { root.unmount(); await new Promise((resolve) => setImmediate(resolve)); });
     clearMocks();
@@ -193,4 +219,95 @@ test("ordinary native chat opens message targets in its inspector and exposes on
       else Reflect.deleteProperty(globalThis, key);
     }
   }
+});
+
+test("projected file and image menus use only their supplied callbacks, and internal links stay internal", async (t) => {
+  const { JSDOM } = createRequire(import.meta.url)("jsdom");
+  const dom = new JSDOM("<!doctype html><div id='root'></div>", { url: "https://validation.invalid/" });
+  const document = dom.window.document as Document;
+  const clipboard: string[] = [];
+  const opened: string[] = [];
+  const saved: string[] = [];
+  const released: string[] = [];
+  Object.defineProperty(dom.window.navigator, "clipboard", { value: { writeText: async (text: string) => { clipboard.push(text); } } });
+  dom.window.HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
+  dom.window.HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false; };
+  const previous = new Map<string, PropertyDescriptor | undefined>();
+  for (const [key, value] of Object.entries({ window: dom.window, document, navigator: dom.window.navigator, IS_REACT_ACT_ENVIRONMENT: true })) {
+    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
+  }
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(required(document.getElementById("root")));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const media = { version: 1, media_id: "1".repeat(32), sha256: "2".repeat(64), byte_length: 64,
+    mime_type: "image/png", width: 12, height: 16, animated: false } as const;
+  const open: ConversationMediaPreviewPort["open"] = async () => ({ preview_id: "preview-scoped",
+    url: "http://yichen-attachment.localhost/preview-scoped", mime_type: media.mime_type, size_bytes: media.byte_length });
+  const release: ConversationMediaPreviewPort["release"] = async (id) => { released.push(id); };
+  const withoutDownload: ConversationMediaPreviewPort = { open, release };
+  const previewPort: ConversationMediaPreviewPort = { open, release, download: async (ref) => {
+    assert.deepEqual(ref, media);
+    saved.push("scope.png");
+    return { status: "cancelled" };
+  } };
+  const internal = `yichen://workbench/workspace/${"a".repeat(32)}/${"b".repeat(32)}?agent_uid=${"c".repeat(32)}`;
+  const render = (port = previewPort) => act(async () => root.render(<ConversationTargets.Provider value={{
+    openConversation: async (_target, url) => { opened.push(url); },
+    fileAction: async () => assert.fail("projected files must not acquire host file actions"),
+  }}>
+    <p><span id="plain">正文可复制</span> <ConversationText text={`[对话](${internal}) [坏链接](yichen://wb/invalid)`} /></p>
+    <ConversationFileCard displayName="projection.txt" sizeBytes={8} download={async () => { saved.push("projection.txt"); }} />
+    <ConversationContentBody legacyText="" parts={[{ kind: "attachment", part_id: "image",
+      attachment: { display_name: "scope.png", metadata: {}, media_ref: media } }]} previewPort={port} />
+  </ConversationTargets.Provider>));
+  const button = (name: string) => required(document.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`));
+  const commands = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+  const labels = () => commands().map((item) => item.textContent);
+  const click = (item: HTMLButtonElement) => act(async () => item.click());
+  async function rightClick(item: Element) {
+    const event = new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+    await act(async () => item.dispatchEvent(event));
+    return event.defaultPrevented;
+  }
+
+  await render();
+  const [link, invalid] = [...document.querySelectorAll<HTMLButtonElement>('[role="link"]')];
+  assert.equal(await rightClick(required(invalid)), false);
+  assert.deepEqual(labels(), []);
+  assert.equal(await rightClick(required(document.getElementById("plain"))), false);
+  assert.equal(await rightClick(required(link)), true);
+  assert.deepEqual(labels(), ["打开对话", "复制对话链接"]);
+  await click(required(commands()[1]));
+  assert.deepEqual(clipboard, [internal]);
+  await rightClick(required(link));
+  await click(required(commands()[0]));
+  assert.deepEqual(opened, [internal]);
+
+  await rightClick(button("查看projection.txt"));
+  assert.deepEqual(labels(), ["附件详情", "另存为"]);
+  await click(required(commands()[1]));
+  await rightClick(button("查看scope.png"));
+  assert.deepEqual(labels(), ["预览", "另存为"]);
+  await click(required(commands()[1]));
+  assert.deepEqual(saved, ["projection.txt", "scope.png"]);
+  await rightClick(button("查看scope.png"));
+  await render(withoutDownload);
+  assert.deepEqual(labels(), []);
+  assert.deepEqual(released, ["preview-scoped"]);
+  await rightClick(button("查看scope.png"));
+  assert.deepEqual(labels(), ["预览"]);
+  await click(required(commands()[0]));
+  const dialog = required(document.querySelector("dialog[open]"));
+  assert.ok(dialog.querySelector('img[alt="scope.png"]'));
+  assert.equal(await rightClick(dialog), false);
+  assert.deepEqual(labels(), []);
+  assert.deepEqual(saved, ["projection.txt", "scope.png"]);
 });

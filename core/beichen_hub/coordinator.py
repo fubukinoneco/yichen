@@ -19,6 +19,7 @@ from .bootstrap_contracts import BootstrapEffectsGate, BootstrapProgressSink
 from . import errors as hub_error_codes
 from .confirmation_policy import ConfirmationPolicy
 from .contracts import (
+    ActorKind,
     ConfirmationAuthorization,
     EventType,
     HubResponse,
@@ -50,6 +51,7 @@ from .errors import (
     HUB_CAPABILITY_EXECUTION_TIMEOUT,
     HUB_CONFIRMATION_ACTOR_DENIED,
     HUB_INPUT_QUEUE_FULL,
+    HUB_INTERACTION_MODEL_UNAVAILABLE,
     HUB_LLM_INVOCATION_TIMEOUT,
     HUB_PROCESSOR_FAILED,
     HUB_RUNTIME_NOT_RUNNING,
@@ -60,6 +62,7 @@ from .errors import (
     HubRuntimeError,
 )
 from .diagnostic_evidence import collect_safe_exception_evidence
+from .conversation_context import native_dialogue_scope
 from .formal_task_scheduling import (
     FormalTaskReference,
     FormalTaskSchedulingRepository,
@@ -80,6 +83,7 @@ from .run_repository import (
     RunRepository,
     TerminalResponseIntent,
     TerminalResponseIntentWriterExtension,
+    is_native_default_run,
 )
 from .contracts.managed_child import ManagedChildBinding
 from .capabilities.provider import GovernanceCallerBinding
@@ -158,6 +162,8 @@ class _WorkItem:
 
 
 def _public_error_message(code: str, fallback: str) -> str:
+    if code == HUB_INTERACTION_MODEL_UNAVAILABLE:
+        return "重启后无法核实原来的模型配置，这次答复没有继续执行。请确认配置后重新提出请求。"
     if code == HUB_AGENT_TOOL_LOOP_STALLED:
         return (
             "工具反复返回相同结果或遇到同一阻碍，我已停止本次执行，"
@@ -446,8 +452,11 @@ class RunCoordinator:
         # Selector/settings reads can take the personality switch lock. Never
         # hold the scheduler condition while taking that lock (switch drains Runs).
         candidate = admitted_model_snapshot
-        if (candidate is None and self._capture_model_snapshot is not None and event.execution is not None
-                and trusted_managed_child is None and event.event_type != EventType.INTERACTION_RESPONSE):
+        if event.event_type == EventType.INTERACTION_RESPONSE:
+            # A response cannot supply its own model. The Runtime prepares cold waits before taking its lock.
+            candidate = None
+        elif (candidate is None and self._capture_model_snapshot is not None and event.execution is not None
+                and trusted_managed_child is None):
             candidate = self._capture_model_snapshot()
         with self._condition:
             if not self._accepting:
@@ -549,8 +558,8 @@ class RunCoordinator:
                     "Beichen Hub input capacity is full.",
                     retryable=True,
                 )
-            if candidate is not None and len(self._admitted_models) >= max(128, self._config.input_queue_size * 4):
-                raise HubRuntimeError(HUB_INPUT_QUEUE_FULL, "Model admission capacity is full.", retryable=True)
+            if candidate is not None:
+                self._check_model_capacity_locked()
             normalized_information = self._information_adapter.adapt(event)
             if trusted_workbench_feedback is not None:
                 normalized_information=normalized_information.model_copy(update={"path":trusted_workbench_feedback.owner_path})
@@ -690,9 +699,31 @@ class RunCoordinator:
             self._publish_confirmation_denied(result.run_id, event)
         return result
 
-    def admitted_model_snapshot(self, run_id: RunId) -> RunModelSnapshot | None:
+    def _check_model_capacity_locked(self) -> None:
+        if len(self._admitted_models) >= max(128, self._config.input_queue_size * 4):
+            raise HubRuntimeError(HUB_INPUT_QUEUE_FULL, "Model admission capacity is full.", retryable=True)
+
+    def admitted_model_snapshot(
+        self, run_id: RunId, *, interaction_id: str | None = None,
+    ) -> RunModelSnapshot | None:
         with self._condition:
-            return self._admitted_models.get(run_id)
+            live = self._admitted_models.get(run_id)
+        if live is not None or interaction_id is None or self._capture_model_snapshot is None:
+            return live
+        record = self._repository.get(run_id)
+        pending = record.state.pending_interaction
+        if pending is None or pending.interaction_id != interaction_id or not record.wait_model_binding:
+            return None
+        # Selector I/O must not hold either scheduler lock. Never resurrect a provider attempt.
+        candidate = self._capture_model_snapshot()
+        if candidate.interaction_binding(run_id, interaction_id) != record.wait_model_binding:
+            return None
+        with self._condition:
+            if not self._accepting or self._repository.get(run_id).state.revision != record.state.revision:
+                return None
+            if run_id not in self._admitted_models:
+                self._check_model_capacity_locked()
+            return self._admitted_models.setdefault(run_id, replace(candidate, tool_continuation=None))
 
     def _record_submission_failure(
         self, error: Exception, *, event: InboundEvent, run_id: RunId, stage: str,
@@ -1111,6 +1142,7 @@ class RunCoordinator:
                     return
                 logical_work_thread = gate.ref
             prepared_information = None
+            resumed_root_information = None
             if record.trigger_event.event_type == EventType.SYSTEM_EVENT:
                 if self._recorder is not None:
                     self._recorder.record_input_processed(
@@ -1123,6 +1155,11 @@ class RunCoordinator:
                     record.trigger_event,
                     record.state.run_id,
                 )
+                if (record.trigger_event.event_id != record.root_event.event_id
+                        and record.root_event.event_type != EventType.SYSTEM_EVENT):
+                    resumed_root_information = self._information_control.project_journaled_root(
+                        record.root_event.event_id, record.state.run_id,
+                    )
                 if record.managed_child_binding is not None and record.managed_child_binding.principal_id is not None:
                     actual_identity = prepared_information.model_visible_information.identity
                     if actual_identity.canonical_subject_id != record.managed_child_binding.principal_id:
@@ -1133,12 +1170,22 @@ class RunCoordinator:
                     record.state.run_id,
                     timestamp=record.state.started_at,
                 )
+            if (record.trigger_event.event_type == EventType.INTERACTION_RESPONSE
+                    and work.model_snapshot is not None and work.model_snapshot.primary is None):
+                # The answer is journaled, but no pending approved effect may execute on an unproved route.
+                self._fail_run(
+                    work, code=HUB_INTERACTION_MODEL_UNAVAILABLE,
+                    public_message=_public_error_message(HUB_INTERACTION_MODEL_UNAVAILABLE, ""),
+                    internal_message="The original model binding for the interaction could not be recovered.",
+                )
+                return
             context = RunContext(
                 run_state=record.state,
                 root_event=record.root_event,
                 trigger_event=record.trigger_event,
                 generation=work.generation,
                 model_snapshot=work.model_snapshot,
+                resumed_root_information=resumed_root_information,
                 model_visible_information=(
                     prepared_information.model_visible_information
                     if prepared_information is not None
@@ -1385,6 +1432,7 @@ class RunCoordinator:
                         interaction_id=pending.interaction_id,
                         prompt=pending.prompt,
                         expected_format=pending.expected_format,
+                        options=pending.options,
                         expires_at=pending.expires_at,
                         metadata=pending.metadata,
                     )
@@ -1538,12 +1586,20 @@ class RunCoordinator:
                 lease_id=work.lease_id,
             )
         else:
+            wait_binding = None
+            # Desktop startup deliberately closes its own unfinished interaction cards.
+            if (state.pending_interaction is not None and work.model_snapshot is not None
+                    and not is_native_default_run(record)):
+                wait_binding = work.model_snapshot.interaction_binding(
+                    work.run_id, state.pending_interaction.interaction_id,
+                )
             record = self._repository.replace_state(
                 work.run_id,
                 expected_revision=record.state.revision,
                 state=state,
                 generation=work.generation,
                 lease_id=work.lease_id,
+                **({"wait_model_binding": wait_binding} if wait_binding else {}),
             )
         self._record_run_state(record.state)
         return record
@@ -2062,6 +2118,17 @@ class RunCoordinator:
                 if event.execution is not None:
                     return None
                 continue
+            root = source.root_event
+            if (
+                root.event_type == event.event_type == EventType.MESSAGE
+                and root.actor.kind == event.actor.kind == ActorKind.USER
+                and (
+                    root.actor.external_id != event.actor.external_id
+                    or native_dialogue_scope(root) != native_dialogue_scope(event)
+                )
+            ):
+                # Sharing a channel is not permission to inherit another speaker's active tool state.
+                return None
             return str(record.state.run_id), str(record.root_event.event_id)
         return None
 

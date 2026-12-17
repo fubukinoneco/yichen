@@ -1190,7 +1190,7 @@ def _assemble_workbench_v2_production_config(
         # exact caller dynamically. This never publishes a Task port handle.
         task_port_refs = tuple(sorted((*task_port_refs, _native_module_task_port_ref)))
         task_port_non_web_tool_refs = {**dict(task_port_non_web_tool_refs or {}), _native_module_task_port_ref: ()}
-        task_port_web_enabled = {**dict(task_port_web_enabled or {}), _native_module_task_port_ref: False}
+        task_port_web_enabled = {_native_module_task_port_ref: False, **dict(task_port_web_enabled or {})}
     caller_tool_bundle = (
         ManagedNonWebToolBundle.empty()
         if managed_non_web_tools is None
@@ -1356,7 +1356,13 @@ def _assemble_workbench_v2_production_config(
         for task_port_ref in task_port_refs
     }
     if _native_module_task_port_ref is not None:
-        task_port_tools[_native_module_task_port_ref] = ()
+        # Public search and reading do not grant a Module any of the
+        # non-web defaults. Private tools still require an exact task loan.
+        task_port_tools[_native_module_task_port_ref] = (
+            available_web_refs
+            if web_enabled_by_task_port[_native_module_task_port_ref]
+            else ()
+        )
     projector_registry.seal()
     provider_plan = KernelProviderRuntimePlan(
         runtime_config=runtime_config,

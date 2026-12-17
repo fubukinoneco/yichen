@@ -1,4 +1,4 @@
-"""Passive seven-day history and delivery acknowledgements, never task recovery."""
+"""Passive seven-day history and original delivery evidence, never task recovery."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 import hashlib
 import threading
-import uuid
 
 from . import standard_port_contracts as p
 from .business_journal import JournalError, RetentionProtection
@@ -21,7 +20,6 @@ class CurrentTaskHistoryPort:
         self.legacy_data_root = None if legacy_data_root is None else Path(legacy_data_root)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._sessions = None
-        self._ack_writer = None
         self._ack_signatures = {}
         self._retention = None
         self._protected_executions = frozenset()
@@ -224,31 +222,23 @@ class CurrentTaskHistoryPort:
                             receipt = TerminalReportDeliveryReceipt.model_validate_json(_read_pinned_regular_file(receipt_path, max_bytes=1024 * 1024))
                         TerminalReportStore._validate_receipt_against_record(receipt, record=record, report=report)
                         session.acknowledgements[report.report_ref] = (receipt.disposition, receipt.acknowledged_at_unix_ms)
+                        self._ack_signatures[report.report_ref] = canonical_sha256(p.StandardTaskTerminalReportAckRequest(
+                            schema_version="2.0", operation="llm.task.terminal-report.ack", report_ref=receipt.report_ref,
+                            caller_idempotency_key=receipt.caller_idempotency_key, disposition=receipt.disposition,
+                            reason=receipt.reason))
                     sessions[record.task_execution_id] = session
                 except (OSError, ValueError, TypeError, RuntimeError) as error:
                     self.diagnostics.append((path.name, type(error).__name__))
 
     def acknowledge_terminal(self, session, request, report):
+        """Read back the exact already-committed ACK; never settle an old task."""
         from .task_runtime_coordinator import IdempotencyConflictError
         with self._lock:
             if not any(item is session for item in self.sessions()) or report is not session.report:
                 raise ValueError("Historical report is outside the retained history scope")
-            signature = canonical_sha256(request)
             old = session.acknowledgements.get(report.report_ref)
-            if old is not None:
-                prior_signature = self._ack_signatures.get(report.report_ref)
-                if old[0] != request.disposition or prior_signature is not None and prior_signature != signature:
-                    raise IdempotencyConflictError("terminal_ack_conflict")
-                return old[1], False
-            if self._ack_writer is None:
-                self._ack_writer = self.journal.create_root("history-ack:" + uuid.uuid4().hex)
-            now = self.clock()
-            at = int(now.timestamp() * 1000)
-            self._ack_writer.append(kind="terminal_report_ack", execution_id=self._ack_writer.root_execution_id,
-                event_id="ack:" + uuid.uuid4().hex, timestamp=now,
-                payload={"target_root_execution_id": session.spec.root_execution_id,
-                    "report_ref": report.report_ref, "request_sha256": signature,
-                    "disposition": request.disposition.value, "acknowledged_at_unix_ms": at})
-            session.acknowledgements[report.report_ref] = (request.disposition, at)
-            self._ack_signatures[report.report_ref] = signature
-            return at, True
+            if old is None:
+                return None, False
+            if old[0] != request.disposition or self._ack_signatures.get(report.report_ref) != canonical_sha256(request):
+                raise IdempotencyConflictError("terminal_ack_conflict")
+            return old[1], False

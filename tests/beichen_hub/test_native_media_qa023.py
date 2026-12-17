@@ -69,9 +69,10 @@ def frozen_test_routes(root, event, *, capabilities=(), vision=None, adapter="op
                            run_state=SimpleNamespace(run_id=new_run_id()), generation=1, is_cancelled=lambda: False), encoder
 
 
-def invoke_primary(run, messages):
+def invoke_primary(run, messages=None, *, request=None, invocation_id="inv-test"):
     captured = []
     runner = object.__new__(AgentRunner)
+    runner._history_attachment_reader = None
     runner._browser_capture_upload_root = None
     runner._browser_capture_model_max_bytes = 1024
     runner._begin_model_status = lambda *_args: None
@@ -83,9 +84,10 @@ def invoke_primary(run, messages):
         return SimpleNamespace(outcome=LLMInvocationOutcome.COMPLETED)
 
     runner._gateway = SimpleNamespace(invoke=invoke)
-    request = LLMRequest(route=LLMRoute(channel_id="chat", model_id="chat"), operation=Operation.CHAT,
-                         input=LLMInput(messages=messages))
-    runner._invoke_primary(context=run, request=request, invocation_id="inv-test")
+    if request is None:
+        request = LLMRequest(route=LLMRoute(channel_id="chat", model_id="chat"), operation=Operation.CHAT,
+                             input=LLMInput(messages=messages))
+    runner._invoke_primary(context=run, request=request, invocation_id=invocation_id)
     return captured[0]
 
 
@@ -121,14 +123,18 @@ def test_native_mixed_input_uses_local_text_and_keeps_unsupported_originals_out(
     model_message = CurrentContentAdapter(native_data_root=tmp_path).to_user_message(event)
     request = invoke_primary(run, [model_message])
     wire = OpenAIAdapter._chat_completions_content(encoder, request.input.messages[0].content)
-    assert isinstance(wire, str) and "Please read what you can." in wire
-    assert "Evidence from this note." in wire and "local_utf8_text" in wire
-    assert "vision_input_not_declared" in wire
-    assert "beichen.multimedia.read_media" in wire
-    assert "reference_only" in wire and all(str(path).replace("\\", "\\\\") not in wire for path in paths[1:])
+    images = [part for part in wire if part["type"] == "image_url"]
+    text = "\n".join(part["text"] for part in wire if part["type"] == "text")
+    assert len(images) == 1
+    assert base64.b64decode(images[0]["image_url"]["url"].partition(",")[2], validate=True) == paths[1].read_bytes()
+    assert request.metadata["beichen_allow_unadvertised_images"] is True
+    assert "Please read what you can." in text and "Evidence from this note." in text and "local_utf8_text" in text
+    assert "beichen.multimedia.read_media" in text
+    assert "reference_only" in text and all(str(path).replace("\\", "\\\\") not in text for path in paths[1:])
     assert all(path.exists() for path in paths)
     assert [part.attachment for part in event.payload.content[1:]] == attachments
-    assert str(paths[0]) == _reference(request.input.messages[0].content[1])["path"]
+    note = _reference(request.input.messages[0].content[1])
+    assert note["text"] == paths[0].read_text(encoding="utf-8") and "path" not in note
     assert _select_admitted_chat_route(run.model_snapshot)["model_id"] == "chat"
 
 
@@ -171,7 +177,6 @@ def test_native_projected_selection_and_jpeg_encoding_preserve_owner_scope(tmp_p
 @pytest.mark.parametrize("capabilities,adapter,maximum,reason", [
     ({"vision_input"}, "fixture_unverified", 1024, "adapter_has_no_verified_image_encoder"),
     ({"vision_input"}, "openai", 16, "model_inline_limit"),
-    (set(), "openai", 1024, "vision_input_not_declared"),
 ])
 def test_provider_capability_encoding_and_size_are_independent(tmp_path, native_files, capabilities, adapter, maximum, reason):
     event, _, _ = native_files
@@ -238,23 +243,23 @@ def test_glm_keeps_authorized_video_url_but_not_unverified_encodings_or_old_gran
 @pytest.mark.parametrize("enabled", [False, True])
 def test_vision_caption_independently_requires_route_admission(tmp_path, native_files, enabled):
     event, _, paths = native_files
-    run, _ = frozen_test_routes(tmp_path, event, vision={"vision_input"} if enabled else set())
+    run, _ = frozen_test_routes(tmp_path, event, vision=set() if enabled else None)
     gateway = _Gateway(text="Synthetic caption, not a real model.")
     service = ImageCaptionService(role_settings=SimpleNamespace(), gateway=gateway)
     raw = CurrentContentAdapter().to_user_message(event)
     with capture_run_model_scope(run):
         projected = service.caption_user_message(raw, run_id=run.run_state.run_id, invocation_id="inv-vision")
     chat = invoke_primary(run, [projected]).input.messages[0]
-    assert all(part.type == "text" for part in chat.content)
     assert len(gateway.calls) == int(enabled)
     if enabled:
+        assert all(part.type == "text" for part in chat.content)
         vision_request = gateway.calls[0][0]
         image = vision_request.input.messages[0].content[1]
         assert vision_request.operation == Operation.IMAGE_UNDERSTANDING
         assert base64.b64decode(image.media.sources[0].value) == paths[1].read_bytes()
         assert "Synthetic caption" in chat.content[2].text
     else:
-        assert "vision_input_not_declared" in chat.content[2].text
+        assert base64.b64decode(chat.content[2].media.sources[0].value) == paths[1].read_bytes()
 
 
 def _frame(path: Path, *, run_id, expires):
@@ -273,7 +278,7 @@ def test_tool_frames_and_restored_history_follow_capabilities_and_current_author
     fresh = _frame(paths[1], run_id=vision.run_state.run_id, expires=future)
     denied = _frame(paths[1], run_id=no_vision.run_state.run_id, expires=future)
     expired = _frame(paths[1], run_id=vision.run_state.run_id, expires=0)
-    assert "vision_input_not_declared" in invoke_primary(no_vision, [denied]).input.messages[0].content[1].text
+    assert invoke_primary(no_vision, [denied]).input.messages[0].content[1].type == "image"
     request = invoke_primary(vision, [history, fresh, expired, denied])
     assert "current_attachment_authority_unavailable" in request.input.messages[0].content[2].text
     assert request.input.messages[1].content[1].type == "image"

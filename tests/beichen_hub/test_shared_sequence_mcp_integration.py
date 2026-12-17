@@ -42,7 +42,9 @@ def _registered(runtime, tmp_path):
     _, path = runtime.author.store.save_tool_candidate(definition, materials={
         key: value for key, value in files.items() if key.startswith("materials/")})
     row = runtime.public("register", {"candidate_id": path.name})
-    assert row.status == ToolExecutionStatus.SUCCEEDED and row.output["catalog_loaded"], row.error_code
+    assert row.status == ToolExecutionStatus.SUCCEEDED, (
+        row.error_code, row.error_message, row.output, [outcome.reason_code for outcome in client.outcomes])
+    assert row.output["catalog_loaded"]
     assert len(client.outcomes) == 1 and not client.outcomes[0].call_started
     return owner, client, definition
 
@@ -380,7 +382,7 @@ def test_interactive_actual_owner_once_and_live_availability(owned_runtime, tmp_
                          project_id=None, title="Actual MCP", permission_mode="full")["session"]
             target = scope(row)
             turn = native("llm.interactive.turn.start", **target, request_id=uuid4().hex, text="Use exact MCP")
-            cursor, approved, terminal = 0, False, None
+            cursor, resolved, terminal = 0, False, None
             limit = monotonic() + 30
             seen = []
             while terminal is None and monotonic() < limit:
@@ -390,14 +392,15 @@ def test_interactive_actual_owner_once_and_live_availability(owned_runtime, tmp_
                 for event in page["events"]:
                     body = event["payload"]
                     if event["kind"] == "approval.requested":
-                        assert not approved and body["ref"] == MCP_DESCRIPTOR_REF and not phases
-                        native("conversation.framework.approval.resolve", **target, decision="approve", **{
+                        assert not resolved and body["ref"] == MCP_DESCRIPTOR_REF and not phases
+                        receipt = native("conversation.framework.approval.resolve", **target, decision="approve", **{
                             field: body[field] for field in ("approval_id", "action_sha256", "permission_revision")})
-                        approved = True
+                        assert receipt["status"] == "approved"
+                        resolved = True
                     if event["kind"] == "turn.state" and body.get("turn_id") == turn["turn_id"] and body["state"] in {
                             "completed", "failed", "unknown", "interrupted"}:
                         terminal = body
-            assert approved and terminal is not None, seen
+            assert resolved and terminal is not None, seen
             assert [event["payload"]["status"] for event in seen if event["kind"] == "approval.resolved"].count("consumed") == 1
             if revoke_phase is not None:
                 expected_phases = ["pre_connect"] if revoke_phase == "pre_connect" else ["pre_connect", "business_call"]

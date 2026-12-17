@@ -14,7 +14,7 @@
     "values": {
       "type": "object",
       "additionalProperties": false,
-      "description": "运行时精确填入所有 field_id。"
+      "description": "运行时精确填入所有 field_id，每个值都是字符串，可以为空，文字原样保存。"
     }
   }
 }

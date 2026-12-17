@@ -86,6 +86,8 @@ impl ServerContentProfile {
             })
             || yichen_contracts::mobile_conversation_content_operation(action).is_some_and(|spec|spec.content_id==content)
             || yichen_contracts::mobile_conversation_file_operation(action).is_some_and(|spec|spec.content_id==content)
+            || yichen_contracts::mobile_server_guest_operation(action)
+                .is_some_and(|spec| spec.content_id == content)
     }
 
     pub(crate) fn permits_resource(
@@ -245,6 +247,13 @@ mod mobile_content_profile_tests {
             capability::CONVERSATION_MESSAGE_RECEIPT_ACTION,
             capability::CONVERSATION_READ_UPDATE_ACTION,
             capability::CONVERSATION_PRESENCE_UPDATE_ACTION,
+            CONVERSATION_GUEST_AI_REGISTER_ACTION,
+            CONVERSATION_GUEST_AI_PULL_ACTION,
+            CONVERSATION_GUEST_AI_ACK_ACTION,
+            CONVERSATION_GUEST_MEDIA_CAPABILITIES_ACTION,
+            CONVERSATION_GUEST_MEDIA_SOURCE_ACTION,
+            CONVERSATION_GUEST_MEDIA_PUBLISH_ACTION,
+            CONVERSATION_GUEST_MEDIA_RECEIPT_ACTION,
             "conversation.live_poll",
             "conversation.framework_respond",
         ] {
@@ -260,10 +269,10 @@ mod mobile_content_profile_tests {
             ("server.forum", "forum.thread_get"),
             ("example.tool", "component.invoke"),
             ("framework.beichen", "framework.send"),
-            ("server.conversation", "conversation.guest_ai_pull"),
-            ("server.conversation", "conversation.guest_ai_ack"),
             ("server.conversation", "conversation.guest_ai_publish"),
+            ("server.conversation", "conversation.guest_ai_status"),
             ("server.conversation", "conversation.group_manage_list"),
+            ("server.conversation", "conversation.group_manage_dissolve"),
             ("server.conversation", capability::CONVERSATION_GROUP_CREATE_ACTION),
             ("server.conversation", capability::CONVERSATION_GROUP_DISSOLVE_ACTION),
         ] {

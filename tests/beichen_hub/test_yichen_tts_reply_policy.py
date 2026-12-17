@@ -397,6 +397,12 @@ def test_replay_keeps_first_delivery_when_policy_changes(native_policy_runtime, 
     first = send(fixture, request)
     original = history(fixture)
     assert original[-1]["progress"]
+    first_attachment_ids = [
+        item["attachment"]["attachment_id"] for event, item in first.events
+        if event == "delta" and item.get("kind") == "attachment"
+    ]
+    assert len(first_attachment_ids) == int(first_policy == "always_voice")
+    assert first_attachment_ids == [item["attachment_id"] for item in original[-1]["attachments"]]
     prepared = fixture.sidecar.application.runtime.inspect_run_responses(first.result["run_id"])[0].prepared_delivery
     set_policy(store, "always_text" if first_policy == "always_voice" else "always_voice")
     history_writes = []
@@ -412,7 +418,14 @@ def test_replay_keeps_first_delivery_when_policy_changes(native_policy_runtime, 
     assert fixture.sidecar.application.runtime.inspect_run_responses(first.result["run_id"])[0].prepared_delivery == prepared
     assert not any(write["role"] == "assistant" for write in history_writes)
     assert sum(item.get("text") == REPLY for _, item in replay.events) == 1
-    assert sum(item.get("kind") == "attachment" for _, item in replay.events) == int(first_policy == "always_voice")
+    # Recall the original desktop handle rather than resending the attachment source.
+    assert [
+        (event, item) for event, item in replay.events
+        if item.get("kind") in {"attachment", "native_attachment_replay"}
+    ] == [
+        ("delta", {"kind": "native_attachment_replay", "attachment_id": attachment_id})
+        for attachment_id in first_attachment_ids
+    ]
 
 
 @pytest.mark.parametrize("ack_progress", [False, True])

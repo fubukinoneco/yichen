@@ -54,6 +54,9 @@ pub use sessions::ConversationSessionMutationOutcome;
 
 #[path = "conversation_content.rs"]
 mod content;
+#[path = "conversation_publication.rs"]
+mod publication;
+pub use publication::{ConversationMessagePart, ConversationMessageParts};
 #[path = "conversation_files.rs"]
 mod files;
 #[path = "conversation_direct_ai_admission.rs"]
@@ -449,14 +452,23 @@ impl PostgresConversationStore {
         let mut transaction = client
             .transaction()
             .map_err(|_| ServerConversationError::database())?;
+        let (_, page) = Self::admitted_messages(&mut transaction, request)?;
+        transaction.commit().map_err(|_| ServerConversationError::database())?;
+        Ok(page)
+    }
+
+    fn admitted_messages(
+        transaction: &mut Transaction<'_>,
+        request: &ServerConversationMessagesRequest,
+    ) -> Result<(String, ServerConversationMessagePage), ServerConversationError> {
         let context = load_member_context(
-            &mut transaction,
+            transaction,
             &request.session,
             request.now_unix_ms,
             true,
         )?;
         let thread = load_thread_for_member(
-            &mut transaction,
+            transaction,
             &context.workspace_id,
             &request.thread_id,
             &context.member_id,
@@ -502,10 +514,7 @@ impl PostgresConversationStore {
         };
         page.validate()
             .map_err(|_| ServerConversationError::corrupt())?;
-        transaction
-            .commit()
-            .map_err(|_| ServerConversationError::database())?;
-        Ok(page)
+        Ok((context.workspace_id, page))
     }
 
     pub fn live_poll(

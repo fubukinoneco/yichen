@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "platform": "cp313-win-amd64",
+  "wheels": [
+    {
+      "name": "charset-normalizer",
+      "version": "3.4.4",
+      "filename": "charset_normalizer-3.4.4-cp313-cp313-win_amd64.whl",
+      "size_bytes": 107092,
+      "sha256": "b435cba5f4f750aa6c0a0d92c541fb79f69a387c91e61f1795227e4ed9cece14",
+      "url": "https://files.pythonhosted.org/packages/c4/26/b9924fa27db384bdcd97ab83b4f0a8058d96ad9626ead570674d5e737d90/charset_normalizer-3.4.4-cp313-cp313-win_amd64.whl"
+    },
+    {
+      "name": "opencv-python-headless",
+      "version": "4.13.0.92",
+      "filename": "opencv_python_headless-4.13.0.92-cp37-abi3-win_amd64.whl",
+      "size_bytes": 40070414,
+      "sha256": "77a82fe35ddcec0f62c15f2ba8a12ecc2ed4207c17b0902c7a3151ae29f37fb6",
+      "url": "https://files.pythonhosted.org/packages/4a/90/b338326131ccb2aaa3c2c85d00f41822c0050139a4bfe723cfd95455bd2d/opencv_python_headless-4.13.0.92-cp37-abi3-win_amd64.whl"
+    },
+    {
+      "name": "pillow-heif",
+      "version": "1.1.1",
+      "filename": "pillow_heif-1.1.1-cp313-cp313-win_amd64.whl",
+      "size_bytes": 5422353,
+      "sha256": "ff158ff338082d39864abd31c69ae2ee57de3f193c85ccbe365f4d7260712229",
+      "url": "https://files.pythonhosted.org/packages/dd/0b/a559ad48a5c03db5ecdc7c8b8dd04df3cb1072c0f983bcaebd26e1e63442/pillow_heif-1.1.1-cp313-cp313-win_amd64.whl"
+    },
+    {
+      "name": "pymupdf",
+      "version": "1.26.7",
+      "filename": "pymupdf-1.26.7-cp310-abi3-win_amd64.whl",
+      "size_bytes": 18405952,
+      "sha256": "425b1befe40d41b72eb0fe211711c7ae334db5eb60307e9dd09066ed060cceba",
+      "url": "https://files.pythonhosted.org/packages/dd/c3/d0047678146c294469c33bae167c8ace337deafb736b0bf97b9bc481aa65/pymupdf-1.26.7-cp310-abi3-win_amd64.whl"
+    },
+    {
+      "name": "reportlab",
+      "version": "4.4.5",
+      "filename": "reportlab-4.4.5-py3-none-any.whl",
+      "size_bytes": 1954256,
+      "sha256": "849773d7cd5dde2072fedbac18c8bc909506c8befba8f088ba7b09243c6684cc",
+      "url": "https://files.pythonhosted.org/packages/c7/16/0c26a7bdfd20cba49a011b1095461be120c53df3926e9843fccfb9530e72/reportlab-4.4.5-py3-none-any.whl"
+    },
+    {
+      "name": "resvg-py",
+      "version": "0.5.0",
+      "filename": "resvg_py-0.5.0-cp310-abi3-win_amd64.whl",
+      "size_bytes": 1242277,
+      "sha256": "1f6b8956c4143dbfe107bcd35799d0dfd778a40a8cd537893c0bf489898a6c3c",
+      "url": "https://files.pythonhosted.org/packages/fe/53/aa8f92ce6eb2f97095d8b6359a1613c5a5ee0aa9b1a33434df9294362979/resvg_py-0.5.0-cp310-abi3-win_amd64.whl"
+    },
+    {
+      "name": "vtracer",
+      "version": "1.0.0",
+      "filename": "vtracer-1.0.0-cp38-abi3-win_amd64.whl",
+      "size_bytes": 985345,
+      "sha256": "50b018932505266d6e16dc1b547ace3eddb0aded11f63ae72bac2e210b4308e7",
+      "url": "https://files.pythonhosted.org/packages/13/50/c622756b3545693bba2d7a06c9c6db473a3c5d2ac4b44d7d18c6f33b0707/vtracer-1.0.0-cp38-abi3-win_amd64.whl"
+    }
+  ]
+}

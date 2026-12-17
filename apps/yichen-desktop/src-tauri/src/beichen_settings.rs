@@ -385,6 +385,7 @@ pub(crate) fn beichen_settings_work_mode_read(
         .settings_operation(&person_id, "settings.work_mode.read", json!({}), &trace)
         .map_err(|error| match error.code.as_str() {
             "beichen.operation_busy" => "beichen.operation_busy",
+            "beichen.ordinary_request_slots_exhausted" => "beichen.ordinary_request_slots_exhausted",
             _ => "beichen.settings.work_mode_read_failed",
         })?;
     validate_work_mode_projection(&result, None)?;
@@ -442,7 +443,7 @@ pub(crate) fn beichen_settings_work_mode_switch(
             }),
             &trace,
         )
-        .map_err(|_| "beichen.settings.work_mode_switch_failed")?;
+        .map_err(|error| work_mode_switch_rpc_error(&error.code))?;
     if switched.get("applied").and_then(Value::as_bool) != Some(true) {
         return Err("beichen.settings.work_mode_switch_unconfirmed");
     }
@@ -463,6 +464,17 @@ pub(crate) fn beichen_settings_work_mode_switch(
         .map_err(|_| "beichen.settings.work_mode_switch_unconfirmed")?);
     CommandResponseEnvelope::succeeded(trace, request.command_id, Value::Object(result))
         .map_err(|_| "desktop.response_envelope_unavailable")
+}
+
+fn work_mode_switch_rpc_error(code: &str) -> &'static str {
+    match code {
+        "beichen.ordinary_request_slots_exhausted" => "beichen.ordinary_request_slots_exhausted",
+        // A lost reply cannot distinguish a rejected switch from a committed switch.
+        "beichen.request_timed_out" | "beichen.protocol_timed_out" | "beichen.protocol_disconnected" => {
+            "beichen.settings.work_mode_switch_unconfirmed"
+        }
+        _ => "beichen.settings.work_mode_switch_failed",
+    }
 }
 
 fn validate_command<T>(
@@ -597,6 +609,15 @@ fn validate_work_mode_projection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bc01_work_mode_switch_missing_reply_is_not_a_confirmed_failure() {
+        for code in ["beichen.request_timed_out", "beichen.protocol_timed_out", "beichen.protocol_disconnected"] {
+            assert_eq!(work_mode_switch_rpc_error(code), "beichen.settings.work_mode_switch_unconfirmed");
+        }
+        assert_eq!(work_mode_switch_rpc_error("sidecar.permission_denied"), "beichen.settings.work_mode_switch_failed");
+        assert_eq!(work_mode_switch_rpc_error("beichen.ordinary_request_slots_exhausted"), "beichen.ordinary_request_slots_exhausted");
+    }
 
     #[test]
     fn sequence_monitoring_failure_is_bounded_and_trace_correlated() {

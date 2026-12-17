@@ -298,6 +298,11 @@ test("run observation distinguishes a deferred read from missing capability or a
     ),
     /稍后更新/,
   );
+  for (const code of ["beichen.request_timed_out", "beichen.protocol_timed_out", "beichen.ordinary_request_slots_exhausted"]) {
+    const message = frameworkConversationError(new DesktopRuntimeError(code, "fixture"), "发送失败");
+    assert.match(message, /先刷新/);
+    assert.doesNotMatch(message, /请稍后重试|发送失败/);
+  }
   assert.throws(
     () => readFrameworkRunPageFields({ runs_next_cursor: 10 }),
     /分页无效/,

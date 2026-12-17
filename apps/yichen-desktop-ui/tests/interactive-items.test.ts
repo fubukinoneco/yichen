@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { checkedInteractiveItem, checkedInteractiveLiveSnapshot } from "../src/platform/interactive-items.js";
-import { displayInteractiveRows, emptyInteractiveTranscript, mergeInteractiveEvents } from "../src/modules/conversation/interactive-transcript.js";
+import { displayInteractiveRows, emptyInteractiveTranscript, hasVisibleInteractivePreview, mergeInteractiveEvents } from "../src/modules/conversation/interactive-transcript.js";
 import { checkedInteractiveEventPage, type InteractiveEvent } from "../src/platform/interactive-conversation-runtime.js";
 const item = { turn_id: "a".repeat(32), turn_epoch: "b".repeat(32), item_id: "c".repeat(32), item_type: "assistant_message" as const, channel: "commentary" as const };
 const wireEvent = (sequence: number, kind: string, payload: unknown) => ({ version: 1, sequence, event_id: String(sequence).padStart(32, "0"), kind, payload });
@@ -46,6 +46,21 @@ test("live revisions replace whole previews and one exact durable multipart item
   assert.equal(finished.rows.length, 1);
   assert.throws(() => mergeInteractiveEvents(firstPart, page(2, [wireEvent(3, "item.completed", { ...item, text: "late", part_index: 2, complete: true })])), /message_gap/u);
   assert.throws(() => checkedInteractiveLiveSnapshot(2, [item, item]));
+});
+
+test("only a visible preview of this attempt replaces its waiting indicator", () => {
+  const waiting = { turn_id: item.turn_id, turn_epoch: item.turn_epoch, state: "waiting_model" as const, code: null };
+  const preview = (text: string) => displayInteractiveRows(mergeInteractiveEvents(emptyInteractiveTranscript(),
+    page(0, [], 1, [{ ...item, text }])));
+  const visible = preview("current answer");
+  assert.equal(hasVisibleInteractivePreview(visible, waiting), true);
+  assert.equal(hasVisibleInteractivePreview(visible, { ...waiting, turn_epoch: "e".repeat(32) }), false);
+  assert.equal(hasVisibleInteractivePreview(visible, { ...waiting, state: "cancelling" }), false);
+  assert.equal(hasVisibleInteractivePreview(visible, { ...waiting, code: "llm.interactive.tool_arguments_repairing" }), false);
+  assert.equal(hasVisibleInteractivePreview(preview("  "), waiting), false);
+  const completed = mergeInteractiveEvents(emptyInteractiveTranscript(),
+    page(0, [wireEvent(1, "item.completed", { ...item, text: "prior commentary" })]));
+  assert.equal(hasVisibleInteractivePreview(displayInteractiveRows(completed), waiting), false);
 });
 
 test("cleared or restarted live scope never becomes persisted answer text", () => {

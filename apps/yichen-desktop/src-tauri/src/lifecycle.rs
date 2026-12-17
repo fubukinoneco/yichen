@@ -400,7 +400,7 @@ impl DesktopLifecycleState {
     }
 }
 
-fn main_window<R: Runtime>(app: &AppHandle<R>) -> Result<Window<R>, &'static str> {
+pub(crate) fn main_window<R: Runtime>(app: &AppHandle<R>) -> Result<Window<R>, &'static str> {
     // get_webview_window excludes main when it hosts another Webview, e.g. a browser surface.
     app.get_window("main")
         .ok_or("desktop.main_window_unavailable")
@@ -820,6 +820,11 @@ mod tests {
             app.get_webview_window("main").is_none(),
             "the old lookup rejects the same window once child webviews are attached"
         );
+        let owner = main_window(app.handle()).expect("native dialog and file association owner");
+        assert_eq!(owner.label(), "main");
+        assert_eq!(owner.webviews().len(), 1 + child_labels.len());
+        assert!(crate::ipc_caller::is_main_renderer(&app.get_webview("main").unwrap()));
+        assert!(!crate::ipc_caller::is_main_renderer(&app.get_webview(child_labels[0]).unwrap()));
 
         for (remember, expected_behavior) in [
             (false, DesktopCloseBehavior::Ask),

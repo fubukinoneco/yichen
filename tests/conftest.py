@@ -179,8 +179,7 @@ class TestPlaceholderAdapter(ProviderAdapter):
         }
 
 
-@pytest.fixture(autouse=True)
-def test_placeholder_adapter(monkeypatch):
+def install_test_placeholder_adapter(monkeypatch):
     production_factory = LLMManager._create_adapter
 
     def create_adapter(self, channel):
@@ -189,6 +188,11 @@ def test_placeholder_adapter(monkeypatch):
         return production_factory(self, channel)
 
     monkeypatch.setattr(LLMManager, "_create_adapter", create_adapter)
+
+
+@pytest.fixture(autouse=True)
+def test_placeholder_adapter(monkeypatch):
+    install_test_placeholder_adapter(monkeypatch)
 
 
 @pytest.fixture

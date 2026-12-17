@@ -128,6 +128,42 @@ def test_absent_root_keeps_legacy_dispatch(
     assert supervised_calls[0].model_asset_root is None
 
 
+def test_project_skill_catalog_can_be_absent_and_leaves_ocr_and_model_roots_intact(
+    roots, model_root, supervised_calls,
+):
+    ocr = roots.resource_root.parent / "ocr-runtime"
+    ocr.mkdir()
+    catalog = roots.resource_root.parent / "workbench" / "conversation_framework"
+    assert sidecar.main(_argv(
+        roots, "--supervised-stdio", "--channel-permit-root", str(roots.channel_permit_root),
+        "--model-asset-root", str(model_root), "--ocr-runtime-root", str(ocr),
+        "--project-skill-catalog", str(catalog),
+    )) == 0
+    assert len(supervised_calls) == 1
+    forwarded = supervised_calls[0]
+    assert forwarded.project_skill_catalog == catalog
+    assert forwarded.model_asset_root == model_root
+    assert forwarded.ocr_runtime_root == ocr
+    assert not catalog.parent.exists()
+
+
+@pytest.mark.parametrize("mode", ("standalone", "repair", "data", "resources"))
+def test_project_skill_catalog_never_borrows_the_writable_data_root_or_repair_port(
+    roots, supervised_calls, capsys, mode,
+):
+    disallowed = {"data": roots.data_root, "resources": roots.resource_root}
+    root = disallowed.get(mode, roots.resource_root.parent / "workbench")
+    options = ["--health-check"] if mode == "standalone" else ["--supervised-stdio"]
+    if mode == "repair":
+        options.extend(["--worker-mode", "repair", "--incident-id", "repair-test"])
+    status = sidecar.main(_argv(
+        roots, *options, "--project-skill-catalog", str(root / "conversation_framework"),
+    ))
+    _assert_error(capsys, status, "sidecar.project_skill_catalog_invalid",
+        (sidecar.SIDECAR_BOOTSTRAP_PROTOCOL if mode == "standalone" else sidecar.SIDECAR_SUPERVISED_BOOTSTRAP_PROTOCOL))
+    assert supervised_calls == []
+
+
 @pytest.mark.parametrize("action", (
     "--health-check", "--verify-packaged-scripts",
     "--restore-xingshi-notebook", "--stdio",

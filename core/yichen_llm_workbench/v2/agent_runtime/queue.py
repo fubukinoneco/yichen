@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 
-from .contracts import InteractiveError, valid_object_id
+from .contracts import InteractiveError, check_text, valid_object_id
 
 
 MAX_QUEUE_ENTRIES = 100
@@ -20,9 +21,14 @@ def queue_view(payload: dict) -> dict:
     return {key: payload[key] for key in ("revision", "paused", "entries")}
 
 
-def queue_notification(payload: dict) -> dict:
+def queue_notification(payload: dict, *, subject: str | None = None) -> dict:
+    promotion = {}
+    if "_promotion" in payload and payload["_receipt_subject"] == subject:
+        receipt = payload["_receipt"]
+        promotion["promotion"] = {**{key: receipt[key] for key in ("request_id", "entry_id", "turn_id", "turn_epoch")},
+                                  "text": payload["_promotion"]["text"], "status": "pending"}
     return {**queue_view(payload), **({"activated": payload["_activated"]} if "_activated" in payload else {}),
-            **({"timing": payload["timing"]} if "timing" in payload else {})}
+            **promotion, **({"timing": payload["timing"]} if "timing" in payload else {})}
 
 
 def entry_preview(entry: dict) -> dict:
@@ -30,7 +36,7 @@ def entry_preview(entry: dict) -> dict:
 
 
 def entry_view(entry: dict) -> dict:
-    return {key: value for key, value in entry.items() if key != "_owner"}
+    return {key: value for key, value in entry.items() if key not in {"_owner", "_question_ui"}}
 
 
 def validate_size(entries) -> None:
@@ -41,18 +47,20 @@ def validate_size(entries) -> None:
 
 
 def queue_event(previous: dict, entries: list, *, paused: bool, receipt=None, receipt_subject=None,
-                record=None, activated=None) -> dict:
+                record=None, activated=None, promotion=None) -> dict:
     validate_size(entries)
     return {"revision": previous["revision"] + 1, "paused": paused,
             "entries": [entry_preview(entry) for entry in entries],
             **({"_receipt": receipt, "_receipt_subject": receipt_subject} if receipt is not None else {}),
             **({"_entry": record} if record is not None else {}),
-            **({"_activated": activated} if activated is not None else {})}
+            **({"_activated": activated} if activated is not None else {}),
+            **({"_promotion": promotion} if promotion is not None else {})}
 
 
 def _entry_valid(value, *, preview: bool) -> bool:
     return (type(value) is dict
-        and value.keys() == {"entry_id", "turn_id", "turn_epoch", "text", "model_option_ref", "attachment_ids"}
+        and value.keys() - ({"_question_ui"} if not preview and value.get("_question_ui") is True else set())
+            == {"entry_id", "turn_id", "turn_epoch", "text", "model_option_ref", "attachment_ids"}
             | (set() if preview else {"_owner"})
         and all(valid_object_id(value[key]) for key in ("entry_id", "turn_id", "turn_epoch"))
         and type(value["text"]) is str and len(value["text"].encode()) <= 24 * 1024
@@ -71,9 +79,30 @@ def _owner_valid(owner) -> bool:
             and (owner["revision"] is None or type(owner["revision"]) is str and 0 < len(owner["revision"]) <= 128))
 
 
+def _promotion_valid(value, entries) -> bool:
+    promotion, receipt = value["_promotion"], value.get("_receipt")
+    if ("_entry" in value or "_activated" in value or not _entry_valid(promotion, preview=False)
+            or promotion["attachment_ids"] or type(receipt) is not dict
+            or receipt.get("action") != "queue.start" or receipt.get("disposition") != "queued"
+            or receipt.get("entry_id") != promotion["entry_id"]
+            or any(entry["entry_id"] == promotion["entry_id"] for entry in entries)
+            or receipt.get("turn_id") == promotion["turn_id"]
+            or receipt.get("turn_epoch") != promotion["turn_epoch"]
+            or not valid_object_id(receipt.get("turn_id")) or not valid_object_id(receipt.get("turn_epoch"))
+            or promotion["_owner"]["subject_id"] != value.get("_receipt_subject")
+            or type(receipt.get("request_sha256")) is not str
+            or re.fullmatch(r"[a-f0-9]{64}", receipt["request_sha256"]) is None):
+        return False
+    try:
+        check_text(promotion["text"])
+    except InteractiveError:
+        return False
+    return True
+
+
 def validate_queue_event(value: dict) -> bool:
     if not {"revision", "paused", "entries"} <= value.keys() <= {
-        "revision", "paused", "entries", "_receipt", "_receipt_subject", "_entry", "_activated", "timing"
+        "revision", "paused", "entries", "_receipt", "_receipt_subject", "_entry", "_activated", "_promotion", "timing"
     }:
         return False
     entries = value["entries"]
@@ -96,4 +125,4 @@ def validate_queue_event(value: dict) -> bool:
         if (type(receipt) is not dict or not valid_object_id(receipt.get("request_id"))
                 or receipt.get("revision") != value["revision"] or type(value.get("_receipt_subject")) is not str):
             return False
-    return True
+    return "_promotion" not in value or _promotion_valid(value, entries)

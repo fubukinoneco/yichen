@@ -52,6 +52,74 @@ function validPin(value: unknown): value is WorkbenchSessionPin {
     boundedInteger(value.owner_epoch, 0, Number.MAX_SAFE_INTEGER);
 }
 
+type BranchPoint = Readonly<{ turn_id: string; turn_epoch: string; final_item_id: string }>;
+export type WorkbenchBranchBookmark = Readonly<{ source: WorkbenchSessionPin; point: BranchPoint; child: WorkbenchSessionPin }>;
+const branchLimit = 256;
+
+function branchBookmark(value: unknown): WorkbenchBranchBookmark | null {
+  if (!isRecord(value) || !validPin(value.source) || !validPin(value.child) ||
+    value.source.conversation_id === value.child.conversation_id || !isRecord(value.point)) return null;
+  const { turn_id, turn_epoch, final_item_id } = value.point;
+  const id = (part: unknown): part is string => typeof part === "string" && /^[0-9a-f]{32}$/.test(part);
+  if (!id(turn_id) || !id(turn_epoch) || !id(final_item_id)) return null;
+  const ref = ({ project_id, conversation_id, owner_epoch }: WorkbenchSessionPin) => ({ project_id, conversation_id, owner_epoch });
+  return { source: ref(value.source), child: ref(value.child), point: { turn_id, turn_epoch, final_item_id } };
+}
+
+// Local navigation receipts only. Titles, content and read access always come from the current directory.
+export function workbenchBranchBookmarks(personId: string | null, workspaceId: string | null) {
+  const key = personId !== null && /^[0-9a-f]{64}$/.test(personId) && validWorkspaceId(workspaceId)
+    ? `${storageKey(personId)}.branches.${workspaceId}` : null;
+  function read(): readonly WorkbenchBranchBookmark[] | null {
+    try {
+      if (key === null || !globalThis.localStorage) return null;
+      const raw = globalThis.localStorage.getItem(key);
+      if (raw === null) return [];
+      if (raw.length > 256_000) return null;
+      const values: unknown = JSON.parse(raw);
+      if (!Array.isArray(values) || values.length > branchLimit) return null;
+      const decoded: WorkbenchBranchBookmark[] = [];
+      for (const value of values) {
+        const bookmark = branchBookmark(value);
+        if (!bookmark) return null;
+        decoded.push(bookmark);
+      }
+      return decoded;
+    } catch { return null; }
+  }
+  let links: readonly WorkbenchBranchBookmark[] = read() ?? [];
+  const listeners = new Set<() => void>();
+  const broadcast = () => { for (const listener of listeners) listener(); };
+  function sync(event: StorageEvent) {
+    if (key !== null && (event.key === key || event.key === null)) { links = read() ?? []; broadcast(); }
+  }
+  return {
+    snapshot: () => links,
+    subscribe(listener: () => void) {
+      if (listeners.size === 0 && key !== null && typeof window !== "undefined") window.addEventListener("storage", sync);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (!listeners.size && key !== null && typeof window !== "undefined") window.removeEventListener("storage", sync);
+      };
+    },
+    remember(value: WorkbenchBranchBookmark) {
+      const link = branchBookmark(value);
+      if (!link) return;
+      const saved = read();
+      const recent = new Map<string, WorkbenchBranchBookmark>();
+      for (const row of [link, ...(saved ?? []), ...links]) {
+        const id = workbenchSessionPinKey(row.child);
+        if (!recent.has(id)) recent.set(id, row);
+        if (recent.size >= branchLimit) break;
+      }
+      links = [...recent.values()];
+      try { if (key !== null && saved !== null) globalThis.localStorage?.setItem(key, JSON.stringify(links)); } catch { /* Still usable in this window. */ }
+      broadcast();
+    },
+  };
+}
+
 function decodePins(value: unknown): readonly WorkspacePins[] {
   if (!Array.isArray(value)) return [];
   const groups = new Map<string, WorkspacePins>();

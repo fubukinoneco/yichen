@@ -457,7 +457,7 @@ test("history-only terminal replay reuses durable body and tool rows rather than
     type: "ai.terminal_delivery_received",
     delivery: recovered,
   });
-  assert.deepEqual(replayed.messages, state.messages);
+  assert.deepEqual(replayed.messages, [state.messages[0], { ...state.messages[1], nativePublicBody: true }]);
   assert.equal(
     replayed.messages[1]?.blocks[0]?.kind === "progress" &&
       replayed.messages[1].blocks[0].progress.state,

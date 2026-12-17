@@ -17,6 +17,40 @@ function textBlocks(text: string) {
   return text.length > 0 ? [{ kind: "text" as const, text }] : [];
 }
 
+test("history retry retains the initial page until success or session change", () => {
+  let state = aiFloatingReducer(initialAiFloatingState, {
+    type: "ai.history_session_opened",
+    sessionId: "history-a",
+  });
+  for (const retryCode of ["beichen.conversation_history_busy", "beichen.conversation_history_unavailable"]) {
+    state = aiFloatingReducer(state, { type: "ai.history_loading", retryCode });
+    assert.equal(state.historyLoading, true);
+    assert.equal(state.historyRetryCode, retryCode);
+    assert.equal(state.errorCode, null);
+  }
+  const other = aiFloatingReducer(state, {
+    type: "ai.history_session_opened",
+    sessionId: "history-b",
+  });
+  assert.equal(other.historyRetryCode, null);
+  const success = aiFloatingReducer(state, {
+    type: "ai.history_messages_loaded",
+    sessionId: "history-a",
+    messages: [],
+    nextCursor: 17,
+    prepend: false,
+  });
+  assert.equal(success.historyLoading, false);
+  assert.equal(success.historyRetryCode, null);
+  assert.equal(success.messagesCursor, 17);
+  const failedPage = aiFloatingReducer(success, {
+    type: "ai.history_failed",
+    code: "beichen.conversation_history_unavailable",
+  });
+  assert.equal(failedPage.historyLoading, false);
+  assert.equal(failedPage.errorCode, "beichen.conversation_history_unavailable");
+});
+
 test("background history sync preserves old pages, live output, cursor, draft and deduplicates", () => {
   const existing = {
     ...initialAiFloatingState,

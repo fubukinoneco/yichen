@@ -1,17 +1,17 @@
 {
   "schema_id": "yichen.llm_workbench.plugin.v1",
   "plugin_id": "yichen.inspiration_workbench",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "display_name": "灵感组件页",
   "description": "在工作台打开原有的灵感生成组件实例。",
   "files": [],
   "extension_api_version": 1,
-  "compatible_host_versions": ["0.2.2"],
+  "compatible_host_versions": ["0.2.4"],
   "dependencies": [{
     "dependency_id": "inspiration_component",
     "kind": "component",
     "ref_id": "yichen.inspiration_generator",
-    "version": "0.2.2"
+    "version": "0.2.4"
   }],
   "pages": [{
     "page_id": "inspiration",

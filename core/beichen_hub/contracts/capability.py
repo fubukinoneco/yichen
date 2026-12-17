@@ -4,6 +4,7 @@ from .protocol_continuation import ProtocolToolContinuation
 
 import hashlib
 import json
+import re
 from copy import deepcopy
 from datetime import datetime
 from enum import StrEnum
@@ -32,17 +33,37 @@ from .event import ControlMode
 
 
 BROWSER_CAPTURE_TOOL_ID: Literal["browser.service.browser_capture"] = "browser.service.browser_capture"
+COMPUTER_USE_CAPTURE_TOOL_ID: Literal["yichen.computer_use.capture"] = "yichen.computer_use.capture"
+COMPUTER_USE_ENTER_TOOL_ID = "yichen.computer_use.enter"
+COMPUTER_USE_INPUT_ACTIONS = ("pointer_click", "pointer_move", "scroll", "text_input", "hotkey")
+COMPUTER_USE_INPUT_TOOL_IDS = frozenset(f"yichen.computer_use.{action}" for action in COMPUTER_USE_INPUT_ACTIONS)
+COMPUTER_USE_MUTATING_TOOL_IDS = COMPUTER_USE_INPUT_TOOL_IDS | {
+    COMPUTER_USE_ENTER_TOOL_ID, "yichen.computer_use.request_access", "yichen.computer_use.stop",
+}
+COMPUTER_USE_VISIBLE_TOOL_IDS = COMPUTER_USE_MUTATING_TOOL_IDS | {
+    COMPUTER_USE_CAPTURE_TOOL_ID, "yichen.computer_use.status",
+}
+
+
+def visible_computer_use_target(tool_name: str, arguments: dict[str, Any]) -> str | None:
+    if tool_name != "yichen_invoke_tool" or not isinstance(call := arguments.get("call"), dict):
+        return None
+    target = call.get("tool_id")
+    return target if isinstance(target, str) and target in COMPUTER_USE_VISIBLE_TOOL_IDS else None
+
+
 LOCAL_DOCUMENT_CAPTURE_TOOL_ID: Literal["browser.document.capture"] = "browser.document.capture"
 LOCAL_DOCUMENT_TOOL_IDS = frozenset({"browser.document.observe", "browser.document.act", LOCAL_DOCUMENT_CAPTURE_TOOL_ID})
+RETIRED_VISION_CAPTURE_ATTACHMENT_MARKER = "yichen_vision_capture"
 YichenCaptureToolId = Literal[
     "yichen.agent_control.page_capture",
-    "yichen.vision_control.capture",
+    "yichen.computer_use.capture",
     "browser.service.browser_capture",
     "browser.document.capture",
 ]
 YICHEN_CAPTURE_ATTACHMENT_MARKERS: dict[YichenCaptureToolId, str] = {
     "yichen.agent_control.page_capture": "yichen_page_capture",
-    "yichen.vision_control.capture": "yichen_vision_capture",
+    COMPUTER_USE_CAPTURE_TOOL_ID: "yichen_computer_use_capture",
     BROWSER_CAPTURE_TOOL_ID: "yichen_browser_service",
     LOCAL_DOCUMENT_CAPTURE_TOOL_ID: "yichen_local_document_capture",
 }
@@ -56,12 +77,13 @@ def matches_yichen_capture_binding(
     tool_call_id: str,
 ) -> bool:
     return (
-        capability_id == "beichen.yichen.invoke_tool"
+        tool_id in YICHEN_CAPTURE_ATTACHMENT_MARKERS
+        and capability_id == "beichen.yichen.invoke_tool"
         and isinstance(output, dict)
         and output.get("status") == "succeeded"
         and output.get("tool_id") == tool_id
         and attachment_count == 1
-        and (tool_id not in (BROWSER_CAPTURE_TOOL_ID, LOCAL_DOCUMENT_CAPTURE_TOOL_ID)
+        and (tool_id not in (BROWSER_CAPTURE_TOOL_ID, LOCAL_DOCUMENT_CAPTURE_TOOL_ID, COMPUTER_USE_CAPTURE_TOOL_ID)
              or output.get("call_id") == tool_call_id)
     )
 
@@ -1079,6 +1101,11 @@ class ToolExecutionRequest(ContractModel):
 
 
 FRAME_ATTACHMENT_CAPABILITY = "beichen.multimedia.extract_frames"
+HISTORY_ATTACHMENT_CAPABILITY = "beichen.history.read_attachment"
+NOTE_PAGE_CAPABILITY = "beichen.notes.read_page"
+NOTE_PAGE_IMAGE_DIGEST = "note_page_sha256"
+HISTORY_ORIGINAL_PROVIDER = "beichen.history.original"
+HISTORY_ORIGINAL_DIGEST = "history_original_sha256"
 TOOL_MODEL_ATTACHMENT_MARKER = "beichen_tool_model_attachment"
 MAX_TOOL_MODEL_ATTACHMENTS = 8
 MAX_TOOL_MODEL_ATTACHMENT_BYTES = 16 * 1024 * 1024
@@ -1086,7 +1113,7 @@ MAX_TOOL_MODEL_BATCH_BYTES = 32 * 1024 * 1024
 
 
 class ToolModelAttachment(ContractModel):
-    """One host-produced temporary image for the current model continuation."""
+    """One host-authorized image for the current model continuation."""
 
     attachment: AttachmentReference
     description: str = Field(min_length=1, max_length=256)
@@ -1095,16 +1122,21 @@ class ToolModelAttachment(ContractModel):
     @model_validator(mode="after")
     def validate_image(self) -> "ToolModelAttachment":
         attachment = self.attachment
+        locator = attachment.locators[0]
+        history = locator.kind == AttachmentLocatorKind.PROVIDER and locator.provider == HISTORY_ORIGINAL_PROVIDER
         if (
             attachment.media_type != AttachmentMediaType.IMAGE
-            or attachment.mime_type != "image/png"
             or not 0 < (attachment.size_bytes or 0) <= MAX_TOOL_MODEL_ATTACHMENT_BYTES
             or len(attachment.locators) != 1
-            or attachment.locators[0].kind != AttachmentLocatorKind.LOCAL_PATH
-            or not attachment.locators[0].temporary
-            or not Path(attachment.locators[0].value).is_absolute()
+            or not locator.temporary
+            or (history and (attachment.mime_type not in {"image/png", "image/jpeg"}
+                             or re.fullmatch(r"[0-9a-f]{64}", str(attachment.metadata.get(HISTORY_ORIGINAL_DIGEST, ""))) is None
+                             or re.fullmatch(r"(?:evt|resp)_[0-9a-f]{32}", locator.value) is None))
+            or (not history and (attachment.mime_type != "image/png"
+                                 or locator.kind != AttachmentLocatorKind.LOCAL_PATH
+                                 or not Path(locator.value).is_absolute()))
         ):
-            raise ValueError("model attachments require a bounded temporary local PNG")
+            raise ValueError("model attachments require a bounded, admitted image source")
         return self
 
 
@@ -1119,13 +1151,30 @@ def validate_tool_model_attachments(attachments: tuple[ToolModelAttachment, ...]
         raise ValueError("model attachment batch exceeds its limits or repeats an image")
 
 
-def can_supply_model_attachments(capability_id: str | None, output: Any, count: int) -> bool:
+def can_supply_model_attachments(
+    capability_id: str | None, output: Any, attachments: tuple[ToolModelAttachment, ...],
+) -> bool:
+    if not isinstance(output, dict):
+        return False
+    if capability_id == HISTORY_ATTACHMENT_CAPABILITY and len(attachments) == 1:
+        original = attachments[0].attachment
+        locator = original.locators[0]
+        return (locator.provider == HISTORY_ORIGINAL_PROVIDER and output.get("status") == "selected_original"
+                and output.get("source_id") == locator.value and output.get("attachment_id") == original.attachment_id)
+    if capability_id == NOTE_PAGE_CAPABILITY and len(attachments) == 1:
+        page = attachments[0].attachment
+        digest = output.get("sha256")
+        return (page.locators[0].kind == AttachmentLocatorKind.LOCAL_PATH and page.mime_type == "image/png"
+                and output.get("status") == "page_rendered" and output.get("attachment_id") == page.attachment_id
+                and output.get("size_bytes") == page.size_bytes and isinstance(digest, str)
+                and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+                and digest == page.metadata.get(NOTE_PAGE_IMAGE_DIGEST))
     return (
         capability_id == FRAME_ATTACHMENT_CAPABILITY
-        and isinstance(output, dict)
         and output.get("status") in ("ready", "partial")
         and isinstance(output.get("frames"), list)
-        and len(output["frames"]) == count
+        and len(output["frames"]) == len(attachments)
+        and all(item.attachment.locators[0].kind == AttachmentLocatorKind.LOCAL_PATH for item in attachments)
     )
 
 
@@ -1156,6 +1205,14 @@ class ToolExecutionResult(ContractModel):
     catalog_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     started_at: datetime
     finished_at: datetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def retire_legacy_vision_delivery(cls, value: Any) -> Any:
+        if isinstance(value, dict) and value.get("capture_tool_id") == "yichen.vision_control.capture":
+            # Decode the old execution receipt as audit data only; never redeliver its image.
+            return {**value, "capture_tool_id": None, "response_attachments": []}
+        return value
 
     @field_validator("started_at", "finished_at")
     @classmethod
@@ -1188,7 +1245,7 @@ class ToolExecutionResult(ContractModel):
             if (
                 self.status != ToolExecutionStatus.SUCCEEDED
                 or self.response_attachments
-                or not can_supply_model_attachments(self.capability_id, self.output, len(self.model_attachments))
+                or not can_supply_model_attachments(self.capability_id, self.output, self.model_attachments)
             ):
                 raise ValueError("model attachments require a successful trusted frame result")
         if self.protocol_continuation is not None and (

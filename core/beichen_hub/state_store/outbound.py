@@ -14,10 +14,11 @@ from ..contracts.outbound import (
     OutboundSegmentReceipt,
     OutboundSendRequest,
     outbound_text_digest,
+    validate_outbound_mention_route,
 )
 from ..contracts import utc_now
 from ..errors import HUB_STATE_DATABASE_FAILED, HubRuntimeError
-from ..xingshi_graph.codec import PayloadCodec
+from ..xingshi_graph.codec import EncodedPayload, PayloadCodec
 from ..xingshi_graph.sqlite_database import SQLiteDatabase, SQLiteTransactionAdmissionBusy
 
 
@@ -25,6 +26,7 @@ OUTBOUND_IDEMPOTENCY_CONFLICT = "beichen.outbound.idempotency_conflict"
 OUTBOUND_ROUTE_CHANGED = "beichen.outbound.route_changed"
 OUTBOUND_ROUTE_UNAVAILABLE = "beichen.outbound.route_unavailable"
 OUTBOUND_STATE_CONFLICT = "beichen.outbound.state_conflict"
+OUTBOUND_MENTION_INVALID = "beichen.outbound.mention_invalid"
 
 
 class OutboundClaimAdmissionBusy(RuntimeError):
@@ -62,6 +64,16 @@ class SQLiteOutboundIntentRepository:
                 OUTBOUND_ROUTE_CHANGED,
                 "The outbound route changed; list routes again.",
             )
+        if request.mention_target is not None:
+            try:
+                channel = validate_outbound_mention_route(
+                    connector_id=route.connector_id, physical_target=route.physical_target,
+                    mention_target=request.mention_target, text=request.text,
+                )
+                if channel != route.channel_kind:
+                    raise ValueError("The outbound mention does not match the selected route kind.")
+            except ValueError as exc:
+                raise HubRuntimeError(OUTBOUND_MENTION_INVALID, str(exc)) from exc
         request_hash = self._request_hash(request)
         intent = OutboundIntent(
             owner_id=owner_id,
@@ -75,12 +87,15 @@ class SQLiteOutboundIntentRepository:
             route_label=route.display_label,
             physical_target=route.physical_target,
             text=request.text,
+            mention_target=request.mention_target,
             text_digest=outbound_text_digest(request.text),
-            message_summary=self._summary(request.text),
+            message_summary=self._summary(
+                request.text if request.mention_target is None else f"@{request.mention_target} {request.text}"
+            ),
             idempotency_key=request.idempotency_key,
             reason=request.reason,
         )
-        encoded = self._codec.encode(intent.model_dump(mode="json"))
+        encoded = self._encode_intent(intent)
         try:
             with self._database.transaction() as connection:
                 existing = connection.execute(
@@ -342,7 +357,7 @@ class SQLiteOutboundIntentRepository:
             }
         )
         updated = OutboundIntent.model_validate(updated.model_dump(mode="json"))
-        encoded = self._codec.encode(updated.model_dump(mode="json"))
+        encoded = self._encode_intent(updated)
         with self._database.transaction() as connection:
             cursor = connection.execute(
                 """
@@ -699,7 +714,7 @@ class SQLiteOutboundIntentRepository:
         updated: OutboundIntent,
         expected_status: OutboundIntentStatus,
     ) -> None:
-        encoded = self._codec.encode(updated.model_dump(mode="json"))
+        encoded = self._encode_intent(updated)
         cursor = connection.execute(
             """
             UPDATE outbound_intents
@@ -757,13 +772,19 @@ class SQLiteOutboundIntentRepository:
 
     @staticmethod
     def _request_hash(request: OutboundSendRequest) -> str:
+        # Omitted/null mentions retain the exact pre-mention idempotency identity.
         raw = json.dumps(
-            request.model_dump(mode="json"),
+            request.model_dump(mode="json", exclude={"mention_target"} if request.mention_target is None else None),
             ensure_ascii=False,
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
         return hashlib.sha256(raw).hexdigest()
+
+    def _encode_intent(self, intent: OutboundIntent) -> EncodedPayload:
+        return self._codec.encode(intent.model_dump(
+            mode="json", exclude={"mention_target"} if intent.mention_target is None else None,
+        ))
 
     @staticmethod
     def _summary(text: str) -> str:

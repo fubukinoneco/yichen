@@ -27,8 +27,8 @@ const UNKNOWN: &str = "mod_store.archive_delivery_result_unknown";
 const MAX_MEMBERS: usize = 128;
 const MAX_ARCHIVE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
-const PLUGIN_HANDBOOK: &[u8] = include_bytes!("../../../../00_project_guidance/handbooks/conversation_plugin_install.md");
-const SEQUENCE_HANDBOOK: &[u8] = include_bytes!("../../../../00_project_guidance/handbooks/beichen_capability_protocol_install.md");
+const PLUGIN_HANDBOOK: &[u8] = include_bytes!("../../../../assets/help/conversation-plugin-install.md");
+const SEQUENCE_HANDBOOK: &[u8] = include_bytes!("../../../../assets/help/beichen-capability-protocol-install.md");
 
 pub(crate) struct OwnedArchiveReviewSubject {
     scope: AuthenticatedInterconnectScope,

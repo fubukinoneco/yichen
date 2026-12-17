@@ -79,6 +79,12 @@
       ]
     },
     {
+      "root_id": "OFFICIAL_CLI_PROFILES",
+      "backup_scope": "external_preserve",
+      "path_template": "os-local-appdata/YiChen/OfficialCliAgents/{hash}",
+      "construction_sources": ["s0001", "s0247", "s0573", "s0661", "s0681", "s0687"]
+    },
+    {
       "root_id": "OS_PROTECTED",
       "backup_scope": "os_protected_store",
       "path_template": "same-os-user/yichen.protected.secret.v1",
@@ -196,7 +202,7 @@
       "source_id": "s0009",
       "path": "crates/yichen-identity/src/package.rs",
       "selector": "rust:items:fn.associated_data,fn.create_package_bytes,fn.parse_package,fn.unlock_bytes,fn.validate_extensions,fn.validate_header,struct.FormalIdentityHeaderWire,struct.PrivatePayload",
-      "sha256": "1215802cb2a878ccde70194ab2bb03cabcb79b595467384e3cbace47774d81f6"
+      "sha256": "3bb6ee1e137814e29b5a4e677598af5acbf0d3f219e92df05f029c02c6cd9a26"
     },
     {
       "source_id": "s0010",
@@ -418,14 +424,14 @@
     {
       "source_id": "s0043",
       "path": "apps/yichen-desktop/src-tauri/src/interconnect_network.rs",
-      "selector": "rust:items:fn.read_slot,fn.read_update_journal,struct.DurableNetworkUpdateJournal,struct.PersistedNetworkSettings",
-      "sha256": "b784a7f77559f05e3868a51035a48d9822377cd350b5a3c01b1039db5cddfa43"
+      "selector": "rust:items:const.NETWORK_DEFAULT_FORMAT_VERSION,const.NETWORK_SCOPED_FORMAT_VERSION,const.SETTINGS_SLOT_A,const.SETTINGS_SLOT_B,const.UPDATE_TRANSACTION_JOURNAL_FILE,fn.journal_format_version,fn.load_or_recover_settings,fn.read_slot,fn.read_update_journal,fn.settings_format_version,impl.DurableNetworkUpdateJournal,impl.PersistedNetworkSettings,impl.SavedServerCandidates,struct.DurableNetworkUpdateJournal,struct.PersistedNetworkSettings,struct.SavedServerCandidates",
+      "sha256": "6563cf511a4d7427e95732449d840afa29e1291a35ec6d9641ef11c84a154ea1"
     },
     {
       "source_id": "s0044",
       "path": "apps/yichen-desktop/src-tauri/src/personal_conversation_commands/pending_intents.rs",
-      "selector": "rust:items:enum.GroupOperation,fn.read,fn.save,fn.validate_content,fn.validate_file,fn.validate_group,struct.PendingContentIntent,struct.PendingFileIntent,struct.PendingGroupIntent,struct.PendingIntent,struct.Wire",
-      "sha256": "39c969b2e7ee0aa2db6111ed29775022c430702b77d6d2ea558ad11368aecb03"
+      "selector": "rust:items:enum.GroupOperation,fn.advance_publish_schema,fn.child_directory,fn.contains_reply,fn.empty,fn.for_remote,fn.for_scope,fn.load,fn.locked,fn.prepare,fn.prepare_content,fn.prepare_file,fn.prepare_group,fn.read,fn.save,fn.select,fn.validate_author,fn.validate_content,fn.validate_file,fn.validate_group,fn.validate_request,struct.PendingContentIntent,struct.PendingFileIntent,struct.PendingGroupIntent,struct.PendingIntent,struct.PendingIntentStore,struct.Wire",
+      "sha256": "b7678f7c0a13f8c70345acb1eca7d7d0c6b83cdab8aa3f8a17b2b566d5c20601"
     },
     {
       "source_id": "s0045",
@@ -525,19 +531,19 @@
       "source_id": "s0060",
       "path": "core/beichen_hub/native_frontend.py",
       "selector": "python:items:class.NativeFrontendSettingsStore",
-      "sha256": "e3a020d3b3bdf4edf9a1886d2fcd43c24cfda8c2a036711616fd6db59858c7e3"
+      "sha256": "e969c7a8e910bbd38aa7b5b52b9d95978f27bd22eeddfbb2693fbbac2b7d17c4"
     },
     {
       "source_id": "s0061",
       "path": "core/beichen_hub/model_roles.py",
-      "selector": "python:items:method.ModelRoleSettings._normalize,method.ModelRoleSettings._read,method.ModelRoleSettings._validate_binding,method.ModelRoleSettings._write",
-      "sha256": "2dff5eb878168569435c7168010a27489de83aa13f0a642635b17485920d5279"
+      "selector": "python:items:function._unique_role_object,method.ModelRoleSettings._normalize,method.ModelRoleSettings._read,method.ModelRoleSettings._validate_binding,method.ModelRoleSettings._write,method.ModelRoleSettings.runnable_binding",
+      "sha256": "9e0564ced2e988a4dc604793c6b3fb317dc725b4e4c50fd5681ea165e49a70b0"
     },
     {
       "source_id": "s0062",
       "path": "core/beichen_hub/connectors/framework.py",
       "selector": "python:items:class.FrameworkSettings,method.FrameworkSettingsStore.load,method.FrameworkSettingsStore.update",
-      "sha256": "5b57b2a2c0f325e2422fca89f752ac84d8e297a6838aaecd10251308a224f314"
+      "sha256": "f391e19f42e5bd2762de0ae40928a42cac6d28001776f18aeb26c5c65a950750"
     },
     {
       "source_id": "s0063",
@@ -549,7 +555,7 @@
       "source_id": "s0064",
       "path": "core/beichen_hub/tools/vision_control/settings.py",
       "selector": "python:items:class.VisionControlSettings,method.VisionControlSettingsStore._from_mapping,method.VisionControlSettingsStore.load,method.VisionControlSettingsStore.save",
-      "sha256": "3c9a0419b4fe65cb620c63162b09e964a716c198b0ca701670473c7058836185"
+      "sha256": "13c855d918af77c7d1f9c0f9e21b16201999486cffb020ebc70a2b96bb3a1368"
     },
     {
       "source_id": "s0065",
@@ -635,7 +641,7 @@
       "source_id": "s0078",
       "path": "core/beichen_hub/conversation_history.py",
       "selector": "python:items:function._canonical_native_session_mutation,function._decode_history_message,function._decode_history_session,function._native_session_summary,function._strict_json_object,function._valid_history_attachment,function._valid_history_block,function._valid_history_progress,function._valid_native_session_identifier,method.ConversationHistoryStore.__init__,method.ConversationHistoryStore._migrate_system_message_role,method.ConversationHistoryStore._record_message,method.ConversationHistoryStore._require_open_native_session,method.ConversationHistoryStore._validate_native_session_scope,method.ConversationHistoryStore.list_native_sessions,method.ConversationHistoryStore.mutate_native_session,method.ConversationHistoryStore.require_open_native_session",
-      "sha256": "ed75f6343822dbe3ab513e4b788c7f169f8d70a0ac07c1f444ef881a8328bebe"
+      "sha256": "58f90b84848194c298627ffe60fb9e2da9478a22501931fe81b1d7298a3c758a"
     },
     {
       "source_id": "s0079",
@@ -1241,8 +1247,8 @@
     {
       "source_id": "s0178",
       "path": "crates/yichen-resource/src/invalid_credential_resolution.rs",
-      "selector": "rust:items:fn.build_invalid_credential_resolution_intent,fn.inspect_invalid_credential_resolution_file,fn.invalid_credential_resolution_intent_sha256",
-      "sha256": "863b71bd04421f5af1809a395744f703e30de31f06612dbca731776e71d3ee33"
+      "selector": "rust:items:fn.apply_invalid_credential_resolution_file,fn.apply_journaled_replacement,fn.build_invalid_credential_resolution_intent,fn.inspect_invalid_credential_resolution_file,fn.invalid_credential_resolution_intent_sha256,fn.target_reconcile_result",
+      "sha256": "39a6ba1664144f474c3741c692e936558e2de1ee40a6bee6b7506fd213c91c2c"
     },
     {
       "source_id": "s0179",
@@ -1548,8 +1554,8 @@
     {
       "source_id": "s0229",
       "path": "core/beichen_hub/capabilities/tool_package_author.py",
-      "selector": "python:items:method.ToolPackageAuthor._commit_registration,method.ToolPackageAuthor._commit_withdrawal,method.ToolPackageAuthor._connect,method.ToolPackageAuthor._head,method.ToolPackageAuthor._publish_workbench_revision,method.ToolPackageAuthor._read,method.ToolPackageAuthor._read_workbench_revision_receipt,method.ToolPackageAuthor._save_operation,method.ToolPackageAuthor._stage_workbench_revision",
-      "sha256": "2b42037b8105be33f762281dcee7c9986e98b673adbc4a14520e29571f550ac8"
+      "selector": "python:items:method.ToolPackageAuthor._commit_registration,method.ToolPackageAuthor._commit_withdrawal,method.ToolPackageAuthor._connect,method.ToolPackageAuthor._head,method.ToolPackageAuthor._publish_workbench_revision,method.ToolPackageAuthor._read,method.ToolPackageAuthor._read_workbench_revision_receipt,method.ToolPackageAuthor._save_operation,method.ToolPackageAuthor._stage_workbench_revision,method.ToolPackageAuthor.registration_still_current",
+      "sha256": "ea2425f2c17cfb5e4727ee3c186421c53f27fbf57b2ed09b8ed2ab979268e552"
     },
     {
       "source_id": "s0230",
@@ -1659,7 +1665,7 @@
       "source_id": "s0247",
       "path": "core/beichen_hub/application.py",
       "selector": "python:items:method.BeichenApplication.__init__,method.BeichenApplication._reload_llm_core_or_rollback",
-      "sha256": "32dd58237da63367a266b67ccb71bc842fbd5eb72a259765c29da97083c0e6ba"
+      "sha256": "10c92338f10f343d8039209fc637ef39e2bd279bc70cab1fb579a3668479398e"
     },
     {
       "source_id": "s0248",
@@ -1919,7 +1925,7 @@
       "source_id": "s0293",
       "path": "crates/yichen-component-realm/src/windows.rs",
       "selector": "rust:items:fn.create,fn.create_profile,fn.observe_browser_exit",
-      "sha256": "1ab46fe1b235e306748ff1aaae78cc53d5e04c1bd72add47747254bbe0cbb68e"
+      "sha256": "3a6ac43948e21ee2de5de2d942dfdd7700900cb4d13c417a7826a2926b8b21ff"
     },
     {
       "source_id": "s0294",
@@ -2090,7 +2096,7 @@
       "source_id": "s0321",
       "path": "apps/yichen-maintenance/src/transaction.rs",
       "selector": "rust:items:fn.apply_cold_with_precommit,fn.complete_program_only_update,fn.handoff_base,fn.require_owned_pending,fn.retain_failed_pointer,fn.rollback_short_update,fn.validate_activation_plan",
-      "sha256": "12c9feb301239341c1be46c61e447f9965f4369c79dbf69452eff985dd5e1437"
+      "sha256": "a1b1f58d2cf170c0021dc900f7b416679959631f4c67457817badf0a21f774b1"
     },
     {
       "source_id": "s0322",
@@ -2113,8 +2119,8 @@
     {
       "source_id": "s0325",
       "path": "apps/yichen-maintenance/src/manifest.rs",
-      "selector": "rust:items:enum.ProgramOnlyTransition,fn.catalog_path,fn.classify_program_only_transition,fn.classify_verified_setup_transition,fn.valid_program_path,fn.validate_previous_support,impl.ProgramOnlyTransition,struct.ReleaseActivation",
-      "sha256": "a67b59d10f178e81182fcbca3b0c3b9eadd4b15a53728ddc2656603acd3ed042"
+      "selector": "rust:items:enum.ProgramOnlyTransition,fn.catalog_path,fn.classify_program_only_transition,fn.classify_verified_setup_transition,fn.valid_program_path,fn.validate_previous_support,fn.validate_update_package_profile,impl.ProgramOnlyTransition,struct.ReleaseActivation",
+      "sha256": "6fbe2a460caabf8f88241550ec746ecd3a2e37c3b2fb11a5bfb55f3e9fc3ade1"
     },
     {
       "source_id": "s0326",
@@ -2156,7 +2162,7 @@
       "source_id": "s0334",
       "path": "apps/yichen-maintenance/src/transaction/p17_recovery.rs",
       "selector": "rust:module",
-      "sha256": "763fed1bcdf17f1281570813102807d8dec0fca509d3c982ee41b4b8a7a9abe1"
+      "sha256": "6038ac8a8a2f3a3a76ff81c14527b4765b1db1f6757ff5d3072a629163dacf64"
     },
     {
       "source_id": "s0335",
@@ -2168,7 +2174,7 @@
       "source_id": "s0336",
       "path": "apps/yichen-maintenance/src/manifest/p17_bootstrap.rs",
       "selector": "rust:module",
-      "sha256": "baaf812280e4b8a49bb0f6f3b7fc961c1975e9e6850effcde6d6ace6459a8b16"
+      "sha256": "a6ffed6317dae5e28859e2460d99d3ad3375b7eabc586d746359d15b36830ead"
     },
     {
       "source_id": "s0337",
@@ -2204,7 +2210,7 @@
       "source_id": "s0342",
       "path": "apps/yichen-maintenance/src/transaction/retention.rs",
       "selector": "rust:module",
-      "sha256": "0b505978770a5f7c1157c29e6a5c819dc9ebe6516959499eac48f87289ec4019"
+      "sha256": "466013ec24e5da48562f4baac7824303d4b4985beb5828543e3a1a172a467004"
     },
     {
       "source_id": "s0343",
@@ -2239,8 +2245,8 @@
     {
       "source_id": "s0348",
       "path": "apps/yichen-maintenance/src/transaction.rs",
-      "selector": "rust:items:enum.UpdateEntry,fn.apply_cold_with_precommit_approval,fn.apply_installer_update_with_approval,fn.apply_program_update,fn.apply_program_update_deferred,fn.apply_program_update_with_launch,fn.apply_update_with_approval,fn.classify_new_transaction,fn.inspect_installer_request,fn.inspect_owner_data,fn.inspect_request,fn.inspect_signed_desktop_request,fn.inspect_start,fn.recheck_installer_selection,fn.remove_pending_update,fn.validate_inspection,fn.validate_journal_location,fn.validate_local_021_inspection,fn.validate_local_022_inspection,fn.validate_owner_forward_inspection,fn.validate_program_only_receipt,struct.MaintenanceJournal",
-      "sha256": "2a72599e0f5599569777fe1adf94eab918a11bbcc591aa2828620ce75679597b"
+      "selector": "rust:items:enum.UpdateEntry,fn.apply_cold_with_precommit_approval,fn.apply_installer_update_with_approval,fn.apply_program_update,fn.apply_program_update_deferred,fn.apply_program_update_with_launch,fn.apply_update_with_approval,fn.classify_new_transaction,fn.inspect_installer_request,fn.inspect_owner_data,fn.inspect_request,fn.inspect_signed_desktop_request,fn.inspect_start,fn.read_verified_inventory,fn.recheck_installer_selection,fn.remove_pending_update,fn.require_local_024_backup_plan,fn.require_rollback_available,fn.retains_deferred_owner_backup,fn.validate_inspection,fn.validate_journal_location,fn.validate_local_021_inspection,fn.validate_local_022_inspection,fn.validate_local_024_inspection,fn.validate_owner_forward_inspection,fn.validate_program_only_receipt,struct.Local023To024Binding,struct.MaintenanceJournal",
+      "sha256": "a5dcbdb130156c899daccd97aa26f5f11ee2916d0f002039c3aaf04452b32c07"
     },
     {
       "source_id": "s0349",
@@ -2258,7 +2264,7 @@
       "source_id": "s0351",
       "path": "apps/yichen-maintenance/src/installer_upgrade/cli.rs",
       "selector": "rust:items:fn.parse,fn.preview_ini,fn.result_ini,fn.run",
-      "sha256": "85e2d65811e92dbd037006a6215ca3c63213ae023a79b27b73712cb9415c2870"
+      "sha256": "552014a384bcf94053806266e4917b34731d366bb9e4ed60a793b3b82933d220"
     },
     {
       "source_id": "s0352",
@@ -2294,7 +2300,7 @@
       "source_id": "s0357",
       "path": "apps/yichen-maintenance/src/transaction.rs",
       "selector": "rust:items:enum.InventoryContext,fn.decode_backup_inventory,fn.for_transition,fn.hash_inventory_files,fn.prove_space_budget,fn.require_browser_backup_scope,fn.verify_snapshot_inventory,fn.verify_unchanged_data,fn.verify_unchanged_data_against,struct.ScopedBackupInventory,struct.UpdateBackupPlan",
-      "sha256": "cb8bfe67f50cc69d02d4960243eaf2556b593ff5b54a28d7dd45ff89bbd22ecb"
+      "sha256": "00617d210ec6e25062e25e63f34932cabf91fd92c7ae019590c52ab6e31911ae"
     },
     {
       "source_id": "s0358",
@@ -2306,7 +2312,7 @@
       "source_id": "s0359",
       "path": "apps/yichen-desktop/src-tauri/src/diagnostics/support_log.rs",
       "selector": "rust:module",
-      "sha256": "7851a5960c19a5a00961e4f8755e3462a71056b1a220f45277deea9b144e0155"
+      "sha256": "51170917419e14cc2e03cacd0c1e0e0a4bb2c2f0f116159effb6e6ae0a19af2d"
     },
     {
       "source_id": "s0360",
@@ -2410,20 +2416,23 @@
       "source_id": "s0377",
       "path": "core/conversation_framework/native_host.py",
       "selector": "python:items:method.NativeConversationHost.__init__",
-      "sha256": "06b6535cec26618b90a3f729217d91fdc827f2edd05455f469e0cdaffd66b30d"
+      "sha256": "3138a475583d52c00e2ac961e06a2c1b43fea65376155075269ce00599011dfc"
     },
     {
       "source_id": "s0378",
       "path": "core/conversation_framework/storage.py",
-      "selector": "python:items:class.AdditionalDirectoryGrant,class.Catalog,class.CatalogStore,class.MutationRecord,class.ProjectDirectoryRecord,class.ProjectPluginBinding,class.ProjectRecord,class.SessionRecord",
-      "sha256": "be02fc0f98f3f864906a148e1ae9ddfd85414142ee0bf87967a2ab4beb394568"
+      "selector": "python:items:class.AdditionalDirectoryGrant,class.Catalog,class.CatalogStore,class.MutationRecord,class.ProjectDirectoryRecord,class.ProjectPluginBinding,class.ProjectRecord,class.SessionRecord,function.design_create_key,function.design_session_create_key",
+      "sha256": "b1de09db2f2512d6fc739459646d1e7d8da9b583008b74a8d37ab422096a03e0"
     },
     {
       "source_id": "s0379",
       "path": "core/conversation_framework/storage.py",
       "selector": "python:literal-field:Catalog.version",
-      "sha256": "7b22cfff522f8bb211a8f63c73f71888a8f0a1fa91cffa3052f3acb9738199d0",
-      "value": 1
+      "sha256": "3e5a6a1af249a6d441af32d8b851beb055b9ed59e10d923c98a84849f8f8606b",
+      "value": [
+        1,
+        2
+      ]
     },
     {
       "source_id": "s0380",
@@ -2435,19 +2444,19 @@
       "source_id": "s0381",
       "path": "core/conversation_framework/owner.py",
       "selector": "python:items:method.ConversationFramework.__init__,method.ConversationFramework._recover_history_id,method.ConversationFramework.recover_cleanup",
-      "sha256": "cf06a5f13cf1e5384273b1ef8441c3620d62e40fa0ad33f108cb6b9ef3ce05e1"
+      "sha256": "5bb93cc4ad834fa848b4f0c03460edc647dc36f902b25bb4c4656b74b42953af"
     },
     {
       "source_id": "s0382",
       "path": "core/yichen_llm_workbench/v2/conversations/history.py",
-      "selector": "python:items:class.ConversationHistory,class._HistoryIndex,function._decode_event,function._encode_event",
-      "sha256": "a7d9acd7eafc52777ce621f57f5c06935bbffa4d6e5a193fdc8dba0c6c83445b"
+      "selector": "python:items:class.ConversationHistory,class._HistoryIndex,function._decode_event,function._encode_event,function._event_version",
+      "sha256": "9eef224f4654f1fb090863e6277a452dbd21abe87a052f572ce4f6d9523ef5fd"
     },
     {
       "source_id": "s0383",
       "path": "core/yichen_llm_workbench/v2/agent_runtime/queue.py",
       "selector": "python:items:function.empty_queue,function.queue_event,function.validate_queue_event",
-      "sha256": "c59aa6c76d75ed2a2fa5a24ca0d027aeba04bb32fdafb438ac1a0e9abb6756c1"
+      "sha256": "79b78d57f62b64e4f81f2e53cc5dc74fd3b6669952448f135b3fae0a495f80a2"
     },
     {
       "source_id": "s0384",
@@ -2465,7 +2474,7 @@
       "source_id": "s0386",
       "path": "core/conversation_framework/attachments.py",
       "selector": "python:items:class.ConversationAttachments,class.SelectedFile",
-      "sha256": "2602d12b8d74ab087c2694d93732071401a21a296e60cb8356a01dddafa969b7"
+      "sha256": "23775fe055a79f154aa24492f591f539f09f69401ca378fb5b77d14c4e5996d9"
     },
     {
       "source_id": "s0387",
@@ -2551,7 +2560,7 @@
       "source_id": "s0400",
       "path": "core/yichen_llm_workbench/v2/agent_runtime/ledger.py",
       "selector": "python:function:valid_ledger_event",
-      "sha256": "58c723b36b1a805e5ebd40dd99d9efe53a83fc1c379fa8e1b7a02cb82ce9a26a"
+      "sha256": "742b4d85d41873869b0439ed79bba86c4072d30a28a837b29394d56dfa80a135"
     },
     {
       "source_id": "s0401",
@@ -2587,19 +2596,19 @@
       "source_id": "s0406",
       "path": "core/conversation_framework/engineering.py",
       "selector": "python:items:method.EngineeringEffects.__init__,method.EngineeringEffects.execute",
-      "sha256": "6ca1810615d7f6cef06361e7fb1ced1d8c664dec995a3b8bf48a8f27cf10796b"
+      "sha256": "3d37e8d6c567499c65bc926938e4556b6876b706e9a6632a9399f767374d79ac"
     },
     {
       "source_id": "s0407",
       "path": "core/conversation_framework/additional_directories.py",
       "selector": "python:items:method.AdditionalDirectories._commit,method.AdditionalDirectories._view,method.AdditionalDirectories.dispatch,method.AdditionalDirectories.request",
-      "sha256": "5cd7bae61de215c19be3076bdeb7e64b7b1ac011d449802c9667b8896fd80f0f"
+      "sha256": "06380b9f0672dc2ec9dc2c6da8ab37e49990024a93d527b973d67abee14e011a"
     },
     {
       "source_id": "s0408",
       "path": "core/conversation_framework/native_host.py",
       "selector": "python:items:method.NativeConversationHost._delete_conversation_resources",
-      "sha256": "6a58a9a9762b812b2eb040247e7976512bfc4d2b5033b516b11b6fe09f791c17"
+      "sha256": "669853b149e6ce2e6d13b1cd469f4db27dd24473523e4d232637d1ee9a2fbc00"
     },
     {
       "source_id": "s0409",
@@ -2654,7 +2663,7 @@
       "source_id": "s0417",
       "path": "apps/yichen-desktop/src-tauri/src/mod_store_owned_archive.rs",
       "selector": "rust:module",
-      "sha256": "b17b9018e29e23088f5838f154749377660b83f2ea035914e708d8799545eabd"
+      "sha256": "356b2862e9241dce719995824289c809b69aa0d98fc42f0f67b7d47d61989f0f"
     },
     {
       "source_id": "s0418",
@@ -2665,8 +2674,8 @@
     {
       "source_id": "s0419",
       "path": "core/conversation_framework/owner.py",
-      "selector": "python:items:method.ConversationFramework._finish_child_cleanup,method.ConversationFramework._finish_deletion,method.ConversationFramework._read_provider_protocol,method.ConversationFramework._write_provider_protocol",
-      "sha256": "328dbb2e4a9104ef8f56ef3e19967ffd95775d5c50f3d602ae0b292b1ed9d658"
+      "selector": "python:items:method.ConversationFramework._finish_child_cleanup,method.ConversationFramework._finish_deletion,method.ConversationFramework._logical_session_removes_project,method.ConversationFramework._read_provider_protocol,method.ConversationFramework._write_provider_protocol",
+      "sha256": "ca635cf7631e053ef329afbac4e0e36d56c1712f357ddb855caf190292e4519d"
     },
     {
       "source_id": "s0420",
@@ -2734,7 +2743,7 @@
       "source_id": "s0430",
       "path": "apps/yichen-desktop-ui/src/platform/workbench-presentation-storage.ts",
       "selector": "typescript:module",
-      "sha256": "f77344539e6484ff6aef6e2d604e161ff305c1ced71a310c3349d6a29f7aa6b0"
+      "sha256": "3423e02db6d913634f636574e2b15f0be7a3c335ef05eb24d48a6f3b76ffae61"
     },
     {
       "source_id": "s0431",
@@ -2887,7 +2896,7 @@
       "source_id": "s0465",
       "path": "core/beichen_hub/application.py",
       "selector": "python:items:method.BeichenApplication.__init__",
-      "sha256": "efd50477b0ac0049be5bf3d6d0fdc81fe4c41ac122e151322ec6488afdb8e8e6"
+      "sha256": "266b388679d44251994f7c2d1572e4b13015f8e94cfffc4d377df4f02975651e"
     },
     {
       "source_id": "s0466",
@@ -2935,7 +2944,7 @@
       "source_id": "s0473",
       "path": "core/yichen_llm_workbench/v2/agent_runtime/runtime.py",
       "selector": "python:items:method.InteractiveAgentRuntime._accept_send,method.InteractiveAgentRuntime._check_context,method.InteractiveAgentRuntime._finish,method.InteractiveAgentRuntime._item,method.InteractiveAgentRuntime._keep_public_partial,method.InteractiveAgentRuntime._record_effect,method.InteractiveAgentRuntime._state,method.InteractiveAgentRuntime._terminal_fields",
-      "sha256": "956301ae9d60a76126a0ff12f213b6ce0f87f290764f3e0e67d7288144fd062a"
+      "sha256": "cf593f702ad26dbd82bdf4394c4a3ad5b112e0f32dbdc2a328ee782981fe586c"
     },
     {
       "source_id": "s0474",
@@ -2992,7 +3001,7 @@
       "source_id": "s0482",
       "path": "core/beichen_hub/sequence_protocol/shared_skill_materials.py",
       "selector": "python:items:class._Check,class._Offer,class._Terminal,method.SharedSkillMaterials._admit_observation,method.SharedSkillMaterials._execution_key,method.SharedSkillMaterials._material_source,method.SharedSkillMaterials._monitoring_resource,method.SharedSkillMaterials._offers,method.SharedSkillMaterials._terminal,method.SharedSkillMaterials.handle",
-      "sha256": "dc9f0126da736b11989b0c4b184efa3e1268687dc1dd507649c77381ff074fbe"
+      "sha256": "f04eeb9e118f23931f24626121dea22024396e27ac392e937e885093999d8a2b"
     },
     {
       "source_id": "s0483",
@@ -3004,7 +3013,7 @@
       "source_id": "s0484",
       "path": "core/shared/provider_observation.py",
       "selector": "python:items:class.ModelHttpExchange,class.ModelRequestCollection,class.ModelRequestCollector,class.ModelRequestFact",
-      "sha256": "9999890e5ba9cef0fac16a5d4c41782c45cb637c174e3997d496ffe6c96e1234"
+      "sha256": "48ee247fa7915ee099c261c9d887038a5c0100efce973e139c12782ca5641cb6"
     },
     {
       "source_id": "s0485",
@@ -3039,8 +3048,8 @@
     {
       "source_id": "s0490",
       "path": "core/beichen_hub/sequence_protocol/resources_access.py",
-      "selector": "python:items:method.SequenceResourcesAccess.__init__,method.SequenceResourcesAccess._defaults,method.SequenceResourcesAccess._read_browser_groups,method.SequenceResourcesAccess.allows,method.SequenceResourcesAccess.passive_protocol_workbench_alias,method.SequenceResourcesAccess.set_flags,method.SequenceResourcesAccess.supports_workbench_group,method.SequenceResourcesAccess.workbench_edit_placement,method.SequenceResourcesAccess.workbench_edit_visibility_fence,method.SequenceResourcesAccess.workbench_group_forbidden",
-      "sha256": "65ebec48b1b37b3d630f15fb5de5ba8d07d40975e755e1b521bcbab0c36190fe"
+      "selector": "python:items:method.SequenceResourcesAccess.__init__,method.SequenceResourcesAccess._defaults,method.SequenceResourcesAccess._owned_skill_defaults,method.SequenceResourcesAccess._read_browser_groups,method.SequenceResourcesAccess.allows,method.SequenceResourcesAccess.passive_protocol_workbench_alias,method.SequenceResourcesAccess.set_flags,method.SequenceResourcesAccess.supports_workbench_group,method.SequenceResourcesAccess.workbench_edit_placement,method.SequenceResourcesAccess.workbench_edit_visibility_fence,method.SequenceResourcesAccess.workbench_group_forbidden,method.SequenceResourcesAccess.workbench_skill_read_revision",
+      "sha256": "a42cb3d7f4d753ae7da559a2beccbc06515ea381be0c3d89df2c63f398606d07"
     },
     {
       "source_id": "s0491",
@@ -3058,7 +3067,7 @@
       "source_id": "s0493",
       "path": "core/conversation_framework/schedule_tools.py",
       "selector": "python:items:definition._SCHEDULE_GROUP_VERSION,method._ControlBackend.execute",
-      "sha256": "9ff5f52e861b3c9da982989f9a795d8402a3fde290e9638547a00922c061dd77"
+      "sha256": "4e53389df14cf45b58889aa2229350cb0857ae5547aa3715042413a308601d37"
     },
     {
       "source_id": "s0494",
@@ -3112,7 +3121,7 @@
       "source_id": "s0502",
       "path": "core/yichen_llm_workbench/v2/business_journal.py",
       "selector": "python:items:class.BusinessJournal,class.RetentionProtection,class.RootJournalWriter,definition.ATTEMPT_KINDS,definition.EVENT_KINDS,definition.RETENTION,function._filename,function._write_record",
-      "sha256": "9fc3d2d23f1c327660b426783755907a6eb05ab7aed44a0063ca982eb34b46dd"
+      "sha256": "3de77700d4dfb91500fa6541976e922c0e6727e58ba648886ba59e5ff991c539"
     },
     {
       "source_id": "s0503",
@@ -3124,13 +3133,13 @@
       "source_id": "s0504",
       "path": "core/yichen_llm_workbench/v2/production_config.py",
       "selector": "python:items:definition.V2_KERNEL_DATA_DIRECTORY,function._assemble_workbench_v2_production_config",
-      "sha256": "c7130fd950dec72b1321af4c71ec6906a79e1ffe23b0ee130f1ef1c4b2d1f4a6"
+      "sha256": "d1a2b08a703c7abd3d42d76e3745d5248b270ddfe6fd68400117fedfcd9b2d3f"
     },
     {
       "source_id": "s0505",
       "path": "core/yichen_llm_workbench/v2/task_runtime_history.py",
       "selector": "python:class:CurrentTaskHistoryPort",
-      "sha256": "d16a87c2e89755a896ab714f673786dbf7fb4e65e82b3346c5dab41b769da051"
+      "sha256": "84655efffc4fc199f094809d5832177e369559612b9819dafaca809dab8fb7bb"
     },
     {
       "source_id": "s0506",
@@ -3174,7 +3183,7 @@
       "source_id": "s0512",
       "path": "core/beichen_hub/sequence_protocol/shared_skill_materials.py",
       "selector": "python:items:method.SharedSkillMaterials._head,method.SharedSkillMaterials.dependency_pin",
-      "sha256": "a9cd3ec06623f20a51bbbd027250c57ccbf63e10ce8bbba39aa8e1cee6eeaae4"
+      "sha256": "a65958954a25b4421f5d1eb5c202abdacb4dced3563cac05dcab94ba6de0b7fb"
     },
     {
       "source_id": "s0513",
@@ -3263,8 +3272,8 @@
     {
       "source_id": "s0527",
       "path": "core/conversation_framework/owner.py",
-      "selector": "python:items:method.ConversationFramework._branch_data,method.ConversationFramework._branch_source,method.ConversationFramework._continuation_owner,method.ConversationFramework._continuation_stamp,method.ConversationFramework._new_binding,method.ConversationFramework._publish_session,method.ConversationFramework._receipt,method.ConversationFramework._runtime_event,method.ConversationFramework.read_events",
-      "sha256": "d84985753d70a7a794be7b9a5bb965aba97f2f86f7abc089111233706304bea4"
+      "selector": "python:items:method.ConversationFramework._branch_data,method.ConversationFramework._branch_source,method.ConversationFramework._continuation_owner,method.ConversationFramework._continuation_stamp,method.ConversationFramework._new_binding,method.ConversationFramework._project_operation_receipt,method.ConversationFramework._publish_approval_request,method.ConversationFramework._publish_session,method.ConversationFramework._read_event_fields,method.ConversationFramework._receipt,method.ConversationFramework._runtime_event,method.ConversationFramework.read_events",
+      "sha256": "640e0d02499b3587b1cf618f38d892b2d599af36e700a4c8c5462f1a7937de5b"
     },
     {
       "source_id": "s0528",
@@ -3282,7 +3291,7 @@
       "source_id": "s0530",
       "path": "core/conversation_framework/native_host.py",
       "selector": "python:items:method.NativeConversationHost.dispatch",
-      "sha256": "0ce1e64ce75a42f4b3d9f63110772a9079fcc0e795fe5eeca89070aa2f7694a8"
+      "sha256": "48891da8cbb0ec328338f40ae03d36f630dbe7461cc1d4e5d9c08352e51c8e37"
     },
     {
       "source_id": "s0531",
@@ -3312,7 +3321,7 @@
       "source_id": "s0535",
       "path": "core/conversation_framework/native_host.py",
       "selector": "python:items:method.NativeConversationHost._effect_policy",
-      "sha256": "9e85fbaaf9ebd75946ab8892aac8326f4858a81bc927d375f5d57d3da0959428"
+      "sha256": "44a660852c252523ac2655db0a229ec663a5bd62500895796034ec623faa5880"
     },
     {
       "source_id": "s0536",
@@ -3324,19 +3333,19 @@
       "source_id": "s0537",
       "path": "core/beichen_hub/sequence_protocol/standard_skill.py",
       "selector": "python:items:class.StandardSkill,function._parse_graph,function.read_standard_skill",
-      "sha256": "5530e4cc38ccbf216a8fc1fec83ac7018b04ea763b4caa5b7f754cab72a61b59"
+      "sha256": "6728e0ae0adc04d9b23a39bc5b56d74b882454a3ee71c2a79941cebf5c6f2a3f"
     },
     {
       "source_id": "s0538",
       "path": "core/beichen_hub/sequence_protocol/standard_skill_package.py",
       "selector": "python:items:function.from_standard_skill_archive,function.owned_skill_digest,function.owned_skill_tree,function.read_owned_standard_skill",
-      "sha256": "e9696baec1d47490d1d79b9333919cfdf01790c5232e5194a68d527273192570"
+      "sha256": "5eb28626a0724e2128237f2161ab737ab37ca1c64567d2a6d4c7681d07bff4fe"
     },
     {
       "source_id": "s0539",
       "path": "apps/yichen-desktop/src-tauri/src/workbench_tools.rs",
       "selector": "rust:items:fn.submit_prepared_task,fn.task_submit",
-      "sha256": "75b8919560f6fa5c5a3fd7e16994a5deac2c69443d8c85ad9908e882e1f34729"
+      "sha256": "4c47911d5090d2ab81c0e5fdbf000f9b731e8bb7ff76f8b3d71f3311de7ff54c"
     },
     {
       "source_id": "s0540",
@@ -3354,7 +3363,7 @@
       "source_id": "s0542",
       "path": "apps/yichen-desktop/src-tauri/src/llm_workbench.rs",
       "selector": "rust:items:fn.beichen_task_request,fn.prepared_beichen_task_skill_identity",
-      "sha256": "89c42a5cad09afb615a91cae52898a06d74375115faea3c38c1c21b8f69bbf33"
+      "sha256": "59e4bad3e25e09f2a5afbc38f8d6bf7e81762f7a0b8f3c4024905570417be1d7"
     },
     {
       "source_id": "s0543",
@@ -3372,37 +3381,37 @@
       "source_id": "s0545",
       "path": "core/yichen_llm_workbench/v2/sidecar_runtime.py",
       "selector": "python:items:method.WorkbenchV2SidecarRuntime._dispatch_task_with_managed_inputs,method.WorkbenchV2SidecarRuntime._handle_beichen_task,method.WorkbenchV2SidecarRuntime._handle_scoped_task",
-      "sha256": "07382ca85e532c1ec91f35057ca35a060d196a2defebc1f761f9d07582acd833"
+      "sha256": "d531572df6394168ddbd5a45f99377b6b2a1803d13f765e9976f5fad067facf1"
     },
     {
       "source_id": "s0546",
       "path": "core/yichen_llm_workbench/v2/task_runtime_coordinator.py",
       "selector": "python:items:method.CurrentTaskCoordinator._children,method.CurrentTaskCoordinator._model,method.CurrentTaskCoordinator._run_body,method.CurrentTaskCoordinator.admit",
-      "sha256": "98cf020b17707f018d0566688fb58f788f23cb85c75c3a55eaede79a7681cc0e"
+      "sha256": "ef57ddc5dab7d403482f7c32f9218161311e8a0b5c6790808e442bf002af5110"
     },
     {
       "source_id": "s0547",
       "path": "core/yichen_llm_workbench/v2/sequence_skill_transport.py",
       "selector": "python:items:class.BeichenTaskSkillAccess,class.SkillChildMaterial,function.parse_offers,function.read_dispatched_skill",
-      "sha256": "28d880e43fa96bb9c43fcd14589b4b6d28a36ee79f0a1d72263119432513b568"
+      "sha256": "30e43406970b18da94aeeda93ef5c0bdf5f605a59a06e08711bc84ecd56f2705"
     },
     {
       "source_id": "s0548",
       "path": "core/beichen_hub/sequence_protocol/resource_frontend.py",
       "selector": "python:items:method.NativeSequenceResources._visibility,method.NativeSequenceResources._workbench_official_skill_materials",
-      "sha256": "dc35856a6dca38ee8a7e8a6e11f11f7f92f261ea43a46ab5ad2dfaa09659b13d"
+      "sha256": "93a7c6c37233e8c93efbfb3e1ac7a6107245f22e1362419a4f77212f9cdc1b68"
     },
     {
       "source_id": "s0549",
       "path": "core/beichen_hub/sequence_protocol/official_skills.py",
       "selector": "python:items:function.read_official_skill",
-      "sha256": "832ca2c68abc17eeb386d7be083c8ed0dd6995b8e4dad1974adaaf06d32450bc"
+      "sha256": "24ce5f1bbcc6eb5075892f14531a828cb3ae5aec57cce2ec08f335cf403b618e"
     },
     {
       "source_id": "s0550",
       "path": "core/yichen_llm_workbench/v2/task_runtime_kernel.py",
       "selector": "python:items:method.CurrentTaskProductionKernel._build_spec,method.CurrentTaskProductionKernel.build_current_child_spec,method.CurrentTaskProductionKernel.build_current_task_spec",
-      "sha256": "04423a6f0cc1cc4fd9f086150f8f5cf1451bd0926909d39eb6d446021d751c93"
+      "sha256": "ae0dd37e279210edec154933743dca393ff3b5a8bd9ae5b711cedf00bf02e53a"
     },
     {
       "source_id": "s0551",
@@ -3414,25 +3423,25 @@
       "source_id": "s0552",
       "path": "core/yichen_llm_workbench/v2/task_runtime_ports.py",
       "selector": "python:items:method.CurrentTaskPortService.dispatch",
-      "sha256": "b14c950382bb5ce7b02c2bab7f65926c6b057be1424df8a8ce78ead92e7838c3"
+      "sha256": "88d9824238ab734188b2e589c2c160cd0006dd044402f75ca5eefa31939ff432"
     },
     {
       "source_id": "s0553",
       "path": "apps/yichen-desktop/src-tauri/src/component_llm_workbench.rs",
       "selector": "rust:items:enum.InspirationAssetObservation,fn.admission_proves_no_worker,fn.authorized_inspiration_delivery,fn.component_asset_job,fn.component_llm_workbench_task_submit_with_private_blocking,fn.execution_for_asset_job,fn.inspiration_asset_observation,fn.inspiration_submit_receipt,fn.inspiration_task_admission,fn.inspiration_task_submit,fn.reconcile_uncertain_component_admission,fn.reserve_inspiration_asset_binding,fn.resolve_component_assets,fn.retain_component_task_assets,fn.start_scoped_terminal_reconciler,fn.submit_proves_known_rejection,fn.valid_original_task_ref,struct.InspirationSubmission,struct.InspirationTaskAdmission,struct.InspirationTaskSubmit",
-      "sha256": "c0389e8c9fe7362f5a35c18aed264107ae4b842f6e52300c4edc661f3c26c8d4"
+      "sha256": "46b676a06cc3cfb8aafa68f56ffb4d79c91795bf7ce7dfe5d086e7185d46a062"
     },
     {
       "source_id": "s0554",
       "path": "apps/yichen-desktop/src-tauri/src/llm_workbench.rs",
       "selector": "rust:items:fn.capture_native_session,fn.component_task_request_for_session,fn.component_task_status_request,fn.inspiration_task_request",
-      "sha256": "8320592dd5ed8deac1398184c685343585aefa7d9168cb30f83a24f0b638087d"
+      "sha256": "1f7fdaa7f7b464b03e1810feab0b0621969388b20d8f6b9cd48531dddd9089c6"
     },
     {
       "source_id": "s0555",
       "path": "crates/yichen-resource/src/storage/structure_tasks.rs",
-      "selector": "rust:items:fn.mark_resource_structure_task_submit_started,fn.pending_resource_structure_reports",
-      "sha256": "984e054f1da20a8a18f6967ae92c1f6e51d333b55d7910e825e9b634474cc55d"
+      "selector": "rust:items:fn.begin_resource_structure_task_dispatch,fn.pending_resource_structure_reports",
+      "sha256": "3519e95124899254adc919fe8ac005426a204d622d938a07a02011b5857d9972"
     },
     {
       "source_id": "s0556",
@@ -3542,7 +3551,7 @@
       "source_id": "s0573",
       "path": "apps/yichen-desktop/src-tauri/src/beichen.rs",
       "selector": "rust:items:fn.furnace_model_asset_root,fn.model_asset_root_present,fn.start_normal_core",
-      "sha256": "7841ea8f027e7d261d2c3fc90c63297905b876b4b1f81fe0f0d90053273ec441"
+      "sha256": "1ad8e5fbf12f417eb4adcb5c5c37ebe77173b5146bf1c875dcd06aa063c1c1c3"
     },
     {
       "source_id": "s0574",
@@ -3578,7 +3587,7 @@
       "source_id": "s0579",
       "path": "core/beichen_hub/sidecar.py",
       "selector": "python:items:function._run_supervised_stdio,function.main",
-      "sha256": "089f2570010dbab10f722c5186f47b3dc402ea170a6d618b2d04c95c99522134"
+      "sha256": "6ca6865ad320ef67cf9fe70d5fa912cfdd336c39712382825c4a7c17f07d0980"
     },
     {
       "source_id": "s0580",
@@ -3633,7 +3642,7 @@
       "source_id": "s0588",
       "path": "core/conversation_framework/original_outputs.py",
       "selector": "python:items:class.OriginalOutputs,class._Output,class._Pending,function._key,function._linked,function._scope",
-      "sha256": "152324b55e839e9406a9b7bba376251c5466959764b391ab8b9de5558217776d"
+      "sha256": "9dc6119e760675d5956fd9f9ea0454635d65c2e5e57c3bdac71c429550d02946"
     },
     {
       "source_id": "s0589",
@@ -3681,7 +3690,7 @@
       "source_id": "s0596",
       "path": "core/conversation_framework/project_archive.py",
       "selector": "python:items:function.checked_file,function.import_receipt,function.new_file,method.ProjectArchive.__init__,method.ProjectArchive.dispatch,method.ProjectArchive.finish_staged,method.ProjectArchive.install,method.ProjectArchive.trees",
-      "sha256": "c93c3ac4832a25d2ef923f71aefb75e3bad71c1bf7643d2100c0f28311820f03"
+      "sha256": "5acc67617dbfd05807685e50f5ec097c7016e0a234e58f8ce4b2476fe224d298"
     },
     {
       "source_id": "s0597",
@@ -3693,19 +3702,19 @@
       "source_id": "s0598",
       "path": "core/conversation_framework/project_plugin_lifecycle.py",
       "selector": "python:items:class.ProjectPluginLifecycle,class._Begin,class._Check,class._Complete,class._NoEffect,function._request",
-      "sha256": "463e1811bac27eb33f7e24c198d8981e85b4fd43371bb3a79c07f843e2c613c0"
+      "sha256": "ef2c38e11e1903923bd3b94c8b2cd34ccb7c3430bc9fe8855d92201ecccdc156"
     },
     {
       "source_id": "s0599",
       "path": "core/conversation_framework/project_archive_chats.py",
       "selector": "python:module",
-      "sha256": "f402f139ea018a8768538975ef4a465aa0cba6f48df24405294a2e094b673703"
+      "sha256": "bd6ac92ef704ef394217a005aa5d7e00b742d95cc54b03807cfa4410eb07dd6e"
     },
     {
       "source_id": "s0600",
       "path": "core/conversation_framework/project_archive_codec.py",
       "selector": "python:module",
-      "sha256": "c86decb418cb9a7f092005075fa4a8f278f62320ef97c204300a90203122dc2c"
+      "sha256": "9f8d4ae0a4f78bf107c562d1f8d6468fdd58a7753c791048d0bc98fc3764068f"
     },
     {
       "source_id": "s0601",
@@ -3722,20 +3731,20 @@
     {
       "source_id": "s0603",
       "path": "core/conversation_framework/owner.py",
-      "selector": "python:items:method.ConversationFramework._finish_deletion,method.ConversationFramework._prepare_delete,method.ConversationFramework._prepare_project_plugin,method.ConversationFramework._record_mutation",
-      "sha256": "fb0ecb2a9ea4b66476dc6afa391d46e3d3b428b436e9ec2f74db734a85d86543"
+      "selector": "python:items:method.ConversationFramework._allow_logical_session_create,method.ConversationFramework._finish_deletion,method.ConversationFramework._logical_session_removes_project,method.ConversationFramework._mutate,method.ConversationFramework._prepare_delete,method.ConversationFramework._prepare_project_plugin,method.ConversationFramework._record_mutation,method.ConversationFramework._replay",
+      "sha256": "4cf675eeefa40077f4648efdf62f69d35380ae4986235fa7b9f70f905243cbab"
     },
     {
       "source_id": "s0604",
       "path": "core/conversation_framework/engineering_files.py",
-      "selector": "python:items:function._open_leaf,function._stat_kind,function.pinned_root,method.ProjectFiles._create,method.ProjectFiles._read",
-      "sha256": "39cdf860ab69cf56d6de3decc8fc849288ade4eab6716e07a524eb84f086209a"
+      "selector": "python:items:function._open_leaf,function._stat_kind,function.pinned_root,method.ProjectFiles._create,method.ProjectFiles._create_using,method.ProjectFiles._read",
+      "sha256": "26d3af47cfb5f9f9f8ba07afdd2e117c1ccf6fb92a84e4b0dd792a2f8c6d3cfc"
     },
     {
       "source_id": "s0605",
       "path": "core/conversation_framework/wire.py",
       "selector": "python:items:class.ProjectDelete,class.ProjectMutation,class.ProjectPluginConvert,class.ProjectPluginCreate,class.ProjectPluginDelete,class.ProjectPluginDetails,class.ProjectPluginMetadataUpdate,class.ProjectPluginPrepare,class.ProjectPluginReceiptLookup,class.ProjectPluginRelease,class.ProjectPluginUpdate,function.parse_mutation",
-      "sha256": "87c50822c91520cd1875f8db7bd148b9e712126bf65ee90aedddf79cddb91851"
+      "sha256": "1b4547037b88565d8a9ba9cb3be82ccad7cdeaef88ae6e3bf8bfa1fa40657b6b"
     },
     {
       "source_id": "s0606",
@@ -3759,7 +3768,7 @@
       "source_id": "s0609",
       "path": "apps/yichen-desktop/src-tauri/src/diagnostics/support_export.rs",
       "selector": "rust:items:fn.project_desktop,fn.shareable_row",
-      "sha256": "e6d1c165b101ebb590d08ac4eb8555d195d3d98fd952bf44afbc940dc834138c"
+      "sha256": "d70aaa21409cb92ba0d54ac1b04d64f61f4d18ac62e081b47514b9e4e6139053"
     },
     {
       "source_id": "s0617",
@@ -3788,8 +3797,8 @@
     {
       "source_id": "s0629",
       "path": "core/conversation_framework/engineering_files.py",
-      "selector": "python:items:function._write_bytes,method.ProjectFiles._create,method.ProjectFiles._read,method.ProjectFiles._updated,method.ProjectFiles.edit",
-      "sha256": "df0652d7202321a3e50b4104ecaf86cf15fda329831faf158a280521500a8de3"
+      "selector": "python:items:function._write_bytes,method.ProjectFiles._create,method.ProjectFiles._create_using,method.ProjectFiles._read,method.ProjectFiles._updated,method.ProjectFiles.edit",
+      "sha256": "14430a4cd93608ca150bdf6880fcda5a3da9f875fb44f7b4a5cec785ec71094d"
     },
     {
       "source_id": "s0630",
@@ -3807,7 +3816,7 @@
       "source_id": "s0632",
       "path": "apps/yichen-desktop/src-tauri/src/private_composer.rs",
       "selector": "rust:module",
-      "sha256": "6d4de04540674e6f947beb2311a3c91c0c2724efb7c8c8842dee434575fc1875"
+      "sha256": "0f53447b9092f30bc039f6b49e3ad9f895c722cf3a58603844101fcffcac1d72"
     },
     {
       "source_id": "s0633",
@@ -3831,7 +3840,632 @@
       "source_id": "s0636",
       "path": "core/beichen_hub/capabilities/tool_package_author.py",
       "selector": "python:items:method.ToolPackageAuthor.register",
-      "sha256": "64c2ab482675e50e594942730ca96e0f2bbd75916f79fd1ef07ffd16558b6d19"
+      "sha256": "0a942082272f68151c6016efbabd8b7fd72a0885ca3002a8a10b488d6f1515f1"
+    },
+    {
+      "source_id": "s0637",
+      "path": "core/conversation_framework/project_plugin_pages.py",
+      "selector": "python:items:function._load,function._location,function._save,function._scope,function._scope_ready,function.validate_archive_pages",
+      "sha256": "1e8bb8dae3ab926026e80eec30830f3289e995c84a690a1ed63f6f2f0d4f71e6"
+    },
+    {
+      "source_id": "s0638",
+      "path": "core/shared/project_bound_skill_wire.py",
+      "selector": "python:module",
+      "sha256": "f6a46e862af7f63dec1f4e81e81e2c50ea4897c1d8b596b7c2509bb9d2b4e138"
+    },
+    {
+      "source_id": "s0639",
+      "path": "core/conversation_framework/project_bound_skills.py",
+      "selector": "python:items:function._path,function._prepare,function._read,function.capture_archive_skills,function.install_archive_skills",
+      "sha256": "616413e722811b00e3a71a51349362847e8ffc1288e45cbfa93d81c0e977d5aa"
+    },
+    {
+      "source_id": "s0640",
+      "path": "core/beichen_hub/sequence_protocol/project_bound_skills.py",
+      "selector": "python:items:function._read_project_file,method.ProjectBoundSkills._stage,method.ProjectBoundSkills.snapshot",
+      "sha256": "443551d2d5029bed5dcfe8e86c8f736bbe9f06a6be2f4be043c487c9965eb283"
+    },
+    {
+      "source_id": "s0641",
+      "path": "core/shared/note_preferences.py",
+      "selector": "python:items:class.NoteDefault,class.NoteFormatPreference,function._unique_object",
+      "sha256": "80e74f7a09ba8012b50734c14c62c08e5c8414c14ea6145798f6de333a8dc418"
+    },
+    {
+      "source_id": "s0642",
+      "path": "core/beichen_hub/capabilities/notes.py",
+      "selector": "python:items:class._NoteHandler,function._hold_parent,function._native_confirmation,function._preference_scope,method.NoteCapabilityProvider.__init__,method.NoteCapabilityProvider._read_preference,method.NoteCapabilityProvider._write_preference,method.NoteCapabilityProvider.execute,method.NoteCapabilityProvider.load",
+      "sha256": "897af444d118d0c6b44bda7f9f01d0be0075c9c907c33592bb7d54d4ff588911"
+    },
+    {
+      "source_id": "s0643",
+      "path": "core/conversation_framework/note_tools.py",
+      "selector": "python:items:function._user_workspace,function.execute_notes,function.plan_notes,function.policy_notes,function.workbench_note_preferences",
+      "sha256": "ab3ccc35e2dad8a8c9c72f811e1ef023b25a6a85dcfa9ee86776a823308964c1"
+    },
+    {
+      "source_id": "s0644",
+      "path": "apps/yichen-desktop-ui/src/modules/conversation/interactive-branch-picker.tsx",
+      "selector": "typescript:items:branchNavigation,branchSessionKey,pointKey",
+      "sha256": "536ffcb57fd1258d7add50e403f75d42edccfb8dd822887773077956bf868938"
+    },
+    {
+      "source_id": "s0645",
+      "path": "apps/yichen-desktop/src-tauri/src/resource_index_worker.rs",
+      "selector": "rust:items:fn.dispatch_host,fn.matches_host_route,fn.open_or_create_directory,fn.require_current,fn.start",
+      "sha256": "c1e3a867f7a4806b36353297a115cfdc06238e9c2113a03e54c0d633a09e8cff"
+    },
+    {
+      "source_id": "s0646",
+      "path": "core/resource_database/index.py",
+      "selector": "python:items:class.DatabaseIndex,definition._SCHEMA,function._visible_error,function.index_key_digest",
+      "sha256": "243b32a29d55e2f5312c4a1931ffc77035ca80e2ded218e99a801c1a7963ed81"
+    },
+    {
+      "source_id": "s0647",
+      "path": "core/resource_database/db_collections.py",
+      "selector": "python:items:class.DatabaseCollections,function._identity",
+      "sha256": "2876a818935c31c46bac9444e20fd3c512a61580fb4ee78f1edeea24dcc7fb82"
+    },
+    {
+      "source_id": "s0648",
+      "path": "core/resource_database/settings.py",
+      "selector": "python:module",
+      "sha256": "e617c950f567199a8f37463b7fb842dda130c114494156095f300bac09ba39f7"
+    },
+    {
+      "source_id": "s0649",
+      "path": "core/resource_database/desktop_worker.py",
+      "selector": "python:items:class.DesktopDatabaseWorker,class.DesktopWorkbenchPort,function._serve",
+      "sha256": "d8b3e0dd75dee4be6261bef72c3f9cf4b67ba04251433124e9ae9f53d1603147"
+    },
+    {
+      "source_id": "s0650",
+      "path": "core/resource_database/local_material.py",
+      "selector": "python:class:KnowledgeMaterialReader",
+      "sha256": "75bdb58b7160dde84462889b8dbb9d2931f263f6565e2bd755db2a39453142ef"
+    },
+    {
+      "source_id": "s0651",
+      "path": "core/resource_database/db_materials.py",
+      "selector": "python:module",
+      "sha256": "743c4015dfb3715e102502534aa4f78f9cf746e1f994559353c9549af3cfc023"
+    },
+    {
+      "source_id": "s0652",
+      "path": "core/resource_database/db_ocr.py",
+      "selector": "python:items:class.DbOcrError,class.WorkbenchPageOcr,definition.RECOVER_OPERATION",
+      "sha256": "e7eda7d59e907b8260f9e7a4429e0a1560553b7e4a93db90e29521281fc68c3d"
+    },
+    {
+      "source_id": "s0653",
+      "path": "core/resource_database/db_slice.py",
+      "selector": "python:module",
+      "sha256": "73bb7ac7a91ac87358cceb54db6e1d070e4cc07cbe0aa1890cc74f36498f8f53"
+    },
+    {
+      "source_id": "s0654",
+      "path": "core/resource_database/db_slice_tool.py",
+      "selector": "python:class:SliceWorksheet",
+      "sha256": "0ec1a1e965d5b82fcf65065b1147a5e73b6363cd364c21f19948442644afd90b"
+    },
+    {
+      "source_id": "s0655",
+      "path": "core/resource_database/storage.py",
+      "selector": "python:module",
+      "sha256": "e044a8c97fe8a57839fe0ff81b2049596f47abd231fe4a52391b31bad5648f8e"
+    },
+    {
+      "source_id": "s0656",
+      "path": "apps/yichen-desktop/src-tauri/src/resource_index_sources/publication.rs",
+      "selector": "rust:module",
+      "sha256": "01bc2766dd5a670c3598febf68d8e1cd2822e8adfa98159fe8477cde3148b345"
+    },
+    {
+      "source_id": "s0657",
+      "path": "apps/yichen-desktop/src-tauri/src/resource_index_sources/files.rs",
+      "selector": "rust:items:fn.child,fn.copy,fn.read_bytes,fn.resolve,fn.root_dir,impl.Copies",
+      "sha256": "920b559d88fbfbb46a867bb71ccde2f17546f6913a182db35bb6fc10ba96f7de"
+    },
+    {
+      "source_id": "s0658",
+      "path": "core/resource_knowledge/tasks.py",
+      "selector": "python:items:function._atomic_json,method.TaskBook.__init__,method.TaskBook._load_marks,method.TaskBook._load_write_observations,method.TaskBook._save_marks,method.TaskBook.begin_mutation,method.TaskBook.finish,method.TaskBook.learned,method.TaskBook.note_unconfirmed_mutation,method.TaskBook.recent,method.TaskBook.settle_mutation",
+      "sha256": "20f6612b4eb43e4008b811986d4e0ed3d4f616f59444de0064b8de957758be2a"
+    },
+    {
+      "source_id": "s0659",
+      "path": "core/resource_knowledge/workspace.py",
+      "selector": "python:items:method.KnowledgeWorkspaceOwner.__init__,method.KnowledgeWorkspaceOwner._workspace,method.KnowledgeWorkspaceOwner.dispatch",
+      "sha256": "80bb345abc8575f67e96a0df75210fa48b8fd658c80ef10902eae98f5e4bedb0"
+    },
+    {
+      "source_id": "s0660",
+      "path": "core/resource_knowledge/settings.py",
+      "selector": "python:module",
+      "sha256": "29ee9dea5480000cb451a0d39dec04ec82aee795ac4a61bfda882e5c195cecfa"
+    },
+    {
+      "source_id": "s0661",
+      "path": "core/beichen_hub/sidecar_application.py",
+      "selector": "python:items:method.SidecarApplicationRuntime.start",
+      "sha256": "050fce39c7641b7b085c114c7a101640a87a94153085f2696322fef0ec1fce3f"
+    },
+    {
+      "source_id": "s0662",
+      "path": "crates/yichen-resource/src/database_index_authority.rs",
+      "selector": "rust:items:fn.commit_resource_database_index_with_admission,fn.database_index_relative_paths,fn.is_direct_managed_file,fn.read_database_document_at,fn.read_resource_database_published_document",
+      "sha256": "c16bf449b4a1a380bb50c474eb509f40df32d62457dd5c550d5d44761f0db1ac"
+    },
+    {
+      "source_id": "s0663",
+      "path": "crates/yichen-contracts/src/resource_database_index.rs",
+      "selector": "rust:const:RESOURCE_DATABASE_DOCUMENT_SCHEMA_VERSION",
+      "sha256": "a342f4c90f290fa38c00ec984d3de8b3498ccd905a562be827f0f358a397451f",
+      "value": 1
+    },
+    {
+      "source_id": "s0664",
+      "path": "crates/yichen-contracts/src/resource_database_index.rs",
+      "selector": "rust:const:RESOURCE_DATABASE_INDEX_SECTION_SCHEMA_VERSION",
+      "sha256": "6069be4ecdcdf6a3aa5a996f92f5ff9649cfe752469a241a7be8cfdb71fc2be5",
+      "value": 1
+    },
+    {
+      "source_id": "s0665",
+      "path": "crates/yichen-contracts/src/resource_database_index.rs",
+      "selector": "rust:items:impl.ResourceDatabaseDocument,impl.ResourceDatabaseIndexSection,struct.ResourceDatabaseArtifactBinding,struct.ResourceDatabaseDocument,struct.ResourceDatabaseIndexSection",
+      "sha256": "bbe91d5c74a8cdfaf44e618c643e63e818a62a6e2845074b524d2bcce4268e1e"
+    },
+    {
+      "source_id": "s0666",
+      "path": "core/resource_database/task_receipt.py",
+      "selector": "python:module",
+      "sha256": "c07b4d06faecf2c0d6b2296bdfc54ea1532b65b109844cd2cc19473e300003d5"
+    },
+    {
+      "source_id": "s0667",
+      "path": "core/beichen_hub/capabilities/engineering/config.py",
+      "selector": "python:class:EngineeringConfig",
+      "sha256": "f2ac801395566ad713b28f1a26fe43ad5a894e4045b83e0c570879c4d4049532"
+    },
+    {
+      "source_id": "s0668",
+      "path": "core/yichen_llm_workbench/v2/business_journal.py",
+      "selector": "python:assignment:TOOL_IMAGE_RECEIPT_SCHEMA",
+      "sha256": "fb0227a407d6a762db59369a036afd2c98e4f012321e8462d116f1e89ab73551",
+      "value": 2
+    },
+    {
+      "source_id": "s0669",
+      "path": "core/yichen_llm_workbench/v2/business_journal.py",
+      "selector": "python:items:definition._TOOL_IMAGE_RECEIPT_SUFFIX,function._validate_tool_image_receipt",
+      "sha256": "494c011b81f2ca23fd8e75346853231c127a1e96669730ca5f250b346a46ad84"
+    },
+    {
+      "source_id": "s0670",
+      "path": "core/beichen_hub/conv_original_cache.py",
+      "selector": "python:items:class.ConversationOriginalCache,definition._SCHEMA",
+      "sha256": "2343aa4f0feda1de6ee0e26d0b2d36387b36d074c4edbd26bf375edb77dc22a9"
+    },
+    {
+      "source_id": "s0671",
+      "path": "core/beichen_hub/historical_attachments.py",
+      "selector": "python:items:class.HistoricalAttachments,function._kind,function._not_transient",
+      "sha256": "78fb9fa260d9dce7391b4611cf5006786ffebdf3d28217b67f74eb8cbb05775c"
+    },
+    {
+      "source_id": "s0672",
+      "path": "core/yichen_llm_workbench/v2/conversations/history.py",
+      "selector": "python:assignment:HISTORY_EVENT_VERSIONS",
+      "sha256": "6706d12ee13adc81e7f2ed69b0780cdb099fccc553c0cced4ef73d2794aa00b1",
+      "value": [1, 2]
+    },
+    {
+      "source_id": "s0673",
+      "path": "core/conversation_framework/session_history.py",
+      "selector": "python:items:method.SessionHistory.state",
+      "sha256": "db39447b078b5d241f154525a0b2dea5d748cfc5a42d3dc6e7c54d432834baf9"
+    },
+    {
+      "source_id": "s0674",
+      "path": "core/yichen_llm_workbench/v2/business_journal.py",
+      "selector": "python:assignment:BUSINESS_EVENT_SCHEMA",
+      "sha256": "86f6ddbacf2beb60589670c43add93d2aa032139cf76eac0083aee13cb7de717",
+      "value": 1
+    },
+    {
+      "source_id": "s0675",
+      "path": "core/beichen_hub/sequence_protocol/skill_resources.py",
+      "selector": "python:items:class.SkillResourceReader,function.read_standard_resource",
+      "sha256": "39325c5abbc1c017e4228330c068fb8331c68ae0a37283fba33bf9177b24d876"
+    },
+    {
+      "source_id": "s0676",
+      "path": "core/yichen_llm_workbench/v2/runtime_instances.py",
+      "selector": "python:items:definition._PASSIVE_HISTORY_DIRECTORIES,function._cleanup_managed_transactions,function._isolate_old_kernel,function.begin_clean_runtime_instance",
+      "sha256": "3a01d4385af1a943b4562d63a948bce7a1013c9b715db041eb48696d3368ee67"
+    },
+    {
+      "source_id": "s0677",
+      "path": "crates/yichen-resource/src/storage.rs",
+      "selector": "rust:items:fn.finalize_invalid_credential_resolution,fn.parse_invalid_credential_resolution_receipt,fn.validate_invalid_credential_catalog_runtime",
+      "sha256": "515dc0fde08887748b34534d3cb5209c96873db9493f17b6bdcdd63328b327b4"
+    },
+    {
+      "source_id": "s0678",
+      "path": "core/conversation_framework/native_host.py",
+      "selector": "python:items:method.NativeConversationHost._read_event_fields,method.NativeConversationHost._runtime_event",
+      "sha256": "33a3b850f256550dca931db7b29e1b1a8f5b159618c8e4c7fa59635c56b4779b"
+    },
+    {
+      "source_id": "s0679",
+      "path": "core/conversation_framework/citations.py",
+      "selector": "python:items:class.ConversationCitations,definition.PRIVATE_CITATIONS,function._closed_sources,function._final_text,function._open_evidence,function._public_target",
+      "sha256": "a15b549e174c63b52719439b8d18dbde4447a8c5b13861b61ec6d6fc7641d35d"
+    },
+    {
+      "source_id": "s0680",
+      "path": "core/shared/official_cli_agents.py",
+      "selector": "python:items:definition._VENDORS,function._default_settings,function._setting,function._vendor,method.OfficialCliAgents.__init__,method.OfficialCliAgents._read,method.OfficialCliAgents.enabled_options,method.OfficialCliAgents.save",
+      "sha256": "c2d745c99c9b944298a633c6c391cef857c392617db4f89eb1638f1c80d19eed"
+    },
+    {
+      "source_id": "s0681",
+      "path": "core/shared/official_cli_agents.py",
+      "selector": "python:items:function._local_path,method.OfficialCliAgents.__init__,method.OfficialCliAgents._profile,method.OfficialCliAgents._profile_base,method.OfficialCliAgents.for_native_owner",
+      "sha256": "0ef9aa0107de968e3d7be113fa38aa8d9e3ca78b0a01c419eaeaa1ee390fe10e"
+    },
+    {
+      "source_id": "s0682",
+      "path": "core/shared/official_cli_agents.py",
+      "selector": "python:items:function._agent_argv,method.OfficialCliAgents._environment,method.OfficialCliAgents.launch_login",
+      "sha256": "ff661988df47e0b6b1874d4bcfbdfc8b968746ea4a92bd4c91983554d73f2840"
+    },
+    {
+      "source_id": "s0683",
+      "path": "core/beichen_hub/native_frontend.py",
+      "selector": "python:items:method.NativePseudoFrontend.__init__,method.NativePseudoFrontend._handle_get,method.NativePseudoFrontend._handle_post,method.NativePseudoFrontend._require_official_cli_settings",
+      "sha256": "f67f7d24cff98db27abdc3ddd63dbd567a608782ae92b16bf93fbd95aaf13c9f"
+    },
+    {
+      "source_id": "s0684",
+      "path": "core/beichen_hub/sidecar_application.py",
+      "selector": "python:items:method.SidecarApplicationRuntime.handle_furnace_private",
+      "sha256": "73058e31e8878e0c8018156ad8ecfbc9824eb254c293ae14a3ff12c6d4576571"
+    },
+    {
+      "source_id": "s0685",
+      "path": "core/beichen_hub/furnace_private.py",
+      "selector": "python:items:method.FurnacePrivateOwner._cli_options",
+      "sha256": "0094afeda877ed35a5a8a1cc130d1528a43fa9276e6264bc6c0edfe4e73ff4cb"
+    },
+    {
+      "source_id": "s0686",
+      "path": "core/beichen_hub/capabilities/external_cli.py",
+      "selector": "python:items:method.ExternalCliProvider.__init__,method.ExternalCliProvider.service",
+      "sha256": "f65deb44a5670720f12c7960c7ec6b76f4e9016f06fd0c89d3c66e98548a53a1"
+    },
+    {
+      "source_id": "s0687",
+      "path": "core/shared/windows_mxc_paths.py",
+      "selector": "python:function:comparison_path",
+      "sha256": "a3adf93fe02de715357b5e0158acef73a156d4fe0af18b0d383b251720cb2c5f"
+    },
+    {
+      "source_id": "s0688",
+      "path": "core/beichen_hub/conversation_history.py",
+      "selector": "python:items:method.ConversationHistoryStore._native_citable_message,method.ConversationHistoryStore.native_public_citations,method.ConversationHistoryStore.record_native_public_citations",
+      "sha256": "741ecb7f40e5867fe05063f9f5857484d4336f1113022807f720621c38a73b89"
+    },
+    {
+      "source_id": "s0689",
+      "path": "core/beichen_hub/conversation_citations.py",
+      "selector": "python:module",
+      "sha256": "8cef68bfd3e681c6f5ab2cd37ffcd37570425d4ae3bfbd5aa8baca4e0584be84"
+    },
+    {
+      "source_id": "s0690",
+      "path": "core/beichen_hub/public_web.py",
+      "selector": "python:module",
+      "sha256": "7d77be5eb1e81059ab69c265b8df611c68ca0d1fc7fd72310c59a2a2b487e50b"
+    },
+    {
+      "source_id": "s0691",
+      "path": "core/beichen_hub/sidecar_application.py",
+      "selector": "python:items:method.SidecarApplicationRuntime._conversation_steps",
+      "sha256": "dd8f0e297cff161783e7a280fb45f853d40a60e0c5b6dcedf411eceba87ece06"
+    },
+    {
+      "source_id": "s0692",
+      "path": "core/beichen_hub/sidecar_application.py",
+      "selector": "python:items:method.SidecarApplicationRuntime._handle_native_conversation_session",
+      "sha256": "5b0ff8e0f4285761033f3f824c3fd60a3c92a42bbac2270f9ca014538412f4d4"
+    },
+    {
+      "source_id": "s0693",
+      "path": "core/beichen_hub/state_store/tool_execution_repository.py",
+      "selector": "python:items:method.SQLiteToolExecutionRepository._decode_binding,method.SQLiteToolExecutionRepository._decode_delivery_receipt,method.SQLiteToolExecutionRepository._decode_request,method.SQLiteToolExecutionRepository._decode_result,method.SQLiteToolExecutionRepository.delivered_public_web_results",
+      "sha256": "ce45d7d55444f626150e982667e93697949d80e807631e522ece2734e8197f0b"
+    },
+    {
+      "source_id": "s0694",
+      "path": "apps/yichen-desktop/src-tauri/src/browser_service/public_read.rs",
+      "selector": "rust:items:fn.beichen_conversation_citations,fn.checked_projection,fn.session_citations",
+      "sha256": "f03f2f0264182c0e075598bf69f7cb1fbdb6c1d6cbc6f8df62c6258177f2ece4"
+    },
+    {
+      "source_id": "s0695",
+      "path": "core/yichen_llm_workbench/v2/agent_runtime/argument_diagnostics.py",
+      "selector": "python:module",
+      "sha256": "1bcf51f41fec24f9a511058f0063363e2cc17e369107dcd7d809cd652c6325a5"
+    },
+    {
+      "source_id": "s0696",
+      "path": "core/yichen_llm_workbench/v2/agent_runtime/ledger.py",
+      "selector": "python:items:function._detail,function._number,function.usage_fact",
+      "sha256": "86efe172897db83108416b04a2a2444a6fe9c39d2dad9140b7f58ac383c848db"
+    },
+    {
+      "source_id": "s0697",
+      "path": "core/conversation_framework/project_archive_complete.py",
+      "selector": "python:items:function._resume_before_register,function.complete_skills,function.intent,function.prior_import",
+      "sha256": "087d16b44a6e65780dde817935fc5400599bd4b20d4e59d9e49b3cb21186fa64"
+    },
+    {
+      "source_id": "s0698",
+      "path": "core/conversation_framework/project_bound_skills.py",
+      "selector": "python:items:class.SkillNotStaged,function._install,function.verify_archive_inputs",
+      "sha256": "3062d34e88b59852001a493d6ae8bbab0155a5daa173ee2354cd3a94f4c2eee6"
+    },
+    {
+      "source_id": "s0699",
+      "path": "core/beichen_hub/contracts/schedule.py",
+      "selector": "python:items:class.ScheduleRegisteredAuthority,class.ScheduledTask",
+      "sha256": "56653c90608571a7baf7a82a225e0669b024227011a97624cfcd8a6c0bad0928"
+    },
+    {
+      "source_id": "s0700",
+      "path": "core/beichen_hub/scheduling/repository.py",
+      "selector": "python:items:method.SQLiteScheduleRepository._decode_task,method.SQLiteScheduleRepository._encode_task,method.SQLiteScheduleRepository.cancel,method.SQLiteScheduleRepository.update",
+      "sha256": "f134886084930e2dd6f92774f5b75de5fc2703038f96cfe63b07c958e1839b9d"
+    },
+    {
+      "source_id": "s0701",
+      "path": "core/conversation_framework/owner.py",
+      "selector": "python:items:method.ConversationFramework._finish_approval_locked,method.ConversationFramework._resolve_beichen_approval",
+      "sha256": "c198bdc9c934627ed0d7008e576008dd48f85b483db56d3c9a896ad4dace3ccc"
+    },
+    {
+      "source_id": "s0702",
+      "path": "core/conversation_framework/beichen_control.py",
+      "selector": "python:items:function._decision_receipt,function._progress",
+      "sha256": "8a6268bae77153f6040e2c9de9aef90d79ba1f64c787cf8bf23bdb93c935bcce"
+    },
+    {
+      "source_id": "s0703",
+      "path": "core/beichen_hub/state_store/run_repository.py",
+      "selector": "python:items:method.SQLiteRunRepository._decode_record,method.SQLiteRunRepository._encode_record,method.SQLiteRunRepository._register_interaction,method.SQLiteRunRepository._replace_state,method.SQLiteRunRepository.find_admitted_conversation_event",
+      "sha256": "00e88d1c2a1eadc1ed7a10fa68bf816a093cdb1406830f0073a14732cfce4eab"
+    },
+    {
+      "source_id": "s0704",
+      "path": "core/beichen_hub/run_repository.py",
+      "selector": "python:items:class.RunRecord,function.is_native_default_run",
+      "sha256": "b64394eb23e13f65e649546b74bc8c7f37c0758f3ab44a61b93edf9bfc8d3322"
+    },
+    {
+      "source_id": "s0705",
+      "path": "core/beichen_hub/state_store/response_outbox.py",
+      "selector": "python:items:method.SQLiteResponseOutboxRepository._decode_response,method.SQLiteResponseOutboxRepository._enqueue_in_transaction,method.SQLiteResponseOutboxRepository._prepared_delivery,method.SQLiteResponseOutboxRepository.checkpoint_framework_publication,method.SQLiteResponseOutboxRepository.claim,method.SQLiteResponseOutboxRepository.save_preparation",
+      "sha256": "f05addbc0bcfcc732a49802347050e9ad038664b57757073d73f41b0048bc06d"
+    },
+    {
+      "source_id": "s0706",
+      "path": "core/beichen_hub/contracts/interaction.py",
+      "selector": "python:module",
+      "sha256": "b1627d218a393122aca4a7bf8b6e02656f533eb41c5723442c638c47ec361e18"
+    },
+    {
+      "source_id": "s0707",
+      "path": "core/beichen_hub/contracts/event.py",
+      "selector": "python:items:class.InteractionResponsePayload",
+      "sha256": "4749ef43d15c6220895fb0e0c1765f68a1f33fc4399e98bc8280a031234d8a99"
+    },
+    {
+      "source_id": "s0708",
+      "path": "core/beichen_hub/contracts/run.py",
+      "selector": "python:items:class.PendingInteraction",
+      "sha256": "8d7a1c89dfa19ac9ea8addeac7c360b3c8339824b59190264aca213262b53f66"
+    },
+    {
+      "source_id": "s0709",
+      "path": "core/beichen_hub/contracts/response.py",
+      "selector": "python:items:class.ResponseInputRequestItem",
+      "sha256": "ae8a2b82f7c1ca3665dde543e3a3a4918093e4e38c54271760b9442de6b063ab"
+    },
+    {
+      "source_id": "s0710",
+      "path": "core/beichen_hub/contracts/agent.py",
+      "selector": "python:items:class.AgentApprovedToolFollowup,class.AgentPendingConfirmation,class.AgentPendingInput,class.AgentPendingModelConfirmation,class.AgentSession",
+      "sha256": "b551c7345e20e54c6262674d5006fdce7e8b39e5f578bc1178f3ab9b806da95b"
+    },
+    {
+      "source_id": "s0711",
+      "path": "core/beichen_hub/state_store/agent_session_repository.py",
+      "selector": "python:items:method.SQLiteAgentSessionRepository._decode,method.SQLiteAgentSessionRepository._insert,method.SQLiteAgentSessionRepository._update",
+      "sha256": "ce04dc7d1eb5114c84ceb29cadb29ca2352bda4574389b9d08d66e816335a1f7"
+    },
+    {
+      "source_id": "s0712",
+      "path": "core/llm_core/llm_manager.py",
+      "selector": "python:items:method.LLMManager.publish,method.RouteSnapshot.interaction_binding",
+      "sha256": "f2a502777de6c43245d94a107eb09d056d93cf7564ba797936c4031b975e5cbb"
+    },
+    {
+      "source_id": "s0713",
+      "path": "core/beichen_hub/processor.py",
+      "selector": "python:items:method.RunModelSnapshot.interaction_binding",
+      "sha256": "505ade0c660ed9ceb04074d7584ebccc1bf4e00c6c7e77f682162519293f0551"
+    },
+    {
+      "source_id": "s0714",
+      "path": "core/beichen_hub/coordinator.py",
+      "selector": "python:items:method.RunCoordinator._transition_current,method.RunCoordinator.admitted_model_snapshot",
+      "sha256": "2444519ab0b23f529b00121745d4cc8642d469734b076cead0145672ae4d19d2"
+    },
+    {
+      "source_id": "s0715",
+      "path": "core/beichen_hub/conversation_context.py",
+      "selector": "python:items:function.conversation_source_event,function.native_dialogue_scope,function.native_history_event,method.ConversationContext._native_attachments",
+      "sha256": "769999f2e6d179a652be7cb2af9d2de3c62b4b52248d167a8ea7017d9100ae46"
+    },
+    {
+      "source_id": "s0716",
+      "path": "core/beichen_hub/connectors/onebot_server.py",
+      "selector": "python:items:method.OneBotReverseWebSocketServer._interaction_response_event,method.OneBotReverseWebSocketServer._restore_delivered_interactions,method.OneBotReverseWebSocketServer._valid_interactions",
+      "sha256": "74e0edd7821eb2ded1755996bf493ac297d2259cfe10d96bd6603e8f0e3a6d13"
+    },
+    {
+      "source_id": "s0717",
+      "path": "core/beichen_hub/information_control/adapters.py",
+      "selector": "python:items:method.LegacyInboundEventAdapter._content",
+      "sha256": "9c6e1ad972d7cf984d4dd300494da0f9bac0ddbc05ab566cbe859d2dd80fbf3f"
+    },
+    {
+      "source_id": "s0718",
+      "path": "apps/yichen-maintenance/src/manifest/local_023_to_024.rs",
+      "selector": "rust:items:fn.admits,fn.classify_bound_pair,fn.classify_review,fn.exact_source,fn.only_reviewed_database_advances,fn.parse,fn.reserves,fn.support_digest,fn.targets,fn.validate_archived_source,struct.Review,struct.ReviewedItem",
+      "sha256": "e292e4db82382b6c87e5ec6a13f45f54e0fc81288913e76cfedeafb1e7552740"
+    },
+    {
+      "source_id": "s0719",
+      "path": "apps/yichen-maintenance/src/main.rs",
+      "selector": "rust:items:fn.require_platform,fn.run,fn.run_entry",
+      "sha256": "d8ce9e21817dc9cd4cfb3a6d44a48992cf2ec2ec6d19f6a2703efc504d49fa93"
+    },
+    {
+      "source_id": "s0720",
+      "path": "core/beichen_hub/contracts/outbound.py",
+      "selector": "python:items:class.OutboundIntent,class.OutboundSendRequest,definition.OutboundMentionTarget,function._single_mention_target,function.outbound_text_digest,function.validate_outbound_mention_route",
+      "sha256": "f6b913c50752b3c56670232fd515044a6348596950197cd65a095ebfca39901d"
+    },
+    {
+      "source_id": "s0721",
+      "path": "core/beichen_hub/state_store/outbound.py",
+      "selector": "python:items:method.SQLiteOutboundIntentRepository._decode,method.SQLiteOutboundIntentRepository._encode_intent,method.SQLiteOutboundIntentRepository._request_hash,method.SQLiteOutboundIntentRepository._updated,method.SQLiteOutboundIntentRepository._write_transition,method.SQLiteOutboundIntentRepository.prepare,method.SQLiteOutboundIntentRepository.recover_incomplete,method.SQLiteOutboundIntentRepository.transition",
+      "sha256": "64b2b1a9a42a100107ecace4ba3e995e6c7cdd63931ed4785ca918d89d692c08"
+    },
+    {
+      "source_id": "s0722",
+      "path": "core/beichen_hub/delivery.py",
+      "selector": "python:items:function._framework_checkpoint_preparation",
+      "sha256": "10d8c7be17a0da258dcea0fc7178ab37d94b6f36b8d50cced1503b4d73fc1235"
+    },
+    {
+      "source_id": "s0723",
+      "path": "core/beichen_hub/framework_channel.py",
+      "selector": "python:items:function._guest_media_part_fits,function._guest_publication_parts,function._media_text_chunks,function._outbound_text_parts,function._outbox_response_parts,function._part_id,function._response_parts,function._text_parts,method.FrameworkChannelService._settle_intent,method.FrameworkChannelService.claim,method.FrameworkChannelService.handle,method.FrameworkChannelService.history,method.FrameworkChannelService.settle",
+      "sha256": "bdab9a7fc8a8013daa4b6d27d33285fbe69165d906afb063e0314c5f89b7b31a"
+    },
+    {
+      "source_id": "s0724",
+      "path": "apps/yichen-desktop/src-tauri/src/guest_framework_relay.rs",
+      "selector": "rust:items:fn.guest_part_publication_id,fn.relay_peer,struct.GuestFrameworkDelivery",
+      "sha256": "d8dd5ea552acc94874f096e0bd476dd694a8c2cc9619fa9577b52c37f8db2427"
+    },
+    {
+      "source_id": "s0725",
+      "path": "apps/yichen-desktop/src-tauri/src/guest_framework_media.rs",
+      "selector": "rust:items:fn.legacy_publish,fn.publication_text,fn.publish,fn.receipt,fn.supported",
+      "sha256": "12c619666a640ed63020895d9eaa68bc9b47dbdb65bdd3ac68514f5181815343"
+    },
+    {
+      "source_id": "s0726",
+      "path": "crates/yichen-contracts/src/conversation_guest_media.rs",
+      "selector": "rust:items:fn.part_id,fn.valid_batch_part,impl.ConversationGuestPublicationPartId,struct.ConversationGuestPublicationPartId",
+      "sha256": "8a01e7aadf8a385767a3295a7428b80dcba569ca5be98df8f363d877be92491a"
+    },
+    {
+      "source_id": "s0727",
+      "path": "core/conversation_framework/design_document_store.py",
+      "selector": "python:class:DesignDocumentStore",
+      "sha256": "b2ac6df52da4add7da3d61ae20700e572dc39687c90003d915c225535dee66dd"
+    },
+    {
+      "source_id": "s0728",
+      "path": "core/conversation_framework/design_document_store.py",
+      "selector": "python:assignment:_APPLICATION_ID",
+      "sha256": "f7dc52b48e476c99c6c421c66b080f713058d8736a26f206d5ebd5eb257ab189",
+      "value": 1497580612
+    },
+    {
+      "source_id": "s0729",
+      "path": "core/conversation_framework/design_document_store.py",
+      "selector": "python:assignment:_VERSION",
+      "sha256": "e96eebfc7e7ec471a5019614db1852fc9a1e50b543015c9b1d68f2495eeaad34",
+      "value": 1
+    },
+    {
+      "source_id": "s0730",
+      "path": "core/conversation_framework/design_documents.py",
+      "selector": "python:items:class.DesignSession,class.DesignSessionCreate,method.DesignDocuments._anchor,method.DesignDocuments._create,method.DesignDocuments._create_session,method.DesignDocuments._design_markers,method.DesignDocuments._list_sessions,method.DesignDocuments._owned,method.DesignDocuments.allows_session_create,method.DesignDocuments.contains",
+      "sha256": "68578b12e57a84c8db25be4c26934f5e97bf6a9bada57c8d9d5cb944a2553c6f"
+    },
+    {
+      "source_id": "s0731",
+      "path": "core/conversation_framework/design_documents.py",
+      "selector": "python:items:class.DesignCreateFile,class.DesignDocuments,class.DesignFileInfo,class.DesignMaterialRead,class.DesignMaterialTarget,class.DesignPage,class.DesignWritePages,class._DesignKey,class._WriteResult,function._file,function._file_info,function._file_title,function._files,function._owner_key,function._pages,function._text,function._window,function._wire_size,function._write_token,function.design_tool_arguments",
+      "sha256": "503e38be000a6dcfa3b574586963be03a8e0a94cfd020a2d087c4797601ab0b2"
+    },
+    {
+      "source_id": "s0732",
+      "path": "core/conversation_framework/native_host.py",
+      "selector": "python:items:method.NativeConversationHost._allow_logical_session_create,method.NativeConversationHost._execute_design_tool,method.NativeConversationHost._local_host_command_context,method.NativeConversationHost._native_request,method.NativeConversationHost._read_design_template,method.NativeConversationHost._session_allowed,method.NativeConversationHost.invocation,method.NativeConversationHost.is_private_design",
+      "sha256": "43993ddfe83b188db083dc8a643da7575c86743498cb900cf42b9e458abbe1f2"
+    },
+    {
+      "source_id": "s0733",
+      "path": "apps/yichen-desktop/src-tauri/src/llm_workbench.rs",
+      "selector": "rust:fn:activate_person_for_startup",
+      "sha256": "f3fcaee8a85fdc0639ad33f97c3ef14a0fa6e3d1c3f577b9d0313680d8d08bb9"
+    },
+    {
+      "source_id": "s0734",
+      "path": "core/resource_database/db_ocr_document.py",
+      "selector": "python:module",
+      "sha256": "2a6d8eb345349d05376b96ebfb52c376d8aca750d5d62a6978048a1844d7c803"
+    },
+    {
+      "source_id": "s0735",
+      "path": "apps/yichen-desktop/src-tauri/src/resource_index_ocr.rs",
+      "selector": "rust:items:fn.check_snapshot,fn.checked_page,fn.image_path,fn.local_ocr_enabled,fn.original_snapshot,fn.page_for_request,impl.OcrAuthority,struct.Admission",
+      "sha256": "e75fbb26807b8cff76ad9f94df6236438e090b6896c21e53efdcae440b6dee09"
+    },
+    {
+      "source_id": "s0736",
+      "path": "apps/yichen-desktop/src-tauri/src/resource_index_slice_tasks.rs",
+      "selector": "rust:module",
+      "sha256": "5f606b879c18ba55a52e326ed369631fb66e8b5cfccdd37b9143504629e0ee2c"
+    },
+    {
+      "source_id": "s0737",
+      "path": "core/resource_database/db_material_pdf.py",
+      "selector": "python:module",
+      "sha256": "7fbb362dee3d1369b0dd481d4990e62b987195d9745b44c4d2636973c0b991cb"
+    },
+    {
+      "source_id": "s0738",
+      "path": "core/conversation_framework/design_settings.py",
+      "selector": "python:module",
+      "sha256": "7c215cd428560a9179c0ab5ededaac3c37f5fdf43a3499c281076fbfa9005dfd"
+    },
+    {
+      "source_id": "s0739",
+      "path": "core/conversation_framework/design_materials.py",
+      "selector": "python:module",
+      "sha256": "86e41153e6055389814ed6ca7a2571ee44d52b1e03a0387ecd812b889b84d64e"
     }
   ],
   "owners": [
@@ -3852,25 +4486,27 @@
           },
           "scope_binding": "identity_sidecar",
           "writer_bindings": [
-            "s0078"
+            "s0078", "s0688", "s0689", "s0690", "s0691"
           ],
           "reader_bindings": [
-            "s0078"
+            "s0078", "s0688", "s0689", "s0690", "s0692", "s0694", "s0715"
           ],
           "format_descriptor": {
             "kind": "unversioned_codec"
           },
           "codec_bindings": [
-            "s0078"
+            "s0078", "s0688", "s0689", "s0690"
           ],
-          "dependencies": [],
+          "dependencies": [
+            "leaf:beichen.runtime_state/sqlite"
+          ],
           "preservation": "pending_responsibility",
           "probe_binding": {
             "reader_bindings": [
-              "s0078"
+              "s0078", "s0688", "s0689", "s0690", "s0692", "s0694", "s0715"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
+            "gap": "Native history alone adds optional public citations for confirmed final messages. Existing messages are not backfilled; close deletes the private association. Authenticated packaged upgrade, site recheck, recovery and rollback remain unverified."
           },
           "admission_status": "same_contract_only"
         },
@@ -3883,30 +4519,81 @@
               "runtime_state/beichen_hub/framework_conversation_history.sqlite3"
             ],
             "construction_sources": [
-              "s0078", "s0331"
+              "s0078", "s0331", "s0723"
             ]
           },
           "scope_binding": "identity_sidecar",
           "writer_bindings": [
-            "s0078", "s0331"
+            "s0078", "s0331", "s0723", "s0724", "s0725"
           ],
           "reader_bindings": [
-            "s0078", "s0331"
+            "s0078", "s0331", "s0723", "s0724", "s0725", "s0726"
           ],
           "format_descriptor": {
             "kind": "unversioned_codec"
           },
           "codec_bindings": [
-            "s0078", "s0331"
+            "s0078", "s0331", "s0723", "s0724", "s0726"
           ],
-          "dependencies": [],
+          "dependencies": [
+            "leaf:beichen.runtime_state/sqlite"
+          ],
           "preservation": "pending_responsibility",
           "probe_binding": {
             "reader_bindings": [
-              "s0078", "s0331"
+              "s0078", "s0331", "s0723", "s0724", "s0725", "s0726"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
+            "gap": "Keep Framework part ordinals and confirmed platform receipts with the matching outbox preparation. The table and history path are unchanged; old unmarked batches keep their original part projection. Authenticated packaged reopen and recovery remain unverified."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "original-attachment-recovery",
+          "parent": null,
+          "root_binding": {
+            "root_id": "BEICHEN",
+            "paths": [
+              "runtime_state/beichen_hub/conversation_original_cache.sqlite3",
+              "runtime_state/beichen_hub/conversation_original_cache.sqlite3-journal"
+            ],
+            "construction_sources": [
+              "s0247",
+              "s0465",
+              "s0671"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0670",
+            "s0671"
+          ],
+          "reader_bindings": [
+            "s0670",
+            "s0671",
+            "s0715"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0670",
+            "s0671"
+          ],
+          "dependencies": [
+            "leaf:beichen.conversation_history/beichen",
+            "leaf:beichen.runtime_state/sqlite",
+            "leaf:yichen.transfer/submitted-media"
+          ],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0670",
+              "s0671",
+              "s0715"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "A bounded, expiring recovery copy, not the user's original. Preserve the closed SQLite database with any recovery journal, owner, workspace, source, attachment and digest; recovery cannot refresh TTL or grant reads. Verify revoked or expired entries stay unservable and no unrelated originals are deleted."
           },
           "admission_status": "same_contract_only"
         }
@@ -5369,6 +6056,141 @@
       ]
     },
     {
+      "owner": "beichen.resource_knowledge",
+      "leaves": [
+        {
+          "leaf_id": "learned-sources",
+          "parent": null,
+          "root_binding": {
+            "root_id": "BEICHEN",
+            "paths": [
+              "runtime_state/beichen_hub/resource_knowledge/{hash}/learned.json"
+            ],
+            "construction_sources": [
+              "s0001",
+              "s0658",
+              "s0659",
+              "s0661"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0658"
+          ],
+          "reader_bindings": [
+            "s0658",
+            "s0659"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0658"
+          ],
+          "dependencies": [
+            "leaf:yichen.identity/profile"
+          ],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0658",
+              "s0659"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Preserve source-kind and source-ID completion marks separately from authoritative XingShi entries. A missing mark is not evidence of failed or unperformed writing. Cold owner readback and source identity continuity remain distinct from installed backup verification."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "settings",
+          "parent": null,
+          "root_binding": {
+            "root_id": "BEICHEN",
+            "paths": [
+              "runtime_state/beichen_hub/resource_knowledge/{hash}/settings.json"
+            ],
+            "construction_sources": [
+              "s0001",
+              "s0659",
+              "s0661"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0659",
+            "s0660"
+          ],
+          "reader_bindings": [
+            "s0659",
+            "s0660"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0660"
+          ],
+          "dependencies": [
+            "leaf:yichen.identity/profile"
+          ],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0659",
+              "s0660"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "The authenticated sidecar owner hashes the person and workspace. Verify cold readback of non-default prompts and fields, no cross-scope fallback, and no automatic rewrite of stored legacy input. Shell settings are not adopted."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "unverified-writes",
+          "parent": null,
+          "root_binding": {
+            "root_id": "BEICHEN",
+            "paths": [
+              "runtime_state/beichen_hub/resource_knowledge/{hash}/unverified-writes/knowledge_{id}.json"
+            ],
+            "construction_sources": [
+              "s0001",
+              "s0658",
+              "s0659",
+              "s0661"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0658"
+          ],
+          "reader_bindings": [
+            "s0658",
+            "s0659"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0658"
+          ],
+          "dependencies": [
+            "leaf:beichen.runtime_state/sqlite",
+            "root:DATA"
+          ],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0658",
+              "s0659"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Keep original task kind and Run identity for any unsettled write. Cold readback is an unconfirmed observation, not a succeeded write or authority to create a new Run. Preserve separately from web page scratch and verify against the original owner."
+          },
+          "admission_status": "same_contract_only"
+        }
+      ]
+    },
+    {
       "owner": "beichen.runtime_state",
       "leaves": [
         {
@@ -5394,7 +6216,26 @@
             "s0533",
             "s0534",
             "s0536",
-            "s0557"
+            "s0557",
+            "s0699",
+            "s0700",
+            "s0703",
+            "s0704",
+            "s0705",
+            "s0706",
+            "s0707",
+            "s0708",
+            "s0709",
+            "s0710",
+            "s0711",
+            "s0712",
+            "s0713",
+            "s0714",
+            "s0716",
+            "s0717",
+            "s0721",
+            "s0722",
+            "s0723"
           ],
           "reader_bindings": [
             "s0045",
@@ -5402,7 +6243,28 @@
             "s0479",
             "s0490",
             "s0533",
-            "s0536"
+            "s0536",
+            "s0693",
+            "s0699",
+            "s0700",
+            "s0703",
+            "s0704",
+            "s0705",
+            "s0706",
+            "s0707",
+            "s0708",
+            "s0709",
+            "s0710",
+            "s0711",
+            "s0712",
+            "s0713",
+            "s0714",
+            "s0715",
+            "s0716",
+            "s0720",
+            "s0721",
+            "s0722",
+            "s0723"
           ],
           "format_descriptor": {
             "kind": "integer",
@@ -5421,7 +6283,24 @@
             "s0045",
             "s0047",
             "s0478",
-            "s0479"
+            "s0479",
+            "s0699",
+            "s0700",
+            "s0703",
+            "s0704",
+            "s0705",
+            "s0706",
+            "s0707",
+            "s0708",
+            "s0709",
+            "s0710",
+            "s0711",
+            "s0712",
+            "s0713",
+            "s0720",
+            "s0721",
+            "s0722",
+            "s0723"
           ],
           "dependencies": [],
           "preservation": "pending_responsibility",
@@ -5432,10 +6311,31 @@
               "s0479",
               "s0490",
               "s0533",
-              "s0536"
+              "s0536",
+              "s0693",
+              "s0699",
+              "s0700",
+              "s0703",
+              "s0704",
+              "s0705",
+              "s0706",
+              "s0707",
+              "s0708",
+              "s0709",
+              "s0710",
+              "s0711",
+              "s0712",
+              "s0713",
+              "s0714",
+              "s0715",
+              "s0716",
+              "s0720",
+              "s0721",
+              "s0722",
+              "s0723"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "The active SQLite shape is V31. The owner migrates legacy V29 through V30 before use; this is not direct V29 read/write support. Authenticated packaged upgrade and recovery remain unverified. A native explicit single-field update can reconcile the original passive Skill/Ability aliases in one existing flags CAS; no new table or revision family."
+            "gap": "SQLite V31 and its migrations stay unchanged. Keep schedule and interaction state, outbound idempotency, and confirmed guest part checkpoints with their Run and owner. Omitted mentions and unmarked batches keep their old representation. No in-place downgrade, implicit authority or model switch; an unmatched old external wait stops before effects. Authenticated packaged upgrade and recovery unverified."
           },
           "admission_status": "same_contract_only"
         }
@@ -5583,7 +6483,8 @@
             "s0537",
             "s0538",
             "s0592",
-            "s0593"
+            "s0593",
+            "s0675"
           ],
           "format_descriptor": {
             "kind": "tuple",
@@ -5669,7 +6570,8 @@
             "s0537",
             "s0538",
             "s0592",
-            "s0594"
+            "s0594",
+            "s0675"
           ],
           "dependencies": [
             "leaf:beichen.sequence/author-registration"
@@ -5690,10 +6592,11 @@
               "s0537",
               "s0538",
               "s0592",
-              "s0593"
+              "s0593",
+              "s0675"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "Original immutable store holds protocol revisions and tool_<manifest_hash> candidates. Workbench edits reuse checked materials, required paths and original manifest versions. Standard Skill members and display metadata are passive. Project navigation writes one SKILL.md candidate here; its registered head and operation receipt belong to the tool author database. Installed upgrade and rollback remain unverified."
+            "gap": "Immutable protocol and tool_<manifest_hash> candidates retain checked paths and original manifest versions. Standard Skill metadata is passive. Project navigation stages SKILL.md here; its head and operation receipt belong to the author database. Resource reads require the authorized registered project and resolve the exact candidate tree. Installed upgrade and rollback remain unverified."
           },
           "admission_status": "same_contract_only"
         },
@@ -5971,7 +6874,7 @@
               "s0062"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
+            "gap": "Read legacy group_require_trigger=false as trigger-required without changing disk on load. Explicit revision-checked updates keep the legacy Boolean key and other fields. Authenticated packaged reopen and recovery remain unverified."
           },
           "admission_status": "same_contract_only"
         },
@@ -6193,6 +7096,117 @@
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "note-format-preference",
+          "parent": null,
+          "root_binding": {
+            "root_id": "BEICHEN",
+            "paths": [
+              "runtime_state/beichen_hub/note-format-{hash}.json"
+            ],
+            "construction_sources": [
+              "s0001",
+              "s0247",
+              "s0642",
+              "s0667"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0641",
+            "s0642"
+          ],
+          "reader_bindings": [
+            "s0641",
+            "s0642"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0641",
+            "s0642"
+          ],
+          "dependencies": [
+            "leaf:yichen.identity/profile"
+          ],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0641",
+              "s0642"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Original Beichen person sidecar with an additional person/workspace hash. Missing only defaults to DOCX. Verify cold readback, denied and stale commits, corrupted bytes left unchanged and isolation from Workbench; whole Data backup must preserve the exact leaf."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "official-cli-antigravity-policy",
+          "parent": "official-cli-vendor-profiles",
+          "root_binding": {
+            "root_id": "OFFICIAL_CLI_PROFILES",
+            "paths": ["antigravity/home/.gemini/antigravity-cli/settings.json"],
+            "construction_sources": ["s0681", "s0682", "s0687"]
+          },
+          "scope_binding": "os_user",
+          "writer_bindings": ["s0682"],
+          "reader_bindings": ["s0682"],
+          "format_descriptor": {"kind": "unversioned_codec"},
+          "codec_bindings": ["s0682"],
+          "dependencies": ["leaf:beichen.settings/official-cli-vendor-profiles"],
+          "preservation": "derived_with_authority",
+          "probe_binding": {
+            "reader_bindings": ["s0682"],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Non-secret fixed policy for the pinned Antigravity CLI profile only. Yichen may reconcile this exact file, not any vendor authentication bytes, adjacent config or temporary directories. Installed reopen and upgrade remain unverified."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "official-cli-settings",
+          "parent": null,
+          "root_binding": {
+            "root_id": "BEICHEN",
+            "paths": ["runtime_state/official_cli_agents/settings.v1.json"],
+            "construction_sources": ["s0001", "s0247", "s0573", "s0661", "s0680", "s0683", "s0684", "s0686"]
+          },
+          "scope_binding": "identity_sidecar",
+          "writer_bindings": ["s0680", "s0683"],
+          "reader_bindings": ["s0680", "s0683", "s0684", "s0685", "s0686"],
+          "format_descriptor": {"kind": "unversioned_codec"},
+          "codec_bindings": ["s0680"],
+          "dependencies": [],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": ["s0680", "s0683"],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Exact revision and enabled/model/effort per vendor, no credential or executable path. The filename has a V1 suffix, not an inline version field. Absent defaults to disabled; corrupt bytes do not. Installed nonempty reopen and upgrade remain unverified."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "official-cli-vendor-profiles",
+          "parent": null,
+          "root_binding": {
+            "root_id": "OFFICIAL_CLI_PROFILES",
+            "paths": ["antigravity/home", "claude_code/config", "claude_code/home", "codex/config", "codex/home"],
+            "construction_sources": ["s0681", "s0682", "s0687"]
+          },
+          "scope_binding": "os_user",
+          "writer_bindings": ["s0682"],
+          "reader_bindings": ["s0682"],
+          "format_descriptor": {"kind": "external_format", "name": "Opaque vendor CLI profiles; bindings identify the delegated process, not a Yichen credential reader or writer"},
+          "codec_bindings": ["s0682"],
+          "dependencies": [],
+          "preservation": "opaque_authority",
+          "probe_binding": {
+            "reader_bindings": ["s0682"],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Same OS user and original canonical Beichen path only. The authenticated native layout must exclude all overlap with Data. Preserve in place outside DataOnlyV2; no traversal, capture, copy, restore, import, deletion or login replay. Do not inspect or back up the vendor keyring. A changed binding requires vendor sign-in. No work or tmp adoption; real credential continuity is unverified."
           },
           "admission_status": "same_contract_only"
         },
@@ -7641,6 +8655,43 @@
           "admission_status": "same_contract_only"
         },
         {
+          "leaf_id": "design-documents",
+          "parent": null,
+          "root_binding": {
+            "root_id": "WORKBENCH",
+            "paths": [
+              "conversation_framework/design_documents/documents-v1.sqlite3",
+              "conversation_framework/design_documents/documents-v1.sqlite3-journal"
+            ],
+            "construction_sources": ["s0377", "s0727", "s0731", "s0733"]
+          },
+          "scope_binding": "identity_sidecar",
+          "writer_bindings": ["s0408", "s0530", "s0727", "s0731", "s0732", "s0738", "s0739"],
+          "reader_bindings": ["s0530", "s0727", "s0730", "s0731", "s0732", "s0738", "s0739"],
+          "format_descriptor": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "name": "sqlite_application_id",
+                "descriptor": {"kind": "integer", "read_versions": [1497580612], "write_versions": [1497580612], "source_bindings": ["s0728"]}
+              },
+              {
+                "name": "sqlite_user_version",
+                "descriptor": {"kind": "integer", "read_versions": [1], "write_versions": [1], "source_bindings": ["s0729"]}
+              }
+            ]
+          },
+          "codec_bindings": ["s0727", "s0731", "s0738", "s0739"],
+          "dependencies": ["leaf:yichen.conversation_framework/directory-and-permissions", "leaf:yichen.conversation_framework/history-and-queue"],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": ["s0530", "s0727", "s0730", "s0731", "s0732", "s0738", "s0739"],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Pages, exact write receipts, settings and media share SQLite V1. Source and MIME columns are additive on approved public import; old MP4 rows and reads stay intact. Multiple conversations share the original document key, never history or draft keys. Cold-copy the database and rollback journal with the directory and history. Reads never add tables or columns. No WAL/SHM. Source tests are not installed upgrade or rollback evidence."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
           "leaf_id": "directory-and-permissions",
           "parent": null,
           "root_binding": {
@@ -7663,7 +8714,10 @@
             "s0596",
             "s0598",
             "s0599",
-            "s0603"
+            "s0603",
+            "s0697",
+            "s0698",
+            "s0730"
           ],
           "reader_bindings": [
             "s0378",
@@ -7674,15 +8728,20 @@
             "s0598",
             "s0599",
             "s0603",
-            "s0605"
+            "s0605",
+            "s0697",
+            "s0698",
+            "s0730"
           ],
           "format_descriptor": {
             "kind": "integer",
             "read_versions": [
-              1
+              1,
+              2
             ],
             "write_versions": [
-              1
+              1,
+              2
             ],
             "source_bindings": [
               "s0379"
@@ -7702,7 +8761,9 @@
             "s0601",
             "s0602",
             "s0603",
-            "s0605"
+            "s0605",
+            "s0697",
+            "s0698"
           ],
           "dependencies": [
             "leaf:yichen.conversation_framework/agent-relationships",
@@ -7722,10 +8783,13 @@
               "s0598",
               "s0599",
               "s0603",
-              "s0605"
+              "s0605",
+              "s0697",
+              "s0698",
+              "s0730"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "Catalog V1 omits unset project_plugin/project_plugin_pending; the 0.2.1 strict reader rejects either when present. Archive import stages project/session IDs and original agent publication; its receipt holds plugin ID, file signature, directory identity and digest (not draft text). Accepted withdrawal can leave a retryable local cleanup intent. Prepared or active bindings do not import authority. Frozen installed upgrade/recovery and backward compatibility are not established."
+            "gap": "Preserve V1 rows; new project Skill/settings records use V2. No downgrade. Only private receipts link multiple design conversations to the original document session. Directory order stays optional; old fingerprints stay valid. Confirmed same-bundle continuation after stage failure requires register_dispatched=false. Never redispatch other retired, pending or old registrations. Exact IDs, grants and cold restore still need verification."
           },
           "admission_status": "same_contract_only"
         },
@@ -7832,7 +8896,12 @@
             "s0599",
             "s0606",
             "s0617",
-            "s0618"
+            "s0618",
+            "s0678",
+            "s0679",
+            "s0695",
+            "s0696",
+            "s0701"
           ],
           "reader_bindings": [
             "s0382",
@@ -7846,10 +8915,17 @@
             "s0527",
             "s0599",
             "s0606",
-            "s0617"
+            "s0617",
+            "s0673",
+            "s0678",
+            "s0679",
+            "s0702"
           ],
           "format_descriptor": {
-            "kind": "unversioned_codec"
+            "kind": "integer",
+            "read_versions": [1, 2],
+            "write_versions": [1, 2],
+            "source_bindings": ["s0672"]
           },
           "codec_bindings": [
             "s0382",
@@ -7865,7 +8941,14 @@
             "s0599",
             "s0606",
             "s0617",
-            "s0618"
+            "s0618",
+            "s0673",
+            "s0678",
+            "s0679",
+            "s0695",
+            "s0696",
+            "s0701",
+            "s0702"
           ],
           "dependencies": [
             "leaf:beichen.sequence/author-registration",
@@ -7888,10 +8971,14 @@
               "s0527",
               "s0599",
               "s0606",
-              "s0617"
+              "s0617",
+              "s0673",
+              "s0678",
+              "s0679",
+              "s0702"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "V1 history retains public items, queue, usage, approvals and private effect locators. Only original MCP/edit receipts settle effects; no delivery proof, retained grant or replay. Import and confirmed-prefix branches seed fresh text, not actors or tasks. Target reads legacy context.state; new window facts, partial_answer, incomplete items and actor-bound continuations change semantics. The 0.2.1 public reader exposes private continuation fields. No downgrade."
+            "gap": "Ordinary V1 and private question, promotion and approval-feedback V2 events coexist. Keep the old prefix. Beichen decisions and answers are not human approvals; the private operation correlation is withheld from desktop events. Restore exact owner and history without inferring receipts, granting access or replaying a decision. Old readers do not know the private projection. No in-place downgrade."
           },
           "admission_status": "same_contract_only"
         },
@@ -7977,6 +9064,52 @@
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "V1 historical registry shape only. The current native host reads original owner records without a write lock, probe, new registration, process launch or execution route. External executables are neither copied nor deleted."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "note-format-preference",
+          "parent": null,
+          "root_binding": {
+            "root_id": "WORKBENCH",
+            "paths": [
+              "conversation_framework/note-format-{hash}.json"
+            ],
+            "construction_sources": [
+              "s0001",
+              "s0377",
+              "s0406",
+              "s0643"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0641",
+            "s0643"
+          ],
+          "reader_bindings": [
+            "s0641",
+            "s0643"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0641",
+            "s0643"
+          ],
+          "dependencies": [
+            "leaf:yichen.conversation_framework/directory-and-permissions",
+            "leaf:yichen.identity/profile"
+          ],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0641",
+              "s0643"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Original Workbench person sidecar with an additional person/workspace hash. Missing only defaults to DOCX. Verify confirmation, cold readback, same-path revision conflict and inaccessible data; no inference of a project directory grant or a Beichen preference."
           },
           "admission_status": "same_contract_only"
         },
@@ -8330,6 +9463,31 @@
           "admission_status": "same_contract_only"
         },
         {
+          "leaf_id": "project-bound-skill-archives",
+          "parent": null,
+          "root_binding": {
+            "root_id": "WORKBENCH",
+            "paths": ["project_bound_skill_material/{id}/{hash}/skill-{id}.zip"],
+            "construction_sources": ["s0377", "s0638", "s0639", "s0640"]
+          },
+          "scope_binding": "identity_sidecar",
+          "writer_bindings": ["s0639"],
+          "reader_bindings": ["s0639", "s0640"],
+          "format_descriptor": {"kind": "opaque_bytes"},
+          "codec_bindings": ["s0638", "s0639", "s0640"],
+          "dependencies": [
+            "leaf:beichen.sequence/author-registration",
+            "leaf:yichen.conversation_framework/directory-and-permissions"
+          ],
+          "preservation": "opaque_authority",
+          "probe_binding": {
+            "reader_bindings": ["s0639", "s0640"],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Exact selected Skill ZIP bytes scoped to the original plugin, import or mutation pin, and Skill slot. Retained material does not grant use or prove registration. An unknown outcome must be reconciled using the original Sequence receipt. Installed forward reopen and data-safe downgrade are not signed off."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
           "leaf_id": "project-directory-grants",
           "parent": null,
           "root_binding": {
@@ -8538,6 +9696,28 @@
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "User-selected original folders are external. Archive choose creates a fresh yichen-project-<project>/root-<slot> subtree under the chosen parent and copies selected members; bind records identity only and does not overwrite existing contents. Later authorized edits can change the original. Neither revocation nor uninstall removes these files; no backup or restore of external originals is asserted."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "project-pages",
+          "parent": null,
+          "root_binding": {
+            "root_id": "WORKBENCH",
+            "paths": ["conversation_framework/project-pages/{hash}.json"],
+            "construction_sources": ["s0377", "s0637"]
+          },
+          "scope_binding": "identity_sidecar",
+          "writer_bindings": ["s0637"],
+          "reader_bindings": ["s0637"],
+          "format_descriptor": {"kind": "integer", "read_versions": [1], "write_versions": [1], "source_bindings": ["s0637"]},
+          "codec_bindings": ["s0637"],
+          "dependencies": ["leaf:yichen.conversation_framework/directory-and-permissions"],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": ["s0637"],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Owner-scoped ordered, hash-pinned response files for offline project pages. The native default settings page and temporary renderer profile are not project data. A missing or stale scope does not grant access to staged bytes. Installed WebView2 reopen and backup restore are not signed off."
           },
           "admission_status": "same_contract_only"
         },
@@ -9594,6 +10774,9 @@
           "root_binding": {
             "root_id": "SYSTEM",
             "paths": [
+              "interconnect-network-a.json",
+              "interconnect-network-b.json",
+              "interconnect-network-update-journal.json",
               "interconnect-network/{file}"
             ],
             "construction_sources": [
@@ -9615,10 +10798,12 @@
                 "descriptor": {
                   "kind": "integer",
                   "read_versions": [
-                    1
+                    1,
+                    2
                   ],
                   "write_versions": [
-                    1
+                    1,
+                    2
                   ],
                   "source_bindings": [
                     "s0043"
@@ -9630,10 +10815,12 @@
                 "descriptor": {
                   "kind": "integer",
                   "read_versions": [
-                    1
+                    1,
+                    2
                   ],
                   "write_versions": [
-                    1
+                    1,
+                    2
                   ],
                   "source_bindings": [
                     "s0043"
@@ -9652,7 +10839,7 @@
               "s0043"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
+            "gap": "Retain the historical interconnect-network/{file} declaration for preservation only; live settings use the two named slots and the transaction journal. V1 default and V2 loopback share the system owner. Verify authenticated cold reopen, rollback and recovery; an older executable cannot enforce V2 loopback scope."
           },
           "admission_status": "same_contract_only"
         },
@@ -9663,7 +10850,9 @@
             "root_id": "IDENTITY",
             "paths": [
               "personal-conversation-intents/{binding}/pending-a.json",
-              "personal-conversation-intents/{binding}/pending-b.json"
+              "personal-conversation-intents/{binding}/pending-b.json",
+              "personal-conversation-remote-intents/{binding}/pending-a.json",
+              "personal-conversation-remote-intents/{binding}/pending-b.json"
             ],
             "construction_sources": [
               "s0044"
@@ -9684,10 +10873,14 @@
                 "descriptor": {
                   "kind": "integer",
                   "read_versions": [
-                    2
+                    2,
+                    3,
+                    4
                   ],
                   "write_versions": [
-                    2
+                    2,
+                    3,
+                    4
                   ],
                   "source_bindings": [
                     "s0044"
@@ -9701,10 +10894,14 @@
                   "read_versions": [
                     1,
                     2,
-                    3
+                    3,
+                    4
                   ],
                   "write_versions": [
-                    3
+                    1,
+                    2,
+                    3,
+                    4
                   ],
                   "source_bindings": [
                     "s0044"
@@ -9723,7 +10920,7 @@
               "s0044"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
+            "gap": "Distinct local and remote A/B slots in one identity root. Fresh remote stores start at V2, not V1. An old reader must stop on a future V4 slot, not fall back; recovery pairs the old program with its cold Data. Authenticated nonempty reopen, update and recovery remain unverified."
           },
           "admission_status": "same_contract_only"
         },
@@ -10013,13 +11210,13 @@
             "construction_sources": [
               "s0502",
               "s0503",
-              "s0504"
+              "s0504",
+              "s0676"
             ]
           },
           "scope_binding": "identity_sidecar",
           "writer_bindings": [
             "s0502",
-            "s0505",
             "s0506",
             "s0545",
             "s0546",
@@ -10032,7 +11229,10 @@
             "s0505"
           ],
           "format_descriptor": {
-            "kind": "unversioned_codec"
+            "kind": "integer",
+            "read_versions": [1],
+            "write_versions": [1],
+            "source_bindings": ["s0674"]
           },
           "codec_bindings": [
             "s0497",
@@ -10056,7 +11256,61 @@
               "s0505"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "Current Task coordinator appends business events and late outcomes to one hashed root stream; its V1 close index is in the same file. A native Beichen Task's shared Skill scope is volatile; duplicate or historical admission never restores it. Passive history validates reports and acknowledges separate root streams without recreating tasks. The original retention owner protects live, unresolved and unacknowledged roots."
+            "gap": "The primary stream keeps V1 lifecycle, terminal and ACK records in place across runtime starts. Read the old development inline image record without rewriting it; new delivery receipts use their own stream. Passive reads and retries of already recorded ACKs must not recreate a task or commit a cold ACK. No private Skill or model grant is restored; retain live, unresolved and unacknowledged roots."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "business-history-tool-images",
+          "parent": null,
+          "root_binding": {
+            "root_id": "WORKBENCH",
+            "paths": [
+              "v2_kernel/business-history/{hash}.tool-images.v2.jsonl"
+            ],
+            "construction_sources": [
+              "s0502",
+              "s0504",
+              "s0669",
+              "s0676"
+            ]
+          },
+          "scope_binding": "identity_sidecar",
+          "writer_bindings": [
+            "s0502",
+            "s0546"
+          ],
+          "reader_bindings": [
+            "s0502",
+            "s0669"
+          ],
+          "format_descriptor": {
+            "kind": "integer",
+            "read_versions": [
+              2
+            ],
+            "write_versions": [
+              2
+            ],
+            "source_bindings": [
+              "s0668"
+            ]
+          },
+          "codec_bindings": [
+            "s0502",
+            "s0669"
+          ],
+          "dependencies": [
+            "leaf:yichen.llm_workbench/business-history"
+          ],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0502",
+              "s0669"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Preserve separately from the V1 business journal for its owner review and retention. Receipt binds actual model delivery; it is not a host acknowledgement. Verify missing/corrupt leaf cannot corrupt the main stream or imply delivery, and cold recovery does not replay the call."
           },
           "admission_status": "same_contract_only"
         },
@@ -10167,7 +11421,8 @@
             "construction_sources": [
               "s0503",
               "s0504",
-              "s0507"
+              "s0507",
+              "s0676"
             ]
           },
           "scope_binding": "identity_sidecar",
@@ -10407,7 +11662,8 @@
             ],
             "construction_sources": [
               "s0504",
-              "s0505"
+              "s0505",
+              "s0676"
             ]
           },
           "scope_binding": "identity_sidecar",
@@ -14428,6 +15684,458 @@
           "admission_status": "same_contract_only"
         },
         {
+          "leaf_id": "database-collections",
+          "parent": null,
+          "root_binding": {
+            "root_id": "WORKSPACE",
+            "paths": [
+              "database-index/collections.sqlite3",
+              "database-index/collections.sqlite3-journal"
+            ],
+            "construction_sources": [
+              "s0002",
+              "s0645",
+              "s0649"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0647"
+          ],
+          "reader_bindings": [
+            "s0647"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0647"
+          ],
+          "dependencies": [
+            "leaf:yichen.resource/database-job-store"
+          ],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0647"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Collection names, ordered memberships and historical labels are user records, not derived from YCR. Include the closed SQLite store with its recovery files, not a live main-file copy. Verify cold reopen retains a member even if its indexed original is unavailable."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "database-document-ocr",
+          "parent": "database-in-flight",
+          "root_binding": {
+            "root_id": "WORKSPACE",
+            "paths": [
+              "database-index/work/{hash}/pdf/{hash}/material/ocr-document/active.json",
+              "database-index/work/{hash}/pdf/{hash}/material/ocr-document/database_ocr_{id}/page-{id}.json",
+              "database-index/work/{hash}/pdf/{hash}/material/ocr-document/database_ocr_{id}/receipt.json",
+              "database-index/work/{hash}/pdf/{hash}/material/ocr-document/verified-{id}.json"
+            ],
+            "construction_sources": [
+              "s0002",
+              "s0645",
+              "s0646",
+              "s0649",
+              "s0652",
+              "s0734",
+              "s0735",
+              "s0736",
+              "s0737"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0666",
+            "s0734"
+          ],
+          "reader_bindings": [
+            "s0652",
+            "s0734"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0652",
+            "s0666",
+            "s0734"
+          ],
+          "dependencies": [
+            "leaf:yichen.llm_workbench/business-history",
+            "leaf:yichen.llm_workbench/business-history-tool-images",
+            "leaf:yichen.resource/database-in-flight"
+          ],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0652",
+              "s0734"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "The document task pointer, exact original receipt, draft and verified pages are not a cache. Cold-copy with the same material generation, job store and Workbench business history and image-delivery evidence. Never invent acceptance, delivery or a new task when an original outcome is unknown."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "database-in-flight",
+          "parent": "database-job-store",
+          "root_binding": {
+            "root_id": "WORKSPACE",
+            "paths": [
+              "database-index/handoff/database_slice_{id}.json",
+              "database-index/incoming",
+              "database-index/learning-material/{hash}/{binding}/{hash}",
+              "database-index/work/{hash}/{binding}/{hash}/material",
+              "database-index/work/{hash}/{binding}/{hash}/slices/{id}"
+            ],
+            "construction_sources": [
+              "s0002",
+              "s0645",
+              "s0646",
+              "s0649",
+              "s0650",
+              "s0653",
+              "s0657"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0646",
+            "s0650",
+            "s0651",
+            "s0652",
+            "s0653",
+            "s0654",
+            "s0655",
+            "s0657",
+            "s0666",
+            "s0734"
+          ],
+          "reader_bindings": [
+            "s0646",
+            "s0650",
+            "s0651",
+            "s0652",
+            "s0653",
+            "s0654",
+            "s0655",
+            "s0656",
+            "s0657",
+            "s0666",
+            "s0734",
+            "s0735",
+            "s0736",
+            "s0737"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0646",
+            "s0650",
+            "s0651",
+            "s0652",
+            "s0653",
+            "s0654",
+            "s0655",
+            "s0656",
+            "s0657",
+            "s0666",
+            "s0734",
+            "s0737"
+          ],
+          "dependencies": [
+            "leaf:yichen.resource/database-job-store",
+            "leaf:yichen.resource/portable-ycr"
+          ],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0646",
+              "s0650",
+              "s0651",
+              "s0652",
+              "s0653",
+              "s0654",
+              "s0655",
+              "s0656",
+              "s0657",
+              "s0666",
+              "s0734",
+              "s0735",
+              "s0736",
+              "s0737"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Snapshot together with jobs and exact source identity. Includes preparation checkpoints, original OCR/task receipts, slice drafts, original publication-attempt marker and validated handoff. Cold unknown writes can only check the original result. No broad work or handoff directory is disposable."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "database-job-store",
+          "parent": null,
+          "root_binding": {
+            "root_id": "WORKSPACE",
+            "paths": [
+              "database-index/index.sqlite3",
+              "database-index/index.sqlite3-journal"
+            ],
+            "construction_sources": [
+              "s0002",
+              "s0645",
+              "s0649"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0646",
+            "s0650"
+          ],
+          "reader_bindings": [
+            "s0646",
+            "s0650"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0646",
+            "s0650"
+          ],
+          "dependencies": [
+            "leaf:yichen.resource/portable-ycr"
+          ],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0646",
+              "s0650"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Unversioned DDL: user method bindings, prepared checkpoints, jobs and original knowledge Run/preparation keys. Not the central query projection. Capture only with the database owner closed, retaining any SQLite recovery siblings; verify nonempty cold readback and no original ID replacement."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "database-published-artifacts",
+          "parent": "portable-ycr",
+          "root_binding": {
+            "root_id": "USER_ORIGINALS",
+            "paths": [
+              "易辰数据/数据库/item-{hash}-{hash}-{hash}.json",
+              "易辰数据/资源副本/item-{hash}-{hash}-{hash}.md"
+            ],
+            "construction_sources": [
+              "s0007",
+              "s0656",
+              "s0662"
+            ]
+          },
+          "scope_binding": "portable",
+          "writer_bindings": [
+            "s0656",
+            "s0662"
+          ],
+          "reader_bindings": [
+            "s0656",
+            "s0662",
+            "s0665"
+          ],
+          "format_descriptor": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "name": "database",
+                "descriptor": {
+                  "kind": "integer",
+                  "read_versions": [
+                    1
+                  ],
+                  "write_versions": [
+                    1
+                  ],
+                  "source_bindings": [
+                    "s0663"
+                  ]
+                }
+              },
+              {
+                "name": "resource_copy",
+                "descriptor": {
+                  "kind": "opaque_bytes"
+                }
+              },
+              {
+                "name": "ycr_section",
+                "descriptor": {
+                  "kind": "integer",
+                  "read_versions": [
+                    1
+                  ],
+                  "write_versions": [
+                    1
+                  ],
+                  "source_bindings": [
+                    "s0664"
+                  ]
+                }
+              }
+            ]
+          },
+          "codec_bindings": [
+            "s0656",
+            "s0662",
+            "s0665"
+          ],
+          "dependencies": [
+            "leaf:yichen.resource/portable-ycr"
+          ],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0656",
+              "s0662",
+              "s0665"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Leave external package content in its original owner scope. Pair companion material with the exact YCR section, read back after hash verification and reject mismatch. Data-only backup of the personal workspace is not a backup or restore of user originals."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "database-published-images",
+          "parent": "database-published-artifacts",
+          "root_binding": {
+            "root_id": "USER_ORIGINALS",
+            "paths": [
+              "易辰数据/资源副本/assets/{filename}"
+            ],
+            "construction_sources": [
+              "s0656",
+              "s0662"
+            ]
+          },
+          "scope_binding": "portable",
+          "writer_bindings": [
+            "s0656"
+          ],
+          "reader_bindings": [
+            "s0656"
+          ],
+          "format_descriptor": {
+            "kind": "opaque_bytes"
+          },
+          "codec_bindings": [
+            "s0656"
+          ],
+          "dependencies": [
+            "leaf:yichen.resource/database-published-artifacts"
+          ],
+          "preservation": "opaque_authority",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0656"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Retain digest-named images with the exact external package and section. Only the original native owner may resolve and verify a published image. Local worker copy, a rebuilt query projection or a Data-only workspace backup does not replace this package content."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "database-readback-transfer",
+          "parent": null,
+          "root_binding": {
+            "root_id": "WORKSPACE",
+            "paths": [
+              "database-index/readback/{hash}.json"
+            ],
+            "construction_sources": [
+              "s0002",
+              "s0645",
+              "s0649",
+              "s0656"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0656"
+          ],
+          "reader_bindings": [
+            "s0646",
+            "s0655"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0646",
+            "s0655",
+            "s0656"
+          ],
+          "dependencies": [
+            "leaf:yichen.resource/database-published-artifacts"
+          ],
+          "preservation": "derived_with_authority",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0646",
+              "s0655"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Only the digest-named IPC spool can be regenerated by the native owner from the authorized, verified YCR publication. No independent job, OCR or publication-attempt state is here; verification and retention remain separate from any cleanup authorization."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "database-settings",
+          "parent": null,
+          "root_binding": {
+            "root_id": "WORKSPACE",
+            "paths": [
+              "database-index/database-index-settings.json"
+            ],
+            "construction_sources": [
+              "s0002",
+              "s0645",
+              "s0649"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0648",
+            "s0649",
+            "s0655"
+          ],
+          "reader_bindings": [
+            "s0646",
+            "s0648",
+            "s0649"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0648",
+            "s0655"
+          ],
+          "dependencies": [],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0646",
+              "s0648",
+              "s0649"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "User-editable methods and limits in unversioned JSON. Verify exact cold readback, failure on invalid existing data, and preservation of already queued snapshots under later configuration edits."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
           "leaf_id": "index-scheme",
           "parent": null,
           "root_binding": {
@@ -14516,7 +16224,9 @@
             "s0164",
             "s0178"
           ],
-          "dependencies": [],
+          "dependencies": [
+            "leaf:yichen.resource/staged-and-review-jsonb"
+          ],
           "preservation": "pending_responsibility",
           "probe_binding": {
             "reader_bindings": [
@@ -14524,7 +16234,7 @@
               "s0178"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
+            "gap": "User originals stay in place. Preserve the old intent and matching file journal until the exact recovery branch is proven; conflicts never authorize overwrite. Resume only with original scope and compare-and-set receipts in the PostgreSQL owner. Installed recovery remains unverified."
           },
           "admission_status": "same_contract_only"
         },
@@ -14897,14 +16607,16 @@
             "s0165",
             "s0218",
             "s0555",
-            "s0556"
+            "s0556",
+            "s0677"
           ],
           "reader_bindings": [
             "s0164",
             "s0165",
             "s0218",
             "s0555",
-            "s0556"
+            "s0556",
+            "s0677"
           ],
           "format_descriptor": {
             "kind": "tuple",
@@ -14947,7 +16659,8 @@
           "codec_bindings": [
             "s0164",
             "s0165",
-            "s0218"
+            "s0218",
+            "s0677"
           ],
           "dependencies": [],
           "preservation": "pending_responsibility",
@@ -14957,10 +16670,11 @@
               "s0165",
               "s0218",
               "s0555",
-              "s0556"
+              "s0556",
+              "s0677"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
+            "gap": "Retain original stage/review rows and invalid-credential intent and receipt. Cold reconciliation checks the frozen locator and runtime state before changing only its own row and preserves unrelated queues. Isolated PostgreSQL readback does not establish installed owner or update recovery."
           },
           "admission_status": "same_contract_only"
         }
@@ -15726,7 +17440,8 @@
             "s0568",
             "s0570",
             "s0633",
-            "s0634"
+            "s0634",
+            "s0718"
           ],
           "format_descriptor": {
             "kind": "tuple",
@@ -15813,6 +17528,23 @@
                     "s0207",
                     "s0324",
                     "s0335"
+                  ]
+                }
+              },
+              {
+                "name": "local_024_binding",
+                "descriptor": {
+                  "kind": "integer",
+                  "read_versions": [
+                    1
+                  ],
+                  "write_versions": [
+                    1
+                  ],
+                  "source_bindings": [
+                    "s0334",
+                    "s0342",
+                    "s0348"
                   ]
                 }
               },
@@ -16018,10 +17750,121 @@
               "s0568",
               "s0570",
               "s0633",
-              "s0634"
+              "s0634",
+              "s0718"
             ],
             "runtime_status": "not_runtime_verified",
-            "gap": "Short-slot V2 retains the verified scoped Data snapshot and original Program. The optional V1 model move pins both parents and original NTFS identities before any move; retirement excludes only those exact objects and still requires approval. Full inventory remains readable. Local 0.2.1 to 0.2.2 Setup requires separate exact review. The inert inspector reports selected registered owner envelopes, not authenticated owner readback or installed upgrade evidence."
+            "gap": "Short-slot V2 keeps scoped Data and original Program. Full historical inventory and V2 points without the optional fields are still readable. Model moves remain separately bound. The optional V1 Local 0.2.4 binding pins the independent helper, backup and DACLs; existing setup edges and explicit retirement approval stay separate. Inert inspection is not installed or authenticated readback."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "local-024-setup-recovery",
+          "parent": "installer-backup",
+          "root_binding": {
+            "root_id": "INSTALLATION",
+            "paths": [
+              ".yu/u-{session}/local-023-to-024-recovery/failed-active-release.json",
+              ".yu/u-{session}/local-023-to-024-recovery/failed-active-release.next.json",
+              ".yu/u-{session}/local-023-to-024-recovery/failed-data-inventory.json",
+              ".yu/u-{session}/local-023-to-024-recovery/failed-data-inventory.next.json",
+              ".yu/u-{session}/local-023-to-024-recovery/failed-data/{file}",
+              ".yu/u-{session}/local-023-to-024-recovery/preserved.json",
+              ".yu/u-{session}/local-023-to-024-recovery/preserved.next.json",
+              ".yu/u-{session}/local-023-to-024-recovery/restore-stage.json",
+              ".yu/u-{session}/local-023-to-024-recovery/restore-stage.next.json",
+              ".yu/u-{session}/local-023-to-024-recovery/restored.json",
+              ".yu/u-{session}/local-023-to-024-recovery/restored.next.json",
+              ".yu/u-{session}/local-023-to-024-recovery/restoring-data.json",
+              ".yu/u-{session}/local-023-to-024-recovery/restoring-data.next.json",
+              ".yu/u-{session}/local-023-to-024-recovery/yichen-updater.exe"
+            ],
+            "construction_sources": [
+              "s0323", "s0324", "s0334", "s0342", "s0348"
+            ]
+          },
+          "scope_binding": "installation",
+          "writer_bindings": [
+            "s0334", "s0348", "s0719"
+          ],
+          "reader_bindings": [
+            "s0334", "s0342", "s0348", "s0718", "s0719"
+          ],
+          "format_descriptor": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "name": "activation",
+                "descriptor": { "kind": "opaque_bytes" }
+              },
+              {
+                "name": "control",
+                "descriptor": {
+                  "kind": "integer",
+                  "read_versions": [1],
+                  "write_versions": [1],
+                  "source_bindings": ["s0334"]
+                }
+              },
+              {
+                "name": "failed_data",
+                "descriptor": { "kind": "opaque_bytes" }
+              },
+              {
+                "name": "helper",
+                "descriptor": { "kind": "opaque_bytes" }
+              },
+              {
+                "name": "inventory",
+                "descriptor": { "kind": "unversioned_codec" }
+              },
+              {
+                "name": "stage_proof",
+                "descriptor": { "kind": "unversioned_codec" }
+              }
+            ]
+          },
+          "codec_bindings": [
+            "s0334", "s0342", "s0348"
+          ],
+          "dependencies": [
+            "leaf:yichen.runtime/installer-backup",
+            "leaf:yichen.runtime/maintenance-pending"
+          ],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0334", "s0342", "s0348", "s0718", "s0719"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Exact Local 0.2.4 Setup only. Retain the independently verified helper, prior snapshot reference, failed scene and matching cold restore receipts until resolved. Never give the old program upgraded Data or treat partial writes as success. Installed rollback and authenticated readback remain unverified."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "local-024-setup-recovery-stage",
+          "parent": "maintenance-pending",
+          "root_binding": {
+            "root_id": "SYSTEM",
+            "paths": [
+              "local-023-to-024-stage-{session}/{file}"
+            ],
+            "construction_sources": ["s0334"]
+          },
+          "scope_binding": "system",
+          "writer_bindings": ["s0334", "s0719"],
+          "reader_bindings": ["s0334", "s0353", "s0719"],
+          "format_descriptor": { "kind": "opaque_bytes" },
+          "codec_bindings": ["s0334", "s0353"],
+          "dependencies": [
+            "leaf:yichen.runtime/local-024-setup-recovery",
+            "leaf:yichen.runtime/maintenance-pending"
+          ],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": ["s0334", "s0353", "s0719"],
+            "runtime_status": "not_runtime_verified",
+            "gap": "The private stage shares the Data volume and belongs to the bound cold-recovery guard, not a generic cache. Retain an unproved stage; retire only after the matching owner and inventory verify. Candidate interruption and restored Start remain unverified."
           },
           "admission_status": "same_contract_only"
         },
@@ -17380,6 +19223,49 @@
             "reader_bindings": ["s0430"],
             "runtime_status": "not_runtime_verified",
             "gap": "Per-person local presentation only: normal host width and height, and right inspector openness and preferred width. No desktop CAS, remote projection, browser or conversation state. Installed profile reopen remains unverified."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "conversation-workbench-branch-bookmarks",
+          "parent": "conversation-workbench",
+          "root_binding": {
+            "root_id": "WEBVIEW",
+            "paths": [
+              "localStorage/yichen.workbench-presentation.v1.{person}.branches.{workspace}"
+            ],
+            "construction_sources": [
+              "s0005",
+              "s0430"
+            ]
+          },
+          "scope_binding": "webview_origin",
+          "writer_bindings": [
+            "s0430"
+          ],
+          "reader_bindings": [
+            "s0430",
+            "s0644"
+          ],
+          "format_descriptor": {
+            "kind": "unversioned_codec"
+          },
+          "codec_bindings": [
+            "s0430"
+          ],
+          "dependencies": [
+            "leaf:yichen.conversation_framework/directory-and-permissions",
+            "leaf:yichen.identity/profile",
+            "leaf:yichen.visual_preferences/conversation-workbench"
+          ],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0430",
+              "s0644"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "An unversioned list of navigation anchors in the existing WebView origin profile; the v1 key prefix is not a payload schema. Retain the original profile, not a new Data-only fallback; only the current authorized directory can resolve titles and access."
           },
           "admission_status": "same_contract_only"
         },

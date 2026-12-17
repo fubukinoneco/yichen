@@ -444,6 +444,8 @@ export function llmJobStateText(state: JobRecord["state"]): string {
 }
 
 export function roleStatusLabel(status: BeichenModelRoleStatus): string {
+  if (status.availability === "unavailable" && status.channel_id === null && status.model_id === null)
+    return "配置不可用";
   if (!status.enabled || status.availability === "disabled") return "已关闭";
   if (status.availability === "unconfigured") return "未配置";
   if (status.availability === "unavailable") return "无法连接";

@@ -164,6 +164,11 @@ def _safe_structured(part: dict[str, Any]) -> str:
                 detail = _safe_string(data.get(key), _SAFE_DETAIL_BYTES)
                 if detail:
                     details.append((key, detail))
+            options = data.get("options")
+            if part.get("content_type") == "beichen.interaction.input_request" and isinstance(options, list):
+                for label, option in zip("ABC", options):
+                    if detail := _safe_string(option, _SAFE_DETAIL_BYTES):
+                        details.append((label, detail))
         return _formatted_line("structured", fields, details)
     return _formatted_line(
         "structured",

@@ -36,6 +36,7 @@ async function renderCurrentSettingsPage(previousContent = null, resetScroll = f
     else if (v3View === "basic-errors") await loadErrorLog();
     else if (v3View.startsWith("persona-")) await loadPersonaV3();
     else if (v3View === "model-search") await loadSearchChannels();
+    else if (v3View === "model-external-cli") await loadExternalCliSettings();
     else if (v3View.startsWith("model-")) await loadForgeChannels();
     else if (v3View.startsWith("sequence-")) await loadSequence();
     else if (v3View === "xingshi-overview" || v3View === "xingshi-canvas")

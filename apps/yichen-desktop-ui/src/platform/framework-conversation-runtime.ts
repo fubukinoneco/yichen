@@ -17,10 +17,11 @@ export function frameworkConversationError(
   if (cause instanceof DesktopRuntimeError) {
     const messages: Readonly<Record<string, string>> = {
       "beichen.operation_busy": "北辰正在处理其他请求，请稍后重试",
+      "beichen.ordinary_request_slots_exhausted": "北辰仍有多条请求未确认，暂不能接收新请求。请先刷新查看已有结果，不要重复提交",
       "beichen.not_running": "远端北辰尚未运行或尚未就绪",
       "beichen.not_ready": "远端北辰正在初始化，请稍后重试",
-      "beichen.request_timed_out": "远端北辰响应超时，请稍后重试",
-      "beichen.protocol_timed_out": "远端北辰响应超时，请稍后重试",
+      "beichen.request_timed_out": "未及时收到北辰回执。请先刷新查看结果，避免重复提交",
+      "beichen.protocol_timed_out": "等待北辰连接响应超时。请先刷新查看状态，避免重复提交",
       "beichen.protocol_disconnected": "远端北辰进程连接已断开",
       "beichen.request_owner_mismatch": "身份已切换，请重新连接",
       "beichen.request_cancelled": "本次北辰请求已取消",
@@ -352,7 +353,8 @@ export async function readFrameworkProfile(
     arguments: { known_revision: previous?.revision ?? null },
   });
   const profile = result.data as FrameworkProfile;
-  return profile.not_modified && previous !== null
+  const sameMember = !server || (typeof profile.member_id === "string" && profile.member_id === previous?.member_id);
+  return profile.not_modified && previous !== null && sameMember
     ? {
         ...previous,
         enabled: profile.enabled,

@@ -397,6 +397,9 @@ body.v3-shell .v3PageContent :is(.openaiReasoningToggle, .modelCapabilityToggle)
   font-size: 12px;
   font-weight: 400;
 }
+body.v3-shell .v3PageContent .chatChannelStreaming {
+  margin-block-end: 14px;
+}
 
 /* These dialogs use wider domain-specific editors while sharing chrome and controls. */
 body.settings-standard :is(.xingshiRecordDialog, .formalMemoryDialog, .memeDialog).settings-dialog {

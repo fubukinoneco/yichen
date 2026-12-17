@@ -32,6 +32,7 @@ from tests.beichen_hub.test_standard_skill_integration import _import, _skill_fi
 from tests.beichen_hub.test_sequence_monitoring_owner import eventually, start as start_monitor, stop as stop_monitor
 from tests.yichen_llm_workbench.current_runtime.current_kernel_fixture import current_kernel_fixture
 from tests.yichen_llm_workbench.current_runtime.test_current_task_flow import proposal_response, response, task_state
+from tests.yichen_llm_workbench.current_runtime.test_task_prepared_docking import native_draft_declaration
 from tests.yichen_llm_workbench.current_runtime.test_task_runtime_attachments import payload
 from tests.yichen_llm_workbench.v2.test_module_task_authorization import native_registration, register, submit_scope
 from tests.yichen_llm_workbench.v2.test_sidecar_runtime import _call
@@ -242,8 +243,11 @@ def test_installed_task_skill_uses_original_allocation_not_public_json(tmp_path,
         assert all(item.actual_input_tokens == 100 and item.actual_output_tokens == 30 for item in requests)
 
 
-@pytest.mark.parametrize("mode", ("selected", "off", "revoked", "cancelled", "duplicate"))
+@pytest.mark.parametrize("mode", ("selected", "selected_with_task_draft", "off", "revoked", "cancelled", "duplicate"))
 def test_beichen_task_port_uses_only_live_original_skill_offers(tmp_path, monkeypatch, materials, graph, mode):
+    with_task_draft = mode == "selected_with_task_draft"
+    if with_task_draft:
+        mode = "selected"
     offer, call, visibility, observed, _monitor, _revision = materials
     first_pin = offer["pin"]
     selected_pin = first_pin
@@ -277,6 +281,7 @@ def test_beichen_task_port_uses_only_live_original_skill_offers(tmp_path, monkey
     prepared = {"caller_scope": caller_scope, "task": task, "sequence_skill_scope": native_scope}
     offered, entered, release = Event(), Event(), Event()
     boundary, child_requests = [], []
+    released_loans = []
     assert_no_skill = mode in {"off", "duplicate"}
     if mode == "cancelled":
         original_activate = SkillChildMaterial.activate
@@ -336,6 +341,16 @@ def test_beichen_task_port_uses_only_live_original_skill_offers(tmp_path, monkey
                     gateway.resolve({"type": "host_result", "protocol_version": SIDECAR_PROTOCOL_VERSION,
                         "gateway_request_id": frame["gateway_request_id"], "payload": {"state": "unavailable"}})
                     return
+                if frame["operation"] == "llm.workbench.private_tools.call":
+                    wire = frame["payload"]
+                    assert with_task_draft and frame["parent_request_id"] == "llm-workbench-private-tools:beichen-with-skill-draft"
+                    assert wire["kind"] == "release" and wire["reason"] == "retired"
+                    assert wire["root"]["external_task_ref"] == task["external_task_ref"]
+                    released_loans.append(wire["loan_id"])
+                    gateway.resolve({"type": "host_result", "protocol_version": SIDECAR_PROTOCOL_VERSION,
+                        "gateway_request_id": frame["gateway_request_id"],
+                        "payload": {"released": True, "loan_id": wire["loan_id"]}})
+                    return
                 assert frame["parent_request_id"] == SKILL_ROUTE and frame["operation"] == SKILL_OPERATION
                 wire = dict(frame["payload"])
                 kind = wire.pop("kind")
@@ -352,6 +367,12 @@ def test_beichen_task_port_uses_only_live_original_skill_offers(tmp_path, monkey
         gateway.bind(NativePeer())
         _enroll_child(fixture)
         operation = "beichen.llm_workbench.task.submit"
+        if with_task_draft:
+            native_draft = _call(runtime, "beichen.llm_workbench.private_tools.prepare",
+                {"caller_scope": caller_scope, "declaration": native_draft_declaration()})
+            assert native_draft.failure is None, native_draft.failure
+            prepared["tool_loan"] = {"loan_id": "beichen-with-skill-draft", **{
+                key: native_draft.completed[key] for key in ("declaration_sha256", "packages")}}
         for bad in (
             {**prepared, "task": {**task, "external_task_ref": "beichen-task:foreign"}},
             {**prepared, "task": {**task, "sequence_skill_scope": native_scope}},
@@ -383,6 +404,8 @@ def test_beichen_task_port_uses_only_live_original_skill_offers(tmp_path, monkey
                 release.set()
             assert root.done.wait(12)
             root.future.result(timeout=5)
+            if with_task_draft:
+                assert released_loans == ["beichen-with-skill-draft"]
             assert root.terminal_disposition.value == ("cancelled" if mode == "cancelled" else "completed"), root.summary
             if assert_no_skill:
                 assert not root.children

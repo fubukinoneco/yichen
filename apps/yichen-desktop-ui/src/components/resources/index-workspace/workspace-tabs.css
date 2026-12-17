@@ -1,0 +1,31 @@
+.resource-workspace-tabs {
+  display: flex;
+  min-inline-size: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 12px;
+  border-block-end: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-title);
+}
+
+.resource-workspace-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 30px;
+  max-inline-size: 100%;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 12px;
+}
+
+.resource-workspace-tabs button[aria-current="page"] {
+  border-color: var(--color-border-control);
+  background: var(--color-surface-control);
+  color: var(--color-text-strong);
+}

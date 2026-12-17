@@ -213,15 +213,22 @@ def _seed_prefix(history, cid, page):
         yield from page.events
 
 
+def _legacy_singleton(event):
+    p = event["payload"]
+    return (event["kind"] == "turn.state" and p.keys() == _FINAL_LIST_FIELDS and p["state"] == "completed"
+            and valid_object_id(p["final_item_id"]) and type(p["final_item_ids"]) is list
+            and p["final_item_ids"] == [p["final_item_id"]])
+
+
+def preview_legacy_singletons(events):
+    # A bounded cold preview cannot verify the full import seed or attest to its final items.
+    return tuple({**event, "kind": "history.legacy_preview", "payload": {}}
+                 if _legacy_singleton(event) else event for event in events)
+
+
 def project_legacy_singletons(history, cid, page):
     """Project the old redundant singleton only after verifying the bounded text seed."""
-    candidates = set()
-    for event in page.events:
-        p = event["payload"]
-        if (event["kind"] == "turn.state" and p.keys() == _FINAL_LIST_FIELDS and p["state"] == "completed"
-                and valid_object_id(p["final_item_id"]) and type(p["final_item_ids"]) is list
-                and p["final_item_ids"] == [p["final_item_id"]]):
-            candidates.add(event["sequence"])
+    candidates = {event["sequence"] for event in page.events if _legacy_singleton(event)}
     if not candidates or page.tail_incomplete or max(candidates) > _MAX_SEED_EVENTS:
         return page.events
 

@@ -16,7 +16,8 @@ use yichen_server::{
 
 use super::{AuthenticatedInterconnectScope, Failure};
 
-const VERSION: u16 = 3;
+const VERSION: u16 = 4;
+const CONTENT_VERSION: u16 = 3;
 const GROUP_VERSION: u16 = 2;
 const MAX_INTENTS: usize = 8;
 const MAX_BYTES: u64 = 160_000;
@@ -144,6 +145,20 @@ impl Wire {
     fn intent_count(&self) -> usize {
         self.intents.len() + self.group_intents.len() + self.content_intents.len() + self.file_intents.len()
     }
+
+    fn advance_publish_schema(&mut self, request: &PersonalConversationPublish, minimum: u16) {
+        // Older readers must see a future version, not an invalid newest slot
+        // that they could overwrite after silently selecting the older slot.
+        let required = if request.reply_to_message_id.is_some() { VERSION } else { minimum };
+        self.schema_version = self.schema_version.max(required);
+    }
+
+    fn contains_reply(&self) -> bool {
+        self.intents.iter().map(|intent| &intent.request)
+            .chain(self.content_intents.iter().map(|intent| &intent.request.request))
+            .chain(self.file_intents.iter().map(|intent| &intent.request.request))
+            .any(|request| request.reply_to_message_id.is_some())
+    }
 }
 
 pub(super) struct PendingIntentStore {
@@ -258,14 +273,16 @@ impl PendingIntentStore {
             }
             if let Some(current)=wire.file_intents.iter().find(|row|&row.request.request.mutation_id==id){
                 if current.request.request.conversation_id!=request.request.conversation_id
-                    ||current.request.request.body!=request.request.body||current.request.files!=request.files{
+                    ||current.request.request.body!=request.request.body
+                    ||current.request.request.reply_to_message_id!=request.request.reply_to_message_id
+                    ||current.request.files!=request.files{
                     return Err(("conversation.personal.mutation_conflict",false));
                 }
                 return Ok(current.request.clone());
             }
             if wire.intent_count()>=MAX_INTENTS{return Err(("conversation.personal.pending_limit",false));}
             let request_fingerprint=request.request_fingerprint().map_err(|_|invalid())?;
-            wire.schema_version=VERSION;
+            wire.advance_publish_schema(&request.request, CONTENT_VERSION);
             wire.file_intents.push(PendingFileIntent {request:request.clone(),request_fingerprint,created_at_ms:now,created_with_binding:self.context_fence.clone()});
             save(directory,self,wire)?;Ok(request)
         })
@@ -276,9 +293,8 @@ impl PendingIntentStore {
         self.locked(|directory|{
             let Some(mut wire)=load(directory,self)? else{return Ok(false);};
             let Some(intent)=wire.file_intents.iter().find(|row|row.request.request.mutation_id==*mutation_id) else{return Ok(false);};
-            if *version!=1||*request_fingerprint!=intent.request_fingerprint||message.mutation_id.as_deref()!=Some(mutation_id)
-                ||message.conversation_id!=intent.request.request.conversation_id||message.body!=intent.request.request.body
-                ||message.author!=intent.request.request.author||*files!=intent.request.files{
+            if *version!=1||*request_fingerprint!=intent.request_fingerprint
+                ||!intent.request.request.matches_message(message)||*files!=intent.request.files{
                 return Err(("conversation.personal.mutation_conflict",false));
             }
             wire.file_intents.retain(|row|row.request.request.mutation_id!=*mutation_id);
@@ -286,7 +302,7 @@ impl PendingIntentStore {
         })
     }
 
-    pub(super) fn reject_known_offline(&self,id:&str)->Result<(),Failure>{
+    pub(super) fn discard_known_unpublished(&self,id:&str)->Result<(),Failure>{
         self.locked(|directory|{
             let Some(mut wire)=load(directory,self)? else{return Ok(());};
             wire.intents.retain(|row|row.request.mutation_id!=id);
@@ -324,6 +340,7 @@ impl PendingIntentStore {
                 if current.request.version != request.version
                     || current.request.request.conversation_id != request.request.conversation_id
                     || current.request.request.body != request.request.body
+                    || current.request.request.reply_to_message_id != request.request.reply_to_message_id
                     || current.request.content != request.content
                 {
                     return Err(("conversation.personal.mutation_conflict", false));
@@ -336,7 +353,7 @@ impl PendingIntentStore {
             }
             let request_fingerprint =
                 pdi_relay_canonical_sha256(&request).map_err(|_| invalid())?;
-            wire.schema_version = VERSION;
+            wire.advance_publish_schema(&request.request, CONTENT_VERSION);
             wire.content_intents.push(PendingContentIntent {
                 request: request.clone(),
                 request_fingerprint,
@@ -375,10 +392,7 @@ impl PendingIntentStore {
             let request = &intent.request.request;
             if *version != 1
                 || request_fingerprint != &intent.request_fingerprint
-                || message.message.mutation_id.as_deref() != Some(mutation_id.as_str())
-                || message.message.conversation_id != request.conversation_id
-                || message.message.body != request.body
-                || message.message.author != request.author
+                || !request.matches_message(&message.message)
                 || message.content != intent.request.content
             {
                 return Err(("conversation.personal.mutation_conflict", false));
@@ -528,6 +542,7 @@ impl PendingIntentStore {
             {
                 if current.request.conversation_id != request.conversation_id
                     || current.request.body != request.body
+                    || current.request.reply_to_message_id != request.reply_to_message_id
                 {
                     return Err(("conversation.personal.mutation_conflict", false));
                 }
@@ -536,6 +551,7 @@ impl PendingIntentStore {
             if wire.intent_count() >= MAX_INTENTS {
                 return Err(("conversation.personal.pending_limit", false));
             }
+            wire.advance_publish_schema(&request, 1);
             wire.intents.push(PendingIntent {
                 request: request.clone(),
                 created_at_ms: now,
@@ -568,11 +584,7 @@ impl PendingIntentStore {
             else {
                 return Ok(false);
             };
-            if message.mutation_id.as_deref() != Some(mutation_id.as_str())
-                || message.conversation_id != intent.request.conversation_id
-                || message.body != intent.request.body
-                || message.author != intent.request.author
-            {
+            if !intent.request.matches_message(message) {
                 return Err(("conversation.personal.mutation_conflict", false));
             }
             wire.intents
@@ -618,6 +630,7 @@ impl PendingIntentStore {
     fn validate_request(&self, request: &PersonalConversationPublish) -> Result<(), Failure> {
         if !hex(&request.conversation_id, 32)
             || !hex(&request.mutation_id, 32)
+            || request.reply_to_message_id.as_deref().is_some_and(|id| !hex(id, 32))
             || request.body.trim().is_empty()
             || request.body.encode_utf16().count() > 4_000
             || request.body.len() > 16_000
@@ -797,7 +810,8 @@ fn read(path: &Path, store: &PendingIntentStore) -> Slot {
     if wire.binding != store.binding
         || wire.generation == 0
         || wire.intent_count() > MAX_INTENTS
-        || (wire.schema_version < VERSION && (!wire.content_intents.is_empty()||!wire.file_intents.is_empty()))
+        || (wire.schema_version < CONTENT_VERSION && (!wire.content_intents.is_empty()||!wire.file_intents.is_empty()))
+        || (wire.schema_version < VERSION && wire.contains_reply())
         || (wire.schema_version == 1
             && (!wire.group_intents.is_empty()
                 || wire
@@ -1105,6 +1119,7 @@ mod tests {
             conversation_id: "e".repeat(32),
             mutation_id: id.to_string().repeat(32),
             body: "synthetic human intent".into(),
+            reply_to_message_id: None,
             author: PersonalConversationAuthor {
                 actor_id: store.principal.clone(),
                 actor_kind: PersonalConversationActorKind::Human,
@@ -1123,6 +1138,7 @@ mod tests {
                 message_id: "f".repeat(32),
                 mutation_id: Some(request.mutation_id.clone()),
                 conversation_id: request.conversation_id.clone(),
+                reply_to_message_id: request.reply_to_message_id.clone(),
                 body: request.body.clone(),
                 created_at_ms: 2,
                 author: request.author.clone(),
@@ -1133,7 +1149,8 @@ mod tests {
     #[test]
     fn personal_conversation_pending_restart_freezes_original_author_and_payload() {
         let store = fixture();
-        let original = request(&store, '1');
+        let mut original = request(&store, '1');
+        original.reply_to_message_id = Some("a".repeat(32));
         store.prepare(original.clone(), 1).unwrap();
         let restored = PendingIntentStore {
             identity_directory: store.identity_directory.clone(),
@@ -1149,8 +1166,38 @@ mod tests {
             restored.prepare(conflict, 3).unwrap_err().0,
             "conversation.personal.mutation_conflict"
         );
+        let mut changed_reply = original.clone();
+        changed_reply.reply_to_message_id = Some("b".repeat(32));
+        assert_eq!(restored.prepare(changed_reply.clone(), 4).unwrap_err().0, "conversation.personal.mutation_conflict");
+        assert_eq!(restored.acknowledge_published(&receipt(&changed_reply)).unwrap_err().0, "conversation.personal.mutation_conflict");
+        assert_eq!(restored.list().unwrap()[0].request, original);
         assert!(restored.acknowledge_published(&receipt(&original)).unwrap());
         assert!(restored.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn personal_conversation_reply_protects_only_the_upgraded_pending_ledger_from_old_readers() {
+        let store = fixture();
+        let directory = store.identity_directory.join(store.namespace).join(&store.binding);
+        let previous = request(&store, '1');
+        let content = yichen_contracts::ConversationContentV1::from_legacy_text(&previous.mutation_id, &previous.body);
+        store.prepare_content(PersonalConversationContentPublishV1 { version: 1, request: previous, content }, 1).unwrap();
+        let old = read(&directory.join(SLOT_A), &store);
+        assert!(matches!(&old, Slot::Valid(value) if value.schema_version == 3 && !value.contains_reply()));
+
+        let mut reply = request(&store, '2');
+        reply.reply_to_message_id = Some("a".repeat(32));
+        store.prepare(reply.clone(), 2).unwrap();
+        let new = read(&directory.join(SLOT_B), &store);
+        assert!(matches!(&new, Slot::Valid(value) if value.schema_version == 4 && value.contains_reply()));
+        assert_eq!(select(&old, &Slot::Future).err(), Some(("conversation.personal.pending_version_unsupported", false)));
+        let reopened = load(&directory, &store).unwrap().unwrap();
+        assert_eq!(reopened.intents[0].request, reply);
+        assert!(store.acknowledge_published(&receipt(&reply)).unwrap());
+        let settled = load(&directory, &store).unwrap().unwrap();
+        assert_eq!(settled.schema_version, 4);
+        assert!(!settled.contains_reply());
+        assert_eq!(settled.content_intents.len(), 1);
     }
 
     #[test]

@@ -65,6 +65,38 @@ def test_model_roles_migrate_legacy_primary_and_default_local_speech(tmp_path) -
     assert "voice" not in value["roles"]["tts"]
 
 
+@pytest.mark.parametrize("contents,problem", [
+    (None, None), ("{}", None), ('{"roles":{"vision":null}}', None),
+    ('{"roles":{"vision":{"enabled":false,"channel_id":"retired","model_id":"m"}}}', None),
+    ('{"roles":{"vision":{"enabled":true,"channel_id":"retired","model_id":"m"}}}', "binding_unavailable"),
+    ('{"roles":{"vision":{"enabled":"broken"}}}', "binding_unavailable"),
+    ("truncated json", "settings_unreadable"), ('{"roles":[]}', "settings_unreadable"),
+    ('{"schema_version":"2.0","roles":{"vision":null}}', "settings_unreadable"),
+    ('{"schema_version":null,"roles":{}}', "settings_unreadable"),
+    ('{"roles":{"vision":{},"vision":null}}', "settings_unreadable"),
+])
+def test_chat_image_admission_does_not_treat_failed_settings_normalization_as_role_off(tmp_path, contents, problem):
+    from core.llm_core.chat_image_policy import ChatImagePolicy
+
+    path = tmp_path / "roles.json"
+    if contents is not None:
+        path.write_text(contents, encoding="utf-8")
+    settings = ModelRoleSettings(path, _routes)
+    display = settings.get()
+    assert display["roles"]["vision"] is None
+    assert display.get("vision_binding_problem") == problem
+    policy = ChatImagePolicy.from_role(settings.get(for_chat_images=True)["roles"]["vision"])
+    assert policy.enabled is (problem is not None) and policy.route is None
+    observed = ModelRoleStatus(settings).snapshot({})["roles"]["vision"]
+    assert observed["availability"] == ("unavailable" if problem else "unconfigured")
+    assert observed["enabled"] is (problem == "binding_unavailable")
+    if problem == "settings_unreadable":
+        assert settings.runnable_binding("primary_chat") is None  # No legacy migration from a bad source.
+        with pytest.raises(ValueError, match="配置无法读取"):
+            settings.update_with_activation({"roles": {"vision": None}}, lambda _: pytest.fail("unexpected activation"))
+        assert path.read_text(encoding="utf-8") == contents
+
+
 def test_model_roles_keep_explicit_null_bindings_unconfigured(tmp_path) -> None:
     path = tmp_path / "native_frontend.json"
     path.write_text(

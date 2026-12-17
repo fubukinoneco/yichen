@@ -1,6 +1,7 @@
-//! Opt-in Windows guest Framework content. The legacy guest relay and the
-//! Android/PDI operation manifests retain their original wire vocabulary.
+//! Opt-in Server guest Framework content. The legacy Desktop guest relay and
+//! the Human and PDI operation manifests retain their original wire vocabulary.
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
     ContractValidationError, ConversationContentV1, ServerConversationGuestAiPublishRequest,
@@ -13,7 +14,70 @@ pub const CONVERSATION_GUEST_MEDIA_SOURCE_ACTION: &str = "conversation.guest_med
 pub const CONVERSATION_GUEST_MEDIA_PUBLISH_ACTION: &str = "conversation.guest_media_publish_v1";
 pub const CONVERSATION_GUEST_MEDIA_RECEIPT_ACTION: &str = "conversation.guest_media_receipt_v1";
 
-pub fn windows_conversation_guest_media_operation(
+/// A new multi-part GuestReply reuses the existing publication ID field.
+/// Legacy IDs remain opaque; parsing this format never changes a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConversationGuestPublicationPartId<'a> {
+    batch_key: &'a str,
+    count: u16,
+    ordinal: u16,
+}
+
+impl<'a> ConversationGuestPublicationPartId<'a> {
+    pub fn parse(id: &'a str) -> Option<Self> {
+        fn decimal(value: &str) -> Option<u16> {
+            if value.is_empty()
+                || value.len() > 2
+                || (value.len() > 1 && value.starts_with('0'))
+                || !value.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            value.parse().ok()
+        }
+
+        let (batch_key, suffix) = id.strip_prefix("ycp1:")?.split_once(':')?;
+        let (count, ordinal) = suffix.split_once(':')?;
+        lower_hex("publication_id", batch_key, 32).ok()?;
+        let (count, ordinal) = (decimal(count)?, decimal(ordinal)?);
+        valid_batch_part(count, ordinal).then_some(Self {
+            batch_key,
+            count,
+            ordinal,
+        })
+    }
+
+    pub fn is_final(self) -> bool {
+        self.ordinal + 1 == self.count
+    }
+
+    pub fn batch_ids(self) -> impl ExactSizeIterator<Item = String> + 'a {
+        (0..self.count).map(move |ordinal| part_id(self.batch_key, self.count, ordinal))
+    }
+
+    /// Deterministic publisher key. The receiver scopes it to its own
+    /// workspace and authenticated GuestReply actor and thread.
+    pub fn for_response(response_id: &str, count: u16, ordinal: u16) -> Option<String> {
+        if response_id.is_empty() || !valid_batch_part(count, ordinal) {
+            return None;
+        }
+        let mut digest = Sha256::new();
+        digest.update(b"yichen.server.guest-publication-parts.v1\0");
+        digest.update(response_id.as_bytes());
+        let hex = format!("{:x}", digest.finalize());
+        Some(part_id(&hex[..32], count, ordinal))
+    }
+}
+
+fn valid_batch_part(count: u16, ordinal: u16) -> bool {
+    (2..=40).contains(&count) && ordinal < count
+}
+
+fn part_id(batch_key: &str, count: u16, ordinal: u16) -> String {
+    format!("ycp1:{batch_key}:{count}:{ordinal}")
+}
+
+pub fn server_conversation_guest_media_operation(
     action: &str,
 ) -> Option<crate::MobileServerMemberOperationSpec> {
     use crate::{MobileOperationKind, MobileOperationRecovery, RemoteRequestEffect};
@@ -222,26 +286,26 @@ fn lower_hex(
 mod tests {
     use super::*;
     #[test]
-    fn opt_in_actions_are_not_added_to_android_or_pdi_vocabulary() {
+    fn opt_in_actions_are_separate_from_the_human_content_and_file_contracts() {
         for action in [
             CONVERSATION_GUEST_MEDIA_CAPABILITIES_ACTION,
             CONVERSATION_GUEST_MEDIA_SOURCE_ACTION,
             CONVERSATION_GUEST_MEDIA_PUBLISH_ACTION,
             CONVERSATION_GUEST_MEDIA_RECEIPT_ACTION,
         ] {
-            let spec = windows_conversation_guest_media_operation(action).unwrap();
+            let spec = server_conversation_guest_media_operation(action).unwrap();
             assert_eq!(spec.content_id, "server.conversation");
             assert!(crate::mobile_conversation_content_operation(action).is_none());
             assert!(crate::mobile_conversation_file_operation(action).is_none());
         }
         assert_eq!(
-            windows_conversation_guest_media_operation(CONVERSATION_GUEST_MEDIA_PUBLISH_ACTION)
+            server_conversation_guest_media_operation(CONVERSATION_GUEST_MEDIA_PUBLISH_ACTION)
                 .unwrap()
                 .recovery,
             crate::MobileOperationRecovery::NeverReplay
         );
         assert!(
-            windows_conversation_guest_media_operation("conversation.guest_ai_publish").is_none()
+            server_conversation_guest_media_operation("conversation.guest_ai_publish").is_none()
         );
     }
     #[test]

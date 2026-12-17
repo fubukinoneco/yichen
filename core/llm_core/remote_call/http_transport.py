@@ -268,7 +268,8 @@ class HttpTransport:
                     else timeout_seconds
                 )
             )
-            with ModelHttpExchange(method) as exchange:
+            with ModelHttpExchange(method, json_payload=json_body if data is None and files is None else None,
+                                   native_ollama=path == "/api/chat") as exchange:
                 response = client.request(**request_kwargs, **exchange.options)
                 exchange.received(response.status_code)
                 return self._observed_json(response, exchange, expected_binary=expected_binary)
@@ -363,7 +364,9 @@ class HttpTransport:
                             self.timeout_seconds if timeout_seconds is None else timeout_seconds))),
         }
         self._check_budget(budget)
-        exchange = ModelHttpExchange(method, asynchronous=True)
+        exchange = ModelHttpExchange(method, asynchronous=True,
+                                     json_payload=json_body if data is None and files is None else None,
+                                     native_ollama=path == "/api/chat")
         response_limit = budget.owner_response_limit
         request_task = asyncio.create_task(
             client.request(**request_kwargs, **exchange.options) if response_limit is None
@@ -497,7 +500,7 @@ class HttpTransport:
                     else timeout_seconds
                 )
             )
-            with ModelHttpExchange(method) as exchange, client.stream(**stream_kwargs, **exchange.options) as response:
+            with ModelHttpExchange(method, json_payload=json_body) as exchange, client.stream(**stream_kwargs, **exchange.options) as response:
                 exchange.received(response.status_code)
                 self._raise_for_status(response)
                 data_lines: list[str] = []
@@ -557,7 +560,7 @@ class HttpTransport:
         generation = self._borrow_generation()
         try:
             client = self._sync_client(generation)
-            with ModelHttpExchange("POST") as exchange, client.stream(
+            with ModelHttpExchange("POST", json_payload=json_body) as exchange, client.stream(
                 "POST", self._url(path), json=json_body, headers=self._request_headers(),
                 timeout=_phase_timeout(timeout_seconds), **exchange.options,
             ) as response:
@@ -583,7 +586,7 @@ class HttpTransport:
                     if check_budget else lambda: None)
 
             opened = body = None
-            with ModelHttpExchange("POST", asynchronous=True) as exchange:
+            with ModelHttpExchange("POST", asynchronous=True, json_payload=json_body) as exchange:
                 async def open_stream(client):
                     request = client.build_request("POST", self._url(path), json=json_body,
                         headers=self._request_headers(), timeout=_phase_timeout(timeout_seconds), **exchange.options)
@@ -690,7 +693,7 @@ class HttpTransport:
         generation = self._borrow_generation()
         try:
             client = self._sync_client(generation)
-            with ModelHttpExchange(method) as exchange, client.stream(
+            with ModelHttpExchange(method, json_payload=json_body, native_ollama=path == "/api/chat") as exchange, client.stream(
                 method,
                 self._url(path),
                 json=json_body,

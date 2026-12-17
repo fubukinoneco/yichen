@@ -1,16 +1,18 @@
 import {
   AudioLines,
   Bot,
+  Camera,
   Check,
   ChevronDown,
+  ChevronRight,
   CircleAlert,
   CircleMinus,
   Copy,
-  Download,
   FileAudio,
   File as FileIcon,
   FileImage,
   FileVideo,
+  Hash,
   LoaderCircle,
   Mic,
   PanelTop,
@@ -27,7 +29,9 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -35,12 +39,17 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { ActivityContextEnvelope } from "../../../../.tmp/yichen-contracts/index.js";
-import { ConversationNativeAttachment } from "../ai/conversation-content.js";
+import { conversationMediaSlots, ConversationMarkdown } from "../ai/conversation-markdown.js";
+import { ConversationContentBody, ConversationNativeAttachment } from "../ai/conversation-content.js";
+import { ConversationTargets } from "../ai/conversation-targets.js";
+import { useNativeVisibleText } from "../ai/native-conversation-visible-text.js";
+import { ComputerUsePreviewProvider, ComputerUsePreviews, ReadOnlyAccessNotice } from "../ai/computer-use-previews.js";
 import type { AttachmentPreviewPort } from "../ai/ai-attachment-preview.js";
-import { ConversationText } from "../ai/conversation-targets.js";
+import { canRemoveAiDraftAttachment } from "../ai/ai-attachment-actions.js";
 import {
   type ConversationScrollAnchor,
   conversationScrollTarget,
+  observeConversationLayout,
 } from "../ai/ai-conversation-scroll.js";
 import {
   canAcceptAiAttachmentBatch,
@@ -51,10 +60,15 @@ import {
 } from "../ai/ai-floating-interaction.js";
 import {
   AI_ATTACHMENT_MAX_COUNT,
+  AI_INTERACTION_FEEDBACK_MAX_LENGTH,
   assistantQuestionVisible,
+  messageText,
+  projectNativeVisibleText,
   type AiAttachmentMediaKind,
   type AiConversationAttachment,
   type AiConversationBlock,
+  type AiConversationInteraction,
+  type AiConversationInteractionTarget,
   type AiConversationMessage,
   type AiConversationProgress,
   type AiConversationSubagent,
@@ -62,8 +76,11 @@ import {
   type AiFloatingState,
 } from "../ai/ai-floating-state.js";
 import { effectAttributes } from "../design/effects.js";
+import { beichenAssistantBlockText, beichenCitationBlocks, useBeichenCitationViewVisible, useBeichenMessageCitations,
+  type BeichenCitationTarget } from "../modules/conversation/beichen-citations.js";
 import { ConversationProgress } from "../modules/conversation/conversation-progress.js";
 import { ConversationStickerPicker } from "../modules/conversation/conversation-sticker-picker.js";
+import { ConversationMarkdownTools, useConversationMarkdownInput } from "../modules/conversation/conversation-markdown-input.js";
 import "../modules/conversation/interactive-message-actions.css";
 import { composeHumanConversationContent, conversationContentLegacyBody } from "../platform/conversation-content.js";
 import type { NativeChatBrowserSession } from "../platform/chat-browser-runtime.js";
@@ -90,12 +107,6 @@ import "../modules/conversation/conversation-surface.css";
 
 export type AiAttachmentPickerKind = AiAttachmentMediaKind;
 
-type AttachmentContextMenu = Readonly<{
-  attachment: AiConversationAttachment;
-  x: number;
-  y: number;
-}>;
-
 const attachmentChoices: ReadonlyArray<
   Readonly<{
     kind: AiAttachmentPickerKind;
@@ -115,6 +126,8 @@ export type AiConversationSurfaceProps = Readonly<{
   active?: boolean;
   readOnly?: boolean;
   copyNativeRequestId?: boolean;
+  nativeSessionVerified?: boolean;
+  nativeCitationGeneration?: string | undefined;
   onRegisterVisibleConversation?:
     | ((historyScope: string) => () => void)
     | undefined;
@@ -127,6 +140,7 @@ export type AiConversationSurfaceProps = Readonly<{
     | undefined;
   repairMode?: boolean;
   richMediaEnabled?: boolean;
+  draftAttachmentsLocked?: boolean;
   automaticVoiceEnabled?: boolean;
   continuousVoicePersonId?: string | undefined;
   state: AiFloatingState;
@@ -138,6 +152,7 @@ export type AiConversationSurfaceProps = Readonly<{
     activityContext: ActivityContextEnvelope,
     includeCurrentPageInfo: boolean,
     preserveComposer?: boolean,
+    expectedInteraction?: AiConversationInteractionTarget,
   ) => Promise<void | boolean>;
   onVoiceCaptured: (
     wav: Uint8Array,
@@ -150,6 +165,8 @@ export type AiConversationSurfaceProps = Readonly<{
     decision: "accepted" | "rejected" | "cancelled",
     activityContext: ActivityContextEnvelope,
     includeCurrentPageInfo: boolean,
+    expectedInteraction: AiConversationInteractionTarget,
+    decisionFeedback?: string,
   ) => Promise<void>;
   onLoadOlderMessages: () => Promise<void>;
   onRefreshAppearance: () => Promise<void> | void;
@@ -163,7 +180,7 @@ export type AiConversationSurfaceProps = Readonly<{
 
 export type AiConversationBindings = Omit<
   AiConversationSurfaceProps,
-  "active" | "activityContext" | "copyNativeRequestId"
+  "active" | "activityContext" | "copyNativeRequestId" | "nativeSessionVerified" | "nativeCitationGeneration"
 > & Readonly<{
   onSelectSession?: ((sessionId: string | null) => void) | undefined;
   selectedProjection?: import("../platform/conversation-session-runtime.js").ConversationSessionRef | null | undefined;
@@ -226,6 +243,48 @@ function ConversationRow({ row, assistantName, assistantAvatar, children }: Read
     </>}</strong>}
     {children}
   </div>;
+}
+
+type NativeComputerUseTarget = Readonly<{ requestId: string; running: boolean }>;
+
+function NativeComputerUseProgress({ target, items }: Readonly<{
+  target: NativeComputerUseTarget;
+  items: readonly AiConversationProgress[];
+}>) {
+  const progress = <ConversationProgress items={items} renderRow={renderBeichenProgressRow} />;
+  return <ComputerUsePreviews requestId={target.requestId} fallback={progress}
+    renderRecord={(preview) => {
+      const record = <NativeComputerUseRecord key={target.running ? "running" : "settled"}
+        target={target} items={items}>{preview}</NativeComputerUseRecord>;
+      return target.running ? <>{progress}{record}</> : record;
+    }} />;
+}
+
+function NativeComputerUseRecord({ target, items, children }: Readonly<{
+  target: NativeComputerUseTarget;
+  items: readonly AiConversationProgress[];
+  children: ReactNode;
+}>) {
+  const [open, setOpen] = useState(false);
+  const first = target.running ? undefined : items[0];
+  const disclosure = <ChevronRight className="ai-progress-disclosure" size={14} aria-hidden="true" />;
+  return <details className="ai-progress-block" data-tool="computer-use-preview" data-request-id={target.requestId} open={open}
+    onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>{first === undefined ? <span className="ai-progress-row">
+      <Camera size={13} aria-hidden="true" />
+      <span className="ai-progress-copy">{target.running ? "工具截图" : "处理过程"}{disclosure}</span>
+    </span> : renderBeichenProgressRow(first, disclosure)}</summary>
+    {open ? target.running ? children : <ol>
+      {items.slice(1).map((item) => <li key={item.id}>{renderBeichenProgressRow(item, null)}</li>)}
+      <li>
+        <span className="ai-progress-row">
+          <Camera size={13} aria-hidden="true" />
+          <span className="ai-progress-copy">工具截图</span>
+        </span>
+        {children}
+      </li>
+    </ol> : null}
+  </details>;
 }
 
 // The workbench renders loaded data without constructing a second interactive host.
@@ -302,7 +361,7 @@ function CurrentViewButton({ enabled, onToggle }: Readonly<{ enabled: boolean; o
   </button>;
 }
 
-function RequestIdCopy({ requestId }: Readonly<{ requestId: string }>) {
+function NativeCopyButton({ value, kind }: Readonly<{ value: string; kind: "message" | "request" }>) {
   const [result, setResult] = useState<"copied" | "failed" | null>(null);
   useEffect(() => {
     if (result !== "copied") return;
@@ -310,32 +369,101 @@ function RequestIdCopy({ requestId }: Readonly<{ requestId: string }>) {
     return () => window.clearTimeout(timer);
   }, [result]);
 
-  // Match the native diagnostics selector, without normalizing its value.
-  if (requestId.length > 128 || !/^[A-Za-z0-9]/u.test(requestId) || /[^A-Za-z0-9._:-]/u.test(requestId)) return null;
   async function copy() {
     try {
-      await navigator.clipboard.writeText(requestId);
+      await navigator.clipboard.writeText(value);
       setResult("copied");
     } catch {
       setResult("failed");
     }
   }
-  return <span className="interactive-message__actions">
-    <button type="button" aria-label="复制请求编号" title={result === "copied" ? "已复制请求编号" : "复制请求编号"}
+  const label = kind === "message" ? "复制消息正文" : "复制请求编号";
+  const copied = kind === "message" ? "已复制消息正文" : "已复制请求编号";
+  const Icon = result === "copied" ? Check : kind === "message" ? Copy : Hash;
+  return <>
+    <button type="button" aria-label={label} title={result === "copied" ? copied : label}
       onClick={() => { void copy(); }}>
-      {result === "copied" ? <Check size={15} aria-hidden="true" /> : <Copy size={15} aria-hidden="true" />}
+      <Icon size={15} aria-hidden="true" />
     </button>
-    <span className="visually-hidden" role="status">{result === "copied" ? "已复制请求编号" : ""}</span>
+    <span className="visually-hidden" role="status">{result === "copied" ? copied : ""}</span>
     {result === "failed" ? <span className="interactive-message__action-error" role="alert">无法写入剪贴板。</span> : null}
+  </>;
+}
+
+function NativeMessageCopyActions({ requestId, text = "" }: Readonly<{ requestId: string; text?: string }>) {
+  const hasText = text.trim() !== "";
+  // Match the native diagnostics selector without normalizing its value.
+  const hasRequestId = requestId.length <= 128 && /^[A-Za-z0-9]/u.test(requestId) && !/[^A-Za-z0-9._:-]/u.test(requestId);
+  if (!hasText && !hasRequestId) return null;
+  return <span className="interactive-message__actions" role="group" aria-label={hasText ? "消息操作" : "请求诊断"}>
+    {hasText ? <NativeCopyButton kind="message" value={text} /> : null}
+    {hasRequestId ? <NativeCopyButton kind="request" value={requestId} /> : null}
   </span>;
+}
+
+type InteractionDecision = Parameters<AiConversationSurfaceProps["onRespondInteraction"]>[0];
+
+function AiInteractionRequest({
+  interaction, questionVisible, hostCommand, expired, disabled, onAnswer, onDecision,
+}: Readonly<{
+  interaction: AiConversationInteraction;
+  questionVisible: boolean;
+  hostCommand: boolean;
+  expired: boolean;
+  disabled: boolean;
+  onAnswer: (answer: string) => void;
+  onDecision: (decision: InteractionDecision, feedback?: string) => void;
+}>) {
+  const [feedback, setFeedback] = useState("");
+  const overLimit = Array.from(feedback.trim()).length > AI_INTERACTION_FEEDBACK_MAX_LENGTH;
+  const confirming = interaction.kind === "confirmation";
+  return <section className="ai-interaction-request" data-host-command={hostCommand || undefined}
+    aria-label={confirming ? "等待确认" : "等待输入"}>
+    {questionVisible || interaction.subject === null ? null : <strong>{interaction.subject}</strong>}
+    {questionVisible ? null : <p className="ai-interaction-prompt">{interaction.prompt}</p>}
+    <strong className="ai-interaction-system" role="status">{confirming ? "系统 · 等待审批" : "系统 · 等待补充"}</strong>
+    {expired ? <p className="ai-conversation-error" role="alert">当前交互已过期，等待任务状态刷新。</p> : null}
+    {confirming ? <label className="ai-interaction-feedback">
+      理由或附言（可选）
+      <textarea rows={2} value={feedback} onChange={(event) => setFeedback(event.target.value)}
+        disabled={disabled} aria-invalid={overLimit || undefined} />
+    </label> : null}
+    {overLimit ? <p className="ai-conversation-error" role="alert">理由或附言最多 {AI_INTERACTION_FEEDBACK_MAX_LENGTH} 字符。</p> : null}
+    <div className="ai-interaction-actions">
+      {confirming ? <>
+        <button type="button" title="确认执行" disabled={disabled || overLimit}
+          onClick={() => onDecision("accepted", feedback.trim())} {...effectAttributes("press_feedback")}>
+          <Check size={15} aria-hidden="true" />
+          <span>同意</span>
+        </button>
+        <button type="button" title="拒绝本次操作" disabled={disabled || overLimit}
+          onClick={() => onDecision("rejected", feedback.trim())} {...effectAttributes("press_feedback")}>
+          <X size={15} aria-hidden="true" />
+          <span>拒绝</span>
+        </button>
+      </> : (interaction.options ?? []).map((option, index) => <button type="button" key={index} disabled={disabled}
+        onClick={() => onAnswer(option)} {...effectAttributes("press_feedback")}>
+        <span>{String.fromCharCode(65 + index)}.</span>
+        <span>{option}</span>
+      </button>)}
+      <button type="button" title="取消当前任务" disabled={disabled}
+        onClick={() => onDecision("cancelled")} {...effectAttributes("press_feedback")}>
+        <Square size={14} aria-hidden="true" />
+        <span>取消任务</span>
+      </button>
+    </div>
+  </section>;
 }
 
 function AiConversationLayer({
   active = true,
   readOnly = false,
   copyNativeRequestId = false,
+  nativeSessionVerified = false,
+  nativeCitationGeneration,
   repairMode = false,
   richMediaEnabled: mediaAvailable = true,
+  draftAttachmentsLocked = false,
   automaticVoiceEnabled = false,
   continuousVoicePersonId,
   state,
@@ -355,6 +483,7 @@ function AiConversationLayer({
   visibleConversationContext,
   onRegisterVisibleConversation,
 }: AiConversationSurfaceProps) {
+  const composerInputId = useId();
   const richMediaEnabled = mediaAvailable && !readOnly;
   const previewWorkspaceId = visibleConversationContext?.workspaceId;
   const previewSessionId = state.activeSessionId;
@@ -362,8 +491,40 @@ function AiConversationLayer({
     repairMode || previewWorkspaceId === undefined || previewSessionId === null ? undefined : {
       authority: "native", source_workspace_id: previewWorkspaceId, conversation_id: previewSessionId,
     }, [repairMode, previewWorkspaceId, previewSessionId]);
-  const showRequestCopy = active && copyNativeRequestId && nativeHistorySession !== undefined;
-  const errorCopyId = showRequestCopy && state.errorRequestId === (state.activeRequestId ?? state.lastRequestId)
+  const nativePersonScope = state.historyScope;
+  const nativePreviewScope = useMemo(() =>
+    !active || !nativeSessionVerified || nativeHistorySession === undefined || nativePersonScope === null ? null : {
+      host: "beichen" as const,
+      workspace_id: nativeHistorySession.source_workspace_id,
+      session_id: nativeHistorySession.conversation_id,
+    }, [active, nativeSessionVerified, nativeHistorySession, nativePersonScope]);
+  const nativeViewKey = nativePreviewScope === null ? undefined : JSON.stringify([
+    "native-beichen", nativePersonScope, nativePreviewScope.workspace_id, nativePreviewScope.session_id,
+  ]);
+  const openCitationLink = useContext(ConversationTargets)?.openLink;
+  const citationVisible = useBeichenCitationViewVisible(nativePreviewScope !== null && nativeCitationGeneration !== undefined &&
+    state.conversationView === "conversation" && openCitationLink !== undefined);
+  const nativeCitationScope = useMemo(() => !citationVisible || nativePreviewScope === null || nativeCitationGeneration === undefined
+    ? undefined : { workspace_id: nativePreviewScope.workspace_id, session_id: nativePreviewScope.session_id },
+  [citationVisible, nativePreviewScope, nativeCitationGeneration]);
+  const canProjectCitations = nativeCitationScope !== undefined;
+  const { messages, activeRequestId, pendingRequestIds, requestInteractions, errorRequestId: lastErrorRequestId, errorCode } = state;
+  const citationBlocks = useMemo(() => canProjectCitations ? beichenCitationBlocks(messages, activeRequestId,
+    pendingRequestIds, requestInteractions, errorCode === null ? null : lastErrorRequestId) : undefined,
+  [canProjectCitations, messages, activeRequestId, pendingRequestIds, requestInteractions, errorCode, lastErrorRequestId]);
+  const visibleText = useNativeVisibleText(nativePreviewScope === null || nativePersonScope === null || readOnly ||
+    state.conversationView !== "conversation" ? null : {
+      ownerId: nativePersonScope,
+      workspaceId: nativePreviewScope.workspace_id,
+      sessionId: nativePreviewScope.session_id,
+    }, state);
+  const draftProjection = useMemo(() => projectNativeVisibleText(state, visibleText.snapshot), [state, visibleText.snapshot]);
+  const onExpressionFollowUp = nativePreviewScope === null || nativePersonScope === null || readOnly ||
+    state.pendingInteraction !== null || state.interactionResponseRequestId !== null ? undefined : (summary: string) => {
+      dispatch({ type: "ai.expression_follow_up", scope: nativePersonScope, sessionId: nativePreviewScope.session_id, summary });
+    };
+  const showNativeMessageActions = active && copyNativeRequestId && nativeHistorySession !== undefined;
+  const errorCopyId = showNativeMessageActions && state.errorRequestId === (state.activeRequestId ?? state.lastRequestId)
     ? state.errorRequestId : null;
   const panelRef = useRef<HTMLElement>(null);
   const dropPathsRef = useRef(onDropPaths);
@@ -371,12 +532,7 @@ function AiConversationLayer({
   const attachmentMenuRef = useRef<HTMLDivElement>(null);
   const attachmentMenuTriggerRef = useRef<HTMLButtonElement>(null);
   const attachmentMenuInitialIndex = useRef(0);
-  const contextMenuRef = useRef<HTMLDivElement>(null);
-  const contextMenuTriggerRef = useRef<HTMLElement | null>(null);
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
-  const [contextMenu, setContextMenu] = useState<AttachmentContextMenu | null>(
-    null,
-  );
   const [manualVoiceStatus, setManualVoiceStatus] = useState(idleManualVoice);
   const continuousPreferences = useAutomaticVoicePreferences(continuousVoicePersonId ?? "unavailable");
   const continuousStatus = useAutomaticVoiceStatus(continuousVoicePersonId ?? "unavailable");
@@ -437,7 +593,17 @@ function AiConversationLayer({
     | null
   >(null);
   const visible = active;
-  const displayRows = useMemo(() => conversationDisplayRows(state.messages), [state.messages]);
+  const displayedMessages = draftProjection?.messages ?? state.messages;
+  const displayRows = useMemo(() => conversationDisplayRows(displayedMessages), [displayedMessages]);
+  const previewRowByRequest = useMemo(() => {
+    const first = new Map<string, number>();
+    if (nativePreviewScope === null) return first;
+    const confirmedIds = new Set(state.messages.map((message) => message.id));
+    displayRows.forEach(({ message }, index) => {
+      if (message.role === "assistant" && confirmedIds.has(message.id) && !first.has(message.requestId)) first.set(message.requestId, index);
+    });
+    return first;
+  }, [displayRows, nativePreviewScope, state.messages]);
   useEffect(() => {
     if (
       !active ||
@@ -521,12 +687,13 @@ function AiConversationLayer({
   const pendingQuestionVisible = !hostCommandPending && state.pendingInteraction !== null && state.requestInteractions.some(item =>
     item.interaction.runId === state.pendingInteraction?.runId && item.interaction.interactionId === state.pendingInteraction?.interactionId
       && assistantQuestionVisible(state.messages, item.requestId, item.interaction));
-  const canAcceptAttachments =
+  const attachmentIngressEnabled =
     richMediaEnabled &&
+    !draftAttachmentsLocked &&
     state.interactionResponseRequestId === null &&
     !interactionExpired &&
-    state.pendingInteraction?.kind !== "confirmation" &&
-    canAcceptAiAttachmentBatch(state, 1);
+    state.pendingInteraction?.kind !== "confirmation";
+  const canAcceptAttachments = attachmentIngressEnabled && canAcceptAiAttachmentBatch(state, 1);
   const voicePlaybackBlocked =
     voiceChannel.playback ||
     playingVoiceAudioIds.size > 0 ||
@@ -568,24 +735,14 @@ function AiConversationLayer({
     conversationAtBottom.current = target.followingBottom;
     if (target.clearAnchor) prependAnchorRef.current = null;
     conversationContextRef.current = conversationContext;
-  }, [conversationContext, state.historyLoading, state.messages, visible]);
+  }, [conversationContext, state.historyLoading, state.messages, displayedMessages, visible]);
   useLayoutEffect(syncConversationScroll, [syncConversationScroll]);
   const scrollSyncRef = useRef(syncConversationScroll);
   scrollSyncRef.current = syncConversationScroll;
   useEffect(() => {
     const viewport = conversationScrollRef.current;
-    const content = conversationContentRef.current;
-    if (
-      !visible ||
-      viewport === null ||
-      content === null ||
-      typeof ResizeObserver === "undefined"
-    )
-      return;
-    const observer = new ResizeObserver(() => scrollSyncRef.current());
-    observer.observe(viewport);
-    observer.observe(content);
-    return () => observer.disconnect();
+    if (!visible || viewport === null) return;
+    return observeConversationLayout(viewport, conversationContentRef.current, () => scrollSyncRef.current());
   }, [visible]);
 
   const beginVoiceAudioPlayback = useCallback((attachmentId: string) => {
@@ -677,7 +834,6 @@ function AiConversationLayer({
   useEffect(() => {
     if (richMediaEnabled) return;
     setAttachmentMenuOpen(false);
-    setContextMenu(null);
     dispatch({ type: "ai.drop_active_changed", active: false });
   }, [dispatch, richMediaEnabled]);
 
@@ -700,7 +856,7 @@ function AiConversationLayer({
           ? event.paths.length
           : nativeDragItemCount.current;
       const inside =
-        richMediaEnabled &&
+        attachmentIngressEnabled &&
         canAcceptAiAttachmentCount(
           state.activeRequestId,
           state.stagingAttachments,
@@ -731,7 +887,7 @@ function AiConversationLayer({
     };
   }, [
     dispatch,
-    richMediaEnabled,
+    attachmentIngressEnabled,
     state.activeRequestId,
     state.pendingAttachments.length,
     state.stagingAttachments,
@@ -747,32 +903,19 @@ function AiConversationLayer({
   }, [attachmentMenuOpen]);
 
   useEffect(() => {
-    if (contextMenu === null) return;
-    contextMenuRef.current?.querySelector("button")?.focus();
-  }, [contextMenu]);
-
-  useEffect(() => {
-    if (!attachmentMenuOpen && contextMenu === null) return;
-    const closeMenus = () => {
-      setAttachmentMenuOpen(false);
-      setContextMenu(null);
-    };
-    document.addEventListener("pointerdown", closeMenus);
-    window.addEventListener("blur", closeMenus);
+    if (!attachmentMenuOpen) return;
+    const closeMenu = () => setAttachmentMenuOpen(false);
+    document.addEventListener("pointerdown", closeMenu);
+    window.addEventListener("blur", closeMenu);
     return () => {
-      document.removeEventListener("pointerdown", closeMenus);
-      window.removeEventListener("blur", closeMenus);
+      document.removeEventListener("pointerdown", closeMenu);
+      window.removeEventListener("blur", closeMenu);
     };
-  }, [attachmentMenuOpen, contextMenu]);
+  }, [attachmentMenuOpen]);
 
   function closeAttachmentMenu(restoreFocus: boolean) {
     setAttachmentMenuOpen(false);
     if (restoreFocus) attachmentMenuTriggerRef.current?.focus();
-  }
-
-  function closeContextMenu(restoreFocus: boolean) {
-    setContextMenu(null);
-    if (restoreFocus) contextMenuTriggerRef.current?.focus();
   }
 
   function handleMenuKeyDown(
@@ -799,6 +942,7 @@ function AiConversationLayer({
     if (
       (text.length === 0 && state.pendingAttachments.length === 0) ||
       (!richMediaEnabled && state.pendingAttachments.length > 0) ||
+      draftAttachmentsLocked ||
       interactionExpired ||
       state.stagingAttachments
     ) {
@@ -809,6 +953,8 @@ function AiConversationLayer({
       richMediaEnabled ? state.pendingAttachments : [],
       activityContext,
       state.currentPageInfoEnabled,
+      false,
+      state.pendingInteraction?.kind === "input" ? state.pendingInteraction : undefined,
     );
   }
 
@@ -827,7 +973,7 @@ function AiConversationLayer({
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
     const canAcceptDrop =
-      richMediaEnabled &&
+      attachmentIngressEnabled &&
       canAcceptAiAttachmentBatch(state, draggedFileCount(event.dataTransfer));
     event.dataTransfer.dropEffect = canAcceptDrop ? "copy" : "none";
     dispatch({
@@ -845,28 +991,13 @@ function AiConversationLayer({
       const path = (file as File & { path?: string }).path;
       return typeof path === "string" && path.length > 0 ? [path] : [];
     });
-    if (richMediaEnabled && canAcceptAiAttachmentBatch(state, paths.length)) {
+    if (attachmentIngressEnabled && canAcceptAiAttachmentBatch(state, paths.length)) {
       void onDropPaths(paths);
     }
   }
 
-  function openAttachmentContextMenu(
-    event: React.MouseEvent<HTMLElement>,
-    attachment: AiConversationAttachment,
-  ) {
-    event.preventDefault();
-    const bounds = panelRef.current?.getBoundingClientRect();
-    if (bounds === undefined) return;
-    contextMenuTriggerRef.current = event.currentTarget;
-    setAttachmentMenuOpen(false);
-    setContextMenu({
-      attachment,
-      x: Math.max(8, Math.min(event.clientX - bounds.left, bounds.width - 160)),
-      y: Math.max(42, Math.min(event.clientY - bounds.top, bounds.height - 52)),
-    });
-  }
-
   const maySend =
+    !draftAttachmentsLocked &&
     !state.stagingAttachments &&
     state.interactionResponseRequestId === null &&
     !interactionExpired &&
@@ -875,6 +1006,17 @@ function AiConversationLayer({
       ? state.draft.trim().length > 0 || state.pendingAttachments.length > 0
       : state.draft.trim().length > 0 && state.pendingAttachments.length === 0);
   const mayAttach = canAcceptAttachments;
+  const pendingInteraction = state.pendingInteraction;
+  const needsInput = pendingInteraction?.kind === "input";
+  const formatOrdinaryDraft = !readOnly && !repairMode && pendingInteraction === null && state.interactionResponseRequestId === null;
+  const markdownInput = useConversationMarkdownInput({
+    scopeKey: JSON.stringify([state.historyScope, state.activeSessionId]),
+    draft: state.draft,
+    setDraft: (value) => dispatch({ type: "ai.draft_changed", value }),
+    disabled: !active || !formatOrdinaryDraft || interactionExpired || recordingVoice || voiceSubmitting,
+  });
+  const interactionBusy = state.activeRequestId !== null || state.interactionResponseRequestId !== null ||
+    interactionExpired || (needsInput && (state.stagingAttachments || recordingVoice || voiceSubmitting));
 
   return (
     <div
@@ -972,14 +1114,28 @@ function AiConversationLayer({
                       {state.historyLoading ? "加载中" : "加载更早的 30 条"}
                     </button>
                   )}
-                  {displayRows.map((row, messageIndex) => {
+                  <ComputerUsePreviewProvider key={nativeViewKey} scope={nativePreviewScope}>{displayRows.map((row, messageIndex) => {
                     const { message, processBlocks } = row;
+                    const streamingTextOrdinal = draftProjection?.messageId === message.id ? draftProjection.textOrdinal : undefined;
+                    const citationBlock = citationBlocks?.get(message);
                     return <ConversationRow key={message.id} row={row} assistantName={state.assistantName} assistantAvatar={state.assistantAvatar}>
                       <MessageBlocks
                         blocks={processBlocks ?? message.blocks}
                         role={message.role}
                         failed={message.errorCode != null}
                         cotEnabled={state.cotEnabled}
+                        nativeComputerUse={previewRowByRequest.get(message.requestId) === messageIndex
+                          ? { requestId: message.requestId, running: activeRequestId === message.requestId } : undefined}
+                        nativeExpression={nativeViewKey !== undefined && processBlocks === null &&
+                          message.role === "assistant" && message.errorCode == null &&
+                          (message.nativePublicBody === true || streamingTextOrdinal !== undefined) ? {
+                            identity: JSON.stringify([nativeViewKey, message.requestId, message.id]),
+                            onFollowUp: onExpressionFollowUp,
+                          } : undefined}
+                        streamingTextOrdinal={streamingTextOrdinal}
+                        nativeCitation={nativeCitationScope !== undefined && citationBlock !== undefined && processBlocks === null
+                          ? { scope: nativeCitationScope, requestId: message.requestId, blockIndex: citationBlock } : undefined}
+                        openCitationLink={openCitationLink}
                         renderAttachment={(attachment) => (
                           <AttachmentList
                             requestId={message.requestId}
@@ -988,7 +1144,6 @@ function AiConversationLayer({
                             interactive={message.role === "assistant"}
                             onAudioPlaybackStart={beginVoiceAudioPlayback}
                             onAudioPlaybackComplete={completeVoiceAudioPlayback}
-                            onContextMenu={openAttachmentContextMenu}
                             onSaveAttachment={onSaveAttachment}
                           />
                         )}
@@ -1039,17 +1194,22 @@ function AiConversationLayer({
                         interactive={message.role === "assistant"}
                         onAudioPlaybackStart={beginVoiceAudioPlayback}
                         onAudioPlaybackComplete={completeVoiceAudioPlayback}
-                        onContextMenu={openAttachmentContextMenu}
                         onSaveAttachment={onSaveAttachment}
                       />
-                      {showRequestCopy && processBlocks === null && message.role !== "system"
-                        ? <RequestIdCopy key={message.requestId} requestId={message.requestId} /> : null}
+                      {showNativeMessageActions && processBlocks === null && message.role !== "system" && streamingTextOrdinal === undefined
+                        ? <NativeMessageCopyActions key={message.requestId} requestId={message.requestId} text={messageText(message)} /> : null}
                     </ConversationRow>;
-                  })}
+                  })}</ComputerUsePreviewProvider>
                 </div>
               )}
-              {state.historyLoading && state.messages.length === 0 ? (
-                <p className="ai-conversation-status">正在加载对话</p>
+              {state.historyLoading && (state.messages.length === 0 || state.historyRetryCode) ? (
+                <p className="ai-conversation-status" role="status">
+                  {state.historyRetryCode === "beichen.conversation_history_busy"
+                    ? "北辰正在处理请求，稍后会自动加载对话。"
+                    : state.historyRetryCode
+                      ? `${conversationErrorText(state.historyRetryCode)}，正在重试。`
+                      : "正在加载对话"}
+                </p>
               ) : null}
               {state.cotEnabled && state.cotTruncated ? (
                 <small className="ai-cot-truncation" role="status">
@@ -1075,7 +1235,7 @@ function AiConversationLayer({
                   <p className="ai-conversation-error" role="alert">
                     {conversationErrorText(state.errorCode)}
                   </p>
-                  {errorCopyId === null ? null : <RequestIdCopy key={errorCopyId} requestId={errorCopyId} />}
+                  {errorCopyId === null ? null : <NativeMessageCopyActions key={errorCopyId} requestId={errorCopyId} />}
                 </>
               )}
               {voiceError === null ? null : (
@@ -1090,94 +1250,17 @@ function AiConversationLayer({
               {manualVoiceStatus.phase === "retained" ? <p className="ai-conversation-error" role="status">录音已保留，等待重试发送。</p> : null}
             </div>
           </div>
-          {state.pendingInteraction === null ? null : (
-            <section
-              className="ai-interaction-request"
-              data-host-command={hostCommandPending || undefined}
-              aria-label={
-                state.pendingInteraction.kind === "confirmation"
-                  ? "等待确认"
-                  : "等待输入"
-              }
-            >
-              {pendingQuestionVisible || state.pendingInteraction.subject === null ? null : (
-                <strong>{state.pendingInteraction.subject}</strong>
-              )}
-              {pendingQuestionVisible ? null : <p className="ai-interaction-prompt">{state.pendingInteraction.prompt}</p>}
-              {interactionExpired ? (
-                <p className="ai-conversation-error" role="alert">
-                  当前交互已过期，等待任务状态刷新。
-                </p>
-              ) : null}
-              <div className="ai-interaction-actions">
-                {state.pendingInteraction.kind === "confirmation" ? (
-                  <>
-                    <button
-                      type="button"
-                      title="确认执行"
-                      disabled={
-                        state.activeRequestId !== null ||
-                        state.interactionResponseRequestId !== null ||
-                        interactionExpired
-                      }
-                      onClick={() =>
-                        void onRespondInteraction(
-                          "accepted",
-                          activityContext,
-                          state.currentPageInfoEnabled,
-                        )
-                      }
-                      {...effectAttributes("press_feedback")}
-                    >
-                      <Check size={15} aria-hidden="true" />
-                      <span>确认</span>
-                    </button>
-                    <button
-                      type="button"
-                      title="拒绝本次操作"
-                      disabled={
-                        state.activeRequestId !== null ||
-                        state.interactionResponseRequestId !== null ||
-                        interactionExpired
-                      }
-                      onClick={() =>
-                        void onRespondInteraction(
-                          "rejected",
-                          activityContext,
-                          state.currentPageInfoEnabled,
-                        )
-                      }
-                      {...effectAttributes("press_feedback")}
-                    >
-                      <X size={15} aria-hidden="true" />
-                      <span>拒绝</span>
-                    </button>
-                  </>
-                ) : null}
-                <button
-                  type="button"
-                  title="取消当前任务"
-                  disabled={
-                    state.activeRequestId !== null ||
-                    state.interactionResponseRequestId !== null ||
-                    interactionExpired
-                  }
-                  onClick={() =>
-                    void onRespondInteraction(
-                      "cancelled",
-                      activityContext,
-                      state.currentPageInfoEnabled,
-                    )
-                  }
-                  {...effectAttributes("press_feedback")}
-                >
-                  <Square size={14} aria-hidden="true" />
-                  <span>取消任务</span>
-                </button>
-              </div>
-            </section>
-          )}
+          {readOnly || pendingInteraction === null ? null : <AiInteractionRequest
+            key={JSON.stringify([state.activeSessionId, pendingInteraction.runId, pendingInteraction.interactionId])}
+            interaction={pendingInteraction} questionVisible={pendingQuestionVisible} hostCommand={hostCommandPending}
+            expired={interactionExpired} disabled={interactionBusy}
+            onAnswer={(text) => void onSend(text, [], activityContext, state.currentPageInfoEnabled, true, pendingInteraction)}
+            onDecision={(decision, feedback) => void onRespondInteraction(decision, activityContext,
+              state.currentPageInfoEnabled, pendingInteraction, feedback)} />}
           {readOnly ? null : <form className="conversation-module__composer ai-composer" onSubmit={submit}>
+            {nativePreviewScope !== null && <ReadOnlyAccessNotice key={nativeViewKey} scope={nativePreviewScope}
+              ownsRequest={(id) => activeRequestId === id || state.lastRequestId === id ||
+                messages.some((message) => message.requestId === id)} />}
             {state.pendingAttachments.length === 0 ? null : (
               <div className="conversation-module__composer-drafts">
                 <ul className="ai-pending-attachments" aria-label="待发送附件">
@@ -1194,7 +1277,7 @@ function AiConversationLayer({
                         type="button"
                         aria-label={`移除 ${attachment.displayName}`}
                         title="移除"
-                        disabled={state.activeRequestId !== null}
+                        disabled={draftAttachmentsLocked || !canRemoveAiDraftAttachment(state, attachment)}
                         onClick={() => void onRemoveAttachment(attachment)}
                         {...effectAttributes("press_feedback")}
                       >
@@ -1206,15 +1289,22 @@ function AiConversationLayer({
               </div>
             )}
             <div className="conversation-module__composer-input">
+              {needsInput && <label className="ai-interaction-free-label" id={`${composerInputId}-choice`} htmlFor={composerInputId}>
+                {pendingInteraction.options?.length ? `${String.fromCharCode(65 + pendingInteraction.options.length)}. ` : ""}自行填写
+              </label>}
               <textarea
+                key={markdownInput.scopeKey}
+                {...markdownInput.textarea}
+                id={composerInputId}
                 aria-label="对话输入"
+                aria-describedby={needsInput ? `${composerInputId}-choice` : undefined}
                 placeholder={
                   repairMode
                     ? "输入文字以获取安全修复指导"
                     : interactionExpired
                       ? "当前交互已过期"
-                      : state.pendingInteraction?.kind === "input"
-                        ? state.pendingInteraction.prompt
+                      : needsInput
+                        ? "填写补充内容"
                         : state.pendingInteraction?.kind === "confirmation"
                           ? "请先确认或拒绝当前操作"
                           : state.pendingAttachments.length > 0
@@ -1226,22 +1316,17 @@ function AiConversationLayer({
                   interactionExpired ||
                   state.pendingInteraction?.kind === "confirmation"
                 }
-                onChange={(event) =>
-                  dispatch({
-                    type: "ai.draft_changed",
-                    value: event.target.value,
-                  })
-                }
                 onPaste={(event) => {
                   const image = clipboardImageFromPaste(event.nativeEvent);
                   if (image === null || !mayAttach || onPasteImage === undefined) return;
                   event.preventDefault();
                   void onPasteImage(image);
                 }}
-                onKeyDown={submitOnEnter}
+                onKeyDown={(event) => { if (!markdownInput.handleKeyDown(event)) submitOnEnter(event); }}
               />
             </div>
             <div className="conversation-module__composer-toolbar" role="toolbar" aria-label="消息工具">
+              {formatOrdinaryDraft ? <ConversationMarkdownTools key={markdownInput.scopeKey} {...markdownInput.tools} /> : null}
               <div
                 className="ai-attachment-picker"
                 onPointerDown={(event) => event.stopPropagation()}
@@ -1313,6 +1398,7 @@ function AiConversationLayer({
                           key={choice.kind}
                           type="button"
                           role="menuitem"
+                          disabled={!mayAttach}
                           onClick={() => {
                             closeAttachmentMenu(false);
                             void onPickAttachments(choice.kind);
@@ -1397,7 +1483,10 @@ function AiConversationLayer({
                     className="conversation-module__composer-button conversation-module__send"
                     aria-label="停止生成"
                     title="停止生成"
-                    onClick={() => void onCancel(cancellableRequestId)}
+                    onClick={() => {
+                      visibleText.ignore(cancellableRequestId);
+                      void onCancel(cancellableRequestId);
+                    }}
                     {...effectAttributes("press_feedback")}
                   >
                     <Square size={15} aria-hidden="true" />
@@ -1422,38 +1511,37 @@ function AiConversationLayer({
               <span>松开以添加到本次对话</span>
             </div>
           ) : null}
-          {contextMenu === null ? null : (
-            <div
-              ref={contextMenuRef}
-              className="ai-attachment-context-menu"
-              role="menu"
-              style={{ left: contextMenu.x, top: contextMenu.y }}
-              onPointerDown={(event) => event.stopPropagation()}
-              onKeyDown={(event) =>
-                handleMenuKeyDown(event, contextMenuRef.current, () =>
-                  closeContextMenu(true),
-                )
-              }
-            >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  const attachment = contextMenu.attachment;
-                  closeContextMenu(false);
-                  void onSaveAttachment(attachment);
-                }}
-                {...effectAttributes("press_feedback")}
-              >
-                <Download size={15} aria-hidden="true" />
-                <span>另存为...</span>
-              </button>
-            </div>
-          )}
         </aside>
       ) : null}
     </div>
   );
+}
+
+function nativeComputerUseProgressIndex(
+  blocks: readonly AiConversationBlock[],
+  cotEnabled: boolean,
+  running: boolean,
+): number {
+  // Receipts identify the request, not individual calls. Prefer its tool
+  // progress, without placing the disclosure after the settled response.
+  let end = blocks.length;
+  if (!running) {
+    for (let index = blocks.length - 1; index >= 0; index -= 1) {
+      const block = blocks[index];
+      if (block?.kind === "text" && block.text.trim() !== "") {
+        end = index;
+        break;
+      }
+    }
+  }
+  let firstProgress = -1;
+  for (let index = 0; index < end; index += 1) {
+    const block = blocks[index];
+    if (block?.kind !== "progress" || (!cotEnabled && block.progress.id.startsWith("reasoning:"))) continue;
+    if (block.progress.kind === "tool_call" || block.progress.kind === "tool_result") return index;
+    if (firstProgress < 0) firstProgress = index;
+  }
+  return firstProgress;
 }
 
 function MessageBlocks({
@@ -1461,53 +1549,89 @@ function MessageBlocks({
   role,
   failed,
   cotEnabled,
+  nativeComputerUse,
+  nativeExpression,
+  streamingTextOrdinal,
+  nativeCitation,
+  openCitationLink,
   renderAttachment,
 }: Readonly<{
   blocks: ReadonlyArray<AiConversationBlock>;
   role: AiConversationMessage["role"];
   failed: boolean;
   cotEnabled: boolean;
+  nativeComputerUse?: NativeComputerUseTarget | undefined;
+  nativeExpression?: Readonly<{ identity: string; onFollowUp: ((summary: string) => void) | undefined }> | undefined;
+  streamingTextOrdinal?: number | undefined;
+  nativeCitation?: BeichenCitationTarget | undefined;
+  openCitationLink?: ((url: string) => Promise<void>) | undefined;
   renderAttachment: (attachment: AiConversationAttachment) => ReactNode;
 }>) {
+  const candidate = nativeCitation !== undefined && role === "assistant" && !failed && streamingTextOrdinal === undefined
+    ? blocks[nativeCitation.blockIndex] : undefined;
+  const projection = useBeichenMessageCitations(nativeCitation,
+    candidate?.kind === "text" ? beichenAssistantBlockText(candidate.text) : undefined, openCitationLink);
   const rendered: ReactNode[] = [];
   let progressRun: AiConversationProgress[] = [];
+  const previewIndex = nativeComputerUse === undefined ? -1 :
+    nativeComputerUseProgressIndex(blocks, cotEnabled, nativeComputerUse.running);
+  let previewInRun = false;
   let key = 0;
-  for (const block of blocks) {
+  let textOrdinal = 0;
+  function renderProgressRun() {
+    if (progressRun.length === 0) return;
+    rendered.push(previewInRun && nativeComputerUse !== undefined
+      ? <NativeComputerUseProgress key={key} target={nativeComputerUse} items={progressRun} />
+      : <ConversationProgress key={key} items={progressRun} renderRow={renderBeichenProgressRow} />);
+    key += 1;
+    progressRun = [];
+    previewInRun = false;
+  }
+  if (nativeComputerUse !== undefined && previewIndex < 0) {
+    rendered.push(<NativeComputerUseProgress key="screenshot-process" target={nativeComputerUse} items={[]} />);
+  }
+  const media = nativeExpression && streamingTextOrdinal === undefined && blocks.some(block => block.kind === "attachment")
+    ? conversationMediaSlots(blocks.flatMap(block => block.kind === "text"
+      ? [beichenAssistantBlockText(block.text)] : [])) : undefined;
+  const remaining = blocks.flatMap(block => {
+    if (block.kind !== "attachment") return [];
+    const item = block.attachment;
+    return media?.place(item.attachmentId, renderAttachment(item)) ? [] : [item];
+  });
+  for (const [index, block] of blocks.entries()) {
     if (block.kind === "attachment") continue;
     if (block.kind === "progress") {
       if (!cotEnabled && block.progress.id.startsWith("reasoning:")) continue;
       const item = failed && block.progress.state === "running" ? { ...block.progress, state: "failed" as const } : block.progress;
+      if (index === previewIndex) previewInRun = true;
       progressRun.push(
         cotEnabled || item.reasoning == null ? item : { ...item, reasoning: null },
       );
       continue;
     }
-    if (progressRun.length > 0) {
-      rendered.push(<ConversationProgress key={key} items={progressRun} renderRow={renderBeichenProgressRow} />);
-      key += 1;
-      progressRun = [];
-    }
+    renderProgressRun();
     if (block.kind === "text") {
-      // Tool-turn separators belong to the transcript, not the top of a new bubble.
-      const text =
-        role === "assistant"
-          ? block.text.replace(/^(?:[ \t]*\r?\n)+/u, "")
-          : block.text;
+      const ordinal = textOrdinal++;
+      const text = role === "assistant" ? beichenAssistantBlockText(block.text) : block.text;
       if (role === "assistant" ? text.trim().length > 0 : text.length > 0) {
-        rendered.push(<p key={key}><ConversationText text={text} /></p>);
-        key += 1;
+        const streaming = streamingTextOrdinal === ordinal;
+        const expression = nativeExpression === undefined || (streamingTextOrdinal !== undefined && !streaming) ? undefined : {
+          identity: `${nativeExpression.identity}:${ordinal}`,
+          streaming,
+          ...(streaming ? {} : { media: media?.slots[ordinal], onFollowUp: nativeExpression.onFollowUp }),
+        };
+        rendered.push(role === "assistant" ? <ConversationMarkdown key={`text:${ordinal}`} text={text}
+          linkTargets={!streaming} expression={expression} citations={index === nativeCitation?.blockIndex ? projection : undefined} />
+          : <ConversationContentBody key={`text:${ordinal}`} legacyText={text} />);
       }
     } else {
       rendered.push(<SubagentCard key={key} subagent={block.subagent} />);
       key += 1;
     }
   }
-  if (progressRun.length > 0) {
-    rendered.push(<ConversationProgress key={key} items={progressRun} renderRow={renderBeichenProgressRow} />);
-  }
-  for (const kind of ["image","audio","other"]) {
-    const attachments=blocks.flatMap((block) => block.kind === "attachment" &&
-      (kind === "other" ? !["image","audio"].includes(block.attachment.mediaKind) : block.attachment.mediaKind === kind) ? [block.attachment] : []);
+  renderProgressRun();
+  for (const kind of ["image","audio","video","file"]) {
+    const attachments = remaining.filter(item => item.mediaKind === kind);
     if (attachments.length>0) rendered.push(<div key={`attachments:${kind}`} className={kind === "image" ? "conversation-content-images" : "conversation-content-files"}>
       {attachments.map((attachment) => <div key={attachment.attachmentId}>{renderAttachment(attachment)}</div>)}</div>);
   }
@@ -1585,7 +1709,6 @@ function AttachmentList({
   interactive,
   onAudioPlaybackStart,
   onAudioPlaybackComplete,
-  onContextMenu,
   onSaveAttachment,
 }: Readonly<{
   attachments: ReadonlyArray<AiConversationAttachment>;
@@ -1595,10 +1718,6 @@ function AttachmentList({
   onSaveAttachment: (attachment: AiConversationAttachment) => Promise<void>;
   onAudioPlaybackStart: (attachmentId: string) => void;
   onAudioPlaybackComplete: (attachmentId: string) => void;
-  onContextMenu: (
-    event: React.MouseEvent<HTMLElement>,
-    attachment: AiConversationAttachment,
-  ) => void;
 }>) {
   if (attachments.length === 0) return null;
   return (
@@ -1612,7 +1731,6 @@ function AttachmentList({
           interactive={interactive}
           onAudioPlaybackStart={onAudioPlaybackStart}
           onAudioPlaybackComplete={onAudioPlaybackComplete}
-          onContextMenu={onContextMenu}
           onSaveAttachment={onSaveAttachment}
         />
       ))}
@@ -1627,7 +1745,6 @@ function AttachmentCard({
   interactive,
   onAudioPlaybackStart,
   onAudioPlaybackComplete,
-  onContextMenu: _onContextMenu,
   onSaveAttachment,
 }: Readonly<{
   attachment: AiConversationAttachment;
@@ -1637,10 +1754,6 @@ function AttachmentCard({
   onSaveAttachment: (attachment: AiConversationAttachment) => Promise<void>;
   onAudioPlaybackStart: (attachmentId: string) => void;
   onAudioPlaybackComplete: (attachmentId: string) => void;
-  onContextMenu: (
-    event: React.MouseEvent<HTMLElement>,
-    attachment: AiConversationAttachment,
-  ) => void;
 }>) {
   const canSave = interactive && attachment.capabilities.includes("save_as");
   const { nativeHistoryPreview, attachmentId, displayName } = attachment;

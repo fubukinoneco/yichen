@@ -23,6 +23,10 @@ from core.llm_core.ocr.registry import (
     DEFAULT_MAX_OUTPUT_BYTES, OcrExecutionResult, OcrWorkerDispatchState, WorkbenchOcrError, builtin_ocr_channel_id,
 )
 from core.shared.provider_observation import ModelRequestCollection
+from core.shared.official_cli_wire import (
+    CLI_BRIDGE_SECONDS, CLI_IDS, CLI_IMAGE_ASSET_ID, CLI_IMAGE_PNG_BYTES, CLI_IMAGE_PNG_HEADER,
+    CLI_IMAGE_PROMPT_BYTES, CLI_IMAGE_SCOPE, CLI_PROMPT_BYTES, CLI_RESULT_BYTES, cli_text_valid,
+)
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..assets import AssetResolutionError
@@ -64,6 +68,14 @@ class FurnaceTransportError(RuntimeError):
         self.code = code
 
 
+@dataclass(frozen=True, slots=True)
+class FurnaceCliResult:
+    state: str
+    code: str | None = None
+    text: str | None = field(default=None, repr=False)
+    png: bytes | None = field(default=None, repr=False)
+
+
 def _encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
@@ -89,6 +101,9 @@ class FurnaceSnapshot:
     kind: str
     scope_id: str
     parent_id: str | None = None
+    # Only for validating wire evidence, never a caller-selectable model.
+    vision_meter_route: tuple[str, str, str] | None = None
+    tool_image_research: bool = False
 
     @property
     def scope(self):
@@ -182,6 +197,127 @@ class FurnaceTransport:
     def ocr_catalog(self):
         return self._call("catalog", {"kind": "catalog", "id": "ocr-catalog"})
 
+    def cli_options(self) -> tuple[dict[str, str], int]:
+        result = self._call("cli_options", {"kind": "interactive_cli", "id": "cli-options"})
+        if type(result) is not dict or result.keys() != {"options", "furnace_generation"}:
+            raise FurnaceTransportError("furnace.invalid_catalog")
+        options, generation = result["options"], result["furnace_generation"]
+        if (type(options) is not dict or not options.keys() <= CLI_IDS
+                or any(not cli_text_valid(label, 128) or not label.isprintable() for label in options.values())
+                or type(generation) is not int or generation < 1):
+            raise FurnaceTransportError("furnace.invalid_catalog")
+        return options, generation
+
+    def bind_cli(self, *, cli_id, scope_id, parent_id, furnace_generation):
+        if cli_id not in CLI_IDS or type(furnace_generation) is not int or furnace_generation < 1:
+            raise FurnaceTransportError("furnace.request_invalid")
+        return self._bind_scope({"kind": "interactive_cli", "id": scope_id, "parent_id": parent_id},
+                                {"cli_id": cli_id, "furnace_generation": furnace_generation}, furnace_generation)
+
+    def bind_cli_image(self, *, scope_id, parent_id, furnace_generation):
+        if type(furnace_generation) is not int or furnace_generation < 1:
+            raise FurnaceTransportError("furnace.request_invalid")
+        return self._bind_scope({"kind": CLI_IMAGE_SCOPE, "id": scope_id, "parent_id": parent_id},
+                                {"cli_id": "codex", "furnace_generation": furnace_generation}, furnace_generation)
+
+    def run_cli_image(self, snapshot, attempt_id, prompt, *, current) -> FurnaceCliResult:
+        return self._run_cli(snapshot, attempt_id, prompt, current=current, drawing=True)
+
+    def run_cli(self, snapshot, attempt_id, prompt, *, current) -> FurnaceCliResult:
+        return self._run_cli(snapshot, attempt_id, prompt, current=current, drawing=False)
+
+    def _run_cli(self, snapshot, attempt_id, prompt, *, current, drawing):
+        if (snapshot.kind != (CLI_IMAGE_SCOPE if drawing else "interactive_cli") or not _ID.fullmatch(attempt_id)
+                or not cli_text_valid(prompt, CLI_IMAGE_PROMPT_BYTES if drawing else CLI_PROMPT_BYTES)):
+            return FurnaceCliResult("failed", "external_cli_invalid_prompt")
+        invocation = _CliInvocation(snapshot, current)
+        key = (snapshot.snapshot_id, attempt_id)
+        with self._lock:
+            if key in self._invocations:
+                return FurnaceCliResult("unknown")
+            self._invocations[key] = invocation
+
+        def call(action, **body):
+            return self._call(action, snapshot.scope, snapshot_id=snapshot.snapshot_id, attempt_id=attempt_id, **body)
+
+        submitted = terminal = cancel_sent = False
+
+        def cancel():
+            nonlocal cancel_sent
+            if not cancel_sent:
+                cancel_sent = True
+                try:
+                    call("cancel")
+                except FurnaceTransportError:
+                    pass
+
+        try:
+            if invocation.check_current() is not True:
+                return (FurnaceCliResult("failed", "external_cli_not_started") if drawing
+                        else FurnaceCliResult("cancelled"))
+            submitted = True
+            try:
+                accept = call("submit", prompt=prompt)
+            except FurnaceTransportError as error:
+                if error.code in {"furnace.busy", "furnace.unavailable", "furnace.authority_revoked",
+                                  "furnace.request_invalid"}:
+                    terminal = True
+                    return FurnaceCliResult("failed", "external_cli_not_started")
+                if error.code not in _UNKNOWN:
+                    return FurnaceCliResult("unknown")
+            else:
+                if accept != {"attempt_id": attempt_id, "state": "accepted"}:
+                    return FurnaceCliResult("unknown")
+            deadline = time.monotonic() + CLI_BRIDGE_SECONDS + 2
+            read_failed_at = None
+            while time.monotonic() < deadline:
+                if not cancel_sent and invocation.check_current() is not True:
+                    cancel()
+                    deadline = min(deadline, time.monotonic() + 5)
+                try:
+                    reply = call("read", wait_ms=350)
+                except FurnaceTransportError as error:
+                    now = time.monotonic()
+                    if error.code not in _TRANSIENT or (read_failed_at is not None and now - read_failed_at > 4):
+                        return FurnaceCliResult("unknown")
+                    read_failed_at = now if read_failed_at is None else read_failed_at
+                    time.sleep(.08)
+                    continue
+                read_failed_at = None
+                if type(reply) is not dict or reply.get("attempt_id") != attempt_id:
+                    return FurnaceCliResult("unknown")
+                state, keys = reply.get("state"), reply.keys() - {"attempt_id", "state"}
+                if state == "running" and not keys:
+                    continue
+                if state == "failed" and keys == {"code"} and type(reply["code"]) is str and re.fullmatch(
+                        r"external_cli_[a-z_]{1,45}", reply["code"]):
+                    terminal = True
+                    return FurnaceCliResult("failed", reply["code"])
+                if state in ("cancelled", "unknown") and not keys:
+                    terminal = True
+                    return FurnaceCliResult(state)
+                if state == "completed" and drawing and keys == {"image"}:
+                    terminal = True
+                    if cancel_sent or invocation.check_current() is not True:
+                        return FurnaceCliResult("cancelled")
+                    try:
+                        png = _read_cli_png(call, reply["image"], invocation.check_current)
+                    except (FurnaceTransportError, ValueError):
+                        return FurnaceCliResult("unknown")
+                    return FurnaceCliResult("cancelled") if png is None else FurnaceCliResult("completed", png=png)
+                if not drawing and state == "completed" and keys == {"text"} and cli_text_valid(reply["text"], CLI_RESULT_BYTES):
+                    terminal = True
+                    if not cancel_sent and invocation.check_current() is True:
+                        return FurnaceCliResult("completed", text=reply["text"])
+                    return FurnaceCliResult("cancelled")
+                return FurnaceCliResult("unknown")
+            return FurnaceCliResult("unknown")
+        finally:
+            if submitted and not terminal:
+                cancel()
+            with self._lock:
+                self._invocations.pop(key, None)
+
     def recognize_ocr(self, *, spec, source, cancellation, owner_revision=None):
         try:
             if owner_revision is None:
@@ -210,7 +346,7 @@ class FurnaceTransport:
             self.release(snapshot)
 
     def bind(self, *, kind, scope_id, parent_id=None, catalog_generation, furnace_generation, routes, review_proof=None,
-             review_deadline_ns=None):
+             review_deadline_ns=None, tool_image_research=False):
         scope = {"kind": kind, "id": scope_id, **({"parent_id": parent_id} if parent_id else {})}
         exact = sorted({(channel, model, str(operation)) for channel, model, operation in routes})
         if not exact or type(furnace_generation) is not int or furnace_generation < 1:
@@ -222,9 +358,14 @@ class FurnaceTransport:
             review = {"review_proof": review_proof, "review_deadline_ns": review_deadline_ns}
         elif review_proof is not None or review_deadline_ns is not None:
             raise FurnaceTransportError("furnace.request_invalid")
+        if type(tool_image_research) is not bool or tool_image_research and kind != "task":
+            raise FurnaceTransportError("furnace.request_invalid")
         body = dict(catalog_generation=catalog_generation, furnace_generation=furnace_generation, routes=[
             {"channel_id": channel, "model_id": model, "operation": operation} for channel, model, operation in exact
-        ], **review)
+        ], **review, **({"tool_image_research": True} if tool_image_research else {}))
+        return self._bind_scope(scope, body, furnace_generation)
+
+    def _bind_scope(self, scope, body, furnace_generation):
         pending = _UnreceivedSnapshot(_encoded(scope), _encoded(body), furnace_generation)
         with self._release_changed:
             if self._releases_closed:
@@ -267,13 +408,26 @@ class FurnaceTransport:
 
     def _bind_original(self, pending: _UnreceivedSnapshot):
         scope = _decode(pending.scope)
-        result = self._call("bind", scope, **_decode(pending.body))
+        body = _decode(pending.body)
+        result = self._call("bind", scope, **body)
         if not isinstance(result, dict):
             raise FurnaceTransportError("furnace.outcome_unknown")
         handle, generation = result.get("snapshot_id"), result.get("furnace_generation")
         if not isinstance(handle, str) or _ID.fullmatch(handle) is None or type(generation) is not int or generation != pending.generation:
             raise FurnaceTransportError("furnace.outcome_unknown")
-        return FurnaceSnapshot(handle, generation, scope["kind"], scope["id"], scope.get("parent_id"))
+        if scope["kind"] in ("interactive_cli", CLI_IMAGE_SCOPE) and result.keys() != {"snapshot_id", "furnace_generation"}:
+            raise FurnaceTransportError("furnace.outcome_unknown")
+        vision_route = None
+        tool_image_research = body.get("tool_image_research") is True
+        if "vision_meter_route" in result:
+            row = result["vision_meter_route"]
+            fields = ("provider", "channel_ref", "model_ref")
+            if ((scope["kind"] != "interactive" and not tool_image_research) or type(row) is not dict or row.keys() != set(fields)
+                    or not all(isinstance(row[k], str) and re.fullmatch(r"[\x21-\x7e]{1,128}", row[k]) for k in fields)):
+                raise FurnaceTransportError("furnace.outcome_unknown")
+            vision_route = tuple(row[k] for k in fields)
+        return FurnaceSnapshot(handle, generation, scope["kind"], scope["id"], scope.get("parent_id"), vision_route,
+                               tool_image_research)
 
     def release(self, snapshot):
         if snapshot is None:
@@ -371,6 +525,52 @@ class FurnaceTransport:
         return _FurnaceInvocation(self, snapshot, **options)
 
 
+@dataclass(frozen=True, slots=True)
+class _CliInvocation:
+    snapshot: FurnaceSnapshot
+    current: object = field(repr=False)
+
+    def check_current(self) -> bool | None:
+        try:
+            return self.current() is True
+        except Exception:
+            return None
+
+
+def _read_cli_png(call, metadata, current):
+    if (type(metadata) is not dict or metadata.keys() != {"asset_id", "size", "sha256"}
+            or metadata["asset_id"] != CLI_IMAGE_ASSET_ID or type(metadata["size"]) is not int
+            or not 33 <= metadata["size"] <= CLI_IMAGE_PNG_BYTES or type(metadata["sha256"]) is not str
+            or not re.fullmatch(r"[a-f0-9]{64}", metadata["sha256"])):
+        raise ValueError("invalid Furnace drawing metadata")
+    size = metadata["size"]
+    data = bytearray()
+    for offset in range(0, size, _CHUNK):
+        if current() is not True:
+            return None
+        body = {"asset_id": CLI_IMAGE_ASSET_ID, "direction": "download", "offset": offset}
+        try:
+            reply = call("asset", **body)
+        except FurnaceTransportError as error:
+            if error.code not in _UNKNOWN or current() is not True:
+                raise
+            reply = call("asset", **body)  # Same read-only chunk; never a second Submit.
+        length = min(size - offset, _CHUNK)
+        end = offset + length
+        if (type(reply) is not dict or reply.keys() != {"asset_id", "offset", "next_offset", "eof", "data_b64"}
+                or reply["asset_id"] != CLI_IMAGE_ASSET_ID or type(reply["offset"]) is not int or reply["offset"] != offset
+                or type(reply["next_offset"]) is not int or reply["next_offset"] != end or reply["eof"] is not (end == size)
+                or type(reply["data_b64"]) is not str or len(reply["data_b64"]) != ((length + 2) // 3) * 4):
+            raise ValueError("invalid Furnace drawing chunk")
+        chunk = base64.b64decode(reply["data_b64"], validate=True)
+        if len(chunk) != length:
+            raise ValueError("Furnace drawing size differs")
+        data.extend(chunk)
+    if not data.startswith(CLI_IMAGE_PNG_HEADER) or hashlib.sha256(data).hexdigest() != metadata["sha256"]:
+        raise ValueError("Furnace drawing digest differs")
+    return bytes(data) if current() is True else None
+
+
 @dataclass(slots=True)
 class _FurnaceInvocation:
     transport: FurnaceTransport
@@ -390,6 +590,8 @@ class _FurnaceInvocation:
     physical_started: bool = False
     submitted: bool = False
     effect: str = "not_started"
+    _sent_managed_chat_image: bool = False
+    _expected_tool_image: tuple[str, str, str] | None = None
     _cancel_sent: threading.Event = field(default_factory=threading.Event)
     _checkpoint_failure: ProviderExecutionError | None = None
     _event_cursor: int = 0
@@ -595,6 +797,16 @@ class _FurnaceInvocation:
             if self.on_physical_start is not None:
                 self.on_physical_start()
             return
+        preview = getattr(self.observer, "design_preview", None)
+        if callable(preview) and self.snapshot.kind == "interactive" and self.request.operation is Operation.CHAT:
+            if kind in {"stream.reset", "task.completed", "task.failed"} or self.cancelled.is_set():
+                preview(None)
+            elif kind == "stream.delta" and self.physical_started:
+                data = event.get("data")
+                if isinstance(data, dict) and "design_preview" in data:
+                    from core.design_preview import validate_design_preview
+
+                    preview(validate_design_preview(data["design_preview"]))
         interactive = getattr(self.observer, "interactive", None)
         if interactive is None or not interactive.expose_items or self.cancelled.is_set():
             return
@@ -729,8 +941,15 @@ class _FurnaceInvocation:
     def _observed_collection(self, status):
         try:
             observed = ModelRequestCollection.model_validate_json(_encoded(status["model_requests"]))
+            parent = self.channel.provider_id, self.request.channel_id, self.request.model_id
+            vision = status.get("vision_request_ids", [])
+            if (type(vision) is not list or len(vision) > len(observed.requests)
+                    or any(type(uid) is not str for uid in vision) or len(set(vision)) != len(vision)
+                    or not set(vision) <= {fact.request_id for fact in observed.requests}
+                    or vision and (not self._sent_managed_chat_image or self.snapshot.vision_meter_route is None)):
+                raise ValueError("unbound vision observations")
             if any((fact.provider, fact.channel_ref, fact.model_ref) != (
-                    self.channel.provider_id, self.request.channel_id, self.request.model_id) for fact in observed.requests):
+                    self.snapshot.vision_meter_route if fact.request_id in vision else parent) for fact in observed.requests):
                 raise ValueError("model observations do not belong to this attempt")
             if observed.requests and not self.physical_started:
                 self.physical_started = True
@@ -766,11 +985,15 @@ class _FurnaceInvocation:
                    else "failed" if self.physical_started else "not_executed")
         self.effect = outcome
         sends = collection.requests if collection is not None else ()
-        wire = sends[-1] if sends else None
+        ancillary = set(status.get("vision_request_ids", ())) if collection is not None else set()
+        tool_image_request_id = self._validated_tool_image_request_id(status, collection, ancillary) if outcome == "succeeded" else None
+        # A revoked attempt may have only a specialist receipt. Never label
+        # that exchange with the main request's outcome or token counts.
+        wire = sends[-1] if sends and sends[-1].request_id not in ancillary else None
         for fact in sends:
             self._observe("model_request", {"transport": "furnace", "transport_call_id": fact.request_id,
                 "provider_id": fact.provider, "channel_id": fact.channel_ref, "model_id": fact.model_ref,
-                "operation": self.request.operation.value})
+                "operation": Operation.IMAGE_UNDERSTANDING.value if fact.request_id in ancillary else self.request.operation.value})
             if fact is not wire:
                 self._observe("model_response", {"physical_outcome": fact.outcome, "status_code": fact.http_status,
                     "transport_call_id": fact.request_id,
@@ -785,6 +1008,7 @@ class _FurnaceInvocation:
             self._observe("model_response", {"physical_outcome": outcome, "reported_usage": usage,
                 "timings": timings or _timings(terminal.get("timing")), "status_code": None if wire is None else wire.http_status,
                 "transport_call_id": None if wire is None else wire.request_id, "body_complete": outcome in {"succeeded", "failed"},
+                **({"tool_image_request_id": tool_image_request_id} if tool_image_request_id is not None else {}),
                 **({"physical_span_ns": span} if span is not None else {})})
 
         if outcome == "unknown":
@@ -856,6 +1080,18 @@ class _FurnaceInvocation:
             self._cancel()
             raise ProviderExecutionError("llm.provider_response_failed", "The shared result could not be accepted.", usage=usage) from None
 
+    def _validated_tool_image_request_id(self, status, collection, ancillary):
+        proof = status.get("tool_image_observation")
+        if (self._expected_tool_image is None or collection is None or not collection.complete
+                or type(proof) is not dict or proof.keys() != {"asset_id", "sha256", "media_type", "request_id"}
+                or (proof["asset_id"], proof["sha256"], proof["media_type"]) != self._expected_tool_image
+                or type(request_id := proof["request_id"]) is not str
+                or (request_id in ancillary) != (self.snapshot.vision_meter_route is not None)):
+            return None
+        return next((fact.request_id for fact in collection.requests if fact.request_id == request_id
+                     and fact.outcome == "succeeded" and fact.http_status is not None
+                     and 200 <= fact.http_status < 300), None)
+
     def _ack(self):
         if self._terminal_receipt is None:
             return
@@ -888,10 +1124,25 @@ class _FurnaceInvocation:
             self._transfer_until = time.monotonic() + max(30, self.request_timeout)
             assets = self.assets.resolve_request_assets(self.request)
             payload, referenced = _request_body(self.request, self.channel, assets, self.observer, self.timeout)
+            research = getattr(self.observer, "tool_image_research", None)
+            if research is not None:
+                if not self.snapshot.tool_image_research or self.request.operation != Operation.CHAT or research.asset_id not in referenced:
+                    raise ValueError("tool image research did not belong to the admitted attempt")
+                asset = assets[research.asset_id]
+                if ((asset.kind, asset.sha256, asset.mime_type, asset.size_bytes)
+                        != (AssetKind.IMAGE, research.sha256, research.media_type, research.size_bytes)):
+                    raise ValueError("tool image identity changed before Furnace upload")
+                self._expected_tool_image = research.asset_id, research.sha256, research.media_type
+                payload["tool_image_research"] = {"asset_id": research.asset_id, "prompt": research.prompt}
+                if research.ocr_transcription:
+                    payload["tool_image_research"]["ocr_transcription"] = True
             continuations = payload.get("continuations") or ()
             payload["request_timeout_ms"] = max(1, int(self.request_timeout * 1000))
             for ref in sorted(referenced):
                 self._upload_file(assets[ref])
+            self._sent_managed_chat_image = ((self.snapshot.kind == "interactive" or research is not None)
+                                             and self.request.operation == Operation.CHAT
+                                             and any(assets[ref].kind is AssetKind.IMAGE for ref in referenced))
             raw = _encoded(payload)
             if len(raw) > _REQUEST_LIMIT:
                 raise ValueError("Furnace request exceeds Workbench request ceiling")
@@ -954,6 +1205,7 @@ def _public_code(code):
         "furnace.cancelled": "llm.request_cancelled", "TASK-CANCELLED": "llm.request_cancelled",
         "furnace.request_invalid": "llm.request_invalid", "furnace.invalid_request": "llm.request_invalid",
         "furnace.route_unavailable": "llm.workbench.model_operation_unavailable",
+        "furnace.tool_image_unavailable": "llm.task.tool_image_unavailable",
         "furnace.operation_unsupported": "llm.operation_unsupported", "furnace.outcome_unknown": "llm.provider_result_unknown"}
     return mapped.get(code, code if code in _SAFE_PROVIDER_CODES else "llm.provider_response_failed")
 

@@ -43,7 +43,7 @@ fn principal(device:char,source:&str)->PersonalConversationPrincipal {
         person,device,source.into(),format!("{:x}",account.finalize()),"f".repeat(32),1).unwrap()
 }
 fn publish(principal:&PersonalConversationPrincipal,thread:&str,id:&str,text:&str)->PersonalConversationPublish {
-    PersonalConversationPublish {conversation_id:thread.into(),mutation_id:id.into(),body:text.into(),
+    PersonalConversationPublish {conversation_id:thread.into(),mutation_id:id.into(),body:text.into(),reply_to_message_id:None,
         author:PersonalConversationAuthor {actor_id:principal.native_principal_id().into(),actor_kind:PersonalConversationActorKind::Human,
             display_name:"Synthetic Human".into(),source_device_id:principal.device_id().into(),
             source_workspace_id:principal.source_workspace_id().into(),avatar_data_url:None}}

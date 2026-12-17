@@ -14,7 +14,6 @@ from typing import Any
 MODULE_DIR = Path(__file__).resolve().parent
 DEFAULT_STATE_PATH = MODULE_DIR / ".runtime" / "settings.json"
 
-VALID_MODE_NAMES = frozenset({"vision_only", "full_control"})
 VALID_RESOLUTIONS = frozenset({"720p", "1080p", "2k", "4k"})
 MAX_CACHE_FILES = 10
 DEFAULT_CACHE_CLEANUP_COUNT = 5
@@ -58,14 +57,6 @@ class VisionControlSettings:
         "仅在确有必要时通知用户；缺图时不臆测。"
     )
 
-    @property
-    def effective_mode(self) -> str:
-        return self.mode_name if self.mode_name in VALID_MODE_NAMES else "vision_only"
-
-    @property
-    def is_vision_only(self) -> bool:
-        return self.effective_mode == "vision_only"
-
 
 @dataclass
 class VisionControlSettingsStore:
@@ -108,8 +99,8 @@ class VisionControlSettingsStore:
         for key in known:
             if key in raw:
                 known[key] = raw[key]
-        if known["mode_name"] not in VALID_MODE_NAMES:
-            known["mode_name"] = "vision_only"
+        # Older profiles may name an input mode. Loading them only restores observation.
+        known["mode_name"] = "vision_only"
         if known["conversation_resolution"] not in VALID_RESOLUTIONS:
             known["conversation_resolution"] = "720p"
         if known["sentinel_resolution"] not in VALID_RESOLUTIONS:

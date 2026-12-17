@@ -3,61 +3,10 @@ import test from "node:test";
 
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 
-import { resourceKnowledgeBatchStartNotice } from "../src/components/resources/resource-knowledge-page.js";
-import { resourceKnowledgeSliceRequestIsCurrent } from "../src/components/resources/resource-knowledge-slice-page.js";
 import {
   RESOURCE_KNOWLEDGE_OPERATION_IDS,
   resourceManagerRuntime,
 } from "../src/platform/resource-manager-runtime.js";
-
-test("database admission reports queued work without claiming completion", () => {
-  const notice = resourceKnowledgeBatchStartNotice("index", {
-    batch_id: "stage3-batch-1",
-    reindex: false,
-    packages: [
-      {
-        selection: {
-          source_kind: "local",
-          entry_id: "entry-41",
-          selected_item_ids: null,
-        },
-        queued_count: 1,
-        targets: [
-          {
-            source_key: "local:entry-41:item-a",
-            source_revision: "revision-1",
-            identity: { source_kind: "local", item_id: "item-a" },
-            file_name: "思想录.txt",
-            disposition: "queued",
-            reason_code: null,
-          },
-          {
-            source_key: "local:entry-41:item-b",
-            source_revision: "revision-1",
-            identity: { source_kind: "local", item_id: "item-b" },
-            file_name: "旧条目.txt",
-            disposition: "skipped_completed",
-            reason_code: "legacy-completed-projection",
-          },
-          {
-            source_key: "local:entry-41:item-c",
-            source_revision: "revision-1",
-            identity: { source_kind: "local", item_id: "item-c" },
-            file_name: "旧条目.bin",
-            disposition: "skipped_unsupported_format",
-            reason_code: "legacy-unsupported-projection",
-          },
-        ],
-      },
-    ],
-  });
-
-  assert.match(notice, /数据库索引已受理/);
-  assert.match(notice, /已进入任务队列/);
-  assert.match(notice, /stage3-batch-1/);
-  assert.doesNotMatch(notice, /索引已完成|执行完成/);
-  assert.doesNotMatch(notice, /跳过|不支持|重新索引/);
-});
 
 test("resource runtime no longer exposes the retired Stage 3 session path", () => {
   for (const retiredMethod of [
@@ -72,36 +21,6 @@ test("resource runtime no longer exposes the retired Stage 3 session path", () =
   ]) {
     assert.equal(retiredMethod in resourceManagerRuntime, false);
   }
-});
-
-test("late database slice responses are rejected after target or revision changes", () => {
-  assert.equal(
-    resourceKnowledgeSliceRequestIsCurrent(
-      3,
-      3,
-      '[41,"item-a"]',
-      '[41,"item-a"]',
-    ),
-    true,
-  );
-  assert.equal(
-    resourceKnowledgeSliceRequestIsCurrent(
-      2,
-      3,
-      '[41,"item-a"]',
-      '[41,"item-a"]',
-    ),
-    false,
-  );
-  assert.equal(
-    resourceKnowledgeSliceRequestIsCurrent(
-      3,
-      3,
-      '[41,"item-a"]',
-      '[41,"item-b"]',
-    ),
-    false,
-  );
 });
 
 test("knowledge runtime uses one formal operation for each public action", async () => {

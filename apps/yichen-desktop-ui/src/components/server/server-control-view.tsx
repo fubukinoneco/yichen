@@ -97,6 +97,7 @@ type ServerPortLoadState =
 export type ServerInitializationNetworkState = Readonly<{
   serverAddress: string;
   serverPortState: ServerPortLoadState;
+  listenScope?: InterconnectNetworkSettingsSnapshot["listen_scope"];
 }>;
 type PersonalHostingLoadState =
   | Readonly<{ phase: "loading" }>
@@ -110,6 +111,29 @@ type ServerReadinessLoadState =
   | Readonly<{ phase: "loading" }>
   | Readonly<{ phase: "ready"; value: ServerInitializationReadiness }>
   | Readonly<{ phase: "failed" }>;
+
+function clearServerListenPublication(snapshot: ServerControlSnapshot): ServerControlSnapshot {
+  return {
+    ...snapshot,
+    invitation_code: null,
+    listener: { ...snapshot.listener, listen_addresses: [] },
+  };
+}
+
+function clearPersonalListenPublication(state: PersonalHostingLoadState): PersonalHostingLoadState {
+  if (state.phase !== "ready") return state;
+  return {
+    ...state,
+    value: {
+      ...state.value,
+      personal_hosting: {
+        ...state.value.personal_hosting,
+        invitation_code: null,
+        listen_addresses: [],
+      },
+    },
+  };
+}
 
 const interactionFormatter = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
@@ -243,7 +267,10 @@ function ServerControlViewContent({
   const [managementPage, setManagementPage] =
     useState<ServerManagementPage>(initialPage);
   const [refreshing, setRefreshing] = useState(false);
-  const [operation, setOperation] = useState<string | null>(null);
+  const [pendingNetworkUpdates, setPendingNetworkUpdates] = useState(0);
+  const refreshGeneration = useRef(0);
+  const [pendingOperation, setOperation] = useState<string | null>(null);
+  const operation = pendingOperation ?? (refreshing ? "snapshot-refresh" : null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [serverName, setServerName] = useState("我的易辰服务器");
@@ -255,7 +282,11 @@ function ServerControlViewContent({
           ? { phase: "loading", value: 28_451 }
           : { phase: "ready", value: initialServerPort },
     }));
-  const { serverAddress, serverPortState } = serverInitializationNetwork;
+  const { serverPortState, listenScope } = serverInitializationNetwork;
+  const loopbackOnly = listenScope === "loopback_only";
+  const serverAddress = loopbackOnly
+    ? loopbackServerAddress(serverPortState.value)
+    : serverInitializationNetwork.serverAddress;
   const synchronizeNetworkSettings = useCallback(
     (settings: InterconnectNetworkSettingsSnapshot) => {
       setServerInitializationNetwork((current) =>
@@ -592,26 +623,36 @@ function ServerControlViewContent({
     }
   }
 
-  async function refresh() {
-    if (refreshing || operation !== null) return;
+  async function refresh(reason: "manual" | "network" | "server" = "manual") {
+    const networkChanged = reason === "network";
+    if (!networkChanged && operation !== null) return;
+    const generation = ++refreshGeneration.current;
     setRefreshing(true);
     setError(null);
     setNotice(null);
+    if (networkChanged) {
+      setState((current) => current.phase !== "ready" ? current : {
+        phase: "ready",
+        value: clearServerListenPublication(current.value),
+      });
+      setPersonalHosting(clearPersonalListenPublication);
+    }
     const shouldRefreshReadiness =
       managementPage === "server" &&
       (state.phase !== "ready" || !state.value.initialized);
     const [serverResult, personalResult, readinessResult] =
       await Promise.allSettled([
         serverRuntime.snapshot(),
-        personalRuntime.snapshot(),
+        reason === "server" ? Promise.resolve(null) : personalRuntime.snapshot(),
         shouldRefreshReadiness
           ? initializationRuntime.readiness()
           : Promise.resolve(null),
       ]);
+    if (generation !== refreshGeneration.current) return;
     if (serverResult.status === "fulfilled") {
       acceptServerSnapshot(serverResult.value);
     }
-    if (personalResult.status === "fulfilled") {
+    if (personalResult.status === "fulfilled" && personalResult.value !== null) {
       setPersonalHosting({ phase: "ready", value: personalResult.value });
     }
     if (
@@ -1138,26 +1179,14 @@ function ServerControlViewContent({
         setOperation(null);
     }
   }
-  async function copyInvitation(code: string) {
-    if (!globalThis.navigator?.clipboard) return;
-    try {
-      await globalThis.navigator.clipboard.writeText(code);
-      setNotice("服务器邀请代码已复制");
-    } catch {
-      setError("无法复制服务器邀请代码");
-    }
+  function beginNetworkUpdate() {
+    setPendingNetworkUpdates((count) => count + 1);
   }
 
-  async function copyPersonalInvitation() {
-    if (personalHosting.phase !== "ready") return;
-    const code = personalHosting.value.personal_hosting.invitation_code;
-    if (typeof code !== "string" || !globalThis.navigator?.clipboard) return;
-    try {
-      await globalThis.navigator.clipboard.writeText(code);
-      setNotice("个人设备邀请代码已复制");
-    } catch {
-      setError("无法复制个人设备邀请代码");
-    }
+  function finishNetworkUpdate() {
+    void refresh("network").finally(() => {
+      setPendingNetworkUpdates((count) => count - 1);
+    });
   }
 
   return (
@@ -1209,7 +1238,12 @@ function ServerControlViewContent({
           <button
             type="button"
             aria-current={managementPage === "server" ? "page" : undefined}
-            onClick={() => setManagementPage("server")}
+            onClick={() => {
+              if (managementPage !== "server" && state.phase === "ready" && state.value.initialized) {
+                void refresh("server");
+              }
+              setManagementPage("server");
+            }}
             {...effectAttributes("press_feedback")}
           >
             <ServerCog size={19} aria-hidden="true" />
@@ -1255,15 +1289,17 @@ function ServerControlViewContent({
             {personalTab === "overview" ? (
               <div className="server-overview-stack">
                 <PersonalHostingPanel
-                  state={personalHosting}
+                  state={pendingNetworkUpdates === 0
+                    ? personalHosting
+                    : clearPersonalListenPublication(personalHosting)}
                   operation={operation}
                   onSetEnabled={(enabled) =>
                     void setPersonalListenerEnabled(enabled)
                   }
-                  onCopyInvitation={() => void copyPersonalInvitation()}
+                  copyDisabled={pendingNetworkUpdates > 0}
                 />
                 <label className="server-field server-feature-toggle">
-                  <span>开启北辰对话</span>
+                  <span>允许个人设备访问本机北辰</span>
                   <input
                     type="checkbox"
                     checked={
@@ -1280,6 +1316,9 @@ function ServerControlViewContent({
                     }
                   />
                 </label>
+                <small>
+                  如需本机北辰在互联会话中收信，请在「设置 → 北辰中枢 → 外部渠道 → 易辰框架」开启接收。
+                </small>
                 {personalHosting.phase === "ready" ? (
                   <WorkspaceProfileForm
                     displayName={
@@ -1314,6 +1353,8 @@ function ServerControlViewContent({
                 serviceScope="personal_device"
                 runtime={networkRuntime}
                 onSettingsChange={synchronizeNetworkSettings}
+                onSettingsApplying={beginNetworkUpdate}
+                onSettingsSettled={finishNetworkUpdate}
               />
             )}
           </div>
@@ -1355,6 +1396,7 @@ function ServerControlViewContent({
                   serverName={serverName}
                   serverAddress={serverAddress}
                   serverPortState={serverPortState}
+                  loopbackOnly={loopbackOnly}
                   readiness={serverReadiness}
                   busy={operation !== null || modeChangeBusy}
                   onServerNameChange={setServerName}
@@ -1382,6 +1424,8 @@ function ServerControlViewContent({
                       serviceScope="server"
                       runtime={networkRuntime}
                       onSettingsChange={synchronizeNetworkSettings}
+                      onSettingsApplying={beginNetworkUpdate}
+                      onSettingsSettled={finishNetworkUpdate}
                     />
                   ) : null}
                 </details>
@@ -1409,7 +1453,10 @@ function ServerControlViewContent({
                       key={target}
                       type="button"
                       aria-pressed={tab === target}
-                      onClick={() => setTab(target)}
+                      onClick={() => {
+                        if (target === "applications" && tab !== target) void refresh("server");
+                        setTab(target);
+                      }}
                       {...effectAttributes("press_feedback")}
                     >
                       {label}
@@ -1419,7 +1466,9 @@ function ServerControlViewContent({
                 {tab === "overview" ? (
                   <div className="server-overview-stack">
                     <ServerOverview
-                      snapshot={state.value}
+                      snapshot={pendingNetworkUpdates === 0
+                        ? state.value
+                        : clearServerListenPublication(state.value)}
                       listenerBusy={operation === "listener"}
                       healthBusy={operation === "health-refresh"}
                       repairBusy={operation === "server-repair"}
@@ -1428,7 +1477,7 @@ function ServerControlViewContent({
                       }
                       onRefreshHealth={() => void refreshServerHealth()}
                       onRepair={() => void repairServer()}
-                      onCopyInvitation={(code) => void copyInvitation(code)}
+                      copyDisabled={pendingNetworkUpdates > 0}
                     />
                     <ServerPdiExposureControl
                       exposed={
@@ -1447,6 +1496,8 @@ function ServerControlViewContent({
                       listener={state.value.listener}
                       onSetListenerCapacity={setListenerCapacity}
                       onSettingsChange={synchronizeNetworkSettings}
+                      onSettingsApplying={beginNetworkUpdate}
+                      onSettingsSettled={finishNetworkUpdate}
                     />
                     <WorkspaceProfileForm
                       displayName={state.value.display_name ?? ""}
@@ -1459,7 +1510,7 @@ function ServerControlViewContent({
                       }
                     />
                     <label className="server-field server-feature-toggle">
-                      <span>开启北辰对话</span>
+                      <span>允许服务器成员与本机北辰对话</span>
                       <input
                         type="checkbox"
                         checked={
@@ -1639,16 +1690,62 @@ export function WorkspaceProfileForm({
   );
 }
 
+function InvitationRow({ label, code, disabled }: Readonly<{
+  label: string;
+  code: string;
+  disabled: boolean;
+}>) {
+  const [feedback, setFeedback] = useState<"copied" | "failed" | null>(null);
+  const attempt = useRef(0);
+  useEffect(() => {
+    setFeedback(null);
+    return () => { attempt.current += 1; };
+  }, [code]);
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = window.setTimeout(() => setFeedback(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  async function copy() {
+    if (disabled || !code) return;
+    const current = ++attempt.current;
+    setFeedback(null);
+    try {
+      await navigator.clipboard.writeText(code);
+      if (current === attempt.current) setFeedback("copied");
+    } catch {
+      if (current === attempt.current) setFeedback("failed");
+    }
+  }
+
+  return (
+    <div className="server-invitation-row">
+      <div>
+        <span>{label}<strong role="status" className={feedback === "failed" ? "server-control-error" : undefined}>
+          {feedback === "copied" ? "已复制" : feedback === "failed" ? "复制失败" : ""}
+        </strong></span>
+        <code>{code}</code>
+      </div>
+      <button className="icon-command" type="button" disabled={disabled || !code}
+        aria-label={`复制${label}`} title="复制邀请代码" onClick={() => void copy()}
+        {...effectAttributes("press_feedback")}>
+        {feedback === "copied" ? <Check size={16} aria-hidden="true" /> : <Clipboard size={16} aria-hidden="true" />}
+      </button>
+    </div>
+  );
+}
+
 function PersonalHostingPanel({
   state,
   operation,
   onSetEnabled,
-  onCopyInvitation,
+  copyDisabled,
 }: Readonly<{
   state: PersonalHostingLoadState;
   operation: string | null;
   onSetEnabled: (enabled: boolean) => void;
-  onCopyInvitation: () => void;
+  copyDisabled: boolean;
 }>) {
   if (state.phase === "loading") {
     return (
@@ -1700,22 +1797,7 @@ function PersonalHostingPanel({
         </label>
       </div>
       {hosting.enabled && typeof hosting.invitation_code === "string" ? (
-        <div className="server-invitation-row">
-          <div>
-            <span>个人设备邀请代码</span>
-            <code>{hosting.invitation_code}</code>
-          </div>
-          <button
-            className="icon-command"
-            type="button"
-            aria-label="复制个人设备邀请代码"
-            title="复制邀请代码"
-            onClick={onCopyInvitation}
-            {...effectAttributes("press_feedback")}
-          >
-            <Clipboard size={16} aria-hidden="true" />
-          </button>
-        </div>
+        <InvitationRow label="个人设备邀请代码" code={hosting.invitation_code} disabled={copyDisabled} />
       ) : null}
       {hosting.enabled && hosting.listen_addresses.length > 0 ? (
         <div className="server-addresses">
@@ -1774,7 +1856,7 @@ function ServerOverview({
   onSetListenerEnabled,
   onRefreshHealth,
   onRepair,
-  onCopyInvitation,
+  copyDisabled,
 }: Readonly<{
   snapshot: ServerControlSnapshot;
   listenerBusy: boolean;
@@ -1783,7 +1865,7 @@ function ServerOverview({
   onSetListenerEnabled: (enabled: boolean) => void;
   onRefreshHealth: () => void;
   onRepair: () => void;
-  onCopyInvitation: (code: string) => void;
+  copyDisabled: boolean;
 }>) {
   const lastInteraction = snapshot.members.reduce<number | null>(
     (latest, member) => {
@@ -1905,11 +1987,11 @@ function ServerOverview({
         <div>
           <strong>服务器对外服务</strong>
           <small>
-            {snapshot.listener.desired_enabled
-              ? "已设为自动开放"
-              : "未设为自动开放"}
-            ；实际状态：{listenerLabel(snapshot.listener.state)}
-            。关闭后断开外部连接并停止专属任务；本地论坛、工作区与数据保留，重启后不会自动开放。
+            {!snapshot.listener.desired_enabled &&
+            snapshot.listener.state === "stopped"
+              ? "服务器已创建，当前未开放连接。开启后按已保存的监听范围提供服务，重启后自动开放。"
+              : `当前${listenerLabel(snapshot.listener.state)}，重启后${snapshot.listener.desired_enabled ? "自动开放" : "不自动开放"}。`}
+            关闭服务会断开连接并停止专属任务，本地论坛、工作区与数据保留。
           </small>
         </div>
         <label className="switch-control">
@@ -2016,22 +2098,7 @@ function ServerOverview({
         </span>
       </div>
       {typeof snapshot.invitation_code !== "string" ? null : (
-        <div className="server-invitation-row">
-          <div>
-            <span>服务器邀请代码</span>
-            <code>{snapshot.invitation_code}</code>
-          </div>
-          <button
-            className="icon-command"
-            type="button"
-            aria-label="复制服务器邀请代码"
-            title="复制邀请代码"
-            onClick={() => onCopyInvitation(snapshot.invitation_code ?? "")}
-            {...effectAttributes("press_feedback")}
-          >
-            <Clipboard size={16} aria-hidden="true" />
-          </button>
-        </div>
+        <InvitationRow label="服务器邀请代码" code={snapshot.invitation_code} disabled={copyDisabled} />
       )}
     </section>
   );
@@ -2517,6 +2584,7 @@ function ServerCreationForm({
   serverName,
   serverAddress,
   serverPortState,
+  loopbackOnly,
   readiness,
   busy,
   onServerNameChange,
@@ -2527,6 +2595,7 @@ function ServerCreationForm({
   serverName: string;
   serverAddress: string;
   serverPortState: ServerPortLoadState;
+  loopbackOnly: boolean;
   readiness: ServerReadinessLoadState;
   busy: boolean;
   onServerNameChange: (value: string) => void;
@@ -2546,7 +2615,7 @@ function ServerCreationForm({
         <ServerCog size={22} aria-hidden="true" />
         <div>
           <h2>创建本机服务器</h2>
-          <p>创建服务器身份和独立服务数据域，不改变当前个人工作区</p>
+          <p>服务器数据与个人工作区分开保存。创建后需另行开启「服务器对外服务」。</p>
         </div>
       </header>
       <label>
@@ -2560,13 +2629,14 @@ function ServerCreationForm({
         />
       </label>
       <label>
-        <span>监听地址</span>
+        <span>邀请地址</span>
         <input
           type="url"
           value={serverAddress}
           maxLength={512}
           required
           disabled={busy || serverPortState.phase !== "ready"}
+          readOnly={loopbackOnly}
           onChange={(event) => onServerAddressChange(event.currentTarget.value)}
         />
         {serverPortState.phase === "loading" ? (
@@ -2589,7 +2659,7 @@ function ServerCreationForm({
           </small>
         ) : addressMatchesConfiguration ? null : (
           <small role="alert">
-            监听地址必须使用服务器控制中的监听端口 {serverPortState.value}
+            邀请地址必须使用服务器控制中的监听端口 {serverPortState.value}
           </small>
         )}
       </label>
@@ -2632,6 +2702,7 @@ export function reconcileServerInitializationNetwork(
     currentAddress === loopbackServerAddress(previousPort) ||
     currentAddress === loopbackServerAddress(28_451);
   return {
+    listenScope: settings.listen_scope,
     serverAddress: shouldFollowConfiguredPort
       ? loopbackServerAddress(settings.circle_server_port)
       : current.serverAddress,

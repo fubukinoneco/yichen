@@ -24,7 +24,10 @@ from core.beichen_hub.capabilities.packages import (
     BECHEN_CAPABILITY_PACKAGES,
     D0_CAPABILITY_IDS,
     DATA_CHART_PACKAGE_ID,
+    EXTERNAL_CLI_PACKAGE_ID,
     MULTIMEDIA_PACKAGE_ID,
+    NOTE_TOOLS_GROUP,
+    WORKBENCH_CONTROL_GROUP,
     metadata_for_capability,
 )
 from core.beichen_hub.contracts import (
@@ -80,8 +83,10 @@ def test_behavior_tree_is_bounded_and_compat_entries_stay_hidden() -> None:
     ]
     assert sum(root.startswith("beichen.behavior.") for root in roots) == 8
     assert sorted(root for root in roots if not root.startswith("beichen.behavior.")) == sorted(
-        (DATA_CHART_PACKAGE_ID, MULTIMEDIA_PACKAGE_ID)
+        (DATA_CHART_PACKAGE_ID, MULTIMEDIA_PACKAGE_ID, NOTE_TOOLS_GROUP, WORKBENCH_CONTROL_GROUP)
     )
+    assert [p.parent_package_id for p in BECHEN_CAPABILITY_PACKAGES
+            if p.package_id == EXTERNAL_CLI_PACKAGE_ID] == ["beichen.behavior.creation"]
     for package in BECHEN_CAPABILITY_PACKAGES:
         children = [
             item for item in BECHEN_CAPABILITY_PACKAGES

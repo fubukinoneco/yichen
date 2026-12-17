@@ -707,14 +707,42 @@ fn push_segment(
     parts: &mut Vec<ConversationContentPartV1>,
 ) -> Result<(), ContractValidationError> {
     if !parts.is_empty() {
-        let content = ConversationContentV1 {
+        let mut content = ConversationContentV1 {
             version: 1,
             parts: std::mem::take(parts),
         };
-        if !content.legacy_body().trim().is_empty() {
-            content.validate_message()?;
-            segments.push(content);
+        if content.legacy_body().trim().is_empty() {
+            // A closing fence or code line may end exactly on the row limit.
+            // Move its final visible character (or attachment) with the trailing
+            // whitespace. Never acknowledge a body from which bytes disappeared.
+            let previous = segments.last_mut()
+                .ok_or_else(|| invalid("content", "cannot encode a whitespace-only row"))?;
+            let mut suffix = Vec::new();
+            while let Some(part) = previous.parts.pop() {
+                match part {
+                    ConversationContentPartV1::Text { part_id, mut text } => {
+                        let Some((offset, _)) = text.char_indices().rfind(|(_, ch)| !ch.is_whitespace()) else {
+                            suffix.push(ConversationContentPartV1::Text { part_id, text });
+                            continue;
+                        };
+                        let tail = text.split_off(offset);
+                        let tail_id = segment_part_id(&part_id, 1)?;
+                        if !text.is_empty() {
+                            previous.parts.push(ConversationContentPartV1::Text { part_id, text });
+                        }
+                        suffix.push(ConversationContentPartV1::Text { part_id: tail_id, text: tail });
+                    }
+                    attachment => suffix.push(attachment),
+                }
+                break;
+            }
+            previous.validate_message()?;
+            suffix.reverse();
+            suffix.append(&mut content.parts);
+            content.parts = suffix;
         }
+        content.validate_message()?;
+        segments.push(content);
     }
     Ok(())
 }
@@ -1194,6 +1222,18 @@ mod tests {
             1
         );
     }
+    #[test]
+    fn segment_boundary_preserves_the_end_of_a_code_block_and_final_newline() {
+        let text = format!("{}{}\r\n  ", "x".repeat(3995), "\u{1f600}\u{60}\u{60}\u{60}");
+        let body = ConversationContentV1::from_legacy_text("id", &text);
+        let rows = body.message_segments().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.iter().map(ConversationContentV1::legacy_body).collect::<String>(), text);
+        assert!(rows.iter().all(|row| row.validate_message().is_ok()));
+        let unrepresentable = format!("{}z", " ".repeat(4000));
+        assert!(ConversationContentV1::from_legacy_text("id", &unrepresentable).message_segments().is_err());
+    }
+
     #[test]
     fn framework_namespace_does_not_grant_pdi_workspace_authority() {
         let host = crate::PdiHostSourceRefV1 {

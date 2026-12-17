@@ -97,6 +97,17 @@ pub(crate) struct ConversationMediaPreviewOpenRequest {
     media_ref: ConversationMediaRefV1,
 }
 impl ConversationMediaPreviewOpenRequest {
+    pub(super) fn for_framework(
+        workspace_id: String,
+        conversation_id: String,
+        message_id: String,
+        media_ref: ConversationMediaRefV1,
+    ) -> Result<Self, &'static str> {
+        let request = Self { workspace_id, scope: PreviewScope::Framework, conversation_id, message_id, media_ref };
+        request.validate()?;
+        Ok(request)
+    }
+
     fn validate(&self) -> Result<(), &'static str> {
         let scope = yichen_contracts::PdiRelayScopeV1::Personal {
             workspace_id: self.workspace_id.clone(),
@@ -334,6 +345,43 @@ pub(crate) fn read_explicit_human_image(app:&AppHandle,scope:&AuthenticatedInter
     let result=attachments.read_preview(&preview.preview_id,None,ipc::unix_time_ms()?).map(|content|content.bytes).map_err(crate::map_conversation_transfer_error);
     let _=attachments.release_preview(&scope.native.owner_person_id,&preview.preview_id);
     result
+}
+
+pub(super) fn read_explicit_framework_image(
+    app: &AppHandle,
+    scope: &AuthenticatedInterconnectScope,
+    request: &ConversationMediaPreviewOpenRequest,
+) -> Result<Vec<u8>, &'static str> {
+    if !matches!(request.scope, PreviewScope::Framework) {
+        return Err("conversation.content_invalid");
+    }
+    // Re-resolve the exact history binding after the picker. A completed remote
+    // snapshot may reuse its verified bytes, but an old renderer lease proves no access.
+    let lease = resolve_preview(app, scope, request)?;
+    let attachments = app.state::<ConversationAttachmentStore>();
+    let content = (|| {
+        app.state::<DesktopIdentityState>().check_interconnect_scope(scope)?;
+        attachments.read_preview(&lease.preview_id, None, ipc::unix_time_ms()?)
+            .map_err(crate::map_conversation_transfer_error)
+    })();
+    let _ = attachments.release_preview(&scope.native.owner_person_id, &lease.preview_id);
+    verified_framework_original(&request.media_ref, content?)
+}
+
+fn verified_framework_original(
+    media: &ConversationMediaRefV1,
+    content: yichen_transfer::ConversationAttachmentPreviewContent,
+) -> Result<Vec<u8>, &'static str> {
+    if content.mime_type != media.mime_type
+        || content.total_size_bytes != media.byte_length
+        || content.range_start != 0
+        || content.range_end.checked_add(1) != Some(media.byte_length)
+        || content.bytes.len() as u64 != media.byte_length
+        || yichen_transfer::integrity::sha256(&content.bytes) != media.sha256
+    {
+        return Err("transfer.integrity");
+    }
+    Ok(content.bytes)
 }
 
 #[derive(Clone, Deserialize)]
@@ -1085,6 +1133,38 @@ fn local_upload_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn framework_save_rejects_partial_or_modified_preview_bytes() {
+        let pixels = b"original";
+        let original = yichen_transfer::ConversationAttachmentPreviewContent {
+            mime_type: "image/png".into(),
+            total_size_bytes: pixels.len() as u64,
+            range_start: 0,
+            range_end: (pixels.len() - 1) as u64,
+            bytes: pixels.to_vec(),
+        };
+        let media = ConversationMediaRefV1 {
+            version: 1,
+            media_id: "1".repeat(32),
+            sha256: yichen_transfer::integrity::sha256(pixels),
+            byte_length: pixels.len() as u64,
+            mime_type: original.mime_type.clone(),
+            width: 1,
+            height: 1,
+            animated: false,
+        };
+        assert_eq!(verified_framework_original(&media, original.clone()).unwrap().as_slice(), pixels);
+        for changed in [
+            yichen_transfer::ConversationAttachmentPreviewContent { bytes: b"replaced".to_vec(), ..original.clone() },
+            yichen_transfer::ConversationAttachmentPreviewContent { range_start: 1, ..original.clone() },
+            yichen_transfer::ConversationAttachmentPreviewContent { range_end: 5, ..original.clone() },
+            yichen_transfer::ConversationAttachmentPreviewContent { total_size_bytes: 7, ..original.clone() },
+            yichen_transfer::ConversationAttachmentPreviewContent { mime_type: "image/webp".into(), ..original },
+        ] {
+            assert_eq!(verified_framework_original(&media, changed), Err("transfer.integrity"));
+        }
+    }
 
     #[test]
     fn received_cache_retirement_requires_exact_current_native_owner_evidence() {

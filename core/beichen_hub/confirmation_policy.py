@@ -25,6 +25,20 @@ class ConfirmationPolicy(Protocol):
         ...
 
 
+def same_interaction_session(root_event: InboundEvent, response_event: InboundEvent) -> bool:
+    first, current = root_event.session, response_event.session
+    return (first.session_id, first.scope, first.thread_id) == (current.session_id, current.scope, current.thread_id)
+
+
+def same_interaction_actor(root_event: InboundEvent, response_event: InboundEvent) -> bool:
+    return (
+        root_event.source.adapter == response_event.source.adapter
+        and root_event.source.instance_id == response_event.source.instance_id
+        and root_event.actor.kind == response_event.actor.kind
+        and root_event.actor.external_id == response_event.actor.external_id
+    )
+
+
 class SameActorConfirmationPolicy:
     """Conservative placeholder until the relationship permission layer exists."""
 
@@ -36,15 +50,7 @@ class SameActorConfirmationPolicy:
         pending_interaction: PendingInteraction,
     ) -> ConfirmationDecision:
         del pending_interaction
-        same_source = (
-            root_event.source.adapter == response_event.source.adapter
-            and root_event.source.instance_id == response_event.source.instance_id
-        )
-        same_actor = (
-            root_event.actor.kind == response_event.actor.kind
-            and root_event.actor.external_id == response_event.actor.external_id
-        )
-        if same_source and same_actor:
+        if same_interaction_actor(root_event, response_event):
             return ConfirmationDecision(authorized=True)
         return ConfirmationDecision(
             authorized=False,

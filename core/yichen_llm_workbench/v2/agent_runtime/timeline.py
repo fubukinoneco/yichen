@@ -27,7 +27,7 @@ _LINKS = {
 _EMBEDDED = {"queue.state": {"queue"}, "approval.requested": {"approval"},
              "approval.resolved": {"approval"}, "effect.state": {"model", "compaction", "tool"}}
 _OUTCOMES = {
-    "queue": {"activated", "removed"},
+    "queue": {"activated", "removed", "promoted"},
     "approval": {"approved", "denied", "expired", "invalidated", "escalated"},
     "model": {"succeeded", "failed", "cancelled", "not_executed"},
     "compaction": {"succeeded", "failed", "cancelled", "not_executed"},
@@ -89,12 +89,13 @@ def queue_wait_facts(previous: dict, following: dict, lookup) -> list[dict]:
     receipt = following.get("_receipt", {})
     if receipt.get("action") == "queue" and (entry := following.get("_entry")) is not None:
         return [wait_segment("queue", entry["entry_id"], entry["turn_id"], entry["turn_epoch"])]
-    if "_activated" in following or receipt.get("action") == "queue.remove":
+    if "_activated" in following or "_promotion" in following or receipt.get("action") == "queue.remove":
         remaining = {entry["entry_id"] for entry in following["entries"]}
         removed = [entry for entry in previous["entries"] if entry["entry_id"] not in remaining]
         if (len(removed) == 1 and (segment := lookup(queue_timing_id(removed[0]["entry_id"]))) is not None
                 and segment["state"] == "open" and segment["clock_epoch"] == _CLOCK_EPOCH):
-            return [finish_wait(segment, "activated" if "_activated" in following else "removed")]
+            outcome = "activated" if "_activated" in following else "promoted" if "_promotion" in following else "removed"
+            return [finish_wait(segment, outcome)]
     return []
 
 

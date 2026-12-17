@@ -56,6 +56,7 @@ mod source_lifecycle;
 pub(crate) use source_lifecycle::NativePrivateToolUnusedReturnProof;
 #[path = "private_tool_readonly_input.rs"]
 pub(crate) mod readonly_input;
+pub(crate) use crate::private_tool_host::task_draft;
 use readonly_input::{
     CapturedReadonlyInput, NativeReadonlyInputOperation, NativeReadonlyInputResourceProjection,
 };
@@ -294,6 +295,12 @@ impl AuthorizedPrivateToolCaller {
         Self::from_host_grant(scope, PrivateToolCallerKind::Module, module_id, instance_id)
     }
 
+    pub(crate) fn beichen(scope: &AuthenticatedInterconnectScope) -> Result<Self, &'static str> {
+        Self::from_host_grant(
+            scope, PrivateToolCallerKind::Beichen, "beichen", crate::workbench_tools::BEICHEN_TASK_INSTANCE_ID,
+        )
+    }
+
     fn from_host_grant(
         scope: &AuthenticatedInterconnectScope,
         kind: PrivateToolCallerKind,
@@ -398,6 +405,7 @@ pub(crate) struct RuntimeResourceHoldings {
     pub(crate) owner_handoff: Option<PrivateToolOwnerHandoffDeclaration>,
     pub(crate) worker_module: Option<TrustedPrivateToolWorkerModule>,
     pub(crate) readonly_inputs: HashMap<String, CapturedReadonlyInput>,
+    pub(crate) task_draft: Option<task_draft::NativeTaskDraftGrant>,
     pub(crate) task_source: Option<Arc<ComponentTaskSourceBinding>>,
     pub(crate) handoff_source: Option<Arc<ComponentTaskSourceHandoffBinding>>,
 }
@@ -414,9 +422,11 @@ struct PreparationReceipt {
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ModuleLoanObservation {
-    phase: PrivateToolLoanPhase,
-    root_observed: bool,
-    attempt_count: usize,
+    pub(crate) phase: PrivateToolLoanPhase,
+    pub(crate) root_observed: bool,
+    pub(crate) attempt_count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) delivered_attachments: Vec<task_draft::TaskDraftDeliveredImage>,
 }
 
 #[derive(Clone, Default)]
@@ -597,7 +607,7 @@ impl DesktopPrivateToolState {
                 release()
             },
         )?;
-        let captured = match capture(handle.loan_id()) {
+        let mut captured = match capture(handle.loan_id()) {
             Ok(captured) => captured,
             Err(error) => {
                 let _ = self.broker.release_unadmitted(&handle);
@@ -639,6 +649,10 @@ impl DesktopPrivateToolState {
             Ok(())
         })();
         if let Err(error) = readonly_binding {
+            let _ = self.broker.release_unadmitted(&handle);
+            return Err(error);
+        }
+        if let Err(error) = self.broker.bind_task_draft(&handle, captured.task_draft.take()) {
             let _ = self.broker.release_unadmitted(&handle);
             return Err(error);
         }
@@ -931,6 +945,31 @@ impl DesktopPrivateToolState {
         Ok(())
     }
 
+    pub(crate) fn require_native_draft_registration(
+        &self,
+        caller: &AuthorizedPrivateToolCaller,
+        registration: &PrivateToolLoanRegistration,
+        runtime_instance_ref: &str,
+        caller_key: &str,
+        external_task_ref: Option<&str>,
+    ) -> Result<(), &'static str> {
+        self.require_submission_session(caller, &registration.loan_id, runtime_instance_ref)?;
+        let loan = self.loan(&registration.loan_id)?;
+        if registration.caller != loan.caller || registration.declaration != loan.declaration
+            || caller_key != loan.declaration.caller_idempotency_key
+            || loan.declaration.bindings.iter().any(|binding| binding.host_operation != task_draft::NATIVE_TASK_DRAFT_OPERATION)
+        {
+            return Err(SCOPE_MISMATCH);
+        }
+        self.require_never_submitted_preparation(&loan)?;
+        if self.broker.status(&loan.caller, &registration.loan_id)?.phase
+            != crate::private_tool_host::PrivateToolLoanPhase::Borrowed
+        {
+            return Err(SCOPE_MISMATCH);
+        }
+        self.broker.require_task_draft_external_ref(&loan.handle, external_task_ref)
+    }
+
     /// Physical evidence only. Unlike the renderer status operation this never
     /// reconciles, retires, releases, or invokes a handler.
     pub(crate) fn observe_original_module_loan(
@@ -948,15 +987,22 @@ impl DesktopPrivateToolState {
         session.require_current()?;
         self.require_submission_session(caller, &registration.loan_id, session.runtime_instance_ref())?;
         let status = self.broker.status(&caller.caller, &registration.loan_id)?;
+        let loan = self.loan(&registration.loan_id)?;
         if status.declaration_sha256 != registration.declaration.declaration_sha256
             || status.root.as_ref().is_some_and(|root|
                 root.public_execution_ref != execution_ref || root.external_task_ref.as_deref() != Some(external_task_ref))
         {
             return Err(SCOPE_MISMATCH);
         }
+        let delivered_attachments = if status.root.is_some() {
+            self.broker.delivered_task_draft_images(&loan.handle)?
+        } else {
+            Vec::new()
+        };
         session.require_current()?;
         Ok(ModuleLoanObservation {
             phase: status.phase, root_observed: status.root.is_some(), attempt_count: status.attempts.len(),
+            delivered_attachments,
         })
     }
 
@@ -1523,6 +1569,13 @@ enum HostCall {
         root: RootWire,
         request: GenericTransportRequest,
     },
+    #[serde(rename = "vision_input_receipts")]
+    VisionInputReceipts {
+        loan_id: String,
+        root: RootWire,
+        execution_id: String,
+        receipts: Vec<task_draft::TaskDraftVisionInputReceipt>,
+    },
     #[serde(rename = "release")]
     Release {
         loan_id: String,
@@ -1601,12 +1654,17 @@ impl PrivateToolSubmission {
         let packages = packages
             .as_ref()
             .ok_or("llm.workbench.private_tool.released")?;
-        Ok(json!({
+        let mut payload = json!({
             "schema_version": "1.0",
             "loan_id": self.loan.handle.loan_id(),
             "declaration_sha256": self.loan.declaration.declaration_sha256,
             "packages": packages,
-        }))
+        });
+        let bindings = self.state.broker.task_draft_image_delivery_bindings(&self.loan.handle)?;
+        if !bindings.is_empty() {
+            payload["image_delivery_bindings"] = json!(bindings);
+        }
+        Ok(payload)
     }
 
     /// Native owner-route opt-in only, before root adoption. Inputs must be the
@@ -1727,6 +1785,13 @@ impl PrivateToolSubmission {
                     request.current_owner_epoch.clone(),
                 )?;
                 invoke(&execution, request)
+            }
+            HostCall::VisionInputReceipts { loan_id, root, execution_id, receipts } => {
+                self.require_loan(&loan_id)?;
+                self.state.broker.record_task_draft_vision_inputs(
+                    &self.loan.handle, &self.root_binding(root)?, &execution_id, receipts,
+                )?;
+                Ok(json!({"accepted": true, "loan_id": self.loan.handle.loan_id()}))
             }
             HostCall::Release {
                 loan_id,

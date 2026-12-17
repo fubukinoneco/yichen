@@ -13,14 +13,30 @@ pub(super) fn load_content(
     id: &str,
     text: &str,
 ) -> Result<ConversationContentV1, ServerConversationError> {
-    let content=match client.query_opt("SELECT content_json,content_sha256 FROM yichen_server.conversation_message_content WHERE workspace_id=$1 AND message_id=$2",
-        &[&scope,&id]).map_err(|_|ServerConversationError::database())? {
-        Some(row)=>{
-            let content:ConversationContentV1=serde_json::from_str(&row.get::<_,String>(0)).map_err(|_|ServerConversationError::corrupt())?;
-            if content.fingerprint().map_err(|_|ServerConversationError::corrupt())?!=row.get::<_,String>(1) {return Err(ServerConversationError::corrupt());}
+    let record = client.query_opt(
+        "SELECT content_json,content_sha256 FROM yichen_server.conversation_message_content WHERE workspace_id=$1 AND message_id=$2",
+        &[&scope, &id],
+    ).map_err(|_| ServerConversationError::database())?;
+    decode_content(id, text, record.as_ref().map(|r| r.get(0)), record.as_ref().map(|r| r.get(1)))
+}
+
+fn decode_content(
+    id: &str,
+    text: &str,
+    json: Option<&str>,
+    digest: Option<&str>,
+) -> Result<ConversationContentV1, ServerConversationError> {
+    let content = match (json, digest) {
+        (Some(json), Some(digest)) => {
+            let content: ConversationContentV1 = serde_json::from_str(json)
+                .map_err(|_| ServerConversationError::corrupt())?;
+            if content.fingerprint().map_err(|_| ServerConversationError::corrupt())? != digest {
+                return Err(ServerConversationError::corrupt());
+            }
             content
         }
-        None=>ConversationContentV1::from_legacy_text(id,text),
+        (None, None) => ConversationContentV1::from_legacy_text(id, text),
+        _ => return Err(ServerConversationError::corrupt()),
     };
     content
         .validate_message()
@@ -29,6 +45,36 @@ pub(super) fn load_content(
         return Err(ServerConversationError::corrupt());
     }
     Ok(content)
+}
+
+/// Batch only the already authorized page. Ordinary text and pinned media both
+/// use the same integrity check as the single-message receipt.
+pub(super) fn load_page_content(
+    tx: &mut Transaction<'_>,
+    scope: &str,
+    thread: &str,
+    ids: &[String],
+) -> Result<std::collections::BTreeMap<String, (ConversationContentV1, i64)>, ServerConversationError> {
+    let mut contents = std::collections::BTreeMap::new();
+    if ids.is_empty() {
+        return Ok(contents);
+    }
+    let rows = tx.query(
+        "SELECT m.message_id, m.thread_sequence, m.body_text, c.content_json, c.content_sha256
+         FROM yichen_server.conversation_messages m
+         LEFT JOIN yichen_server.conversation_message_content c USING (workspace_id,message_id)
+         WHERE m.workspace_id=$1 AND m.thread_id=$2 AND m.message_id=ANY($3::character(32)[])",
+        &[&scope, &thread, &ids],
+    ).map_err(|_| ServerConversationError::database())?;
+    for row in rows {
+        let id: String = row.get(0);
+        let content = decode_content(&id, row.get(2), row.get(3), row.get(4))?;
+        contents.insert(id, (content, row.get(1)));
+    }
+    if contents.len() != ids.len() {
+        return Err(ServerConversationError::corrupt());
+    }
+    Ok(contents)
 }
 
 pub(super) fn pin_content(
@@ -196,29 +242,30 @@ impl PostgresConversationStore {
         &self,
         request: &ServerConversationMessagesRequest,
     ) -> Result<ServerConversationContentMessagePageV1, ServerConversationError> {
-        let page = self.messages(request)?;
+        self.content_messages_with_parts(request).map(|(page, _)| page)
+    }
+
+    pub fn content_messages_with_parts(
+        &self,
+        request: &ServerConversationMessagesRequest,
+    ) -> Result<(ServerConversationContentMessagePageV1, ConversationMessageParts), ServerConversationError> {
+        request.validate().map_err(|_| ServerConversationError::invalid())?;
         let mut client = self.lock_client()?;
         let mut tx = client
             .transaction()
             .map_err(|_| ServerConversationError::database())?;
-        let context = load_member_context(&mut tx, &request.session, request.now_unix_ms, false)?;
-        load_thread_for_member(
-            &mut tx,
-            &context.workspace_id,
-            &request.thread_id,
-            &context.member_id,
-            false,
-        )?;
+        let (workspace, page) = Self::admitted_messages(&mut tx, request)?;
+        let ids: Vec<_> = page.messages.iter().map(|message| message.message_id.clone()).collect();
+        let mut contents = load_page_content(&mut tx, &workspace, &page.thread_id, &ids)?;
         let mut messages = page
             .messages
             .into_iter()
             .map(|message| {
-                let content = load_content(
-                    &mut tx,
-                    &context.workspace_id,
-                    &message.message_id,
-                    &message.body_text,
-                )?;
+                let (content, sequence) = contents.remove(&message.message_id)
+                    .ok_or_else(ServerConversationError::corrupt)?;
+                if sequence != to_i64(message.thread_sequence)? || content.legacy_body() != message.body_text {
+                    return Err(ServerConversationError::corrupt());
+                }
                 Ok(ServerConversationContentMessageV1 { message, content })
             })
             .collect::<Result<Vec<_>, ServerConversationError>>()?;
@@ -235,9 +282,14 @@ impl PostgresConversationStore {
                 .len()
                 <= WORKSPACE_REMOTE_CAPABILITY_MAX_RESULT_BYTES.saturating_sub(4096)
             {
+                let ai_ids: Vec<_> = value.messages.iter()
+                    .filter(|row| matches!(row.message.author_role_id.as_str(), "framework" | "guest_framework"))
+                    .map(|row| row.message.message_id.clone())
+                    .collect();
+                let parts = publication::load_message_parts(&mut tx, &workspace, &value.thread_id, &ai_ids)?;
                 tx.commit()
                     .map_err(|_| ServerConversationError::database())?;
-                return Ok(value);
+                return Ok((value, parts));
             }
             if messages.len() <= 1 {
                 return Err(ServerConversationError::corrupt());
@@ -500,7 +552,7 @@ impl PostgresConversationStore {
         if tx.query_opt("SELECT 1 FROM yichen_server.framework_reply_receipts WHERE workspace_id=$1 AND response_id=$2",&[&workspace,&response_id]).map_err(|_|ServerConversationError::database())?.is_some() {
             return Err(ServerConversationError::new(ServerConversationErrorKind::IdempotencyConflict));
         }
-        let mut first = None;
+        let mut published = Vec::new();
         let mut live = Vec::new();
         for segment in content
             .message_segments()
@@ -532,10 +584,11 @@ impl PostgresConversationStore {
             {
                 live.push(body);
             }
-            first.get_or_insert_with(|| message.message_id.clone());
+            published.push(message.message_id);
             thread.latest_thread_sequence = message.thread_sequence;
         }
-        let first = first.ok_or_else(ServerConversationError::invalid)?;
+        publication::record(&mut tx, &self.crypto, workspace, thread_id, &context.member_id, &published)?;
+        let first = published.into_iter().next().ok_or_else(ServerConversationError::invalid)?;
         tx.execute("INSERT INTO yichen_server.framework_reply_receipts(workspace_id,response_id,message_id) VALUES($1,$2,$3)",&[&workspace,&response_id,&first]).map_err(|_|ServerConversationError::database())?;
         tx.execute("INSERT INTO yichen_server.conversation_content_publications(workspace_id,actor_id,publication_id,request_fingerprint,message_id) VALUES($1,$2,$3,$4,$5)",
             &[&workspace,&context.member_id,&response_id,&digest,&first]).map_err(|_|ServerConversationError::database())?;

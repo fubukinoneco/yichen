@@ -24,6 +24,7 @@ import {
 } from "../src/platform/server-conversation-runtime.js";
 import { frameworkRun } from "./fixtures/framework-run.js";
 import { conversationFileLegacyBody, type ConversationFileAttachmentV1 } from "../src/platform/conversation-media-runtime.js";
+import { composeHumanConversationContent } from "../src/platform/conversation-content.js";
 import { mergeMessages, mergeServerMessageWindow } from "../src/modules/conversation/conversation-surface.js";
 
 const workspaceId = "a".repeat(32);
@@ -846,4 +847,37 @@ test("server history carries scoped framework states and segment metadata withou
     deferredPage.framework_state_error,
     "beichen.conversation_history_busy",
   );
+});
+
+test("strict Server content history overlays only proven framework and guest parts on authoritative rows", async () => {
+  const rows = ["framework", "guest_framework", "guest_framework", "member", "guest_framework"].map((role, index) => message({
+    message_id: `${index + 4}`.repeat(32), author_role_id: role,
+    thread_sequence: index + 1, workspace_event_sequence: index + 2,
+  }));
+  const delivery = { response_id: "f".repeat(32), response_ordinal: 0, response_segment_count: 2, response_delivery_status: "delivered" };
+  const framework = { ...delivery, response_id: "resp_existing-format", response_delivery_status: "publication_uncertain" };
+  const runtime = createServerConversationRuntime({ invoke: async (request) => {
+    assert.equal(request.action, "conversation.content_messages_list_v1");
+    return response(request.action, { content_message_page: {
+      version: 1, thread_id: directThreadId, next_before_thread_sequence: null,
+      messages: rows.map((row, index) => ({
+        message: index === 4 ? { ...row, ...delivery } : row,
+        content: composeHumanConversationContent(row.body_text, []),
+      })),
+    }, message_parts: {
+      [rows[0]!.message_id]: framework,
+      [rows[1]!.message_id]: { ...delivery, body_text: "override", author_member_id: "f".repeat(32) },
+      [rows[2]!.message_id]: { ...delivery, response_ordinal: 2 },
+      [rows[3]!.message_id]: delivery,
+      ["9".repeat(32)]: delivery,
+    } });
+  } });
+  const page = await runtime.contentMessages!(workspaceId, directThreadId);
+  assert.deepEqual(page.messages.map((row) => row.response_id), [framework.response_id, delivery.response_id,
+    undefined, undefined, undefined]);
+  assert.equal(page.messages[0]?.response_delivery_status, "publication_uncertain");
+  assert.equal(page.messages[1]?.response_delivery_status, "delivered");
+  assert.equal(page.messages[1]?.body_text, rows[1]?.body_text);
+  assert.equal(page.messages[1]?.author_member_id, peerMemberId);
+  await assert.rejects(runtime.contentMessages!(workspaceId, publicThreadId), /invalid message page/);
 });

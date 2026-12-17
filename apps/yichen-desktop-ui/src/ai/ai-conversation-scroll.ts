@@ -5,6 +5,19 @@ export type ConversationScrollAnchor = Readonly<{
   scrollTop: number;
 }>;
 
+/** Media and confirmed deliveries can change layout after the last message event. */
+export function observeConversationLayout(
+  viewport: HTMLElement,
+  content: HTMLElement | null,
+  sync: () => void,
+): (() => void) | undefined {
+  if (content === null || typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(sync);
+  observer.observe(viewport);
+  observer.observe(content);
+  return () => observer.disconnect();
+}
+
 export function conversationScrollTarget(
   input: Readonly<{
     scrollTop: number;

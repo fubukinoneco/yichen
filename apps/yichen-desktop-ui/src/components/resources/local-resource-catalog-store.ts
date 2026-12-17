@@ -45,6 +45,13 @@ function projectionVersion(catalog: LocalResourceCatalog): string {
     .join("|")}`;
 }
 
+export function settledIndexCatalogVersion(
+  catalog: LocalResourceCatalog | null,
+): string | null {
+  if (catalog === null || catalog.credentialReadPending) return null;
+  return catalog.resources.length === 0 ? "" : projectionVersion(catalog);
+}
+
 export class LocalResourceCatalogStore {
   private snapshot: LocalResourceCatalogStoreSnapshot = {
     catalog: null,

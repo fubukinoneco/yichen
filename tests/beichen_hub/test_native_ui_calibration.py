@@ -33,6 +33,7 @@ def test_native_ui_template_is_split_and_loaded_in_fixed_order() -> None:
         "persona-runtime.js",
         "model-connection.js",
         "model-local-speech.js",
+        "model-channel-editor.js",
         "model.js",
         "qq.js",
         "external.js",
@@ -54,7 +55,8 @@ def test_native_ui_template_is_split_and_loaded_in_fixed_order() -> None:
     assert "{{NATIVE_UI_SCRIPTS}}" not in native_frontend._PAGE_TEMPLATE
     template = native_frontend._PAGE_TEMPLATE
     assert template.index("function modelConnectionTestHtml(") < template.index("function createLocalSpeechEditors(")
-    assert template.index("function createLocalSpeechEditors(") < template.index("async function loadForgeChannels()")
+    assert template.index("function createLocalSpeechEditors(") < template.index("function createForgeChannelEditor(")
+    assert template.index("function createForgeChannelEditor(") < template.index("async function loadForgeChannels()")
     assert template.index("function bindXingshiMigrationSettings(") < template.index("async function loadModule01RuntimeSettings(")
     assert template.index("async function submitXingshiBusinessMutation(") < template.index("async function openXingshiRecordDialog(")
     assert template.index("async function openXingshiRecordDialog(") < template.index("async function loadFormalMemoryTable(")

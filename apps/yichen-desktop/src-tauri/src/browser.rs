@@ -2103,6 +2103,12 @@ fn queue_browser_execution_completion(complete: impl FnOnce() + Send + 'static) 
     drop(tauri::async_runtime::spawn_blocking(complete));
 }
 
+fn main_renderer_origin(app: &AppHandle) -> Option<String> {
+    app.get_webview(MAIN_WEBVIEW_LABEL)
+        .and_then(|webview| webview.url().ok())
+        .map(|url| url.origin().ascii_serialization())
+}
+
 pub(crate) fn browser_webview_builder(
     app: &AppHandle,
     browser_instance_id: &str,
@@ -2110,10 +2116,7 @@ pub(crate) fn browser_webview_builder(
     opacity_percent: u8,
     controlled_grant: Option<Arc<Mutex<crate::browser_service::network::BrowserNavigationGrant>>>,
 ) -> WebviewBuilder<tauri::Wry> {
-    let main_origin = app
-        .get_webview(MAIN_WEBVIEW_LABEL)
-        .and_then(|webview| webview.url().ok())
-        .map(|url| url.origin().ascii_serialization());
+    let main_origin = main_renderer_origin(app);
 
     let navigation_app = app.clone();
     let navigation_instance_id = browser_instance_id.to_owned();

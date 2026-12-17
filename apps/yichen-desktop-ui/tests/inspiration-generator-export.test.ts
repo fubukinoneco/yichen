@@ -41,20 +41,32 @@ function harness(options: { source?: ComponentSnapshot; save?: ComponentExportPo
     replace(next: ComponentSnapshot) { source = next; }, bump() { revision += 1; } };
 }
 
-test("exports every current valid row beyond the UI page in TXT and the original XLSX tool", async () => {
-  const h = harness({ source: snapshot(52) });
+test("exports every current valid row, including blank and verbatim results, in TXT and XLSX", async () => {
+  const source = snapshot(52);
+  const [blank, verbatim] = source.session!.rounds[0]!.rows.slice(1, 3);
+  assert.ok(blank && verbatim);
+  blank.values = { "field-0": "", "field-1": "" };
+  blank.combined_text = "";
+  const exactText = "  keep the spaces and tab\t ";
+  verbatim.values["field-1"] = exactText;
+  verbatim.combined_text = exactText;
+  const h = harness({ source });
   const result = await h.exporter.save(h.request);
   assert.equal(result.status, "saved"); assert.equal(result.rowCount, 52); assert.deepEqual(h.marked, [7]);
   assert.deepEqual(h.writes.map(request => [request.extension, request.destination, request.suggestedName]), [
     ["txt", "resource_data", "我的结果.txt"], ["xlsx", "resource_data", "我的结果.xlsx"],
   ]);
   const text = new TextDecoder().decode(h.writes[0]!.bytes);
-  assert.ok(text.startsWith("完整组合 0\n第二行\r\n\r\n")); assert.ok(text.endsWith("完整组合 51\n第二行\r\n"));
+  assert.deepEqual(text.split("\r\n\r\n").slice(0, 3), ["完整组合 0\n第二行", "", exactText]);
+  assert.ok(text.endsWith("完整组合 51\n第二行\r\n"));
   assert.doesNotMatch(text, /NEVER EXPORT/u);
   assert.deepEqual(h.workbooks[0]!.columns.map(column => column.label), ["轮次", "主题", "颜色", "造型", "组合文本"]);
   const book = new ExcelJS.Workbook(); await book.xlsx.load(Uint8Array.from(h.writes[1]!.bytes).buffer);
   const sheet = book.worksheets[0]!;
   assert.equal(sheet.rowCount, 53); assert.equal(sheet.getCell("C2").value, "=1+1", "strings are not converted into formulas");
+  assert.deepEqual(["B3", "C3", "D3", "E3"].map(address => sheet.getCell(address).value), ["主题 1", "", "", ""]);
+  assert.equal(sheet.getCell("D4").value, exactText);
+  assert.equal(sheet.getCell("E4").value, exactText);
   assert.equal(sheet.getCell("E53").value, "完整组合 51\n第二行");
   assert.equal(h.exporter.snapshot().receipts.length, 2);
   assert.ok(h.exporter.snapshot().receipts.every(receipt => receipt.displayName.startsWith("Data/资源数据/灵感/")));

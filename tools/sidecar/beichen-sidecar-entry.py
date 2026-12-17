@@ -83,6 +83,10 @@ def _windows_021_maintenance_rejection() -> str | None:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["--note-conversion"]:
+        from core.shared.note_conversion_cli import main as note_conversion_main
+
+        return note_conversion_main(sys.argv[2:])
     if sys.argv[1:2] == [OCR_WORKER_SWITCH]:
         from core.llm_core_ocr_worker_bootstrap import worker_main
 

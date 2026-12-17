@@ -138,11 +138,13 @@ def imported_skill(host, project):
     return {"status":"unverified",**json.loads(data)}
 
 
-def inspect(host, actor, project):
-    try:
-        size = len(capture(host,actor,project,"skill"))
-    except (OSError, RuntimeError, ValueError):
-        size = None
+def inspect(host, actor, project, *, legacy_skill=True):
+    size = None
+    if legacy_skill:
+        try:
+            size = len(capture(host,actor,project,"skill"))
+        except (OSError, RuntimeError, ValueError):
+            pass
     try:
         chats = _chats().inspect(host,actor,project)
     except ModuleNotFoundError as error:

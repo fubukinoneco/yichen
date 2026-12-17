@@ -26,6 +26,9 @@ const UNKNOWN: &str = "furnace.outcome_unknown";
 const STALE_GENERATION: &str = "furnace.generation_changed";
 const OBSOLETE_SNAPSHOT: &str = "furnace.snapshot_obsolete";
 const MAX_SNAPSHOTS: usize = 256;
+const CLI_IMAGE_PROMPT_BYTES: usize = 4 * 1024;
+const CLI_IMAGE_PNG_BYTES: u64 = 10 * 1024 * 1024;
+const FURNACE_ASSET_CHUNK_BYTES: u64 = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CheckpointRejection {
@@ -133,7 +136,7 @@ impl CheckpointFailure {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum ScopeKind { Catalog, Task, Interactive, Approval, Ocr }
+enum ScopeKind { Catalog, Task, Interactive, InteractiveCli, InteractiveCliImage, Approval, Ocr }
 
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -147,7 +150,8 @@ struct Scope {
 impl Scope {
     fn is_valid(&self) -> bool {
         valid_id(&self.id) && self.parent_id.as_ref().is_none_or(|id| {
-            matches!(self.kind, ScopeKind::Approval | ScopeKind::Interactive) && valid_id(id)
+            matches!(self.kind, ScopeKind::Approval | ScopeKind::Interactive | ScopeKind::InteractiveCli
+                | ScopeKind::InteractiveCliImage) && valid_id(id)
         }) && (self.kind != ScopeKind::Catalog || matches!(self.id.as_str(), "model-catalog" | "ocr-catalog"))
     }
 }
@@ -198,27 +202,50 @@ fn review_bind_is_valid(kind: ScopeKind, body: &Map<String, Value>) -> bool {
     }
 }
 
+fn image_research_bind_is_valid(kind: ScopeKind, body: &Map<String, Value>) -> bool {
+    body.get("tool_image_research").is_none_or(|value| {
+        kind == ScopeKind::Task && value.as_bool() == Some(true)
+    })
+}
+
 impl WorkbenchCommand {
     fn validate(&self, action: Action) -> Result<(), &'static str> {
         let abandoned = action == Action::Release && self.body.contains_key("abandoned_bind");
+        let drawing = self.scope.kind == ScopeKind::InteractiveCliImage;
+        let cli = self.scope.kind == ScopeKind::InteractiveCli || drawing;
+        let cli_options = action == Action::CliOptions;
+        if (cli_options != (self.scope.kind == ScopeKind::InteractiveCli && self.scope.id == "cli-options"))
+            || (cli && (self.scope.parent_id.is_some() == cli_options
+                || !(matches!(action, Action::CliOptions | Action::Bind | Action::Release | Action::Submit | Action::Read | Action::Cancel)
+                    || drawing && action == Action::Asset)))
+        {
+            return Err(INVALID);
+        }
         let fields: &[&str] = match action {
             Action::Catalog => &["cursor", "catalog_generation", "furnace_generation"],
-            Action::Bind => &["catalog_generation", "furnace_generation", "routes", "review_proof", "review_deadline_ns"],
+            Action::CliOptions => &[],
+            Action::Bind if cli => &["furnace_generation", "cli_id"],
+            Action::Bind => &["catalog_generation", "furnace_generation", "routes", "review_proof",
+                "review_deadline_ns", "tool_image_research"],
             Action::Release if abandoned => &["furnace_generation", "abandoned_bind"],
             Action::Release => &["snapshot_id"],
+            Action::Submit if cli => &["snapshot_id", "attempt_id", "prompt"],
             Action::Submit => &["snapshot_id", "attempt_id", "route", "operation", "input",
                 "parameters", "tools", "tool_choice", "stream", "observe_commentary", "timeout_ms",
-                "request_timeout_ms", "continuation", "continuations", "request_asset_id"],
+                "request_timeout_ms", "continuation", "continuations", "request_asset_id", "tool_image_research"],
+            Action::Read if cli => &["snapshot_id", "attempt_id", "wait_ms"],
             Action::Read => &["snapshot_id", "attempt_id", "cursor", "wait_ms"],
             Action::Cancel => &["snapshot_id", "attempt_id"],
             Action::Ack => &["snapshot_id", "attempt_id", "terminal_receipt"],
+            Action::Asset if drawing => &["snapshot_id", "attempt_id", "asset_id", "direction", "offset"],
             Action::Asset => &["snapshot_id", "attempt_id", "asset_id", "direction", "offset", "header", "data_b64"],
             Action::Check => return Err(DENIED),
         };
         if self.version != 1 || !self.scope.is_valid()
             || (action == Action::Catalog) != (self.scope.kind == ScopeKind::Catalog)
             || self.body.keys().any(|key| !fields.contains(&key.as_str()))
-            || action == Action::Bind && !review_bind_is_valid(self.scope.kind, &self.body)
+            || action == Action::Bind && (!review_bind_is_valid(self.scope.kind, &self.body)
+                || !image_research_bind_is_valid(self.scope.kind, &self.body))
             || (action == Action::Bind || abandoned || self.body.contains_key("furnace_generation")
                 || (action == Action::Catalog && self.body.contains_key("cursor")))
                 && !self.body.get("furnace_generation").and_then(Value::as_u64).is_some_and(|generation| generation > 0)
@@ -226,6 +253,32 @@ impl WorkbenchCommand {
                 .any(|key| !self.body.get(*key).and_then(Value::as_str).is_some_and(valid_id))
         {
             return Err(INVALID);
+        }
+        let cli_id_is_valid = |value: Option<&Value>| {
+            match value.and_then(Value::as_str) {
+                Some("codex") => true,
+                Some("antigravity" | "claude_code") => !drawing,
+                _ => false,
+            }
+        };
+        if cli {
+            if action == Action::Bind && !cli_id_is_valid(self.body.get("cli_id"))
+                || action == Action::Submit && !self.body.get("prompt").and_then(Value::as_str).is_some_and(|prompt| {
+                    let limit = if drawing { CLI_IMAGE_PROMPT_BYTES } else { 64 * 1024 };
+                    !prompt.trim().is_empty() && prompt.len() <= limit && !prompt.contains('\0')
+                })
+                || action == Action::Asset && (self.body.get("direction").and_then(Value::as_str) != Some("download")
+                    || self.body.get("asset_id").and_then(Value::as_str) != Some("codex-image")
+                    || !self.body.get("offset").and_then(Value::as_u64).is_some_and(|offset| {
+                        offset < CLI_IMAGE_PNG_BYTES && offset % FURNACE_ASSET_CHUNK_BYTES == 0
+                    }))
+                || abandoned && !self.body.get("abandoned_bind").and_then(Value::as_object).is_some_and(|original| {
+                    original.len() == 1 && cli_id_is_valid(original.get("cli_id"))
+                })
+            {
+                return Err(INVALID);
+            }
+            return Ok(());
         }
         if action == Action::Submit {
             let as_bool = |field| self.body.get(field).map_or(Ok(false), |value| value.as_bool().ok_or(INVALID));
@@ -236,13 +289,28 @@ impl WorkbenchCommand {
             {
                 return Err(INVALID);
             }
+            if self.body.get("tool_image_research").is_some_and(|value| {
+                self.scope.kind != ScopeKind::Task
+                    || self.body.get("operation").and_then(Value::as_str) != Some("chat")
+                    || self.body.contains_key("request_asset_id")
+                    || !value.as_object().is_some_and(|image| {
+                        image.len() == 2
+                            && image.get("asset_id").and_then(Value::as_str).is_some_and(valid_id)
+                            && image.get("prompt").and_then(Value::as_str).is_some_and(|prompt| {
+                                !prompt.is_empty() && prompt.len() <= 16_384
+                            })
+                    })
+            }) {
+                return Err(INVALID);
+            }
         }
         if abandoned && !self.body.get("abandoned_bind").and_then(Value::as_object).is_some_and(|original| {
             original.keys().all(|field| matches!(field.as_str(),
-                "catalog_generation" | "routes" | "review_proof" | "review_deadline_ns"))
+                "catalog_generation" | "routes" | "review_proof" | "review_deadline_ns" | "tool_image_research"))
                 && original.get("catalog_generation").and_then(Value::as_u64).is_some_and(|revision| revision > 0)
                 && original.get("routes").and_then(Value::as_array).is_some_and(|rows| (1..=2048).contains(&rows.len()))
                 && review_bind_is_valid(self.scope.kind, original)
+                && image_research_bind_is_valid(self.scope.kind, original)
         }) {
             return Err(INVALID);
         }
@@ -493,7 +561,7 @@ impl WorkbenchFurnaceSession {
             if !port.is_current() {
                 return Err(UNKNOWN.to_owned());
             }
-            if action == Action::Catalog {
+            if matches!(action, Action::Catalog | Action::CliOptions) {
                 result.as_object_mut().ok_or(UNKNOWN)?.insert("furnace_generation".to_owned(), Value::from(binding.furnace_generation));
             }
             Ok(result)
@@ -641,6 +709,30 @@ mod wire_tests {
     }
 
     #[test]
+    fn official_text_only_admits_prompt_and_receipt_actions() {
+        let catalog = json!({"version": 1, "scope": {"kind": "interactive_cli", "id": "cli-options"}});
+        assert_eq!(validate(Action::CliOptions, catalog.clone()), Ok(()));
+        assert_eq!(validate(Action::Catalog, catalog), Err(INVALID));
+        let scope = json!({"kind": "interactive_cli", "id": "cli-turn-a", "parent_id": "conversation-a"});
+        for name in ["codex", "antigravity", "claude_code"] {
+            assert_eq!(validate(Action::Bind, json!({"version": 1, "scope": scope.clone(),
+                "furnace_generation": 3, "cli_id": name})), Ok(()));
+        }
+        assert_eq!(validate(Action::Bind, json!({"version": 1, "scope": scope.clone(),
+            "furnace_generation": 3, "cli_id": "codex", "routes": []})), Err(INVALID));
+        let mut submit = json!({"version": 1, "scope": scope.clone(), "snapshot_id": "snapshot-a",
+            "attempt_id": "attempt-a", "prompt": "authorized text"});
+        assert_eq!(validate(Action::Submit, submit.clone()), Ok(()));
+        submit["scope"] = json!({"kind": "task", "id": "task-a"});
+        assert_eq!(validate(Action::Submit, submit), Err(INVALID));
+        let receipt = json!({"version": 1, "scope": scope, "snapshot_id": "snapshot-a", "attempt_id": "attempt-a"});
+        assert_eq!(validate(Action::Read, receipt.clone()), Ok(()));
+        assert_eq!(validate(Action::Cancel, receipt.clone()), Ok(()));
+        assert_eq!(validate(Action::Asset, receipt.clone()), Err(INVALID));
+        assert_eq!(validate(Action::Ack, receipt), Err(INVALID));
+    }
+
+    #[test]
     fn review_deadline_belongs_to_the_original_approval_bind_and_its_abandonment() {
         let approval_id = "a".repeat(32);
         let ordinary = json!({"catalog_generation": 1, "routes": [
@@ -732,6 +824,60 @@ mod wire_tests {
         // Beichen validates commentary after decoding the uploaded request, not in this envelope.
         assert_eq!(validate(Action::Submit, json!({"version": 1, "scope": {"kind": "interactive", "id": "session-a"},
             "snapshot_id": "snapshot-a", "attempt_id": "attempt-a", "request_asset_id": "request-a"})), Ok(()));
+    }
+
+    #[test]
+    fn tool_image_research_only_crosses_the_private_task_bridge_as_bounded_metadata() {
+        let bind = json!({"version": 1, "scope": {"kind": "task", "id": "task-a"},
+            "furnace_generation": 1, "catalog_generation": 1,
+            "routes": [{"channel_id": "channel-a", "model_id": "model-a", "operation": "chat"}],
+            "tool_image_research": true});
+        assert_eq!(validate(Action::Bind, bind.clone()), Ok(()));
+        let mut unqualified = bind.clone();
+        unqualified["scope"]["kind"] = json!("interactive");
+        assert_eq!(validate(Action::Bind, unqualified), Err(INVALID));
+        let mut absent = bind;
+        absent["tool_image_research"] = json!(false);
+        assert_eq!(validate(Action::Bind, absent), Err(INVALID));
+        let submit = json!({"version": 1, "scope": {"kind": "task", "id": "task-a"},
+            "snapshot_id": "snapshot-a", "attempt_id": "attempt-a", "operation": "chat",
+            "tool_image_research": {"asset_id": "owned-copy", "prompt": "Investigate the measurement table."}});
+        assert_eq!(validate(Action::Submit, submit.clone()), Ok(()));
+        for (field, value) in [("asset_id", json!("../path")), ("prompt", json!("")), ("sha256", json!("not-a-wire-field"))] {
+            let mut invalid = submit.clone();
+            invalid["tool_image_research"][field] = value;
+            assert_eq!(validate(Action::Submit, invalid), Err(INVALID), "{field}");
+        }
+    }
+
+    #[test]
+    fn official_drawing_only_admits_codex_prompts_and_read_only_image_chunks() {
+        let scope = json!({"kind": "interactive_cli_image", "id": "drawing-a", "parent_id": "conversation-a"});
+        let mut bind = json!({"version": 1, "scope": scope.clone(), "furnace_generation": 1, "cli_id": "codex"});
+        assert_eq!(validate(Action::Bind, bind.clone()), Ok(()));
+        bind["cli_id"] = json!("claude_code");
+        assert_eq!(validate(Action::Bind, bind), Err(INVALID));
+        let submit = json!({"version": 1, "scope": scope.clone(), "snapshot_id": "snapshot-a", "attempt_id": "attempt-a",
+            "prompt": "Draw a bicycle"});
+        assert_eq!(validate(Action::Submit, submit.clone()), Ok(()));
+        for (key, value) in [("prompt", json!("\u{96ea}".repeat(1366))), ("input", json!({"path": "secret.png"})),
+            ("scope", json!({"kind": "interactive_cli_image", "id": "drawing-a"}))]
+        {
+            let mut invalid = submit.clone();
+            invalid[key] = value;
+            assert_eq!(validate(Action::Submit, invalid), Err(INVALID), "{key}");
+        }
+        let asset = json!({"version": 1, "scope": scope, "snapshot_id": "snapshot-a", "attempt_id": "attempt-a",
+            "asset_id": "codex-image", "direction": "download", "offset": FURNACE_ASSET_CHUNK_BYTES});
+        assert_eq!(validate(Action::Asset, asset.clone()), Ok(()));
+        for (key, value) in [("asset_id", json!("another-image")), ("direction", json!("upload")), ("offset", json!(1)),
+            ("offset", json!(CLI_IMAGE_PNG_BYTES)), ("data_b64", json!("YQ==")),
+            ("scope", json!({"kind": "interactive_cli", "id": "drawing-a", "parent_id": "conversation-a"}))]
+        {
+            let mut invalid = asset.clone();
+            invalid[key] = value;
+            assert_eq!(validate(Action::Asset, invalid), Err(INVALID), "{key}");
+        }
     }
 
     #[test]

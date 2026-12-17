@@ -19,6 +19,7 @@ from .common import (
 )
 from .content import AttachmentReference
 from .event import ReplyTarget
+from .interaction import InteractionOptions
 from .model_output import StatusKind
 
 
@@ -80,6 +81,7 @@ class ResponseInputRequestItem(ContractModel):
     interaction_id: WaitId
     prompt: str = Field(min_length=1)
     expected_format: dict[str, Any] | None = None
+    options: InteractionOptions = Field(default_factory=list)
     expires_at: datetime | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 

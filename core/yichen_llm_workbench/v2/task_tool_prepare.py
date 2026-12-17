@@ -18,6 +18,7 @@ from .contracts import TaskOriginKind, WorkbenchV2Contract, canonical_sha256
 from .managed_runtime import ToolPackageRuntimeBinding, ToolPackageRuntimeHandlerBinding
 from .management_catalog import ManagedToolPackageEntry, ToolPackageProfileBinding
 from .standard_port_contracts import StandardTaskCallerGrant
+from .task_runtime_attachments import NATIVE_TASK_DRAFT_OPERATION
 from .task_tool_transport import NativeTaskPackageDeclaration
 from .tools.package_adapter import ToolPackageDescriptorAdapter
 
@@ -97,15 +98,49 @@ def prepare_component_private_tools(*, caller, component_id, declaration):
     draft = PrivateToolDeclarationDraft.model_validate_json(json.dumps(declaration))
     if any(tool.host_operation == _SEQUENCE_OPERATION for package in draft.packages for tool in package.tools):
         raise ValueError("Sequence MCP requires an explicitly installed native Module selector")
-    owner_scope = "private-tools:" + canonical_sha256({
+    return _prepared_declaration(draft, owner_id=component_id,
+        owner_scope=_component_owner_scope(caller, component_id))
+
+
+def _component_owner_scope(caller, component_id):
+    return "private-tools:" + canonical_sha256({
         "owner": caller.origin.owner.model_dump(mode="json"),
         "caller_ref": caller.origin.caller_ref,
         "component_id": component_id,
         "producer_binding": (None if caller.producer_binding is None
             else caller.producer_binding.model_dump(mode="json")),
     })
-    packages = tuple(_prepare_package(package, component_id=component_id, owner_scope=owner_scope)
+
+
+def prepare_beichen_task_draft(*, caller, declaration):
+    """Reuse the original private package factory with Beichen's own local Task origin."""
+    if (type(caller) is not StandardTaskCallerGrant
+            or caller.origin.origin_kind is not TaskOriginKind.BEICHEN
+            or caller.origin.owner.owner_namespace != "desktop.beichen"
+            or caller.remote_provenance is not None or caller.producer_binding is not None):
+        raise ValueError("Task draft preparation requires the original native Beichen grant")
+    draft = PrivateToolDeclarationDraft.model_validate_json(json.dumps(declaration))
+    if any(tool.host_operation != NATIVE_TASK_DRAFT_OPERATION for package in draft.packages for tool in package.tools):
+        raise ValueError("Beichen's native loan can bind only its own delegated Task draft")
+    return _prepared_declaration(draft, owner_id="beichen", owner_scope=_beichen_draft_scope(caller))
+
+
+def _beichen_draft_scope(caller):
+    return "private-tools:" + canonical_sha256({
+        "owner": caller.origin.owner.model_dump(mode="json"), "caller_ref": caller.origin.caller_ref,
+        "purpose": NATIVE_TASK_DRAFT_OPERATION,
+    })
+
+
+def _prepared_declaration(draft, *, owner_id, owner_scope):
+    packages = tuple(_prepare_package(package, component_id=owner_id, owner_scope=owner_scope)
         for package in sorted(draft.packages, key=lambda package: package.package_id))
+    payload = _prepared_payload(packages)
+    return PreparedPrivateToolDeclaration.model_validate_json(json.dumps({
+        **payload, "declaration_sha256": canonical_sha256({"owner_scope": owner_scope, **payload})}))
+
+
+def _prepared_payload(packages):
     bindings = [
         {"package_id": package.manifest.package_id,
          "package_version": package.manifest.package_version,
@@ -115,11 +150,23 @@ def prepare_component_private_tools(*, caller, component_id, declaration):
         for package in packages for tool in sorted(package.manifest.tools,
             key=lambda tool: tool.handler_ref)
     ]
-    payload = {"schema_version": "1.0",
+    return {"schema_version": "1.0",
         "packages": [package.model_dump(mode="json") for package in packages],
         "bindings": bindings}
-    return PreparedPrivateToolDeclaration.model_validate_json(json.dumps({
-        **payload, "declaration_sha256": canonical_sha256({"owner_scope": owner_scope, **payload})}))
+
+
+def require_scoped_task_draft_loan(*, caller, loan, component_id=None):
+    if component_id is None:
+        owner_id, owner_scope = "beichen", _beichen_draft_scope(caller)
+    else:
+        owner_id, owner_scope = component_id, _component_owner_scope(caller, component_id)
+    if (any(package.manifest.owner_module != owner_id
+            or package.binding.permission_refs != ("permission:" + owner_scope,)
+            or any(tool.host_operation != NATIVE_TASK_DRAFT_OPERATION for tool in package.manifest.tools)
+            for package in loan.packages)
+            or canonical_sha256({"owner_scope": owner_scope, **_prepared_payload(loan.packages)})
+                   != loan.declaration_sha256):
+        raise ValueError("an original scoped native Task draft loan is required")
 
 
 def prepare_module_private_tools(*, caller, module_id, module_version, declaration_ref, declaration):

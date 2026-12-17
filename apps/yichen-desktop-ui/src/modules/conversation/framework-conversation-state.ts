@@ -45,22 +45,27 @@ export type FrameworkOutputDeliveryState = Readonly<{
   errorCode: string | null;
 }>;
 
-export function needsEarlierFrameworkOutput(
-  messages: ReadonlyArray<FrameworkOutputMetadata>,
+export function frameworkOutputKey<Message extends FrameworkOutputMetadata>(
+  message: Message,
+  sourceKey?: (message: Message) => string,
+): string | undefined {
+  if (message.response_id === undefined || sourceKey === undefined) return message.response_id;
+  return JSON.stringify([sourceKey(message), message.response_id]);
+}
+
+export function needsEarlierFrameworkOutput<Message extends FrameworkOutputMetadata>(
+  messages: ReadonlyArray<Message>,
   durablePrefixes?: ReadonlySet<string>,
+  sourceKey?: (message: Message) => string,
 ): boolean {
   const firstOrdinals = new Map<string, number>();
   for (const message of messages) {
-    if (
-      message.response_id === undefined ||
-      message.response_ordinal === undefined
-    )
-      continue;
-    if (durablePrefixes?.has(message.response_id)) continue;
+    const key = frameworkOutputKey(message, sourceKey);
+    if (key === undefined || message.response_ordinal === undefined || durablePrefixes?.has(key)) continue;
     firstOrdinals.set(
-      message.response_id,
+      key,
       Math.min(
-        firstOrdinals.get(message.response_id) ?? message.response_ordinal,
+        firstOrdinals.get(key) ?? message.response_ordinal,
         message.response_ordinal,
       ),
     );
@@ -74,6 +79,7 @@ export function presentFrameworkOutputs<
   messages: ReadonlyArray<Message>,
   text: (message: Message) => string,
   isOutput: (message: Message) => boolean,
+  sourceKey?: (message: Message) => string,
 ): ReadonlyArray<
   FrameworkOutputDeliveryState &
     Readonly<{
@@ -83,7 +89,7 @@ export function presentFrameworkOutputs<
       responseId: string | null;
     }>
 > {
-  const result: Array<{
+  type Presented = {
     message: Message;
     segments: ReadonlyArray<Message>;
     text: string;
@@ -92,12 +98,13 @@ export function presentFrameworkOutputs<
     contentComplete: boolean;
     deliveryStatus: FrameworkOutputDeliveryStatus | null;
     errorCode: string | null;
-  }> = [];
+  };
   const groups = new Map<
     string,
     {
-      entry: (typeof result)[number];
-      segments: Map<number, Message>;
+      entry: Presented;
+      segments: Array<readonly [number, Message]>;
+      ordinals: Set<number>;
       count: number;
       consistent: boolean;
       deliveryStates: Map<
@@ -106,28 +113,16 @@ export function presentFrameworkOutputs<
       >;
     }
   >();
+  const rowKeys: Array<string | undefined> = [];
   for (const message of messages) {
-    if (
-      !isOutput(message) ||
-      message.response_id === undefined ||
-      message.response_ordinal === undefined ||
-      message.response_segment_count === undefined
-    ) {
-      result.push({
-        message,
-        segments: [message],
-        text: text(message),
-        responseId: null,
-        complete: true,
-        contentComplete: true,
-        deliveryStatus: null,
-        errorCode: null,
-      });
-      continue;
-    }
-    let group = groups.get(message.response_id);
+    const key = isOutput(message) && message.response_ordinal !== undefined && message.response_segment_count !== undefined
+      ? frameworkOutputKey(message, sourceKey) : undefined;
+    rowKeys.push(key);
+    if (key === undefined || message.response_id === undefined || message.response_ordinal === undefined ||
+      message.response_segment_count === undefined) continue;
+    let group = groups.get(key);
     if (group === undefined) {
-      const entry: (typeof result)[number] = {
+      const entry: Presented = {
         message,
         segments: [],
         text: "",
@@ -137,19 +132,22 @@ export function presentFrameworkOutputs<
         deliveryStatus: null,
         errorCode: null,
       };
-      result.push(entry);
       group = {
         entry,
-        segments: new Map(),
+        segments: [],
+        ordinals: new Set(),
         count: message.response_segment_count,
         consistent: true,
         deliveryStates: new Map(),
       };
-      groups.set(message.response_id, group);
+      groups.set(key, group);
     }
-    if (message.response_ordinal === 0) group.entry.message = message;
-    group.consistent &&= group.count === message.response_segment_count;
-    group.segments.set(message.response_ordinal, message);
+    if (message.response_ordinal === 0 && group.entry.message.response_ordinal !== 0) group.entry.message = message;
+    const previousOrdinal = group.segments.at(-1)?.[0];
+    group.consistent &&= group.count === message.response_segment_count && !group.ordinals.has(message.response_ordinal) &&
+      (sourceKey === undefined || previousOrdinal === undefined || previousOrdinal < message.response_ordinal);
+    group.ordinals.add(message.response_ordinal);
+    group.segments.push([message.response_ordinal, message]);
     const status = message.response_delivery_status;
     group.deliveryStates.set(
       status,
@@ -157,13 +155,13 @@ export function presentFrameworkOutputs<
     );
   }
   for (const group of groups.values()) {
-    const segments = [...group.segments.entries()].sort(
+    if (!group.consistent) continue;
+    const segments = group.segments.sort(
       ([left], [right]) => left - right,
     );
     group.entry.segments = segments.map(([, value]) => value);
     group.entry.text = group.entry.segments.map(text).join("");
     group.entry.contentComplete =
-      group.consistent &&
       segments.length === group.count &&
       segments.every(([ordinal], index) => ordinal === index);
     group.entry.deliveryStatus = group.deliveryStates.has(
@@ -181,7 +179,19 @@ export function presentFrameworkOutputs<
     group.entry.complete =
       group.entry.contentComplete && group.entry.deliveryStatus === "delivered";
   }
-  return result;
+  const emitted = new Set<string>();
+  return messages.flatMap((message, index): Presented[] => {
+    const key = rowKeys[index];
+    const group = key === undefined ? undefined : groups.get(key);
+    if (group === undefined || !group.consistent) {
+      const standalone = group === undefined;
+      return [{ message, segments: [message], text: text(message), responseId: null,
+        complete: standalone, contentComplete: standalone, deliveryStatus: null, errorCode: null }];
+    }
+    if (emitted.has(key!)) return [];
+    emitted.add(key!);
+    return [group.entry];
+  });
 }
 
 export function frameworkRunCanCancel(run: FrameworkRun): boolean {

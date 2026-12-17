@@ -56,6 +56,7 @@ GUARDED_COMMAND_MACROS = {
 GUARDED_COMMAND_PARAMETERS = "app: AppHandle, webview: tauri::Webview, request: CommandEnvelope<Value>"
 SETTINGS_OPERATIONS = {
     "llm.management.channel_cache.status", "llm.management.channel_cache.refresh",
+    "llm.management.child_model_notes.get", "llm.management.child_model_notes.set",
     "beichen.channels.snapshot", "beichen.channels.apply", "beichen.channels.test",
     "beichen.search.channels.snapshot", "beichen.search.channels.apply",
 }
@@ -65,32 +66,99 @@ CONVERSATION_IDENTITY_PAYLOAD = '''
         "subject_id": scope.native.native_principal_id,
         "workspace_id": scope.native.personal_workspace_id,
         "identity_epoch": scope.epoch,
+        "host_version": env!("CARGO_PKG_VERSION"),
         "operation": operation,
         "payload": payload,
     })
 '''
 CONVERSATION_OWNER_ROUTE = '''
-    let mut native = identity_payload(&scope, operation, request.payload);
-    native["local_document_available"] = json!(crate::browser::local_document::can_accept_document(&app) == Ok(true));
-    let value = workbench.native_conversation_request(
+    let mut payload = request.payload;
+    let ingress = app.try_state::<ConversationAttachmentIngress>();
+    let _selection = if operation == WORKBENCH_SELECT {
+        if payload.get("shortcut_ref").is_some() {
+            return Err("conversation.framework.attachment_selection_invalid");
+        }
+        if payload.get("shortcut").is_some() {
+            Some(ingress.as_ref().ok_or("conversation.framework.attachment_selection_invalid")?.bind(&scope, &mut payload)?)
+        } else { None }
+    } else { None };
+    let mut native = identity_payload(&scope, operation, payload);
+    if !matches!(operation, "conversation.framework.session.sidebar" | "conversation.framework.session.history.read"
+        | COPY_SESSION_LINK | RESOLVE_SESSION_LINK | LIST_CITATIONS)
+        && !operation.starts_with("conversation.framework.design.") {
+        native["local_document_available"] = json!(crate::browser::local_document::can_accept_document(&app) == Ok(true));
+        native["computer_use_capture_available"] = json!(computer_use::is_local_available(&app));
+    }
+    if matches!(operation, "conversation.framework.project.list" | "conversation.framework.session.sidebar") {
+        native["project_plugin_coordinator"] = json!(true);
+    }
+    let page_effect = if matches!(operation, "conversation.framework.project.plugin.pages.commit" | "conversation.framework.project.plugin.pages.remove"
+        | "conversation.framework.project.plugin.release" | "conversation.framework.project.plugin.delete" | "conversation.framework.project.delete")
+    {
+        native.pointer("/payload/project_id").and_then(Value::as_str).filter(|id| object_id(id)).map(str::to_owned)
+    } else { None };
+    let value = if project_plugin::handles(operation) {
+        project_plugin::coordinate(&app, &scope, operation, &native)
+    } else { workbench.native_conversation_request(
         &scope.native.owner_person_id, trace.clone(),
         native,
-    )?;
+    ) };
+    if let Some(project) = page_effect {
+        crate::conversation_project_pages::invalidate_project(&app, project);
+    }
+    let value = value?;
 '''
 ENSURE_WORKBENCH_OWNER = '''
     let workbench = app.state::<DesktopLlmWorkbenchState>();
     workbench.ensure_person_active(&scope.native.owner_person_id)?;
 '''
+SETTINGS_CHAT_CATALOG = '''
+    let catalog_revision = snapshot.get("catalog_revision")?.as_u64()?;
+    let mut models = Vec::new();
+    for row in snapshot.get("channels")?.as_array()? {
+        let channel = row.get("channel")?;
+        let channel_id = channel.get("channel_id")?.as_str()?;
+        for model in channel.get("models")?.as_array()? {
+            let model_id = model.get("model_id")?.as_str()?;
+            if model.get("operations")?.as_array()?.iter().any(|op| op.as_str() == Some("chat")) {
+                models.push([channel_id, model_id]);
+            }
+        }
+    }
+    Some(json!({"catalog_revision": catalog_revision, "registered_chat_models": models}))
+'''
 SETTINGS_OWNER_ROUTE = '''
     let value = match operation {
         "llm.management.channel_cache.status" | "llm.management.channel_cache.refresh" => {
-            if request.payload != json!({}) { return Err("desktop.invalid_command_payload"); }
-            ''' + ENSURE_WORKBENCH_OWNER + '''
+            if request.payload != json!({}) {
+                return Err("desktop.invalid_command_payload");
+            }
+            let workbench = app.state::<DesktopLlmWorkbenchState>();
+            workbench.ensure_person_active(&scope.native.owner_person_id)?;
             if operation.ends_with(".status") {
                 workbench.channel_cache_status(&scope.native.owner_person_id, trace.clone())?
             } else {
                 workbench.channel_cache_refresh(&scope.native.owner_person_id, trace.clone())?
             }
+        }
+        "llm.management.child_model_notes.get" | "llm.management.child_model_notes.set" => {
+            let mut payload = request.payload;
+            let fields = payload.as_object_mut().ok_or("desktop.invalid_command_payload")?;
+            if (operation.ends_with(".get") && !fields.is_empty()) ||
+                (operation.ends_with(".set") && (!fields.contains_key("expected_revision") || !fields.contains_key("notes")
+                    || fields.keys().any(|key| !matches!(key.as_str(), "expected_revision" | "notes" | "enabled"))))
+            {
+                return Err("desktop.invalid_command_payload");
+            }
+            let owner = &scope.native.owner_person_id;
+            let catalog = app.state::<DesktopBeichenState>()
+                .channel_management_operation(owner, "beichen.channels.snapshot", json!({}), trace.clone())
+                .ok().as_ref().and_then(registered_chat_models).unwrap_or(Value::Null);
+            fields.insert("catalog".to_owned(), catalog);
+            identity.check_interconnect_scope(&scope)?;
+            let workbench = app.state::<DesktopLlmWorkbenchState>();
+            workbench.ensure_person_active(owner)?;
+            workbench.child_model_notes(owner, operation, trace.clone(), payload)?
         }
         "beichen.channels.snapshot" | "beichen.channels.apply" | "beichen.channels.test"
         | "beichen.search.channels.snapshot" | "beichen.search.channels.apply" => {
@@ -99,9 +167,24 @@ SETTINGS_OWNER_ROUTE = '''
                 payload.as_object_mut().ok_or("desktop.invalid_command_payload")?
                     .entry("caller_idempotency_key").or_insert_with(|| json!(format!("desktop-provider-{}", request.command_id)));
             }
-            app.state::<DesktopBeichenState>().channel_management_operation(
+            let result = app.state::<DesktopBeichenState>().channel_management_operation(
                 &scope.native.owner_person_id, operation, payload, trace.clone(),
-            )?
+            )?;
+            if operation == "beichen.channels.apply" && result.pointer("/catalog/disposition").and_then(Value::as_str) == Some("applied") {
+                if let Some(catalog) = result.pointer("/catalog/snapshot").and_then(registered_chat_models) {
+                    identity.check_interconnect_scope(&scope)?;
+                    let app = app.clone();
+                    let scope = scope.clone();
+                    let trace = trace.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if app.state::<DesktopIdentityState>().check_interconnect_scope(&scope).is_ok() {
+                            let _ = app.state::<DesktopLlmWorkbenchState>().child_model_notes(&scope.native.owner_person_id,
+                                "llm.management.child_model_notes.get", trace, json!({"catalog": catalog}));
+                        }
+                    });
+                }
+            }
+            result
         }
         _ => return Err("desktop.invalid_command_name"),
     };
@@ -360,20 +443,34 @@ class Module:
     unreviewed_macro_source: bool = False
 
 
-def _guarded_operation(module: Module, label: str, argument: str) -> None:
+def _operation_literal(module: Module, name: str) -> str:
+    attrs, declaration = _one(module.constants.get(name, []), f"conversation operation constant {name}")
+    if attrs or len(declaration) != 5 or declaration[:4] != [":", "&", "str", "="]:
+        raise ValueError("conversation operation must use an unconditional local &str constant")
+    return declaration[-1]
+
+
+def _guarded_operation(module: Module, label: str, command: str, argument: str) -> None:
     if label == "conversation" and IDENT.fullmatch(argument):
         if argument in module.uses:
+            # Only the attachment picker shares its operation with the native ingress.
+            # check_guarded_macro verifies the exact declaration in the exporting module.
+            if (command == "conversation_framework_attachment_select" and argument == "WORKBENCH_SELECT"
+                    and module.uses[argument] == [("crate", "conversation_attachment_ingress", argument)]
+                    and argument not in module.constants):
+                return
             raise ValueError(f"imported conversation operation {argument} requires owner dispatch review")
-        attrs, declaration = _one(module.constants.get(argument, []), f"conversation operation constant {argument}")
-        if attrs or len(declaration) != 5 or declaration[:4] != [":", "&", "str", "="]:
-            raise ValueError("conversation operation must use an unconditional local &str constant")
-        argument = declaration[-1]
+        argument = _operation_literal(module, argument)
     if not re.fullmatch(r'"[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+"', argument):
         raise ValueError(f"unsupported {label} operation literal")
     operation = argument[1:-1]
-    if label == "conversation" and not operation.startswith(("conversation.framework.", "llm.interactive.")):
-        raise ValueError("unsupported conversation operation namespace")
-    if label == "settings" and operation not in SETTINGS_OPERATIONS:
+    if label == "conversation":
+        if not operation.startswith(("conversation.framework.", "llm.interactive.")):
+            raise ValueError("unsupported conversation operation namespace")
+        if command != operation.replace(".", "_"):
+            raise ValueError("conversation command and owner operation do not match")
+    elif (operation not in SETTINGS_OPERATIONS
+          or command != operation.replace("llm.management.", "llm.workbench.").replace(".", "_")):
         raise ValueError(f"unsupported settings owner operation {operation}; owner dispatch review required")
 
 
@@ -386,12 +483,19 @@ def _guarded_invoke_body(label: str) -> Tokens:
     '''
     owner = ENSURE_WORKBENCH_OWNER if label == "conversation" else ""
     route = CONVERSATION_OWNER_ROUTE if label == "conversation" else SETTINGS_OWNER_ROUTE
+    renderer = '''|| (operation.starts_with("conversation.framework.project.plugin.pages.")
+        || operation.starts_with("conversation.framework.design.")
+        || operation == LIST_CITATIONS) && !crate::ipc_caller::is_main_renderer(&webview)''' if label == "conversation" else ""
+    link = '''if operation == RESOLVE_SESSION_LINK && !request.payload.get("link").and_then(Value::as_str)
+        .is_some_and(|link| !link.is_empty() && link.len() <= 4096)
+        { return Err("conversation.framework.session_link_invalid"); }''' if label == "conversation" else ""
     return _tokens(f'''
-        if webview.label() != "main" {{ return Err("{error_namespace}.local_owner_required"); }}
+        if webview.label() != "main" {renderer} {{ return Err("{error_namespace}.local_owner_required"); }}
         request.validate().map_err(|_| "desktop.invalid_command_envelope")?;
         if request.command != operation || !request.payload.is_object() {{
             return Err("desktop.invalid_command_name");
         }}
+        {link}
         tauri::async_runtime::spawn_blocking(move || {{
             {authenticate}
             {owner}
@@ -430,7 +534,7 @@ def _command_macro(module: Module, invocations: list[Tokens], name: str, operati
             if not args[1][0].startswith('"'):
                 raise ValueError("unsupported planning command invocation")
         else:
-            _guarded_operation(module, label, args[1][0])
+            _guarded_operation(module, label, args[0][0], args[1][0])
         values = {item[1]: arg[0] for item, arg in zip(matcher, args, strict=True)}
         expansion = []
         index = 0
@@ -794,9 +898,23 @@ class DesktopCallers:
         if label == "conversation":
             expected_bindings.update({
                 "identity_payload": ("crate", *scope, "identity_payload"),
+                "ConversationAttachmentIngress": ("crate", "conversation_attachment_ingress", "ConversationAttachmentIngress"),
+                "object_id": ("crate", *scope, "object_id"),
+                "project_plugin": ("crate", *scope, "project_plugin"),
+                "computer_use": ("crate", *scope, "computer_use"),
+                "Some": None, "None": None, "env": None, "matches": None,
                 "AuthenticatedInterconnectScope": ("crate", "auth", "AuthenticatedInterconnectScope"),
                 "Ok": None,
             })
+            ingress = self.module(("conversation_attachment_ingress",))
+            if (module.uses.get("WORKBENCH_SELECT") != [("crate", "conversation_attachment_ingress", "WORKBENCH_SELECT")]
+                    or "WORKBENCH_SELECT" in module.constants or "WORKBENCH_SELECT" in ingress.uses
+                    or _operation_literal(ingress, "WORKBENCH_SELECT") != '"conversation.framework.attachment.select"'):
+                raise ValueError("attachment picker must use the reviewed native ingress constant")
+            for key, expected in (("LIST_CITATIONS", "citations.list"), ("COPY_SESSION_LINK", "session.link.copy"),
+                                  ("RESOLVE_SESSION_LINK", "session.link.resolve")):
+                if key in module.uses or _operation_literal(module, key) != f'"conversation.framework.{expected}"':
+                    raise ValueError("conversation guard operation binding changed")
             payload = _one(module.functions.get("identity_payload", []), "conversation identity_payload helper")
             if (payload.attrs or payload.generics or _signature_items(payload.params) != _signature_items(_tokens(
                     "scope: &AuthenticatedInterconnectScope, operation: &str, payload: Value"))
@@ -804,12 +922,19 @@ class DesktopCallers:
                 raise ValueError("conversation route must build identity from the authenticated native scope")
         else:
             expected_bindings["DesktopBeichenState"] = ("crate", "beichen", "DesktopBeichenState")
-            expected_bindings["format"] = None
+            expected_bindings.update({"registered_chat_models": ("crate", *scope, "registered_chat_models"),
+                                      "format": None, "Some": None, "matches": None})
+            catalog = _one(module.functions.get("registered_chat_models", []), "registered chat model projection")
+            if (catalog.attrs or catalog.generics
+                    or _signature_items(catalog.params) != _signature_items(_tokens("snapshot: &Value"))
+                    or catalog.body != _tokens(SETTINGS_CHAT_CATALOG)):
+                raise ValueError("settings must project registered chat models from the native catalog")
         for spelling, target in expected_bindings.items():
             if self._resolve(scope, tuple(spelling.split("::"))) != target:
                 raise ValueError(f"{label} authenticated dispatch binding changed: {spelling}")
-        if label == "settings" and "format" in self.module(()).macros:
-            raise ValueError("settings authenticated dispatch macro is shadowed: format")
+        for name in ("env", "matches", "json") if label == "conversation" else ("format", "matches", "json"):
+            if name in self.module(()).macros:
+                raise ValueError(f"{label} authenticated dispatch macro is shadowed: {name}")
         invoke = _one(module.functions.get("invoke", []), f"{label} authenticated invoke")
         parameters = _tokens(GUARDED_COMMAND_PARAMETERS + ", operation: &'static str")
         if (invoke.attrs or invoke.generics or _signature_items(invoke.params) != _signature_items(parameters)

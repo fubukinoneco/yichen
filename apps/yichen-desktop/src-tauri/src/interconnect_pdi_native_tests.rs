@@ -116,11 +116,11 @@ impl Host {
     }
 
     fn request(&self, session: &RemoteAuthenticatedSession, operation: &str, payload: Value) -> RemoteRequestEnvelope<Value> {
-        let mutation = matches!(operation, "publish"|"profile_publish"|"ack"|"ai_publish"|"start_accepting"|"stop_accepting");
+        let mutation = matches!(operation, "publish"|"profile_publish"|"ack"|"ai_publish"|"start_accepting"|"stop_accepting"|"group_create");
         let operation = format!("pdi.{operation}");
         let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&payload).unwrap()));
         let stable = match operation.as_str() {
-            "pdi.publish" => payload["mutation_id"].as_str().unwrap().to_owned(),
+            "pdi.publish" | "pdi.group_create" => payload["mutation_id"].as_str().unwrap().to_owned(),
             "pdi.ai_publish" => payload["publication_id"].as_str().unwrap().to_owned(),
             "pdi.profile_publish" => format!("profile:{}:{}", session.device_id, payload["revision"].as_str().unwrap()),
             _ => serde_json::to_string(&payload).unwrap(),
@@ -260,12 +260,28 @@ fn pdi_optional_server_fault_isolated_and_server_personal_appearance_revoked() {
     assert_eq!(status.server.state,PdiRelayScopeStateV1::Unavailable);assert!(status.server.scope.is_none());
     let explicit=json!({"scope":{"kind":"server","server_id":"a".repeat(32),"workspace_id":"b".repeat(32)},"cursor":null,"limit":8});
     assert_eq!(host.call(session,"pull",explicit).unwrap_err(),(server_error.into(),false));
-    let message=yichen_server::PersonalConversationPublish {conversation_id:public,mutation_id:"isolated-personal-message".into(),body:"Healthy Personal".into(),
+    let message=yichen_server::PersonalConversationPublish {conversation_id:public,mutation_id:"isolated-personal-message".into(),body:"Healthy Personal".into(),reply_to_message_id:None,
         author:yichen_server::PersonalConversationAuthor {actor_id:scope.native.native_principal_id.clone(),actor_kind:yichen_server::PersonalConversationActorKind::Human,
             display_name:scope.native.display_name.clone(),source_device_id:scope.native.device_id.clone(),source_workspace_id:scope.native.personal_workspace_id.clone(),avatar_data_url:None}};
-    pdi::with_native_owner(host.app.handle(),scope,|store,principal,admission|store.personal_publish(principal,admission,&message,ipc::unix_time_ms().unwrap())).unwrap();
+    let first = pdi::with_native_owner(host.app.handle(),scope,|store,principal,admission|store.personal_publish(principal,admission,&message,ipc::unix_time_ms().unwrap())).unwrap();
     assert_eq!(host.call(session,"pull",json!({"scope":personal_scope,"cursor":null,"limit":8})).unwrap()["events"].as_array().unwrap().len(),1);
     assert_eq!(host.call(session,"stop_accepting",json!({"accepting":false})).unwrap()["accepting"],false);
+    let yichen_server::PersonalConversationReceipt::Published { message: first, .. } = first else { panic!("initial message"); };
+    assert_eq!(host.call(session, "presentation_capabilities_v1", json!({})).unwrap(),
+        json!({"version":1,"reply_to_message_id":true,"message_parts":true}));
+    let v3_reply = json!({"conversation_id":first.conversation_id,"mutation_id":"isolated-v3-reply","body":"Exact reply",
+        "reply_to_message_id":first.message_id,
+        "author":{"actor_id":crate::auth::native_device_principal_id(&session.person_id,&session.device_id).unwrap(),
+            "actor_kind":"human","display_name":"Synthetic device","source_device_id":session.device_id,
+            "source_workspace_id":"local","avatar_data_url":null}});
+    let replied = host.call(session, "publish", v3_reply).unwrap();
+    assert_eq!(replied["message"]["reply_to_message_id"], first.message_id);
+    assert_eq!(host.call(session, "receipt", json!({"mutation_id":"isolated-v3-reply"})).unwrap(), replied);
+    let history_args = json!({"conversation_id":first.conversation_id,"cursor":null,"limit":1});
+    let shown = host.call(session, "presentation_history_v1", history_args.clone()).unwrap();
+    assert_eq!(shown["messages"][0]["message"], replied["message"]);
+    let legacy = host.call(session, "content_history_v1", history_args).unwrap();
+    assert!(legacy["messages"][0]["message"].get("reply_to_message_id").is_none());
     // Remove only the explicitly created fault, then use the normal authenticated initializer.
     fs::remove_file(&malformed).unwrap();fs::remove_dir(&server_root).unwrap();
     let absent:PdiRelayScopeStatusSnapshotV1=serde_json::from_value(host.call(session,"scope_status",json!({})).unwrap()).unwrap();
@@ -484,6 +500,7 @@ fn pdi_actual_host_client_only_wire_original_owner_and_revocation() {
     host.call(session, "start_accepting", json!({"accepting":true})).unwrap();
     let local_request = yichen_server::PersonalConversationPublish {
         conversation_id: public.clone(), mutation_id: "native-host-human-stable".into(), body: "Synthetic shared message".into(),
+        reply_to_message_id: None,
         author: yichen_server::PersonalConversationAuthor {
             actor_id: scope.native.native_principal_id.clone(), actor_kind: yichen_server::PersonalConversationActorKind::Human,
             display_name: scope.native.display_name.clone(), source_device_id: scope.native.device_id.clone(),
@@ -499,6 +516,12 @@ fn pdi_actual_host_client_only_wire_original_owner_and_revocation() {
     let published = host.call(session, "publish", phone_publish.clone()).unwrap();
     assert_eq!(published, host.call(session, "publish", phone_publish.clone()).unwrap());
     assert_eq!(published, host.call(session, "receipt", json!({"mutation_id":"phone-human-stable"})).unwrap());
+    assert_eq!(host.call(session, "presentation_capabilities_v1", json!({})).unwrap_err(),
+        ("remote.unsupported_operation".into(), false));
+    let mut legacy_reply = phone_publish.clone();
+    legacy_reply["mutation_id"] = json!("legacy-must-not-publish-reply");
+    legacy_reply["reply_to_message_id"] = published["message"]["message_id"].clone();
+    assert_eq!(host.call(session, "publish", legacy_reply).unwrap_err(), ("remote.unsupported_operation".into(), false));
     let mut conflicting = phone_publish.clone(); conflicting["body"] = json!("Conflicting same-ID text");
     assert_eq!(host.call(session, "publish", conflicting).unwrap_err(), ("workspace.idempotency_conflict".into(), false));
     let mut forged = phone_publish.clone(); forged["mutation_id"] = json!("forged-native-actor");
@@ -516,6 +539,37 @@ fn pdi_actual_host_client_only_wire_original_owner_and_revocation() {
     let history = pdi::with_native_owner(host.app.handle(), scope, |store, principal, admission|
         store.personal_history(principal, admission, &public, None, 40, ipc::unix_time_ms().unwrap())).unwrap();
     assert_eq!(history.messages.len(), 2, "desktop and phone use one original conversation owner");
+    let phone_group_intent = json!({"mutation_id":"phone-group-denied","display_name":"Must not create",
+        "participants":[{"actor_kind":"human","actor_id":scope.native.native_principal_id,
+            "source_device_id":scope.native.device_id,"source_workspace_id":scope.native.personal_workspace_id}]});
+    assert_eq!(host.call(session, "group_create", phone_group_intent).unwrap_err(),
+        ("remote.capability_forbidden".into(), false));
+    assert_eq!(host.call(session, "group_receipt", json!({"mutation_id":"phone-group-denied"})).unwrap(),
+        json!({"status":"not_found","mutation_id":"phone-group-denied"}));
+
+    let host_group_intent = yichen_server::PersonalConversationGroupCreate {
+        mutation_id: "native-group-with-phone".into(),
+        display_name: "Synthetic shared group".into(),
+        participants: vec![yichen_server::PersonalConversationParticipantRef {
+            actor_kind: yichen_server::PersonalConversationActorKind::Human,
+            actor_id: phone_principal,
+            source_device_id: session.device_id.clone(),
+            source_workspace_id: "local".into(),
+        }],
+    };
+    let created = pdi::with_native_owner(host.app.handle(), scope, |store, principal, admission|
+        store.personal_create_group(principal, admission, &host_group_intent, ipc::unix_time_ms().unwrap())).unwrap();
+    let yichen_server::PersonalConversationGroupReceipt::Created { group, .. } = created else {
+        panic!("native host can still create a group");
+    };
+    let members = host.call(session, "group_members",
+        json!({"conversation_id":group.conversation_id,"cursor":null,"limit":40})).unwrap();
+    assert_eq!(members["participants"].as_array().unwrap().len(), 2);
+    let mut phone_group_post = phone_publish;
+    phone_group_post["conversation_id"] = json!(group.conversation_id);
+    phone_group_post["mutation_id"] = json!("phone-group-post");
+    let posted = host.call(session, "publish", phone_group_post).unwrap();
+    assert_eq!(posted["message"]["conversation_id"], group.conversation_id);
     let refreshed = host.authenticate(&phone).unwrap();
     assert!(refreshed.handshake_sequence > authenticated.handshake_sequence);
     assert_eq!(host.call(&refreshed.session, "receipt", json!({"mutation_id":"phone-human-stable"})).unwrap(), published);
@@ -529,6 +583,7 @@ fn pdi_actual_host_client_only_wire_original_owner_and_revocation() {
         "result":"passed", "real_tls":true,"native_approval":true,"source_same_root":true,
         "shared_original_conversation_owner":true,"profile_does_not_enable":true,"explicit_receive_intent":true,
         "sparse_ack":true,"same_id_receipt_after_reauth":true,"revoked_session_rejected":true,
+        "phone_group_creation_denied":true,"phone_existing_group_post_allowed":true,
         "model_invoked":false,"android_platform_invoked":false,"user_data_accessed":false,
     })).unwrap()).unwrap();
 }

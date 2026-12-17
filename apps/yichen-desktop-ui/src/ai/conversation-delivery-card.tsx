@@ -10,6 +10,11 @@ const fileIcons = {
 };
 type FileKind = keyof typeof fileIcons;
 
+// A presentation preference only. The native owner validates the actual file and association.
+export function preferAssociatedApplication(name: string) {
+  return /\.(?:docx|xlsx|pptx|odt|ods|odp|pdf|csv|tsv)$/iu.test(name);
+}
+
 const extensionKinds: ReadonlyMap<string, FileKind> = new Map([
   ["zip", "archive"], ["7z", "archive"], ["rar", "archive"], ["tar", "archive"], ["gz", "archive"],
   ["wav", "audio"], ["mp3", "audio"], ["flac", "audio"], ["ogg", "audio"], ["m4a", "audio"],

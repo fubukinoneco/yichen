@@ -216,7 +216,7 @@ export function isConversationContent(
   );
   return (
     projection.trim().length > 0 &&
-    utf8.encode(JSON.stringify(value)).byteLength <= 160 * 1024
+    utf8.encode(JSON.stringify(value)).byteLength <= 160_000
   );
 }
 

@@ -357,7 +357,7 @@ impl PostgresConversationStore {
             |tx, caller, guest| {
                 let guest = guest.ok_or_else(relay_denied)?;
                 let thread = media::accepted_reply_thread(tx, caller, &guest, &request.conversation_id)?;
-                if let Some(row) = tx.query_opt("SELECT m.message_id,m.thread_id,m.body_text FROM yichen_server.conversation_guest_ai_reply_receipts r JOIN yichen_server.conversation_messages m ON m.message_id=r.message_id WHERE r.workspace_id=$1 AND r.actor_id=$2 AND r.publication_id=$3",
+                if let Some(row) = tx.query_opt("SELECT m.message_id,m.thread_id,m.body_text FROM yichen_server.conversation_guest_ai_reply_receipts r JOIN yichen_server.conversation_messages m USING(workspace_id,message_id) WHERE r.workspace_id=$1 AND r.actor_id=$2 AND r.publication_id=$3",
                     &[&caller.member.workspace_id, &guest.actor.actor_id, &request.publication_id]).map_err(|_| ServerConversationError::database())? {
                     if row.get::<_, String>(1) != request.conversation_id || row.get::<_, String>(2) != request.text {
                         return Err(ServerConversationError::new(ServerConversationErrorKind::IdempotencyConflict));
@@ -391,6 +391,10 @@ impl PostgresConversationStore {
                 }
                 tx.execute("INSERT INTO yichen_server.conversation_guest_ai_reply_receipts(workspace_id,actor_id,publication_id,message_id) VALUES($1,$2,$3,$4)",
                     &[&caller.member.workspace_id, &guest.actor.actor_id, &request.publication_id, &message.message_id]).map_err(|_| ServerConversationError::database())?;
+                if content.is_some() {
+                    publication::record_guest_batch(tx, &self.crypto, &caller.member.workspace_id,
+                        &request.conversation_id, &guest.actor.actor_id, &request.publication_id)?;
+                }
                 live=crate::live_conversation::server_message_body(&caller.member.workspace_id,&message,"assistant");
                 Ok(ServerConversationGuestAiPublishResult {
                     message_id: message.message_id,

@@ -77,8 +77,9 @@ function Fixture() {
         }}>模拟显式交付 HTML</button>
         <ChatLocalDocument controller={documentController} binding={documentBinding} />
       </header>
+      {/* This fixture covers local previews; remote downloads are covered by the media unit suite. */}
       <ConversationMessageContent content={content} legacyText="正文开始[图片：正常图片.png]正文结束"
-        files={files} workspaceId={"3".repeat(32)} scope="server" conversationId={"4".repeat(32)} messageId={"5".repeat(32)} remote/>
+        files={files} workspaceId={"3".repeat(32)} scope="server" conversationId={"4".repeat(32)} messageId={"5".repeat(32)} />
     </> : null}
   </main>;
 }

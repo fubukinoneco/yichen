@@ -26,7 +26,7 @@ from .contracts.model_output import (
     StatusMessageItem,
     ToolCallItem,
 )
-from .contracts.capability import BROWSER_CAPTURE_TOOL_ID, LOCAL_DOCUMENT_CAPTURE_TOOL_ID, ToolExecutionResult, ToolExecutionStatus
+from .contracts.capability import YICHEN_CAPTURE_ATTACHMENT_MARKERS, ToolExecutionResult, ToolExecutionStatus
 from .contracts.response import (
     HubResponse,
     HubResponseItem,
@@ -125,6 +125,7 @@ def project_model_output_items(
                     interaction_id=item.interaction_id,
                     prompt=item.prompt,
                     expected_format=item.expected_format,
+                    options=item.options,
                     metadata=item.metadata,
                 )
             )
@@ -183,6 +184,7 @@ def project_meme_output(
     profile: dict[str, Any] | None = None,
     publish_progress_candidates: bool = False,
     producer_context: Any = None,
+    join_final_text_fragments: bool = False,
 ) -> tuple[HubResponseKind, list[HubResponseItem]]:
     """Resolve only public final prose, keeping each command's exact position."""
 
@@ -217,7 +219,7 @@ def project_meme_output(
         elif isinstance(item, InputRequestItem):
             projections.append((index, ResponseInputRequestItem(
                 interaction_id=item.interaction_id, prompt=item.prompt,
-                expected_format=item.expected_format, metadata=item.metadata,
+                expected_format=item.expected_format, options=item.options, metadata=item.metadata,
             ), None, False))
             continue
         elif isinstance(item, ConfirmationRequestItem):
@@ -233,11 +235,22 @@ def project_meme_output(
         projections.append((index, response_item, parts, executable))
 
     items: list[HubResponseItem] = []
+    previous_text_index: int | None = None
     ordinal = 0
     limit_reported = False
     for index, response_item, parts, executable in projections:
         if parts is None:
             items.append(response_item)
+            continue
+        if join_final_text_fragments and executable and len(parts) == 1 and parts[0]["kind"] == "text":
+            # Join only after normal command recognition. Text boundaries may
+            # divide Markdown tokens, but joining must not create a command.
+            text = parts[0]["text"]
+            if previous_text_index == index - 1 and isinstance(items[-1], ResponseTextItem):
+                items[-1] = items[-1].model_copy(update={"text": items[-1].text + text})
+            else:
+                items.append(response_item.model_copy(update={"text": text}))
+            previous_text_index = index
             continue
         has_directive = any(part["kind"] != "text" for part in parts)
         for part in parts:
@@ -347,10 +360,15 @@ def project_tool_result_attachments(
 ) -> list[ResponseAttachmentItem]:
     by_id: dict[str, ResponseAttachmentItem] = {}
     for result in results:
-        # Browser screenshots are one-shot model evidence, not channel attachments.
-        if result.status != ToolExecutionStatus.SUCCEEDED or result.capture_tool_id in (
-            BROWSER_CAPTURE_TOOL_ID, LOCAL_DOCUMENT_CAPTURE_TOOL_ID,
-        ):
+        # All capture variants are one-shot model evidence. The desktop owns any
+        # temporary tool preview; the channel must never import it as a delivery.
+        if result.status != ToolExecutionStatus.SUCCEEDED or result.capture_tool_id is not None:
+            continue
+        # Old journals lack capture_tool_id. The original gateway method can
+        # still exclude a delivery, but cannot authorize a fresh model input.
+        if (result.capability_id == "beichen.yichen.invoke_tool" and isinstance(result.output, dict)
+                and isinstance(tool := result.output.get("tool_id"), str)
+                and tool in YICHEN_CAPTURE_ATTACHMENT_MARKERS):
             continue
         for attachment in result.response_attachments:
             by_id[attachment.attachment_id] = ResponseAttachmentItem(

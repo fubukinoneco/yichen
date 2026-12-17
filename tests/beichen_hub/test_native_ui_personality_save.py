@@ -31,6 +31,7 @@ const routeValue=value=>JSON.stringify([value.channel_id,value.model_id]);
 const parseRouteValue=JSON.parse,routeLabel=value=>value.model_id;
 const jsonBody=value=>value;
 const ensureV3RefreshToolbar=()=>{},mountV3PageFrame=()=>{};
+const mountBeichenPrimarySearch=()=>{};
 const route={channel_id:'chat',model_id:'chosen',selectable:true};
 const settings={roles:{},role_routes:{primary_chat:[route]}};
 const ready=(revision=1)=>({status:'ready',failure_reason:null,revision,
@@ -57,6 +58,7 @@ const api=async(url,body)=>{
 """
     source += (root / "model-connection.js").read_text(encoding="utf-8")
     source += (root / "model-local-speech.js").read_text(encoding="utf-8")
+    source += (root / "model-channel-editor.js").read_text(encoding="utf-8")
     source += (root / "model.js").read_text(encoding="utf-8")
     source += (root / "persona.js").read_text(encoding="utf-8")
     source += (root / "persona-runtime.js").read_text(encoding="utf-8")

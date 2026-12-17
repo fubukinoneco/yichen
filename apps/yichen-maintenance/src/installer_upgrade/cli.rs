@@ -363,7 +363,8 @@ fn preview_ini(plan: &InstallerUpgradePlan, transition: ProgramOnlyTransition) -
         ProgramOnlyTransition::ReviewedBrowserModuleV2 => "first_switch_v2",
         ProgramOnlyTransition::ReviewedBrowserModuleV2OwnerForward => "first_switch_v2_owner_forward",
         ProgramOnlyTransition::SameBrowserModuleV2Contract | ProgramOnlyTransition::ReviewedLocal020To021
-            | ProgramOnlyTransition::ReviewedLocal021To022 => "retain_v2",
+            | ProgramOnlyTransition::ReviewedLocal021To022
+            | ProgramOnlyTransition::ReviewedLocal023To024 => "retain_v2",
         ProgramOnlyTransition::SameContract
         | ProgramOnlyTransition::DeferredEmptyMemeInitialization
         | ProgramOnlyTransition::ReviewedA08CatalogDeclaration

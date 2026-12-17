@@ -347,7 +347,7 @@ pub(crate) async fn conversation_open_external_url(
             }
             #[cfg(windows)]
             yichen_webview_native::open_conversation_url(
-                &app.get_webview_window("main").ok_or(UNAVAILABLE)?,
+                &crate::lifecycle::main_window(app).map_err(|_| UNAVAILABLE)?,
                 address.as_str(),
             )?;
             #[cfg(not(windows))]
@@ -580,7 +580,7 @@ fn perform_file_action(
     #[cfg(windows)]
     {
         validate_shell_file_path(path)?;
-        let owner = app.get_webview_window("main").ok_or(UNAVAILABLE)?;
+        let owner = crate::lifecycle::main_window(app).map_err(|_| UNAVAILABLE)?;
         match action {
             FileAction::Copy => yichen_webview_native::copy_conversation_file(&owner, path),
             FileAction::Open => yichen_webview_native::open_conversation_file(
@@ -601,7 +601,7 @@ fn perform_file_action(
 }
 
 #[cfg(windows)]
-fn validate_shell_file_path(path: &Path) -> Result<(), &'static str> {
+pub(crate) fn validate_shell_file_path(path: &Path) -> Result<(), &'static str> {
     use std::path::{Component, Prefix};
 
     if !path.is_absolute() || path.file_name().is_none() {

@@ -1266,17 +1266,36 @@ pub struct Stage1TaskProjectionInput<'a> {
 pub fn project_stage1_task(
     input: Stage1TaskProjectionInput<'_>,
 ) -> Result<ResourceTaskProjection, ResourceControlPlaneError> {
+    project_stage1_task_with_structure_publication(input, None)
+}
+
+pub(crate) fn project_stage1_task_with_structure_publication(
+    input: Stage1TaskProjectionInput<'_>,
+    structure_publication_recorded: Option<bool>,
+) -> Result<ResourceTaskProjection, ResourceControlPlaneError> {
     let fence = source_fence(
         Some(input.observed_source_fence_sha256),
         Some(input.current_source_fence_sha256),
     )?;
-    let published = input.review_state == Some(ResourceReviewSlotState::Published)
-        && valid_current_publication(input.publication, &fence);
+    // Structure publishes the formal item layout, not the facts review slot.
+    let (published, review_state) = match structure_publication_recorded {
+        Some(recorded) => (
+            recorded
+                && input.run.status == ResourceManagerIndexRunStatus::Completed
+                && input.run.error_code.is_none(),
+            None,
+        ),
+        None => (
+            input.review_state == Some(ResourceReviewSlotState::Published)
+                && valid_current_publication(input.publication, &fence),
+            input.review_state,
+        ),
+    };
     let state = if fence.verification == ResourceSourceFenceVerification::Stale {
         ResourceTaskState::Stale
     } else if published {
         ResourceTaskState::Published
-    } else if let Some(review_state) = input.review_state {
+    } else if let Some(review_state) = review_state {
         task_state_from_slot(review_state)
     } else {
         task_state_from_stage1_run(input.run.status)
@@ -1284,9 +1303,8 @@ pub fn project_stage1_task(
     let raw_progress = input
         .progress
         .map_or(0, |progress| progress.progress_basis_points);
-    let waiting_attention = if input.review_state == Some(ResourceReviewSlotState::Missing)
-        || (input.review_state.is_none()
-            && input.run.status == ResourceManagerIndexRunStatus::Completed)
+    let waiting_attention = if review_state == Some(ResourceReviewSlotState::Missing)
+        || (review_state.is_none() && input.run.status == ResourceManagerIndexRunStatus::Completed)
     {
         ResourceAttentionDisposition::UserAction
     } else {
@@ -2219,6 +2237,48 @@ mod tests {
             waiting.attention,
             ResourceAttentionDisposition::AutomaticRetry
         );
+    }
+
+    #[test]
+    fn structure_task_cannot_borrow_facts_publication_or_parent_completion() {
+        let run = ResourceManagerIndexRun {
+            run_id: "run-structure".to_owned(),
+            batch_id: "batch-structure".to_owned(),
+            entry_id: "entry-structure".to_owned(),
+            expected_revision: 2,
+            status: ResourceManagerIndexRunStatus::Completed,
+            error_code: None,
+            llm_invocation: None,
+            stage1_direct_target_plan: None,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 2,
+        };
+        let source = digest('a');
+        let receipt = publication("receipt-facts", &source);
+        let project = |run, structure_publication_recorded| {
+            project_stage1_task_with_structure_publication(
+                Stage1TaskProjectionInput {
+                    owner_id: "owner-1",
+                    resource_id: 1,
+                    generation: 3,
+                    subject: ResourceTaskSubject::Resource,
+                    run,
+                    progress: None,
+                    observed_source_fence_sha256: &source,
+                    current_source_fence_sha256: &source,
+                    review_state: Some(ResourceReviewSlotState::Published),
+                    publication: Some(&receipt),
+                },
+                Some(structure_publication_recorded),
+            )
+            .expect("structure task projection")
+        };
+        assert_eq!(project(&run, false).state, ResourceTaskState::Waiting);
+        let running = ResourceManagerIndexRun {
+            status: ResourceManagerIndexRunStatus::Running,
+            ..run.clone()
+        };
+        assert_eq!(project(&running, true).state, ResourceTaskState::Running);
     }
 
     #[test]

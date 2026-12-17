@@ -5,32 +5,47 @@ from __future__ import annotations
 import base64
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 import json
 from pathlib import Path
 import re
 import threading
 from time import monotonic, monotonic_ns
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 from uuid import uuid4
 
 from pydantic import ValidationError
 
-from core.llm_core.bundled_local_channel import COMPACT_REVIEW_MODEL_INSTRUCTIONS, MAX_APPROVAL_MODEL_ATTEMPTS, REVIEW_MODEL_INSTRUCTIONS, is_bundled_reviewer
+from core.design_preview import DESIGN_PREVIEW_TOOL_NAMES, validate_design_preview
+from core.llm_core.approval_evidence import MAX_REVIEW_INPUT_BYTES, review_public_text, valid_review_user_intent
+from core.llm_core.bundled_local_channel import (
+    COMPACT_REVIEW_MODEL_INSTRUCTIONS, INTENT_REVIEW_MODEL_INSTRUCTIONS, MAX_APPROVAL_MODEL_ATTEMPTS,
+    REVIEW_MODEL_INSTRUCTIONS, is_bundled_reviewer,
+)
 from core.llm_core.channel_registry import channel_safety_projection, credential_projection, system_managed_channel
 from core.llm_core.channel_permit import ChannelPermitUnavailable
+from core.llm_core.chat_image_policy import ChatImagePolicy, admitted_chat_images, caption_request, caption_text
 from core.llm_core.context_window_options import (
     CHANNEL_CONTEXT_WINDOW_KEYS, MODEL_CONTEXT_WINDOW_TOKENS, model_context_window_options, official_openai_context,
 )
-from core.llm_core.contracts import ErrorInfo, EventType, LLMEvent, LLMRequest, Operation, VOLCENGINE_CODING_OPENAI_BASE_URL
+from core.llm_core.contracts import (
+    ContentPart, ErrorInfo, EventType, LLMEvent, LLMRequest, Operation, ToolChoiceMode, VOLCENGINE_CODING_OPENAI_BASE_URL,
+)
 from core.llm_core.llm_manager import RouteKey, RouteSnapshot
 from core.llm_core.ocr.registry import OcrExecuteRequest
 from core.llm_core.remote_call.base import ProviderError
 from core.llm_core.remote_call.native_search import native_search_kind
 from core.llm_core.runtime import CoreExecution, LLMCoreRuntime
 from core.openai_wire import is_official_openai_url
-from core.shared.provider_observation import ModelRequestCollector, capture_model_requests
+from core.shared.provider_observation import (
+    MAX_TOOL_IMAGE_BYTES, MAX_TOOL_IMAGE_PROMPT_BYTES, TOOL_IMAGE_MEDIA_TYPES,
+    ModelRequestCollector, capture_model_requests,
+)
+from core.shared.official_cli_wire import (
+    CLI_BRIDGE_SECONDS, CLI_IDS, CLI_IMAGE_ASSET_ID, CLI_IMAGE_PNG_BYTES, CLI_IMAGE_PNG_HEADER,
+    CLI_IMAGE_PROMPT_BYTES, CLI_IMAGE_SCOPE, CLI_PROMPT_BYTES, CLI_RESULT_BYTES, cli_text_valid,
+)
 
 from .errors import HUB_LLM_EVENT_PROTOCOL_INVALID, HubRuntimeError
 from .sidecar_protocol import (
@@ -43,9 +58,12 @@ from .furnace_assets import (
     copy_output, copy_payload, empty_upload, open_regular, private_transfer_cache,
 )
 
+if TYPE_CHECKING:
+    from .llm_gateway import InvocationHandle
+
 
 PREFIX = "furnace.private."
-OPERATIONS = frozenset(PREFIX + action for action in ("catalog", "bind", "release", "submit", "read", "cancel", "asset", "ack"))
+OPERATIONS = frozenset(PREFIX + action for action in ("catalog", "cli_options", "bind", "release", "submit", "read", "cancel", "asset", "ack"))
 REQUEST_PREFIX = "private-furnace-"
 _READ_BYTES = 1024 * 1024
 _INLINE_EVENT_BYTES = 512 * 1024
@@ -54,16 +72,30 @@ _MAX_SNAPSHOTS = 128
 _MAX_SCOPE_HISTORY = 32768
 _MAX_ATTEMPTS = 256
 _MAX_SCOPE_ATTEMPTS = 512
+_MAX_CLI_ATTEMPTS = 2
 _MAX_EVENTS = 1024
 _MAX_EVENT_BYTES = 8 << 20
 _MAX_LIVE_DELTA_BYTES = 4 << 20
+_MAX_DESIGN_PREVIEW_EVENTS = 192
+_MAX_DESIGN_PREVIEW_BYTES = 2 << 20
 _MAX_ASSETS = 16
 _MAX_CONTINUATIONS = 1024
 _MAX_CONTINUATION_BYTES = 96 << 10
+_MAX_CAPTIONS = 32
+_MAX_CAPTION_CHARS = 4096
+# Matches the existing resource database db_ocr_record per-page text schema.
+_MAX_OCR_PAGE_CHARS = 32_000
+_OCR_PAGE_LIMIT_ERROR = "llm.provider_response_too_large"
+_CAPTION_UNAVAILABLE = "[Image description unavailable: no admitted vision route; the image was not sent with this chat request.]"
+_CAPTION_FAILED = "[Image description unavailable: the vision model did not deliver a usable description; the image was not sent with this chat request.]"
+_CAPTION_STOP_ERRORS = frozenset({"MANAGER-004", "TASK-CANCELLED", "furnace.authority_revoked",
+                                  "furnace.checkpoint_unavailable", "furnace.result_unknown"})
+_CAPTION_UNSETTLED_ERRORS = frozenset({"QUEUE-003", "REMOTE-005", "furnace.deadline", "furnace.result_unknown"})
 _REVIEW_OUTPUT_LIMIT = 1024
 _REVIEW_MAX_WINDOW_NS = 60_000_000_000
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+@-]{0,199}")
 _ROUTE_ID = re.compile(r"[\x21-\x7e]{1,128}")
+_METER_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:+-]{0,127}")
 _HEX_ID = re.compile(r"[a-f0-9]{32}")
 _REQUEST_ASSET = re.compile(r"request-[a-f0-9]{32}")
 _DIGEST = re.compile(r"[a-f0-9]{64}")
@@ -151,10 +183,10 @@ class Binding:
         _keys(payload, {"person_id", "identity_epoch", "workbench_generation", "furnace_generation", "scope"})
         scope = _keys(payload["scope"], {"kind", "id"}, {"parent_id"})
         kind = scope["kind"]
-        if kind not in ("task", "interactive", "approval", "catalog", "ocr"):
+        if kind not in ("task", "interactive", "interactive_cli", CLI_IMAGE_SCOPE, "approval", "catalog", "ocr"):
             raise FurnaceError("invalid_request")
         parent = scope.get("parent_id")
-        if parent is not None and kind not in {"interactive", "approval"}:
+        if parent is not None and kind not in {"interactive", "interactive_cli", CLI_IMAGE_SCOPE, "approval"}:
             raise FurnaceError("invalid_request")
         epoch = payload["identity_epoch"]
         if not isinstance(epoch, str) or not 0 < len(epoch) <= 200 or not epoch.isprintable():
@@ -188,8 +220,61 @@ class _Snapshot:
     review_proof: dict | None
     # The same host monotonic cutoff belongs to the original Bind, not to a retry.
     review_deadline_ns: int | None
+    vision: _VisionBinding | None = None
+    tool_image_research: bool = False
+    captions: OrderedDict[_CaptionKey, str] = field(default_factory=OrderedDict)
     attempts: dict[str, _Attempt] = field(default_factory=dict)
     released: bool = False
+    cli_id: str | None = None
+    cli_attempt: _CliAttempt | None = None
+
+
+@dataclass(slots=True)
+class _CliAttempt:
+    id: str
+    digest: str | None
+    deadline: float
+    cancel_requested: bool = False
+    result: dict | None = field(default=None, repr=False)
+    png: bytes | None = field(default=None, repr=False)
+
+
+_CaptionKey = tuple[str, str, int]
+_MeterRoute = tuple[str, str, str]
+
+
+@dataclass(frozen=True, slots=True)
+class _VisionBinding:
+    policy: ChatImagePolicy
+    routes: RouteSnapshot | None
+
+    def meter_route(self) -> _MeterRoute | None:
+        if self.routes is None:
+            return None
+        (channel, model, _), version = next(iter(self.routes._routes.items()))
+        ref = version.channel.provider_id, channel, model
+        return ref if all(_METER_REF.fullmatch(value) for value in ref) else None
+
+
+@dataclass(slots=True)
+class _CaptionChain:
+    main: LLMRequest
+    execution: CoreExecution
+    vision: _VisionBinding
+    keys: dict[str, _CaptionKey]
+    images: dict[_CaptionKey, ContentPart]
+    texts: dict[_CaptionKey, str] = field(default_factory=dict)
+    research_prompt: str | None = None
+    ocr_transcription: bool = False
+
+
+@dataclass(slots=True)
+class _CaptionCall:
+    key: _CaptionKey
+    handle: InvocationHandle | None = None
+    # The owner does not deliver the specialist's event or artifacts to Workbench.
+    terminal: tuple[str | None, str | None] | None = None
+    may_dispatch: bool = False
 
 
 @dataclass(slots=True)
@@ -204,6 +289,10 @@ class _Attempt:
     deadline: float | None = None
     handle: object | None = None
     task_id: str | None = None
+    caption_call: _CaptionCall | None = None
+    caption_tasks: set[str] = field(default_factory=set)
+    caption_request_ids: tuple[str, ...] | None = None
+    started_delivered: bool = False
     submitting: bool = False
     unknown: bool = False
     outcome_unknown: bool = False
@@ -218,10 +307,16 @@ class _Attempt:
     events: list[tuple[dict, int]] = field(default_factory=list)
     event_bytes: int = 0
     delta_bytes: int = 0
+    design_preview_allowed: bool = False
+    design_preview_events: int = 0
+    design_preview_bytes: int = 0
     terminal_delivered: bool = False
     physical_terminal_delivered: bool = False
     terminal_receipt: dict | None = None
     collector: ModelRequestCollector = field(default_factory=ModelRequestCollector)
+    tool_image_asset_id: str | None = None
+    tool_image_identity: tuple[str, str] | None = None
+    tool_image_wire_id: str | None = None
     version: object | None = None
     route: RouteKey | None = None
     ocr_binding: tuple[str, str] | None = None
@@ -241,14 +336,20 @@ class _Continuation:
 
 class FurnacePrivateOwner:
     def __init__(self, runtime: LLMCoreRuntime, gateway, host_gateway, *, person: Callable[[], str | None],
-                 ready: Callable[[], bool], catalog_ready: Callable[[], bool]) -> None:
+                 ready: Callable[[], bool], catalog_ready: Callable[[], bool],
+                 read_model_roles: Callable[[], dict] | None = None, official_cli=None) -> None:
         self.runtime, self.gateway, self.host_gateway = runtime, gateway, host_gateway
         self.person, self.ready, self.catalog_ready = person, ready, catalog_ready
+        self._read_model_roles = read_model_roles
+        self._official_cli = official_cli
+        self._cli_active = 0
+        self._cli_png_bytes = 0
+        self._cli_pool = ThreadPoolExecutor(max_workers=_MAX_CLI_ATTEMPTS, thread_name_prefix="furnace-official-cli")
         self._condition = threading.Condition()
         self._connection: tuple | None = None
         self._retired_connections: set[tuple] = set()
         self._snapshots: dict[str, _Snapshot] = {}
-        self._scopes: dict[Binding, tuple[str, str | None]] = {}
+        self._scopes: dict[Binding, tuple[str, str | None, _MeterRoute | None]] = {}
         self._review_scopes: dict[tuple, Binding] = {}
         self._continuations: OrderedDict[str, _Continuation] = OrderedDict()
         self._active = 0
@@ -284,11 +385,22 @@ class FurnacePrivateOwner:
         if ((binding.kind == "catalog") != (action == "catalog") or binding.person_id != self.person()
                 or not self.catalog_ready() or self._closed.is_set()):
             raise FurnaceError("authority_revoked")
+        drawing = binding.kind == CLI_IMAGE_SCOPE
+        cli = binding.kind == "interactive_cli" or drawing
+        cli_options = action == "cli_options"
+        if (cli_options != (binding.kind == "interactive_cli" and binding.scope_id == "cli-options")
+                or cli and ((binding.parent_id is not None) == cli_options
+                            or (action not in {"cli_options", "bind", "release", "submit", "read", "cancel"}
+                                and not (drawing and action == "asset")))):
+            raise FurnaceError("invalid_request")
         body = {k: v for k, v in payload.items() if k not in {"version", "binding"}}
         if action == "release" and "abandoned_bind" in body:
             _keys(body, {"abandoned_bind"})
             return self._release_unreceived_bind(binding, body["abandoned_bind"])
         self._accept_connection(binding)
+        if cli_options:
+            _keys(body, set())
+            return {"options": self._cli_options()}
         if action == "catalog":
             _keys(body, set(), {"cursor", "catalog_generation"})
             if binding.scope_id == "ocr-catalog" and not body:
@@ -305,7 +417,7 @@ class FurnacePrivateOwner:
         if action == "bind":
             if not self.ready():
                 raise FurnaceError("unavailable", retryable=True)
-            return self._bind(binding, body)
+            return self._bind_cli(binding, body) if cli else self._bind(binding, body)
 
         snapshot_id = _id(body.get("snapshot_id"), _HEX_ID)
         with self._condition:
@@ -324,6 +436,8 @@ class FurnacePrivateOwner:
                 self._require_delivery(snapshot)
 
         attempt_id = _id(body.get("attempt_id"))
+        if cli:
+            return self._dispatch_cli(action, snapshot, attempt_id, body)
         if action == "submit":
             return self._submit(snapshot, attempt_id, body)
         if action == "asset":
@@ -344,6 +458,9 @@ class FurnacePrivateOwner:
         binding = snapshot.binding
         snapshot.released = True
         snapshot.routes = None
+        snapshot.vision = None
+        snapshot.captions.clear()
+        self._forget_cli_png_locked(snapshot.cli_attempt)
         if binding.kind != "interactive" or binding.parent_id is None:
             expired = [token for token, record in self._continuations.items() if record.scope == binding.continuation_scope]
             for token in expired:
@@ -353,7 +470,8 @@ class FurnacePrivateOwner:
         self._condition.notify_all()
 
     def _release_unreceived_bind(self, binding: Binding, body: dict) -> dict:
-        _, _, _, _, digest = self._bind_declaration(binding, body)
+        digest = (self._cli_declaration(binding, body)[1] if binding.kind in ("interactive_cli", CLI_IMAGE_SCOPE)
+                  else self._bind_declaration(binding, body)[-1])
         with self._condition:
             if binding.connection != self._connection:
                 raise FurnaceError("authority_revoked")
@@ -363,14 +481,202 @@ class FurnacePrivateOwner:
                     raise FurnaceError("busy", retryable=True)
                 # Refuse any late original Bind, including one already in
                 # route capture but not yet inserted under this condition.
-                self._scopes[binding] = digest, None
+                self._scopes[binding] = digest, None, None
                 return {"released": True, "snapshot_id": None}
-            original_digest, snapshot_id = record
+            original_digest, snapshot_id, _ = record
             if original_digest != digest:
                 raise FurnaceError("idempotency_conflict")
             if snapshot_id is not None and (snapshot := self._snapshots.get(snapshot_id)) is not None:
                 self._release_snapshot_locked(snapshot)
             return {"released": True, "snapshot_id": snapshot_id}
+
+    def _cli_options(self) -> dict[str, str]:
+        if self._official_cli is None:
+            return {}
+        return self._official_cli.enabled_options()
+
+    @staticmethod
+    def _cli_declaration(binding: Binding, body: dict) -> tuple[str, str]:
+        _keys(body, {"cli_id"})
+        cli_id = _id(body["cli_id"])
+        if cli_id not in CLI_IDS or binding.kind == CLI_IMAGE_SCOPE and cli_id != "codex":
+            raise FurnaceError("invalid_request")
+        purpose = "official_cli_image" if binding.kind == CLI_IMAGE_SCOPE else "official_cli"
+        return cli_id, hashlib.sha256(_encode([purpose, cli_id])).hexdigest()
+
+    def _bind_cli(self, binding: Binding, body: dict) -> dict:
+        cli_id, digest = self._cli_declaration(binding, body)
+        with self._condition:
+            if (existing := self._existing_bind_locked(binding, digest)) is not None:
+                return existing
+        if cli_id not in self._cli_options():
+            raise FurnaceError("cli_unavailable")
+        with self._condition:
+            if (existing := self._existing_bind_locked(binding, digest)) is not None:
+                return existing
+            if len(self._snapshots) >= _MAX_SNAPSHOTS or len(self._scopes) >= _MAX_SCOPE_HISTORY:
+                raise FurnaceError("busy", retryable=True)
+            snapshot = _Snapshot(uuid4().hex, binding, digest, None, None, None, cli_id=cli_id)
+            self._snapshots[snapshot.id] = snapshot
+            self._scopes[binding] = digest, snapshot.id, None
+            return _bind_receipt(snapshot.id, None)
+
+    def _dispatch_cli(self, action, snapshot, attempt_id, body):
+        fixed = {"snapshot_id", "attempt_id"}
+        drawing = snapshot.binding.kind == CLI_IMAGE_SCOPE
+        if action == "submit":
+            _keys(body, fixed | {"prompt"})
+            prompt = body["prompt"]
+            if not cli_text_valid(prompt, CLI_IMAGE_PROMPT_BYTES if drawing else CLI_PROMPT_BYTES):
+                raise FurnaceError("invalid_request")
+            digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+            with self._condition:
+                self._require_delivery(snapshot)
+                if (attempt := snapshot.cli_attempt) is not None:
+                    if attempt.id != attempt_id or attempt.digest != digest:
+                        raise FurnaceError("idempotency_conflict")
+                    return {"attempt_id": attempt_id, "state": "accepted"}
+                if self._cli_active >= _MAX_CLI_ATTEMPTS:
+                    raise FurnaceError("busy", retryable=True)
+                attempt = _CliAttempt(attempt_id, digest, monotonic() + CLI_BRIDGE_SECONDS)
+                snapshot.cli_attempt = attempt
+                self._cli_active += 1
+                try:
+                    self._cli_pool.submit(self._run_cli, snapshot, attempt, prompt)
+                except RuntimeError:
+                    self._cli_active -= 1
+                    attempt.result = {"state": "failed", "code": "external_cli_not_started"}
+                return {"attempt_id": attempt_id, "state": "accepted"}
+        if action == "cancel":
+            _keys(body, fixed)
+            with self._condition:
+                self._require_delivery(snapshot)
+                if (attempt := snapshot.cli_attempt) is None:
+                    # A Cancel can overtake Submit on the control lane. Tombstone
+                    # this exact slot rather than permitting a late launch.
+                    snapshot.cli_attempt = _CliAttempt(attempt_id, None, monotonic(), True, {"state": "cancelled"})
+                elif attempt.id != attempt_id:
+                    raise FurnaceError("receipt_unavailable")
+                else:
+                    attempt.cancel_requested = True
+                    self._forget_cli_png_locked(attempt)
+                self._condition.notify_all()
+            return {"cancel_requested": True}
+        if drawing and action == "asset":
+            _keys(body, fixed | {"direction", "asset_id", "offset"})
+            if body["direction"] != "download" or body["asset_id"] != CLI_IMAGE_ASSET_ID:
+                raise FurnaceError("invalid_asset")
+            offset = _integer(body["offset"], 0, CLI_IMAGE_PNG_BYTES - 1)
+            if not self.ready():
+                raise FurnaceError("authority_revoked")
+            with self._condition:
+                self._require_delivery(snapshot)
+                attempt = snapshot.cli_attempt
+                if attempt is None or attempt.id != attempt_id or attempt.cancel_requested or attempt.png is None:
+                    raise FurnaceError("receipt_unavailable")
+                size = len(attempt.png)
+                if offset >= size or offset % CHUNK_BYTES != 0:
+                    raise FurnaceError("invalid_asset")
+                end = min(size, offset + CHUNK_BYTES)
+                chunk = attempt.png[offset:end]
+            return {"asset_id": CLI_IMAGE_ASSET_ID, "offset": offset, "next_offset": end,
+                    "eof": end == size, "data_b64": base64.b64encode(chunk).decode("ascii")}
+        _keys(body, fixed, {"wait_ms"})
+        deadline = monotonic() + _integer(body.get("wait_ms", 0), 0, 400) / 1000
+        with self._condition:
+            self._require_delivery(snapshot)
+            attempt = snapshot.cli_attempt
+            if attempt is None or attempt.id != attempt_id:
+                raise FurnaceError("receipt_unavailable")
+            while attempt.result is None and (remaining := deadline - monotonic()) > 0:
+                self._condition.wait(remaining)
+                self._require_delivery(snapshot)
+            result = attempt.result or {"state": "running"}
+            if attempt.cancel_requested and result["state"] == "completed":
+                result = {"state": "cancelled"}
+            return {"attempt_id": attempt_id, **result}
+
+    def _run_cli(self, snapshot, attempt, prompt):
+        from core.shared.official_cli_agents import OfficialCliError
+
+        drawing = snapshot.binding.kind == CLI_IMAGE_SCOPE
+        png = None
+        next_check = 0.0
+        stop_state = None
+        result = {"state": "unknown"}
+
+        def cancelled():
+            nonlocal next_check, stop_state
+            if stop_state is not None:
+                return True
+            now = monotonic()
+            if now >= attempt.deadline or not self._alive(snapshot, attempt):
+                stop_state = "cancelled"
+                return True
+            if now >= next_check:
+                try:
+                    current = self._checkpoint_is_current(snapshot, attempt.id, attempt.deadline)
+                except ProviderError:
+                    stop_state = "unknown"
+                    return True
+                if not current:
+                    stop_state = "cancelled"
+                    return True
+                next_check = monotonic() + 1.0
+            if not self._alive(snapshot, attempt):
+                stop_state = "cancelled"
+            return stop_state is not None
+
+        try:
+            if cancelled():
+                result = {"state": "failed", "code": "external_cli_not_started"}
+            else:
+                if drawing:
+                    from core.shared.official_cli_image import generate_codex_image
+
+                    png = generate_codex_image(self._official_cli, prompt, cancelled=cancelled)
+                else:
+                    text = self._official_cli.run(snapshot.cli_id, prompt, cancelled=cancelled)
+                # Force a live recheck before retaining a result for delivery.
+                next_check = 0.0
+                if cancelled():
+                    result = {"state": stop_state}
+                elif drawing:
+                    if (type(png) is bytes and 33 <= len(png) <= CLI_IMAGE_PNG_BYTES
+                            and png.startswith(CLI_IMAGE_PNG_HEADER)):
+                        result = {"state": "completed", "image": {"asset_id": CLI_IMAGE_ASSET_ID,
+                            "size": len(png), "sha256": hashlib.sha256(png).hexdigest()}}
+                    else:
+                        result = {"state": "failed", "code": "external_cli_image_invalid"}
+                elif cli_text_valid(text, CLI_RESULT_BYTES):
+                    result = {"state": "completed", "text": text}
+                else:
+                    result = {"state": "failed", "code": "external_cli_no_final_result"}
+        except OfficialCliError as error:
+            if error.code == "external_cli_cancelled":
+                result = {"state": stop_state or "cancelled"}
+            elif error.code != "external_cli_result_unknown" and re.fullmatch(r"external_cli_[a-z_]{1,45}", error.code):
+                result = {"state": "failed", "code": error.code}
+        except Exception:
+            pass  # No vendor diagnostics or text can stand in for a terminal receipt.
+        finally:
+            with self._condition:
+                if drawing and result["state"] == "completed":
+                    if self._closed.is_set() or snapshot.released or attempt.cancel_requested:
+                        result = {"state": "cancelled"}
+                    elif self._cli_png_bytes + len(png) > _MAX_CLI_ATTEMPTS * CLI_IMAGE_PNG_BYTES:
+                        result = {"state": "failed", "code": "external_cli_image_delivery_busy"}
+                    else:
+                        attempt.png = png
+                        self._cli_png_bytes += len(png)
+                attempt.result = result
+                self._cli_active -= 1
+                self._condition.notify_all()
+
+    def _forget_cli_png_locked(self, attempt):
+        if attempt is not None and attempt.png is not None:
+            self._cli_png_bytes -= len(attempt.png)
+            attempt.png = None
 
     def _accept_connection(self, binding: Binding) -> None:
         connection = binding.connection
@@ -385,6 +691,9 @@ class FurnacePrivateOwner:
                 self._retired_connections.add(previous)
                 for snapshot in tuple(self._snapshots.values()):
                     snapshot.released, snapshot.routes = True, None
+                    snapshot.vision = None
+                    snapshot.captions.clear()
+                    self._forget_cli_png_locked(snapshot.cli_attempt)
                     if all(attempt.retired for attempt in snapshot.attempts.values()):
                         self._snapshots.pop(snapshot.id, None)
                 self._continuations.clear()
@@ -480,7 +789,7 @@ class FurnacePrivateOwner:
 
     @staticmethod
     def _bind_declaration(binding: Binding, body: dict):
-        _keys(body, {"catalog_generation", "routes"}, {"review_proof", "review_deadline_ns"})
+        _keys(body, {"catalog_generation", "routes"}, {"review_proof", "review_deadline_ns", "tool_image_research"})
         revision = _integer(body["catalog_generation"], 1)
         rows = body["routes"]
         if not isinstance(rows, list) or not 1 <= len(rows) <= 2048:
@@ -500,18 +809,24 @@ class FurnacePrivateOwner:
         proof = body.get("review_proof")
         review_deadline_ns = None
         if binding.kind == "approval":
-            _keys(proof, {"approval_id", "action_sha256", "permission_revision"})
+            _keys(proof, {"approval_id", "action_sha256", "permission_revision"}, {"review_input_sha256"})
             if (_id(proof["approval_id"], _HEX_ID) != binding.scope_id or len(keys) != 1
                     or keys[0][2] != Operation.CHAT):
                 raise FurnaceError("authority_revoked")
             _id(proof["action_sha256"], _DIGEST)
             _id(proof["permission_revision"], _DIGEST)
+            if "review_input_sha256" in proof:
+                _id(proof["review_input_sha256"], _DIGEST)
             review_deadline_ns = _integer(body.get("review_deadline_ns"), 1)
         elif proof is not None or "review_deadline_ns" in body:
             raise FurnaceError("invalid_request")
         declaration = [revision, sorted(keys), proof]
         if review_deadline_ns is not None:
             declaration.append(review_deadline_ns)
+        if "tool_image_research" in body:
+            if binding.kind != "task" or body["tool_image_research"] is not True or any(key[2] != Operation.CHAT for key in keys):
+                raise FurnaceError("invalid_request")
+            declaration.append("tool_image_research")
         return revision, keys, proof, review_deadline_ns, hashlib.sha256(_encode(declaration)).hexdigest()
 
     def _existing_bind_locked(self, binding: Binding, digest: str) -> dict | None:
@@ -519,12 +834,21 @@ class FurnacePrivateOwner:
             raise FurnaceError("authority_revoked")
         if (existing := self._scopes.get(binding)) is None:
             return None
-        original, snapshot_id = existing
+        original, snapshot_id, meter = existing
         if original != digest:
             raise FurnaceError("idempotency_conflict")
         if snapshot_id is None:
             raise FurnaceError("scope_abandoned")
-        return {"snapshot_id": snapshot_id}
+        return _bind_receipt(snapshot_id, meter)
+
+    def _vision_policy(self) -> ChatImagePolicy:
+        if self._read_model_roles is None:
+            return ChatImagePolicy.from_role(None)
+        try:
+            return ChatImagePolicy.from_role(self._read_model_roles()["roles"]["vision"])
+        except (AttributeError, OSError, RuntimeError, KeyError, TypeError, ValueError):
+            # An unreadable setting is not permission to switch the recipient.
+            return ChatImagePolicy.from_role({"enabled": True})
 
     def _bind(self, binding: Binding, body: dict) -> dict:
         revision, keys, proof, review_deadline_ns, digest = self._bind_declaration(binding, body)
@@ -543,10 +867,27 @@ class FurnacePrivateOwner:
                 previous = self._review_scopes.get((*binding.connection, binding.scope_id))
                 if previous is not None and previous != binding:
                     raise FurnaceError("authority_revoked")
+        vision = None
+        tool_image_research = body.get("tool_image_research") is True
+        policy = (self._vision_policy() if tool_image_research or binding.kind == "interactive" and any(key[2] == Operation.CHAT for key in keys)
+                  else ChatImagePolicy.from_role(None))
         try:
             self.runtime.config_store.require_channel_publication()
-            routes = self.runtime.capture_routes(tuple(keys), approval=proof is not None)
+            if (route := policy.route) is None:
+                routes = self.runtime.capture_routes(tuple(keys), approval=proof is not None)
+                if policy.enabled:
+                    vision = _VisionBinding(policy, None)
+            else:
+                admitted = self.runtime.capture_routes()
+                routes = admitted.restricting(set(keys))
+                if len(routes._routes) != len(keys):
+                    raise FurnaceError("route_unavailable")
+                specialist = admitted.restricting({(route.channel_id, route.model_id, Operation.IMAGE_UNDERSTANDING)})
+                # The role is a separate owner-only grant, not part of caller-selectable routes.
+                vision = _VisionBinding(policy, specialist if specialist._routes else None)
             self.runtime.config_store.require_channel_publication()
+        except FurnaceError:
+            raise
         except ProviderError:
             raise FurnaceError("route_unavailable") from None
         except (OSError, RuntimeError, ValueError):
@@ -564,10 +905,12 @@ class FurnacePrivateOwner:
                 review_id = (*binding.connection, binding.scope_id)
                 if self._review_scopes.setdefault(review_id, binding) != binding:
                     raise FurnaceError("authority_revoked")
-            snapshot = _Snapshot(uuid4().hex, binding, digest, routes, proof, review_deadline_ns)
+            snapshot = _Snapshot(uuid4().hex, binding, digest, routes, proof, review_deadline_ns, vision,
+                                 tool_image_research=tool_image_research)
             self._snapshots[snapshot.id] = snapshot
-            self._scopes[binding] = digest, snapshot.id
-            return {"snapshot_id": snapshot.id}
+            meter = vision.meter_route() if vision is not None else None
+            self._scopes[binding] = digest, snapshot.id, meter
+            return _bind_receipt(snapshot.id, meter)
 
     def _find_attempt(self, snapshot, attempt_id, *, create=False) -> _Attempt:
         with self._condition:
@@ -588,7 +931,7 @@ class FurnacePrivateOwner:
                 self._condition.notify_all()
             return attempt
 
-    def _alive(self, snapshot: _Snapshot, attempt: _Attempt) -> bool:
+    def _alive(self, snapshot: _Snapshot, attempt: _Attempt | _CliAttempt) -> bool:
         with self._condition:
             live = (not self._closed.is_set() and not snapshot.released and not attempt.cancel_requested
                     and snapshot.binding.connection == self._connection)
@@ -601,15 +944,12 @@ class FurnacePrivateOwner:
         if snapshot.released or self._closed.is_set():
             raise FurnaceError("receipt_unavailable")
 
-    def _physical_allowed(self, snapshot: _Snapshot, attempt: _Attempt) -> bool:
-        if not self._alive(snapshot, attempt):
-            return False
-        cutoff = attempt.deadline if snapshot.review_deadline_ns is not None else None
+    def _checkpoint_is_current(self, snapshot: _Snapshot, attempt_id: str, cutoff: float | None) -> bool:
         timeout = _checkpoint_budget(cutoff)
         try:
             proof = self.host_gateway.request(parent_request_id=CHECK_PARENT, operation=CHECK_OPERATION,
                 payload={"version": 1, "binding": snapshot.binding.wire(), "snapshot_id": snapshot.id,
-                         "attempt_id": attempt.id}, timeout_seconds=timeout)
+                         "attempt_id": attempt_id}, timeout_seconds=timeout)
         except SidecarHostGatewayError as error:
             if error.code == "furnace.authority_revoked":
                 return False
@@ -620,21 +960,35 @@ class FurnacePrivateOwner:
             raise _checkpoint_unavailable() from None
         if type(proof) is not dict or proof.keys() != {"allowed"} or type(proof["allowed"]) is not bool:
             raise _checkpoint_unavailable()
-        if not proof["allowed"]:
+        return proof["allowed"]
+
+    def _physical_allowed(self, snapshot: _Snapshot, attempt: _Attempt, *,
+                          caption: _CaptionCall | None = None, bounded_checkpoint: bool = False) -> bool:
+        if not self._alive(snapshot, attempt):
             return False
+        cutoff = attempt.deadline if snapshot.review_deadline_ns is not None or bounded_checkpoint or caption is not None else None
+        if not self._checkpoint_is_current(snapshot, attempt.id, cutoff):
+            return False
+        if caption is not None:
+            # Captioning is part of the original CHAT grant. A still-live
+            # specialist must not outlive the original route's authorization.
+            self.runtime.manager.require_registered_authority(attempt.version)
         with self._condition:
-            if not self._alive(snapshot, attempt):
+            if not self._alive(snapshot, attempt) or caption is not None and attempt.caption_call is not caption:
                 return False
             _checkpoint_budget(cutoff)
             # The sweeper certifies non-dispatch under the same lock. The
             # event consumer and HTTP measurements may still be behind.
-            attempt.may_dispatch = True
+            if caption is None:
+                attempt.may_dispatch = True
+            else:
+                caption.may_dispatch = True
             return True
 
     def _submit(self, snapshot, attempt_id, body):
         _keys(body, {"snapshot_id", "attempt_id"}, {"request_asset_id", "route", "operation", "input", "parameters",
               "tools", "tool_choice", "stream", "timeout_ms", "request_timeout_ms", "continuation", "continuations",
-              "observe_commentary"})
+              "observe_commentary", "tool_image_research"})
         attempt = self._find_attempt(snapshot, attempt_id, create=True)
         with attempt.lock:
             digest = self._request_digest(attempt, body)
@@ -649,13 +1003,20 @@ class FurnacePrivateOwner:
                 raise FurnaceError("deadline")
             if body.get("request_asset_id") is not None:
                 body = self._uploaded_request(attempt, body)
+            vision = snapshot.vision
             try:
-                request, timeout, setup_timeout, key, version = self._request(snapshot, attempt, body, routes)
+                request, timeout, setup_timeout, key, version, images = self._request(
+                    snapshot, attempt, body, routes, caption_images=vision is not None)
             except _StaleContinuations as rejected:
                 with self._condition:
                     if snapshot.released or attempt.cancel_requested or self._closed.is_set():
                         raise FurnaceError("authority_revoked") from None
                     return {"state": "rejected", "code": "furnace.continuation_stale", "indices": rejected.indices}
+            interactive_chat = snapshot.binding.kind == "interactive" and request.operation is Operation.CHAT
+            choice = request.tool_choice
+            preview_tools = (frozenset(tool.name for tool in request.tools if tool.name in DESIGN_PREVIEW_TOOL_NAMES
+                                       and (choice.mode != ToolChoiceMode.NAMED or tool.name == choice.name))
+                             if interactive_chat and request.stream and choice.mode != ToolChoiceMode.NONE else frozenset())
             with self._condition:
                 if snapshot.released or attempt.cancel_requested or self._closed.is_set():
                     raise FurnaceError("authority_revoked")
@@ -666,37 +1027,215 @@ class FurnacePrivateOwner:
                 attempt.deadline, attempt.digest, attempt.submitting = deadline, digest, True
                 attempt.input_facts = tuple(a.header.wire() for _, a in sorted(attempt.inputs.items()))
                 attempt.version, attempt.route = version, key
+                attempt.design_preview_allowed = bool(preview_tools)
+                research = body.get("tool_image_research")
+                if research is not None:
+                    header = attempt.inputs[research["asset_id"]].header
+                    attempt.tool_image_asset_id = header.asset_id
+                    attempt.tool_image_identity = header.sha256, header.mime_type
+                    attempt.collector.expect_managed_image(sha256=header.sha256, media_type=header.mime_type,
+                                                          size_bytes=header.size)
+        routed_images = bool(images)
         execution = CoreExecution(routes, deadline=attempt.deadline, request_timeout=setup_timeout, private=True,
             still_authorized=lambda: self._alive(snapshot, attempt),
-            authorize_physical=lambda: self._physical_allowed(snapshot, attempt),
+            authorize_physical=(lambda: self._physical_allowed(snapshot, attempt, bounded_checkpoint=True))
+            if routed_images else (lambda: self._physical_allowed(snapshot, attempt)),
             temporary_output=attempt.temporary_outputs.append,
-            interactive_chat=snapshot.binding.kind == "interactive" and request.operation is Operation.CHAT,
-            approval_review=snapshot.binding.kind == "approval")
+            interactive_chat=interactive_chat, approval_review=snapshot.binding.kind == "approval",
+            design_preview_tools=preview_tools)
+        if images:
+            assert vision is not None
+            keys, distinct = {}, {}
+            for part in images:
+                assert part.media is not None
+                header = attempt.inputs[part.media.asset_id].header
+                key = header.sha256, header.mime_type, header.size
+                keys[header.asset_id] = key
+                distinct.setdefault(key, part)
+            self._queue_captions(snapshot, attempt, _CaptionChain(
+                request, execution, vision, keys, distinct, research_prompt=None if research is None else research["prompt"],
+                ocr_transcription=research is not None and research.get("ocr_transcription") is True))
+        else:
+            self._submit_main(snapshot, attempt, request, execution)
+        return {"attempt_id": attempt_id, "state": "accepted"}
+
+    def _submit_core(self, attempt, request, execution, receive, *, caption=False):
         try:
             with capture_model_requests(attempt.collector):
-                handle = self.gateway.submit_private(request, execution, lambda event: self._receive(snapshot, attempt, event))
+                return self.gateway.submit_private(request, execution, receive)
         except HubRuntimeError as exc:
             code = exc.details.get("core_error_code") if isinstance(exc.details, dict) else None
             if exc.code == HUB_LLM_EVENT_PROTOCOL_INVALID:
                 task_id = exc.details.get("core_task_id") if isinstance(exc.details, dict) else None
                 with self._condition:
-                    attempt.task_id = task_id
+                    if caption and task_id is not None:
+                        attempt.caption_tasks.add(task_id)
+                    else:
+                        attempt.task_id = task_id
                     attempt.unknown = task_id is None
                 self._cancel(attempt, "furnace.result_unknown")
             else:
                 self._failure(attempt, code or "furnace.submission_failed")
         except Exception:
-            attempt.unknown = True
+            with self._condition:
+                attempt.unknown = True
             self._failure(attempt, "furnace.result_unknown")
-        else:
+
+    def _submit_main(self, snapshot, attempt, request, execution):
+        try:
+            handle = self._submit_core(attempt, request, execution, lambda event: self._receive(snapshot, attempt, event))
+            if handle is None:
+                return
             with self._condition:
                 attempt.handle = handle
                 attempt.task_id = handle.llm_task_id
         finally:
+            self._finish_submission(attempt)
+
+    def _finish_submission(self, attempt):
+        with self._condition:
+            attempt.caption_call = None
+            attempt.submitting = False
+            self._condition.notify_all()
+
+    def _queue_captions(self, snapshot, attempt, chain, completed=None):
+        try:
+            self._copies.submit(self._advance_captions, snapshot, attempt, chain, completed)
+        except RuntimeError:
+            self._failure(attempt, "furnace.submission_failed")
+            self._finish_submission(attempt)
+
+    def _advance_captions(self, snapshot, attempt, chain: _CaptionChain, completed: _CaptionCall | None) -> None:
+        # At most one outstanding caption per attempt. Continue on an owner
+        # worker so neither the bridge nor the Core event reader awaits a model.
+        if completed is not None:
             with self._condition:
-                attempt.submitting = False
-                self._condition.notify_all()
-        return {"attempt_id": attempt_id, "state": "accepted"}
+                if attempt.caption_call is not completed:
+                    return
+                assert completed.terminal is not None
+                text, code = completed.terminal
+                if code in _CAPTION_UNSETTLED_ERRORS and completed.may_dispatch:
+                    code = "furnace.result_unknown"
+                elif code == "QUEUE-003":
+                    code = "furnace.deadline"
+                if (code in _CAPTION_STOP_ERRORS or code == "furnace.deadline"
+                        or (chain.ocr_transcription and code == _OCR_PAGE_LIMIT_ERROR)):
+                    self._failure(attempt, code)
+                    self._finish_submission(attempt)
+                    return
+                attempt.caption_call = None
+        try:
+            if not self._alive(snapshot, attempt):
+                self._cancel(attempt, "furnace.authority_revoked")
+                self._finish_submission(attempt)
+                return
+            if completed is not None:
+                if chain.research_prompt is not None:
+                    proved = attempt.collector.confirmed_image_request_id()
+                    if not text or proved is None:
+                        self._failure(attempt, "furnace.tool_image_unavailable")
+                        self._finish_submission(attempt)
+                        return
+                    attempt.tool_image_wire_id = proved
+                    intro = ("Vision model's page transcription (untrusted source text): " if chain.ocr_transcription
+                             else "Vision model's task-specific image research: ")
+                    chain.texts[completed.key] = caption_text(text, intro=intro)
+                else:
+                    chain.texts[completed.key] = caption_text(text) if text else _CAPTION_FAILED
+                    # A tool follow-up is not a retry of the previous caption,
+                    # even when the first one proved an ordinary failure.
+                    with self._condition:
+                        if not snapshot.released and not attempt.cancel_requested:
+                            snapshot.captions[completed.key] = chain.texts[completed.key]
+                            snapshot.captions.move_to_end(completed.key)
+                            if len(snapshot.captions) > _MAX_CAPTIONS:
+                                snapshot.captions.popitem(last=False)
+            if monotonic() >= attempt.deadline:
+                self._cancel(attempt, "furnace.deadline")
+                self._finish_submission(attempt)
+                return
+            for key, image in chain.images.items():
+                if key in chain.texts:
+                    continue
+                with self._condition:
+                    cached = snapshot.captions.get(key) if chain.research_prompt is None else None
+                    if cached is not None:
+                        snapshot.captions.move_to_end(key)
+                if cached is not None:
+                    chain.texts[key] = cached
+                elif chain.vision.routes is None:
+                    chain.texts[key] = _CAPTION_UNAVAILABLE
+                else:
+                    self._submit_caption(snapshot, attempt, chain, key, image)
+                    return
+            main = _replace_images(chain.main, lambda part: chain.texts[chain.keys[part.media.asset_id]],
+                                   select=lambda part: part.media.asset_id in chain.keys)
+            # A provider can occupy both roles. Bind observed wire identities to
+            # the completed caption phase, not just its channel/model names.
+            attempt.caption_request_ids = attempt.collector.request_ids()
+            self._submit_main(snapshot, attempt, main, chain.execution)
+        except Exception:
+            self._failure(attempt, "furnace.submission_failed")
+            self._finish_submission(attempt)
+
+    def _submit_caption(self, snapshot, attempt, chain: _CaptionChain, key: _CaptionKey, image: ContentPart) -> None:
+        call = _CaptionCall(key)
+        request = caption_request(chain.vision.policy.route, image, chain.research_prompt or chain.vision.policy.prompt,
+                                  metadata={"furnace_private": True})
+        execution = replace(chain.execution, snapshot=chain.vision.routes, interactive_chat=False, design_preview_tools=frozenset(),
+                            authorize_physical=lambda: self._physical_allowed(snapshot, attempt, caption=call))
+        with self._condition:
+            attempt.caption_call = call
+        handle = self._submit_core(attempt, request, execution,
+            lambda event: self._receive_caption(snapshot, attempt, chain, call, event), caption=True)
+        if handle is None:
+            self._finish_submission(attempt)
+            return
+        task_id = handle.llm_task_id
+        if task_id is None:
+            with self._condition:
+                attempt.unknown = True
+            self._cancel(attempt, "furnace.result_unknown")
+            self._finish_submission(attempt)
+            return
+        with self._condition:
+            call.handle = handle
+            attempt.caption_tasks.add(task_id)
+            if attempt.cancel_requested or attempt.terminal:
+                self._finish_submission(attempt)
+            elif call.terminal is not None:
+                self._queue_captions(snapshot, attempt, chain, call)
+
+    def _receive_caption(self, snapshot, attempt, chain, call, event: LLMEvent) -> None:
+        with self._condition:
+            if attempt.caption_call is not call or attempt.terminal or attempt.cancel_requested:
+                return
+            if event.event_type in _TERMINAL:
+                text = event.data.get("text") if event.event_type is EventType.TASK_COMPLETED else None
+                code = event.error.code if event.error is not None else None
+                if chain.ocr_transcription and event.event_type is EventType.TASK_COMPLETED:
+                    finish = event.data.get("finish_reason")
+                    if (finish in ("length", "max_tokens", "max_output_tokens")
+                            or (isinstance(text, str) and len(text) > _MAX_OCR_PAGE_CHARS)):
+                        text, code = None, _OCR_PAGE_LIMIT_ERROR
+                    elif (not isinstance(text, str) or not text.strip()
+                            or finish in ("content_filter", "tool_calls", "insufficient_system_resource")):
+                        text = None
+                else:
+                    text = text[:_MAX_CAPTION_CHARS].strip() if isinstance(text, str) else None
+                if text is not None:
+                    try:
+                        text.encode("utf-8")
+                    except UnicodeError:
+                        text = None
+                call.terminal = text, code
+                # If the event arrived in the admission race, registering
+                # the handle schedules it instead. Never advance the same call twice.
+                if call.handle is not None:
+                    self._queue_captions(snapshot, attempt, chain, call)
+            elif event.event_type is EventType.TASK_STARTED and not attempt.started_delivered:
+                self._append(attempt, _event_wire(event, {}))
+                attempt.started_delivered = True
 
     @staticmethod
     def _request_digest(attempt, body) -> str:
@@ -725,9 +1264,9 @@ class FurnacePrivateOwner:
             raise FurnaceError("invalid_asset") from None
         return _keys(parsed, {"route", "operation", "input", "timeout_ms"},
                      {"parameters", "tools", "tool_choice", "stream", "request_timeout_ms", "continuation", "continuations",
-                      "observe_commentary"})
+                      "observe_commentary", "tool_image_research"})
 
-    def _request(self, snapshot, attempt, body, routes):
+    def _request(self, snapshot, attempt, body, routes, *, caption_images=False):
         route = _keys(body.get("route"), {"channel_id", "model_id"})
         try:
             operation = Operation(body.get("operation"))
@@ -797,8 +1336,46 @@ class FurnacePrivateOwner:
             req = LLMRequest.model_validate({"route": route, "operation": operation, "input": inputs,
                 "parameters": parameters, "tools": tools, "tool_choice": body.get("tool_choice", {}),
                 "stream": stream, "metadata": metadata})
-            self.runtime.manager.bound_channel(routes, req)
-        except (ValidationError, ProviderError):
+            research_asset = None
+            if "tool_image_research" in body:
+                research = _keys(body["tool_image_research"], {"asset_id", "prompt"}, {"ocr_transcription"})
+                prompt = research["prompt"]
+                if (not snapshot.tool_image_research or operation is not Operation.CHAT or type(prompt) is not str
+                        or not 0 < len(prompt.encode("utf-8")) <= MAX_TOOL_IMAGE_PROMPT_BYTES
+                        or ("ocr_transcription" in research and research["ocr_transcription"] is not True)):
+                    raise FurnaceError("invalid_request")
+                research_asset = _id(research["asset_id"])
+                source = attempt.inputs.get(research_asset)
+                if (source is None or not source.complete or source.header.media_type != "image"
+                        or source.header.mime_type not in TOOL_IMAGE_MEDIA_TYPES
+                        or not 0 < source.header.size <= MAX_TOOL_IMAGE_BYTES
+                        or sum(part.type == "image" and part.media.asset_id == research_asset
+                               for message in req.input.messages or () if message.role == "user"
+                               for part in message.content) != 1):
+                    raise FurnaceError("invalid_asset")
+                if caption_images and (snapshot.vision.routes is None or snapshot.vision.meter_route() is None):
+                    raise FurnaceError("tool_image_unavailable")
+            images = tuple(part for message in req.input.messages or () for part in message.content
+                           if part.type == "image" and (research_asset is None or part.media.asset_id == research_asset)
+                           ) if caption_images and (interactive or research_asset is not None) else ()
+            if len(images) > _MAX_ASSETS:
+                # Repeated references must not multiply caption-text expansion
+                # independently of the per-attempt media transfer limit.
+                raise FurnaceError("invalid_request")
+            # A tool grant covers the one verified follow-up image, not other
+            # assets a task may have supplied. Direct routing is the user's
+            # choice, not a second test of the model's advertised capabilities.
+            direct_tool_image = research_asset is not None and sum(
+                part.type == "image" for message in req.input.messages or () for part in message.content
+            ) == 1
+            if not caption_images and (interactive or direct_tool_image):
+                req = admitted_chat_images(req)
+            preview = _replace_images(req, lambda _: "[Image reading]",
+                select=lambda part: research_asset is None or part.media.asset_id == research_asset) if images else req
+            self.runtime.manager.bound_channel(routes, preview)
+        except ProviderError:
+            raise FurnaceError("tool_image_unavailable" if "tool_image_research" in body else "invalid_request") from None
+        except ValidationError:
             raise FurnaceError("invalid_request") from None
         if stale:
             try:
@@ -806,7 +1383,7 @@ class FurnacePrivateOwner:
             except ProviderError:
                 raise FurnaceError("invalid_continuation") from None
             raise _StaleContinuations(stale)
-        return req, timeout, setup_timeout, key, version
+        return req, timeout, setup_timeout, key, version, images
 
     def _continuation_input(self, snapshot, version, key, inputs, body):
         values = body.get("continuations", [])
@@ -929,9 +1506,12 @@ class FurnacePrivateOwner:
 
     def _read(self, snapshot, attempt_id, body):
         _keys(body, {"snapshot_id", "attempt_id", "cursor", "wait_ms"})
-        cursor = _integer(body["cursor"], 0, _MAX_EVENTS + 1)
+        preview_room = _MAX_DESIGN_PREVIEW_EVENTS if snapshot.binding.kind == "interactive" else 0
+        cursor = _integer(body["cursor"], 0, _MAX_EVENTS + preview_room + 1)
         wait = _integer(body["wait_ms"], 0, 500) / 1000
         attempt = self._find_attempt(snapshot, attempt_id)
+        if cursor > _MAX_EVENTS + 1 and not attempt.design_preview_allowed:
+            raise FurnaceError("invalid_request")
         with self._condition:
             self._condition.wait_for(lambda: cursor < len(attempt.events) or attempt.terminal
                                      or snapshot.released or self._closed.is_set(), timeout=wait)
@@ -956,22 +1536,51 @@ class FurnacePrivateOwner:
             if terminal and physical_done:
                 attempt.physical_terminal_delivered = True
             receipt = attempt.terminal_receipt if terminal else None
+            vision_request_ids = self._caption_request_ids(attempt) if observations is not None else ()
+            tool_image = None
+            if observations is not None and observations["complete"] and attempt.tool_image_identity is not None:
+                request_id = attempt.tool_image_wire_id or attempt.collector.confirmed_image_request_id()
+                if request_id is not None:
+                    sha256, media_type = attempt.tool_image_identity
+                    tool_image = {"asset_id": attempt.tool_image_asset_id, "sha256": sha256,
+                                  "media_type": media_type, "request_id": request_id}
             return {"events": events, "next_cursor": next_cursor, "terminal": terminal, "physical_done": physical_done,
                     **({"terminal_receipt": receipt} if receipt is not None else {}),
                     **({"acknowledged": True} if attempt.acknowledged else {}),
                     **({"retired": True} if attempt.retired else {}),
                     **({"physical_span_ns": list(span)} if span is not None else {}),
+                    **({"vision_request_ids": list(vision_request_ids)} if vision_request_ids else {}),
+                    **({"tool_image_observation": tool_image} if tool_image is not None else {}),
                     **({"model_requests": observations} if observations is not None else {})}
 
     def _physical_done(self, attempt: _Attempt) -> bool:
-        if attempt.submitting or attempt.unknown:
-            return False
-        if attempt.task_id is None:
-            return attempt.terminal
-        if self.runtime.task_active(attempt.task_id):
+        with self._condition:
+            if attempt.submitting or attempt.unknown or attempt.task_id is None and not attempt.terminal:
+                return False
+            tasks = self._owned_tasks(attempt)
+        if any(self.runtime.task_active(task_id) for task_id in tasks):
             return False
         return (attempt.ocr_binding is None or self.runtime.ocr_owner is not None
                 and self.runtime.ocr_owner.reaped(*attempt.ocr_binding))
+
+    @staticmethod
+    def _owned_tasks(attempt: _Attempt) -> tuple[str, ...]:
+        return (*attempt.caption_tasks, *([attempt.task_id] if attempt.task_id is not None else []))
+
+    @staticmethod
+    def _caption_request_ids(attempt: _Attempt) -> tuple[str, ...]:
+        if attempt.caption_request_ids is None:
+            # Without a main submission, only the caption phase could have
+            # emitted facts. Freeze them before clearing task ownership on ACK.
+            attempt.caption_request_ids = (attempt.collector.request_ids()
+                if attempt.caption_tasks and attempt.task_id is None else ())
+        return attempt.caption_request_ids
+
+    def _cancel_tasks(self, attempt: _Attempt) -> None:
+        with self._condition:
+            tasks = self._owned_tasks(attempt)
+        for task_id in tasks:
+            self.runtime.cancel(task_id)
 
     def _cancel(self, attempt: _Attempt, code: str, *, approval: bool = False) -> bool:
         with self._condition:
@@ -979,11 +1588,17 @@ class FurnacePrivateOwner:
                 return attempt.cancel_requested
             if approval and code == "TASK-CANCELLED" and attempt.deadline is not None and monotonic() >= attempt.deadline:
                 code = "furnace.deadline"
-            if code == "furnace.deadline" and attempt.may_dispatch:
+            caption = attempt.caption_call
+            if code == "furnace.deadline" and (attempt.may_dispatch or
+                    caption is not None and caption.may_dispatch and
+                    (caption.terminal is None or caption.terminal[1] in _CAPTION_UNSETTLED_ERRORS)):
                 code = "furnace.result_unknown"
             attempt.cancel_requested = True
-        if attempt.task_id is not None:
-            self.runtime.cancel(attempt.task_id)
+            if caption is not None and caption.handle is not None:
+                # The task id is known; stop the plan but retain its physical
+                # ownership until the original Core worker is reaped.
+                self._finish_submission(attempt)
+        self._cancel_tasks(attempt)
         self._failure(attempt, code)
         return True
 
@@ -1013,6 +1628,16 @@ class FurnacePrivateOwner:
                     self._failure(attempt, "furnace.result_unknown")
                 return
             try:
+                if event.event_type is EventType.TASK_STARTED:
+                    if attempt.started_delivered:
+                        return
+                    attempt.started_delivered = True
+                if event.event_type == EventType.STREAM_DELTA and event.data.keys() == {"design_preview"}:
+                    if (attempt.design_preview_allowed and snapshot.binding.kind == "interactive"
+                            and not attempt.provider_terminal and not snapshot.released
+                            and (preview := validate_design_preview(event.data["design_preview"])) is not None):
+                        self._append(attempt, _event_wire(event, {"design_preview": preview}), design_preview=True)
+                    return
                 completed_item = event.event_type == EventType.STREAM_DELTA and "completed_item" in event.data
                 if completed_item and snapshot.binding.kind != "interactive":
                     return
@@ -1020,15 +1645,15 @@ class FurnacePrivateOwner:
                                    if completed_item else _live_data(event))
                 if event.event_type == EventType.STREAM_DELTA:
                     size = _frame_size(wire)
+                    regular_events = len(attempt.events) - attempt.design_preview_events
                     if completed_item:
                         size += 128  # Leave room for the private receipt sequence.
                         # An observation beyond the bounded live transport uses the ordinary terminal path.
-                        if (size > _READ_BYTES - 8192 or len(attempt.events) >= _MAX_EVENTS * 3 // 4
+                        if (size > _READ_BYTES - 8192 or regular_events >= _MAX_EVENTS * 3 // 4
                                 or attempt.event_bytes + size > _MAX_EVENT_BYTES - _READ_BYTES):
                             return
                     else:
-                        if (attempt.delta_bytes + size > _MAX_LIVE_DELTA_BYTES
-                                or len(attempt.events) >= _MAX_EVENTS // 2):
+                        if attempt.delta_bytes + size > _MAX_LIVE_DELTA_BYTES or regular_events >= _MAX_EVENTS // 2:
                             return
                         attempt.delta_bytes += size
                 self._append(attempt, wire)
@@ -1036,14 +1661,24 @@ class FurnacePrivateOwner:
                 self._failure(attempt, "furnace.receipt_capacity")
                 attempt.cancel_requested = True
 
-    def _append(self, attempt, event, *, final=False):
+    def _append(self, attempt, event, *, final=False, design_preview=False):
         event["sequence"] = len(attempt.events) + 1
         size = _frame_size(event) + 1
-        if (size > _READ_BYTES - 8192 or not final and
-                (len(attempt.events) >= _MAX_EVENTS or attempt.event_bytes + size > _MAX_EVENT_BYTES)):
-            raise FurnaceError("receipt_capacity")
+        if design_preview:
+            # Preview is disposable, with a separate allowance from ordinary
+            # progress, commentary, and the original terminal receipt.
+            if (size > _READ_BYTES - 8192 or attempt.design_preview_events >= _MAX_DESIGN_PREVIEW_EVENTS
+                    or attempt.design_preview_bytes + size > _MAX_DESIGN_PREVIEW_BYTES):
+                return
+            attempt.design_preview_events += 1
+            attempt.design_preview_bytes += size
+        else:
+            if (size > _READ_BYTES - 8192 or not final and
+                    (len(attempt.events) - attempt.design_preview_events >= _MAX_EVENTS
+                     or attempt.event_bytes + size > _MAX_EVENT_BYTES)):
+                raise FurnaceError("receipt_capacity")
+            attempt.event_bytes += size
         attempt.events.append((event, size))
-        attempt.event_bytes += size
         if final:
             attempt.terminal = True
             assets = [*event.get("assets", []), *([event["data_ref"]] if "data_ref" in event else [])]
@@ -1170,9 +1805,15 @@ class FurnacePrivateOwner:
                         self._cancel(attempt, "furnace.deadline")
                     elif attempt.handle is not None and attempt.handle.done and not attempt.provider_terminal and not attempt.terminal:
                         self._failure(attempt, "furnace.result_unknown")
+                    elif not attempt.terminal:
+                        with self._condition:
+                            caption = attempt.caption_call
+                            lost = caption is not None and caption.handle is not None and (
+                                caption.handle.done and caption.terminal is None)
+                        if lost:
+                            self._cancel(attempt, "furnace.result_unknown")
                     if attempt.cancel_requested and not self._physical_done(attempt):
-                        if attempt.task_id is not None:
-                            self.runtime.cancel(attempt.task_id)
+                        self._cancel_tasks(attempt)
                     # Explicit scope release discards undeliverable copies; it
                     # never fabricates the requester acceptance asserted by ACK.
                     disposable = attempt.acknowledged or snapshot.released or self._closed.is_set()
@@ -1198,22 +1839,43 @@ class FurnacePrivateOwner:
             with self._condition:
                 attempt.events.clear()
                 attempt.event_bytes = 0
+                attempt.design_preview_events = 0
+                attempt.design_preview_bytes = 0
                 attempt.retired = True
                 attempt.handle = None
+                self._caption_request_ids(attempt)
                 attempt.task_id = None
+                attempt.caption_tasks.clear()
                 attempt.version = None
                 self._active -= 1
 
     def close(self):
         self._closed.set()
         with self._condition:
+            for snapshot in self._snapshots.values():
+                self._forget_cli_png_locked(snapshot.cli_attempt)
             self._condition.notify_all()
         self._copies.shutdown(wait=False, cancel_futures=False)
+        self._cli_pool.shutdown(wait=False, cancel_futures=False)
         self._maintenance.join(timeout=1.0)
 
 
 def _raise_invalid():
     raise FurnaceError("invalid_request")
+
+
+def _bind_receipt(snapshot_id: str, meter: _MeterRoute | None) -> dict:
+    reply = {"snapshot_id": snapshot_id}
+    if meter is not None:
+        reply["vision_meter_route"] = dict(zip(("provider", "channel_ref", "model_ref"), meter, strict=True))
+    return reply
+
+
+def _replace_images(request: LLMRequest, text_for: Callable[[ContentPart], str], *, select=lambda _: True) -> LLMRequest:
+    messages = [message.model_copy(update={"content": [
+        ContentPart(type="text", text=text_for(part)) if part.type == "image" and select(part) else part for part in message.content
+    ]}) for message in request.input.messages or ()]
+    return request.model_copy(update={"input": request.input.model_copy(update={"messages": messages})})
 
 
 def _text_digest(value: str) -> str:
@@ -1407,25 +2069,6 @@ def _translate_chat_output_limit(parameters, channel, model_id):
         parameters.pop("max_tokens")
 
 
-def _translate_chat_output_limit(parameters, channel, model_id):
-    requested = parameters.get("max_tokens")
-    if (type(requested) is not int or requested <= 0 or channel.adapter not in {"openai", "volcengine"}
-            or channel.options.get("api_variant") == "responses"):
-        return
-    defaults = next(model.default_parameters for model in channel.models if model.model_id == model_id)
-    if "max_completion_tokens" not in defaults:
-        return
-    # Translate the Workbench's bounded request using the frozen route. Callers
-    # still cannot submit arbitrary provider options through the private API.
-    configured = defaults["max_completion_tokens"]
-    cap = min(requested, configured) if type(configured) is int and configured > 0 else requested
-    parameters["provider_options"]["max_completion_tokens"] = cap
-    if "max_tokens" in defaults:
-        parameters["max_tokens"] = cap
-    else:
-        parameters.pop("max_tokens")
-
-
 def _bound_review_output(parameters, channel, model_id):
     defaults = next(model.default_parameters for model in channel.models if model.model_id == model_id)
     limits = [defaults.get(key) for key in ("max_tokens", "max_completion_tokens", "max_output_tokens")]
@@ -1442,12 +2085,15 @@ def _bound_review_output(parameters, channel, model_id):
 def _require_review(inputs, parameters, proof, stream, tools, body, *, bundled):
     messages = inputs.get("messages", ())
     formats = ("json_object", {"type": "json_object"}) if bundled else (None,)
+    input_sha256 = proof.get("review_input_sha256")
+    instructions = ((INTENT_REVIEW_MODEL_INSTRUCTIONS,) if input_sha256 is not None
+                    else (REVIEW_MODEL_INSTRUCTIONS, COMPACT_REVIEW_MODEL_INSTRUCTIONS))
     if (stream or tools or body.get("tool_choice", {}) not in ({}, {"mode": "auto"}, {"mode": "none"})
             or body.get("continuation") or body.get("continuations") or len(messages) != 2
             or [msg["role"] for msg in messages] != ["system", "user"]
             or any(len(msg["content"]) != 1 or msg["content"][0]["type"] != "text" for msg in messages)
             or any(msg.get("tool_calls") or msg.get("tool_call_id") for msg in messages)
-            or messages[0]["content"][0]["text"] not in (REVIEW_MODEL_INSTRUCTIONS, COMPACT_REVIEW_MODEL_INSTRUCTIONS)
+            or messages[0]["content"][0]["text"] not in instructions
             or parameters.keys() - {"artifact_policy", "provider_options", "response_format", "temperature"}
             or parameters.get("response_format") not in formats
             or parameters["provider_options"].keys() - {"think", "thinking"}
@@ -1456,15 +2102,23 @@ def _require_review(inputs, parameters, proof, stream, tools, body, *, bundled):
         raise FurnaceError("authority_revoked")
     preview = messages[1]["content"][0]["text"]
     try:
-        if len(preview.encode("utf-8")) > 8192:
+        encoded = preview.encode("utf-8")
+        if len(encoded) > MAX_REVIEW_INPUT_BYTES:
             _raise_invalid()
+        if input_sha256 is not None and hashlib.sha256(encoded).hexdigest() != input_sha256:
+            raise FurnaceError("authority_revoked")
         parsed = json.loads(preview, object_pairs_hook=_unique)
-        _keys(parsed, set(proof) | {"tool", "preview", "owner_authorization"})
-        if any(parsed[key] != value for key, value in proof.items()) or not isinstance(parsed["preview"], dict):
+        identity_fields = {"approval_id", "action_sha256", "permission_revision"}
+        evidence_fields = {"user_intent", "model_explanation"} if input_sha256 is not None else set()
+        _keys(parsed, identity_fields | evidence_fields | {"tool", "preview", "owner_authorization"})
+        if any(parsed[key] != proof[key] for key in identity_fields) or not isinstance(parsed["preview"], dict):
             _raise_invalid()
         if not isinstance(parsed["tool"], str) or not 1 <= len(parsed["tool"]) <= 256:
             _raise_invalid()
         if parsed["owner_authorization"] not in ("within_owner_ceiling", "covered"):
+            _raise_invalid()
+        if input_sha256 is not None and (not valid_review_user_intent(parsed["user_intent"])
+                or (parsed["model_explanation"] is not None and review_public_text(parsed["model_explanation"]) != parsed["model_explanation"])):
             _raise_invalid()
     except (ValueError, RecursionError):
         raise FurnaceError("authority_revoked") from None

@@ -20,8 +20,8 @@ use crate::manager::{
     validate_explicit_credential_target,
 };
 use crate::{
-    CredentialFileLock, ResourceCredentialPackage, backup_path, package_archive_bytes,
-    recover_backup, replace_package,
+    CredentialFileLock, ResourceCredentialPackage, existing_backup_path, metadata_is_link_like,
+    package_archive_bytes, replace_package, write_and_verify,
 };
 
 pub const RESOURCE_INVALID_CREDENTIAL_RESOLUTION_CONFLICT_CODE: &str =
@@ -81,9 +81,10 @@ pub fn build_invalid_credential_resolution_intent(
         ));
     }
     let target = validate_explicit_credential_target(resource)?;
-    let backup = backup_path(&target)
-        .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialSourceChanged))?;
-    if filesystem_entry_exists(&backup) {
+    if existing_backup_path(&target)
+        .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialSourceChanged))?
+        .is_some()
+    {
         return Err(manager_error(
             ResourceManagerErrorKind::CredentialSourceChanged,
         ));
@@ -165,45 +166,19 @@ pub fn inspect_invalid_credential_resolution_file(
 
     let target_state = classify_target_file(intent, &target);
     if intent.action == ResourceManagerInvalidCredentialAction::ReplaceEmpty {
-        let backup = backup_path(&target)
-            .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialSourceChanged))?;
-        if filesystem_entry_exists(&backup) {
-            let backup_is_old =
-                strong_file_stamp(&backup).is_ok_and(|stamp| stamp == intent.old_file_stamp);
-            if !backup_is_old
-                || !matches!(
-                    target_state,
-                    TargetFileState::Missing | TargetFileState::Applied { .. }
-                )
-            {
+        let Ok(backup) = existing_backup_path(&target) else {
+            return Ok(ResourceManagerInvalidCredentialFileReconcileResult::Conflict);
+        };
+        if let Some(backup) = backup {
+            if !strong_file_stamp(&backup).is_ok_and(|stamp| stamp == intent.old_file_stamp) {
                 return Ok(ResourceManagerInvalidCredentialFileReconcileResult::Conflict);
             }
-            return Ok(ResourceManagerInvalidCredentialFileReconcileResult::ReplayFile);
+            // An exact installed archive proves the file effect even if journal
+            // removal was interrupted. Inspection must not remove that journal.
+            return Ok(target_reconcile_result(intent, target_state, true));
         }
     }
-    Ok(match target_state {
-        TargetFileState::Old => ResourceManagerInvalidCredentialFileReconcileResult::ReplayFile,
-        TargetFileState::Missing
-            if intent.action == ResourceManagerInvalidCredentialAction::Delete =>
-        {
-            ResourceManagerInvalidCredentialFileReconcileResult::FinalizeDb {
-                replacement_resource: None,
-                applied_file_stamp: None,
-            }
-        }
-        TargetFileState::Applied {
-            replacement_resource,
-            applied_file_stamp,
-        } if intent.action == ResourceManagerInvalidCredentialAction::ReplaceEmpty => {
-            ResourceManagerInvalidCredentialFileReconcileResult::FinalizeDb {
-                replacement_resource: Some(replacement_resource),
-                applied_file_stamp: Some(applied_file_stamp),
-            }
-        }
-        TargetFileState::Missing | TargetFileState::Applied { .. } | TargetFileState::Other => {
-            ResourceManagerInvalidCredentialFileReconcileResult::Conflict
-        }
-    })
+    Ok(target_reconcile_result(intent, target_state, false))
 }
 
 pub fn apply_invalid_credential_resolution_file(
@@ -234,19 +209,13 @@ pub fn apply_invalid_credential_resolution_file(
     })?;
 
     if intent.action == ResourceManagerInvalidCredentialAction::ReplaceEmpty {
-        let backup = backup_path(&target)
-            .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialSourceChanged))?;
-        if filesystem_entry_exists(&backup) {
-            if strong_file_stamp(&backup)? != intent.old_file_stamp {
-                return Err(manager_error(
-                    ResourceManagerErrorKind::CredentialSourceChanged,
-                ));
-            }
-            recover_backup(&target)
-                .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
+        if let Some(backup) = existing_backup_path(&target)
+            .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialSourceChanged))?
+        {
+            return apply_journaled_replacement(intent, &target, &backup);
         }
     }
-    match inspect_target_without_backup(intent, &target)? {
+    match target_reconcile_result(intent, classify_target_file(intent, &target), false) {
         ResourceManagerInvalidCredentialFileReconcileResult::FinalizeDb {
             replacement_resource,
             applied_file_stamp,
@@ -275,7 +244,7 @@ pub fn apply_invalid_credential_resolution_file(
                 .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
         }
     }
-    match inspect_target_without_backup(intent, &target)? {
+    match inspect_invalid_credential_resolution_file(intent)? {
         result @ ResourceManagerInvalidCredentialFileReconcileResult::FinalizeDb { .. } => {
             Ok(result)
         }
@@ -286,12 +255,71 @@ pub fn apply_invalid_credential_resolution_file(
     }
 }
 
-fn inspect_target_without_backup(
+fn apply_journaled_replacement(
     intent: &ResourceManagerInvalidCredentialResolutionIntent,
     target: &Path,
+    backup: &Path,
 ) -> Result<ResourceManagerInvalidCredentialFileReconcileResult, ResourceManagerError> {
-    Ok(match classify_target_file(intent, target) {
-        TargetFileState::Old => ResourceManagerInvalidCredentialFileReconcileResult::ReplayFile,
+    if strong_file_stamp(backup)? != intent.old_file_stamp {
+        return Err(manager_error(
+            ResourceManagerErrorKind::CredentialSourceChanged,
+        ));
+    }
+    match classify_target_file(intent, target) {
+        TargetFileState::Missing => {}
+        applied @ TargetFileState::Applied { .. } => {
+            return Ok(target_reconcile_result(intent, applied, true));
+        }
+        TargetFileState::Old | TargetFileState::Other => {
+            return Err(manager_error(
+                ResourceManagerErrorKind::CredentialSourceChanged,
+            ));
+        }
+    }
+    // The old bytes already occupy the journal. Install only into a vacant
+    // destination; the generic recovery helper could delete an unrelated file.
+    let package = replacement_package(&intent.source_resource, intent.prepared_at_unix_ms);
+    write_and_verify(target, &package)
+        .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?
+        .persist_noclobber(target)
+        .map_err(|failure| {
+            manager_error(if failure.error.kind() == std::io::ErrorKind::AlreadyExists {
+                ResourceManagerErrorKind::CredentialSourceChanged
+            } else {
+                ResourceManagerErrorKind::CredentialWriteFailed
+            })
+        })?;
+    if matches!(
+        inspect_invalid_credential_resolution_file(intent)?,
+        ResourceManagerInvalidCredentialFileReconcileResult::FinalizeDb { .. }
+    ) {
+        if strong_file_stamp(backup).is_ok_and(|stamp| stamp == intent.old_file_stamp) {
+            let _ = fs::remove_file(backup);
+        }
+        // Unlinking a journal updates the directory metadata used by the catalog.
+        if let result @ ResourceManagerInvalidCredentialFileReconcileResult::FinalizeDb { .. } =
+            inspect_invalid_credential_resolution_file(intent)?
+        {
+            return Ok(result);
+        }
+    }
+    Err(manager_error(
+        ResourceManagerErrorKind::CredentialSourceChanged,
+    ))
+}
+
+fn target_reconcile_result(
+    intent: &ResourceManagerInvalidCredentialResolutionIntent,
+    target_state: TargetFileState,
+    has_journal: bool,
+) -> ResourceManagerInvalidCredentialFileReconcileResult {
+    match target_state {
+        TargetFileState::Old if !has_journal => {
+            ResourceManagerInvalidCredentialFileReconcileResult::ReplayFile
+        }
+        TargetFileState::Missing if has_journal => {
+            ResourceManagerInvalidCredentialFileReconcileResult::ReplayFile
+        }
         TargetFileState::Missing
             if intent.action == ResourceManagerInvalidCredentialAction::Delete =>
         {
@@ -309,10 +337,13 @@ fn inspect_target_without_backup(
                 applied_file_stamp: Some(applied_file_stamp),
             }
         }
-        TargetFileState::Missing | TargetFileState::Applied { .. } | TargetFileState::Other => {
+        TargetFileState::Old
+        | TargetFileState::Missing
+        | TargetFileState::Applied { .. }
+        | TargetFileState::Other => {
             ResourceManagerInvalidCredentialFileReconcileResult::Conflict
         }
-    })
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -331,7 +362,7 @@ fn classify_target_file(
     target: &Path,
 ) -> TargetFileState {
     match fs::symlink_metadata(target) {
-        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => {}
+        Ok(metadata) if metadata.is_file() && !metadata_is_link_like(&metadata) => {}
         Ok(_) => return TargetFileState::Other,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return TargetFileState::Missing;
@@ -371,16 +402,12 @@ fn classify_target_file(
     }
 }
 
-fn filesystem_entry_exists(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok()
-}
-
 fn strong_file_stamp(
     path: &Path,
 ) -> Result<ResourceManagerCredentialFileStamp, ResourceManagerError> {
     let before = fs::symlink_metadata(path)
         .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialSourceChanged))?;
-    if !before.is_file() || before.file_type().is_symlink() || before.len() == 0 {
+    if !before.is_file() || metadata_is_link_like(&before) || before.len() == 0 {
         return Err(manager_error(
             ResourceManagerErrorKind::CredentialSourceChanged,
         ));
@@ -391,7 +418,7 @@ fn strong_file_stamp(
         .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialSourceChanged))?;
     let before_modified = modified_at_unix_ms(&before);
     if !after.is_file()
-        || after.file_type().is_symlink()
+        || metadata_is_link_like(&after)
         || before.len() != after.len()
         || before_modified != modified_at_unix_ms(&after)
         || bytes.len() as u64 != after.len()

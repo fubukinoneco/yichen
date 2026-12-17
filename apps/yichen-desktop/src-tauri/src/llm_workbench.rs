@@ -49,6 +49,8 @@ use yichen_managed_sidecar::{
 };
 use yichen_runtime::{DataDirectory, DataRootLayout, ExitObservation, ProcessPhase, StopReason};
 
+use crate::desktop_startup_progress::{WorkbenchStartupActivation, WorkbenchStartupObservation};
+
 #[path = "llm_workbench_readiness.rs"]
 mod readiness_edges;
 
@@ -67,6 +69,9 @@ pub(crate) mod furnace_transport;
 
 #[path = "llm_workbench_session.rs"]
 mod native_session;
+#[path = "llm_workbench_native_drafts.rs"]
+mod native_drafts;
+pub(crate) use native_drafts::NativeBeichenTaskDraft;
 #[cfg(all(test, windows))]
 pub(crate) use native_session::test_support::NativeSessionFixture;
 pub(crate) use native_session::{
@@ -2344,6 +2349,31 @@ fn unconfigured_workbench_is_idle(value: serde_json::Value) -> bool {
 pub(crate) type LlmWorkbenchBackgroundHostRequestHandler =
     Arc<dyn Fn(&SidecarHostRequest) -> Result<serde_json::Value, String> + Send + Sync + 'static>;
 
+#[derive(Default)]
+struct NativeTaskDocking {
+    tool_loan: Option<serde_json::Value>,
+    component_plugin_link: Option<serde_json::Value>,
+    sequence_skill_scope: Option<crate::beichen_workbench_delivery::BeichenTaskSkillScope>,
+}
+
+fn scoped_task_envelope(
+    caller_scope: serde_json::Value,
+    task: serde_json::Value,
+    docking: NativeTaskDocking,
+) -> serde_json::Value {
+    let mut payload = serde_json::json!({"caller_scope": caller_scope, "task": task});
+    if let Some(loan) = docking.tool_loan {
+        payload["tool_loan"] = loan;
+    }
+    if let Some(link) = docking.component_plugin_link {
+        payload["component_plugin_link"] = link;
+    }
+    if let Some(scope) = docking.sequence_skill_scope {
+        payload["sequence_skill_scope"] = serde_json::json!(scope);
+    }
+    payload
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LlmWorkbenchBackgroundHostRoute {
     parent_request_id: String,
@@ -3011,7 +3041,15 @@ impl DesktopLlmWorkbenchState {
         (Some(true), result)
     }
 
+    #[cfg(test)]
     pub fn activate_person(&self, person_id: &str) -> Result<(), &'static str> {
+        self.activate_person_for_startup(person_id)?.retry_error.map_or(Ok(()), Err)
+    }
+
+    pub(crate) fn activate_person_for_startup(
+        &self,
+        person_id: &str,
+    ) -> Result<WorkbenchStartupActivation, &'static str> {
         if !valid_person_id(person_id) {
             return Err("llm.workbench.person_id_invalid");
         }
@@ -3034,7 +3072,7 @@ impl DesktopLlmWorkbenchState {
             .as_ref()
             .is_some_and(|active| active.person_id == person_id)
         {
-            let (result, process_changed) = {
+            let (result, activation, process_changed) = {
                 let active = inner
                     .active
                     .as_mut()
@@ -3051,7 +3089,10 @@ impl DesktopLlmWorkbenchState {
                 let current_pid = active.manager.snapshot().operating_system_pid;
                 let process_changed = previous_pid != current_pid;
                 let result = start_result.and_then(|_| self.bind_worker_services(active));
-                (result, process_changed)
+                let activation = WorkbenchStartupActivation::from_attempt(
+                    &active.manager_instance_ref, active.manager.snapshot(), result,
+                );
+                (result, activation, process_changed)
             };
             inner.diagnostic_code = result.as_ref().err().copied();
             self.publish_readiness(inner.active.as_ref());
@@ -3062,7 +3103,7 @@ impl DesktopLlmWorkbenchState {
                 interrupt_all_run_exchanges(&self.active_run_exchanges);
                 self.release_browser_service_owners();
             }
-            return result;
+            return activation;
         }
         interrupt_all_job_exchanges(&self.active_job_exchanges);
         interrupt_all_run_exchanges(&self.active_run_exchanges);
@@ -3147,10 +3188,13 @@ impl DesktopLlmWorkbenchState {
             schedule_effect_route: None,
         };
         let start = start.and_then(|_| self.bind_worker_services(&mut active));
+        let activation = WorkbenchStartupActivation::from_attempt(
+            &active.manager_instance_ref, active.manager.snapshot(), start,
+        );
         inner.diagnostic_code = start.as_ref().err().copied();
         inner.active = Some(active);
         self.publish_readiness(inner.active.as_ref());
-        start
+        activation
     }
 
     fn bind_worker_services(&self, active: &mut ActiveLlmWorkbench) -> Result<(), &'static str> {
@@ -3442,11 +3486,26 @@ impl DesktopLlmWorkbenchState {
         Some(readiness)
     }
 
-    pub(crate) fn published_startup_phase(&self, person_id: &str) -> Option<ProcessPhase> {
+    /// Reads only the existing owner and its last validated health; never starts or probes it.
+    pub(crate) fn published_startup_observation(
+        &self,
+        person_id: &str,
+        manager_instance_ref: &str,
+    ) -> Option<WorkbenchStartupObservation> {
         let inner = self.inner.try_lock().ok()?;
-        let active = inner.active.as_ref().filter(|active| active.person_id == person_id)?;
-        let phase = active.manager.snapshot().phase;
-        (phase != ProcessPhase::Running || (active.fixed_routes_ready() && inner.diagnostic_code.is_none())).then_some(phase)
+        let Some(active) = inner.active.as_ref().filter(|active| {
+            active.person_id == person_id && active.manager_instance_ref == manager_instance_ref
+        }) else {
+            return Some(WorkbenchStartupObservation::Stopped);
+        };
+        if self.is_shutting_down() {
+            return Some(WorkbenchStartupObservation::Stopped);
+        }
+        WorkbenchStartupObservation::from_manager(
+            &active.manager,
+            active.fixed_routes.outcome(active.manager.worker_generation()),
+            inner.diagnostic_code,
+        )
     }
 
     pub fn maintain(&self) -> Result<(), &'static str> {
@@ -4138,7 +4197,7 @@ impl DesktopLlmWorkbenchState {
                 ),
                 workbench_sidecar_operation(operation.sidecar_operation()).to_owned(),
                 trace,
-                serde_json::json!({"caller_scope": scope, "task": task}),
+                scoped_task_envelope(scope, task, NativeTaskDocking::default()),
                 &AtomicBool::new(false),
                 (|_| {}, move |request| browser(request)),
             )
@@ -4327,12 +4386,7 @@ impl DesktopLlmWorkbenchState {
                         .task_monitoring_alerts(&app, &grant, task_type, selector)
                         .map_err(str::to_owned);
                 }
-                if request
-                    .payload
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("attempt")
-                {
+                if matches!(request.payload["kind"].as_str(), Some("attempt" | "vision_input_receipts")) {
                     grant
                         .authorize(
                             &app.state::<crate::auth::DesktopIdentityState>(),
@@ -4390,7 +4444,9 @@ impl DesktopLlmWorkbenchState {
             request_id.clone(),
             "module.llm_workbench.task.submit".to_owned(),
             trace,
-            serde_json::json!({"caller_scope": scope, "task": task, "tool_loan": tool_loan}),
+            scoped_task_envelope(scope, task, NativeTaskDocking {
+                tool_loan: Some(tool_loan), ..NativeTaskDocking::default()
+            }),
             &AtomicBool::new(false),
             (
                 |_| {},
@@ -4471,15 +4527,8 @@ impl DesktopLlmWorkbenchState {
             caller_scope["producer_binding"] =
                 serde_json::to_value(binding).map_err(|_| "component.task_binding_invalid")?;
         }
-        self.standard_request(
-            person_id,
-            operation,
-            trace,
-            serde_json::json!({
-                "caller_scope": caller_scope,
-                "task": task,
-            }),
-        )
+        self.standard_request(person_id, operation, trace,
+            scoped_task_envelope(caller_scope, task, NativeTaskDocking::default()))
     }
 
     pub(crate) fn inspiration_task_request(
@@ -4491,11 +4540,11 @@ impl DesktopLlmWorkbenchState {
         session.require_current()?;
         let binding = producer_binding.ok_or("component.task_binding_invalid")?;
         binding.validate().map_err(|_| "component.task_binding_invalid")?;
-        let result = self.standard_request_for_instance(person_id, "component.llm_workbench.task.submit", trace, serde_json::json!({
-            "caller_scope": {"person_id": person_id, "component_id": component_id, "instance_id": instance_id,
-                "native_principal_id": binding.principal_id, "workspace_id": binding.workspace_id, "producer_binding": binding},
-            "task": task, "component_plugin_link": component_plugin_link,
-        }), Some(session.runtime_instance_ref()));
+        let caller_scope = private_component_caller_scope(person_id, component_id, instance_id, Some(binding))?;
+        let result = self.standard_request_for_instance(person_id, "component.llm_workbench.task.submit", trace,
+            scoped_task_envelope(caller_scope, task, NativeTaskDocking {
+                component_plugin_link: Some(component_plugin_link), ..NativeTaskDocking::default()
+            }), Some(session.runtime_instance_ref()));
         session.require_current()?;
         result
     }
@@ -4519,7 +4568,7 @@ impl DesktopLlmWorkbenchState {
             person_id,
             operation,
             trace,
-            serde_json::json!({"caller_scope":caller_scope,"task":task}),
+            scoped_task_envelope(caller_scope, task, NativeTaskDocking::default()),
             Some(session.runtime_instance_ref()),
         );
         session.require_current()?;
@@ -4614,6 +4663,7 @@ impl DesktopLlmWorkbenchState {
         trace: TraceContext,
         task: serde_json::Value,
         producer_binding: Option<yichen_contracts::StandardTaskProducerBinding>,
+        component_plugin_link: Option<serde_json::Value>,
     ) -> Result<serde_json::Value, &'static str> {
         use crate::private_tool_host::PRIVATE_TOOL_CALL_EVENT;
         use crate::private_tool_runtime::REJECTED_BEFORE_ADOPTION;
@@ -4626,7 +4676,9 @@ impl DesktopLlmWorkbenchState {
             .get("caller_idempotency_key")
             .and_then(serde_json::Value::as_str)
             .ok_or("llm.workbench.request_invalid")?;
-        if task.get("operation").and_then(serde_json::Value::as_str) != Some("llm.task.submit") {
+        if task.get("operation").and_then(serde_json::Value::as_str) != Some("llm.task.submit")
+            || (component_plugin_link.is_some() && component_id != crate::inspiration_owner::COMPONENT_ID)
+        {
             return Err("llm.workbench.request_invalid");
         }
         let caller_scope =
@@ -4678,12 +4730,7 @@ impl DesktopLlmWorkbenchState {
             let scope = scope.clone();
             let submission_scope = submission_scope.clone();
             Arc::new(move |request| {
-                if request
-                    .payload
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("attempt")
-                {
+                if matches!(request.payload["kind"].as_str(), Some("attempt" | "vision_input_receipts")) {
                     app.state::<crate::auth::DesktopIdentityState>()
                         .with_current_interconnect_scope(&scope, |_| Ok(()))
                         .map_err(str::to_owned)?;
@@ -4737,7 +4784,9 @@ impl DesktopLlmWorkbenchState {
             request_id.clone(),
             "component.llm_workbench.task.submit".to_owned(),
             trace,
-            serde_json::json!({"caller_scope": caller_scope, "task": task, "tool_loan": tool_loan}),
+            scoped_task_envelope(caller_scope, task, NativeTaskDocking {
+                tool_loan: Some(tool_loan), component_plugin_link, ..NativeTaskDocking::default()
+            }),
             &AtomicBool::new(false),
             (
                 |_| {},
@@ -4753,9 +4802,8 @@ impl DesktopLlmWorkbenchState {
         if let Ok(value) = &result {
             submission.observe_original_submit_response(value)?;
         }
-        if let Err(error) = &result
-            && error.failure_code() == Some(REJECTED_BEFORE_ADOPTION)
-        {
+        let rejected_before_adoption = if result.as_ref().err().is_some_and(|error|
+            error.failure_code() == Some(REJECTED_BEFORE_ADOPTION)) {
             // This return belongs to our exact execute_request request ID.
             // Never select a loan from an invalid sidecar body or generic error.
             if submission
@@ -4767,8 +4815,11 @@ impl DesktopLlmWorkbenchState {
                     crate::private_tool_runtime::LOAN_CHANGED_EVENT,
                     serde_json::json!({"loan_id": submission.loan_id()}),
                 );
+                true
+            } else {
+                false
             }
-        }
+        } else { false };
         active.reap_retired_private_tool_routes();
         if app
             .state::<crate::auth::DesktopIdentityState>()
@@ -4776,6 +4827,9 @@ impl DesktopLlmWorkbenchState {
             .is_err()
         {
             return Err("llm.workbench.private_tool.outcome_unknown");
+        }
+        if rejected_before_adoption && component_id == crate::inspiration_owner::COMPONENT_ID {
+            return Err(REJECTED_BEFORE_ADOPTION);
         }
         result.map_err(|error| map_error(&error))
     }
@@ -4963,8 +5017,11 @@ impl DesktopLlmWorkbenchState {
             crate::diagnostics::support_log::WorkbenchOperation::from_request(operation, &payload);
         let support_native_operation =
             crate::diagnostics::support_log::WorkbenchOperation::native_operation(operation, &payload);
-        let support_conversation_events = support_native_operation == "llm.interactive.events.read";
-        let support_interactive = support_native_operation.starts_with("llm.interactive.");
+        let history_window = support_native_operation == "conversation.framework.session.history.read";
+        let support_conversation_events = support_native_operation == "llm.interactive.events.read"
+            || (history_window
+                && matches!(payload.pointer("/payload/mode").and_then(serde_json::Value::as_str), Some("current" | "follow")));
+        let support_interactive = support_native_operation.starts_with("llm.interactive.") || history_window;
         let request_sequence = self.request_sequence.fetch_add(1, Ordering::Relaxed);
         let request_id = format!("llm-workbench-control-{}", request_sequence);
         let operation_class = desktop_diagnostic_operation_class(operation);
@@ -5037,6 +5094,9 @@ impl DesktopLlmWorkbenchState {
                 == Some(crate::conversation_workbench::DIRECTORY_MUTATION_RECEIPT);
             let is_session_branch = conversation_operation == Some(crate::conversation_workbench::SESSION_BRANCH);
             let is_attachment_select = conversation_operation == Some(crate::conversation_attachment_ingress::WORKBENCH_SELECT);
+            let is_design_settings_save = conversation_operation == Some("conversation.framework.design.settings.save");
+            let is_design_session_create = conversation_operation == Some("conversation.framework.design.sessions.create");
+            let is_design_material = conversation_operation.is_some_and(crate::conversation_workbench::is_design_material_operation);
             let is_turn_admission = matches!(conversation_operation,
                 Some("llm.interactive.turn.start" | "llm.interactive.turn.queue"));
             let attachment_submission = attachment_admission::AttachmentSubmission::for_native_command(
@@ -5084,6 +5144,12 @@ impl DesktopLlmWorkbenchState {
                             if code == "llm.interactive.continuation_pending" {
                                 return Some("llm.interactive.continuation_pending");
                             }
+                            if is_design_settings_save && code == "conversation.framework.settings_conflict" {
+                                return Some("conversation.framework.settings_conflict");
+                            }
+                            if is_design_session_create && code == "conversation.framework.design_session_limit" {
+                                return Some("conversation.framework.design_session_limit");
+                            }
                             if is_session_branch {
                                 if let Some(branch_code) = crate::conversation_workbench::branch_failure_code(code) {
                                     return Some(branch_code);
@@ -5093,6 +5159,7 @@ impl DesktopLlmWorkbenchState {
                                 .or_else(|| crate::conversation_workbench::permission_failure_code(code))
                                 .or_else(|| crate::conversation_workbench::schedule_failure_code(code))
                                 .or_else(|| crate::conversation_workbench::directory_receipt_failure_code(is_directory_receipt, code))
+                                .or_else(|| crate::conversation_workbench::design_material_failure_code(is_design_material, code))
                                 .or_else(|| crate::conversation_attachment_ingress::workbench_selection_failure_code(is_attachment_select, code))
                                 .or_else(|| crate::conversation_workbench::voice_failure_code(code))
                                 .or_else(|| crate::conversation_workbench::compaction_preference_failure_code(code))
@@ -5257,6 +5324,11 @@ impl<'a> BeichenTaskCallerScope<'a> {
             instance_id,
         }
     }
+
+    fn wire(self) -> serde_json::Value {
+        serde_json::json!({"person_id": self.person_id, "workspace_id": self.workspace_id,
+            "instance_id": self.instance_id})
+    }
 }
 
 impl DesktopLlmWorkbenchRuntimeBridge {
@@ -5356,6 +5428,7 @@ impl DesktopLlmWorkbenchRuntimeBridge {
         deadline: Instant,
         expected_runtime_instance_ref: Option<&str>,
         sequence_skill_scope: Option<crate::beichen_workbench_delivery::BeichenTaskSkillScope>,
+        native_draft: Option<&NativeBeichenTaskDraft>,
     ) -> Result<serde_json::Value, Box<ErrorEnvelope>> {
         if !matches!(
             operation,
@@ -5375,23 +5448,25 @@ impl DesktopLlmWorkbenchRuntimeBridge {
                 Retryability::Never,
             ));
         }
-        let mut payload = serde_json::json!({
-            "caller_scope": {
-                "person_id": caller.person_id,
-                "workspace_id": caller.workspace_id,
-                "instance_id": caller.instance_id,
-            },
-            "task": task,
-        });
-        if let Some(scope) = sequence_skill_scope {
+        if let Some(scope) = &sequence_skill_scope {
             if operation != "beichen.llm_workbench.task.submit"
                 || scope.owner_person_id != caller.person_id || scope.workspace_id != caller.workspace_id
                 || Some(scope.workbench_worker.as_str()) != expected_runtime_instance_ref
             {
                 return Err(port_error(trace, "llm.workbench.request_invalid", Retryability::Never));
             }
-            payload["sequence_skill_scope"] = serde_json::json!(scope);
         }
+        if let Some(draft) = native_draft {
+            if operation != "beichen.llm_workbench.task.submit" {
+                return Err(port_error(trace, "llm.workbench.request_invalid", Retryability::Never));
+            }
+            return self.submit_native_beichen_task_draft(
+                caller, trace, task, deadline, expected_runtime_instance_ref, sequence_skill_scope, draft,
+            );
+        }
+        let payload = scoped_task_envelope(caller.wire(), task, NativeTaskDocking {
+            sequence_skill_scope, ..NativeTaskDocking::default()
+        });
         self.exchange_for_instance_until(
             Some(caller.person_id),
             operation,
@@ -8289,6 +8364,7 @@ mod tests {
                     serde_json::json!({}),
                     Instant::now() + Duration::from_secs(1),
                     Some(stale),
+                    None,
                     None,
                 )
                 .expect_err("expected an error in test r21 task retry is fenced before dispatch on manager or generation change");

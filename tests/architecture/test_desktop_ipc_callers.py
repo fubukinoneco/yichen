@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from tools.architecture.check_desktop_ipc_callers import (
-    DESKTOP_DISPATCH, DESKTOP_DISPATCH_MACROS, WINDOW_GUARDS, check_desktop_callers,
+    DESKTOP_DISPATCH, DESKTOP_DISPATCH_MACROS, WINDOW_GUARDS, DesktopCallers, check_desktop_callers,
 )
 
 
@@ -311,104 +311,18 @@ def test_actual_desktop_registrations_include_both_guarded_command_macros() -> N
     assert commands > exceptions == len(WINDOW_GUARDS)
 
 
-def guarded_adapter(namespace: str, macro: str, fragment: str, route: str) -> str:
-    owner = "" if fragment == "literal" else """
-        let workbench = app.state::<DesktopLlmWorkbenchState>();
-        workbench.ensure_person_active(&scope.native.owner_person_id)?;
-    """
-    return f'''
-        use serde_json::{{Value, json}};
-        use tauri::{{AppHandle, Manager}};
-        use yichen_contracts::{{CommandEnvelope, CommandResponseEnvelope}};
-        use crate::auth::DesktopIdentityState;
-        use crate::llm_workbench::DesktopLlmWorkbenchState;
-        async fn invoke(app: AppHandle, webview: tauri::Webview, request: CommandEnvelope<Value>, operation: &'static str)
-            -> Result<CommandResponseEnvelope<Value>, &'static str> {{
-            if webview.label() != "main" {{ return Err("{namespace}.local_owner_required"); }}
-            request.validate().map_err(|_| "desktop.invalid_command_envelope")?;
-            if request.command != operation || !request.payload.is_object() {{
-                return Err("desktop.invalid_command_name");
-            }}
-            tauri::async_runtime::spawn_blocking(move || {{
-                let identity = app.state::<DesktopIdentityState>();
-                let scope = identity.authenticated_interconnect_scope()?.ok_or("identity.authentication_required")?;
-                {owner}
-                let trace = request.trace.child(crate::ipc::random_hex(8)?).map_err(|_| "desktop.trace_unavailable")?;
-                identity.check_interconnect_scope(&scope)?;
-                {route}
-                identity.check_interconnect_scope(&scope)?;
-                CommandResponseEnvelope::succeeded(trace, request.command_id, value)
-                    .map_err(|_| "desktop.response_envelope_unavailable")
-            }}).await.map_err(|_| "{namespace}.worker_unavailable")?
-        }}
-        macro_rules! {macro} {{
-            ($name:ident, $operation:{fragment}) => {{
-                #[tauri::command]
-                pub(crate) async fn $name(app: AppHandle, webview: tauri::Webview, request: CommandEnvelope<Value>)
-                    -> Result<CommandResponseEnvelope<Value>, &'static str> {{
-                    invoke(app, webview, request, $operation).await
-                }}
-            }};
-        }}
-    '''
-
-
-# Mutate independent specimens of the audited adapters. The integration test
-# separately checks the live registrations for drift.
-CONVERSATION_ADAPTER = guarded_adapter("conversation.framework", "conversation_command", "expr", '''
-    let mut native = identity_payload(&scope, operation, request.payload);
-    native["local_document_available"] = json!(crate::browser::local_document::can_accept_document(&app) == Ok(true));
-    let value = workbench.native_conversation_request(
-        &scope.native.owner_person_id, trace.clone(), native,
-    )?;
-''') + '''
-    use crate::auth::AuthenticatedInterconnectScope;
-    pub(crate) const DIRECTORY_MUTATION_RECEIPT: &str = "conversation.framework.mutation.receipt";
-    fn identity_payload(scope: &AuthenticatedInterconnectScope, operation: &str, payload: Value) -> Value {
-        json!({
-            "owner_person_id": scope.native.owner_person_id,
-            "subject_id": scope.native.native_principal_id,
-            "workspace_id": scope.native.personal_workspace_id,
-            "identity_epoch": scope.epoch,
-            "operation": operation,
-            "payload": payload,
-        })
+def test_design_controls_register_exactly_four_workbench_owner_commands() -> None:
+    checker = DesktopCallers(DESKTOP)
+    entries = [entry for entry in checker.registrations(require_bounded_dispatch=True)
+               if entry.path[-1].startswith("conversation_framework_design_")]
+    assert {entry.path for entry in entries} == {
+        ("conversation_workbench", f"conversation_framework_design_{verb}")
+        for verb in ("list", "create", "view", "select")
     }
-    conversation_command!(conversation_framework_mutation_receipt, DIRECTORY_MUTATION_RECEIPT);
-    conversation_command!(conversation_framework_project_usage, "conversation.framework.project.usage");
-'''
 
 
-SETTINGS_ADAPTER = guarded_adapter("llm.workbench.settings", "settings_command", "literal", '''
-    let value = match operation {
-        "llm.management.channel_cache.status" | "llm.management.channel_cache.refresh" => {
-            if request.payload != json!({}) { return Err("desktop.invalid_command_payload"); }
-            let workbench = app.state::<DesktopLlmWorkbenchState>();
-            workbench.ensure_person_active(&scope.native.owner_person_id)?;
-            if operation.ends_with(".status") {
-                workbench.channel_cache_status(&scope.native.owner_person_id, trace.clone())?
-            } else {
-                workbench.channel_cache_refresh(&scope.native.owner_person_id, trace.clone())?
-            }
-        }
-        "beichen.channels.snapshot" | "beichen.channels.apply" | "beichen.channels.test"
-        | "beichen.search.channels.snapshot" | "beichen.search.channels.apply" => {
-            let mut payload = request.payload;
-            if operation == "beichen.channels.apply" {
-                payload.as_object_mut().ok_or("desktop.invalid_command_payload")?
-                    .entry("caller_idempotency_key").or_insert_with(|| json!(format!("desktop-provider-{}", request.command_id)));
-            }
-            app.state::<DesktopBeichenState>().channel_management_operation(
-                &scope.native.owner_person_id, operation, payload, trace.clone(),
-            )?
-        }
-        _ => return Err("desktop.invalid_command_name"),
-    };
-''') + '''
-    use crate::beichen::DesktopBeichenState;
-    settings_command!(beichen_channels_apply, "beichen.channels.apply");
-    settings_command!(llm_workbench_channel_cache_refresh, "llm.management.channel_cache.refresh");
-'''
+# Mutate copies of the live adapters. The independent expected routing and bindings
+# live in the checker; a second hand-written valid adapter drifts out of date.
 
 
 @pytest.fixture
@@ -424,14 +338,15 @@ def guarded_commands(tmp_path: Path) -> Path:
         mod llm_workbench { pub struct DesktopLlmWorkbenchState; }
         mod beichen { pub struct DesktopBeichenState; }
         mod conversation_attachment_ingress {
+            pub struct ConversationAttachmentIngress;
             pub const WORKBENCH_SELECT: &str = "conversation.framework.attachment.select";
         }
         mod conversation_workbench;
         mod workbench_settings_commands;
         """,
         {
-            "conversation_workbench.rs": CONVERSATION_ADAPTER,
-            "workbench_settings_commands.rs": SETTINGS_ADAPTER,
+            name: (DESKTOP / name).read_text(encoding="utf-8")
+            for name in ("conversation_workbench.rs", "workbench_settings_commands.rs")
         },
     )
     (source.parent / "Cargo.toml").write_text(
@@ -466,6 +381,20 @@ def test_guarded_macro_fixture_accepts_local_const_and_exact_settings_operations
          "conversation_framework_mutation_receipt, WORKBENCH_SELECT);\n"
          "use crate::conversation_attachment_ingress::WORKBENCH_SELECT;",
          "imported conversation operation WORKBENCH_SELECT requires owner dispatch review"),
+        ("conversation_workbench", "ingress.as_ref().ok_or(", "other.as_ref().ok_or(",
+         "retain the main Webview and authenticated owner dispatch guards"),
+        ("conversation_workbench", 'operation == LIST_CITATIONS) && !crate::ipc_caller::is_main_renderer(&webview)',
+         'operation == LIST_CITATIONS) && false', "retain the main Webview and authenticated owner dispatch guards"),
+        ("conversation_workbench", '        || operation.starts_with("conversation.framework.design.")\n',
+         '', "retain the main Webview and authenticated owner dispatch guards"),
+        ("conversation_workbench", 'conversation_framework_project_usage, "conversation.framework.project.usage"',
+         'conversation_framework_project_usage, "conversation.framework.project.delete"', "owner operation do not match"),
+        ("workbench_settings_commands", 'fields.insert("catalog".to_owned(), catalog);',
+         'fields.insert("catalog".to_owned(), Value::Null);', "retain the main Webview and authenticated owner dispatch guards"),
+        ("workbench_settings_commands", 'op.as_str() == Some("chat")', 'true',
+         "project registered chat models from the native catalog"),
+        ("workbench_settings_commands", 'workbench.ensure_person_active(owner)?;', '',
+         "retain the main Webview and authenticated owner dispatch guards"),
         ("workbench_settings_commands", 'if webview.label() != "main"',
          'if webview.label() != "guest"', "retain the main Webview and authenticated owner dispatch guards"),
         ("workbench_settings_commands", "identity.authenticated_interconnect_scope()",
@@ -491,6 +420,16 @@ def test_guarded_macros_fail_closed_on_fake_dispatch(
     commands, exceptions, failures = check_desktop_callers(guarded_commands, require_live2d=False)
     assert (commands, exceptions) == (4, 0)
     assert failures and all(failure.startswith(f"{module}::") and message in failure for failure in failures)
+
+
+def test_picker_cannot_be_rebound_at_the_exporting_module(guarded_commands: Path) -> None:
+    path = guarded_commands / "main.rs"
+    original = path.read_text(encoding="utf-8")
+    assert '"conversation.framework.attachment.select"' in original
+    path.write_text(original.replace('"conversation.framework.attachment.select"',
+                                     '"conversation.framework.attachment.remove"'), encoding="utf-8")
+    failures = check_desktop_callers(guarded_commands, require_live2d=False)[2]
+    assert failures and all("reviewed native ingress constant" in error for error in failures)
 
 
 def test_local_main_scope_shadowing_is_not_guessed(tmp_path: Path) -> None:

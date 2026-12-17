@@ -124,7 +124,11 @@ def _request(operation, payload):
     except ValueError as error:
         raise FrameworkError("request_invalid") from error
     base = "project.plugin." + action
-    return action, request, digest([base, request.model_dump(mode="json")]), receipt
+    data = request.model_dump(mode="json")
+    if isinstance(request, ProjectPluginCreate) and request.directory_order is None:
+        # Preserve the mutation fingerprint of clients that did not send a directory order.
+        data.pop("directory_order")
+    return action, request, digest([base, data]), receipt
 
 
 def project_plugin_management_identity(operation: str, payload: dict) -> tuple[str, str]:
@@ -173,9 +177,17 @@ class ProjectPluginLifecycle:
         binding = project.project_plugin
         view = None
         if binding is not None:
-            view = binding.model_dump(mode="json", exclude={"registration"}, exclude_none=True)
+            from .project_archive import import_receipt
+
+            view = binding.model_dump(mode="json", exclude={"registration", "archive_skills"}, exclude_none=True)
             view["grants_complete"] = bool(binding.directory_access) and (
                 binding.directory_access.keys() == {row.grant_ref for row in project.directory_grants()})
+            if import_receipt(self.host, project).get("draft") is not None:
+                view["archive_draft_present"] = True
+            if binding.archive_skills:
+                from .project_bound_skills import archive_skill_status
+
+                view["archive_skills"] = archive_skill_status(self.host, actor, project)
             if binding.registration is not None:
                 view["skill"] = binding.registration.skill.model_dump(mode="json")
                 view["skill_current"] = (project.project_plugin_pending is None and view["grants_complete"] and binding.state == "active"
@@ -184,8 +196,12 @@ class ProjectPluginLifecycle:
         if project.project_plugin_pending is not None:
             intent = self.host._catalog.state.mutations[project.project_plugin_pending]
             value = intent.response
-            result["pending"] = {"operation": intent.operation.removeprefix("project.plugin."),
-                                 "request": deepcopy(value["request"])}
+            if intent.operation in {"project.plugin.skill.add", "project.plugin.skill.remove"}:
+                result["skill_change_pending"] = {"action": intent.operation.rsplit(".", 1)[1],
+                                                   "request": deepcopy(value["request"])}
+            else:
+                result["pending"] = {"operation": intent.operation.removeprefix("project.plugin."),
+                                     "request": deepcopy(value["request"])}
         return result
 
     def dispatch(self, operation, payload, *, phase=None):
@@ -252,7 +268,8 @@ class ProjectPluginLifecycle:
                 if prior is not None:
                     raise FrameworkError("mutation_result_unknown")
                 return self._commit_metadata_update(project, key, request, request_sha)
-            if prior is not None and prior.state == "preparing" and "retire_draft" in prior.response:
+            if (prior is not None and prior.state == "preparing" and "accepted" in prior.response
+                    and ("retire_draft" in prior.response or "private_material_plan" in prior.response)):
                 if (action not in {"release", "delete"} or project.project_plugin_pending != key
                         or project.project_plugin.plugin_id != prior.response["plugin_id"]):
                     raise FrameworkError("project_plugin_operation_pending")
@@ -262,7 +279,7 @@ class ProjectPluginLifecycle:
                     raise FrameworkError("project_plugin_management_denied")
                 if phase is not None and phase.kind not in {"begin", "complete"}:
                     raise FrameworkError("project_plugin_operation_pending")
-                result = self._retire_accepted(key, prior, project)
+                result = self._retire_accepted(actor, key, prior, project)
                 cleanup = action == "delete"
                 if not cleanup:
                     return result
@@ -365,7 +382,9 @@ class ProjectPluginLifecycle:
                 if not project.project_plugin or project.project_plugin.plugin_id != plugin_id:
                     raise FrameworkError("project_plugin_binding_conflict")
                 return deepcopy(prior.response["creation"])
-            picks = tuple((pick, digest([key, "project-directory", pick])[:32]) for pick in request.directory_selections)
+            # Native JSON maps do not retain the picker order; the first grant is the project root.
+            order = request.directory_order or request.directory_selections
+            picks = tuple((pick, digest([key, "project-directory", pick])[:32]) for pick in order)
             access = {ref: request.directory_selections[pick] for pick, ref in picks}
             if set(access).intersection(host._catalog.state.directory_cleanup_refs):
                 host._finish_project_directory_revocations()
@@ -491,6 +510,8 @@ class ProjectPluginLifecycle:
             if previous is None or previous.plugin_id != request.plugin_id:
                 raise FrameworkError("project_plugin_binding_conflict")
             plugin_id = previous.plugin_id
+        if isinstance(request, ProjectPluginConvert) and previous is not None and previous.archive_skills:
+            raise FrameworkError("project_plugin_skill_kind_conflict")
         if isinstance(request, ProjectPluginConvert) and request.directory_access.keys() != {
                 row.grant_ref for row in project.directory_grants()}:
             raise FrameworkError("project_plugin_directory_mismatch")
@@ -500,7 +521,7 @@ class ProjectPluginLifecycle:
         # This commit has no external effect to reserve or reconcile with the Skill owner.
         plugin_id = self._preflight(project, "update", key, request)
         previous = project.project_plugin
-        if previous is None or previous.state != "prepared" or previous.registration is not None:
+        if previous is None or previous.registration is not None:
             raise FrameworkError("project_plugin_binding_conflict")
         binding = previous.model_copy(update={"name": request.name or previous.name, "purpose": request.purpose})
         result = {"status": "committed", "mutation_id": request.mutation_id, "project_id": project.project_id,
@@ -527,6 +548,8 @@ class ProjectPluginLifecycle:
                 pending["publish_material"] = None
         if isinstance(request, ProjectPluginConvert):
             pending["name"] = request.name or project.title
+        elif hasattr(host, "_project_archive"):
+            pending["private_material_plan"] = self._capture_private_plan(project, allow_pin=True)
         intent = MutationRecord(operation="project.plugin." + action, request_sha256=request_sha,
                                 project_id=project.project_id, state="preparing", response=pending)
         if isinstance(request, ProjectPluginDelete):
@@ -622,8 +645,27 @@ class ProjectPluginLifecycle:
                     advanced = False
                 if not advanced or retired.registration != registration or retired.operation_id != operation_id:
                     raise FrameworkError("project_plugin_skill_conflict")
+            elif previous is not None and previous.archive_skills:
+                from .project_bound_skills import NOT_APPLIED, withdraw_archive_skills
+
+                with host._guard:
+                    project = current()
+                    issued = info.get("archive_withdraw_issued") is True
+                    if not issued:
+                        info = {**info, "archive_withdraw_issued": True}
+                        intent = intent.model_copy(update={"response": info})
+                        host._record_mutation(key, intent)
+                # An unknown acknowledgement is only reconciled, even within
+                # this worker epoch. Never issue a second withdrawal.
+                try:
+                    withdraw_archive_skills(host, actor, project, key, previous.archive_skills, reconcile=issued)
+                except FrameworkError as error:
+                    if error.code != "conversation.framework." + NOT_APPLIED:
+                        raise
+                    checked_outcome(ProjectPluginNoEffect(operation_id=operation_id, previous=None))
         except FrameworkError as error:
-            if isinstance(phase, _NoEffect) and error.code == "conversation.framework.project_plugin_skill_not_applied":
+            if (phase is not None and (isinstance(phase, _NoEffect) or (previous is not None and previous.archive_skills))
+                    and error.code == "conversation.framework.project_plugin_skill_not_applied"):
                 return {"status": "rejected"}
             raise
         except (OSError, RuntimeError, ValueError) as error:
@@ -654,26 +696,67 @@ class ProjectPluginLifecycle:
             if not changing:
                 from .project_archive import import_receipt
                 proof = import_receipt(host, project).get("draft")
-            if proof is not None:
-                # Persist acceptance before touching the file. Retry continues this local
-                # phase even after restart; it never asks the Skill owner to withdraw twice.
-                intent = intent.model_copy(update={"response":{**info, "retire_draft":proof, "accepted":result}})
+                if "private_material_plan" not in info and hasattr(host, "_project_archive"):
+                    # An older in-flight operation did not pin files before the
+                    # original owner effect. Never adopt replacements on recovery.
+                    info = {**info, "private_material_plan": self._capture_private_plan(project, allow_pin=False)}
+            if proof is not None or info.get("private_material_plan") is not None:
+                # Persist acceptance before touching a file. Only this original
+                # local retirement may continue; never replay owner withdrawal.
+                accepted = {**info, "accepted": result}
+                if proof is not None:
+                    accepted["retire_draft"] = proof
+                intent = intent.model_copy(update={"response": accepted})
                 host._record_mutation(key, intent)
-                self._retire_accepted(key, intent, project)
+                result = self._retire_accepted(actor, key, intent, project)
             else:
                 self._commit_binding(key, intent, project, binding, result)
         return host._finish_deletion(key) if action == "delete" else deepcopy(result)
 
-    def _retire_accepted(self, key, intent, project):
-        from .project_archive import materials
-        try:
-            adapter = materials()
-            if adapter is None or not hasattr(self.host, "_project_archive"):
-                raise RuntimeError("archive owner unavailable")
-            adapter.retire_draft(self.host, project, intent.response["retire_draft"])
-        except (OSError, RuntimeError, ValueError) as error:
-            raise FrameworkError("project_plugin_draft_cleanup_pending") from error
-        result = intent.response["accepted"]
+    def _capture_private_plan(self, project, *, allow_pin):
+        from .project_bound_skills import capture_archive_retirement
+        from .project_plugin_pages import capture_page_retirement
+
+        pages = capture_page_retirement(self.host, project, allow_pin=allow_pin)
+        skills = capture_archive_retirement(self.host, project, allow_pin=allow_pin)
+        return {"pages": pages, "skills": skills} if pages is not None or skills else None
+
+    def _retire_accepted(self, actor, key, intent, project):
+        from .project_private_material import assert_owner_current, cleanup_receipt
+
+        host, info = self.host, intent.response
+        plan = info.get("private_material_plan")
+
+        def current():
+            if (host._project_plugin_actor(intent.operation, intent.request_sha256) is not actor
+                    or host._catalog.state.mutations.get(key) != intent
+                    or host._project_plugin_project(actor, project.project_id, allow_deleting=project.deleting) is not project
+                    or project.project_plugin_pending != key):
+                raise FrameworkError("project_plugin_operation_pending")
+            assert_owner_current(host)
+
+        if plan is not None:
+            current()
+        if "retire_draft" in info:
+            from .project_archive import materials
+
+            try:
+                adapter = materials()
+                if adapter is None or not hasattr(host, "_project_archive"):
+                    raise RuntimeError("archive owner unavailable")
+                adapter.retire_draft(host, project, info["retire_draft"])
+            except (OSError, RuntimeError, ValueError) as error:
+                raise FrameworkError("project_plugin_draft_cleanup_pending") from error
+        result = info["accepted"]
+        if plan is not None:
+            from .project_bound_skills import retire_archive_copies
+            from .project_plugin_pages import retire_page_copy
+
+            states = retire_archive_copies(host, project, plan["skills"], current)
+            if plan["pages"] is not None:
+                states.append(retire_page_copy(host, project, plan["pages"], current))
+            current()
+            result = {**result, **cleanup_receipt(states)}
         self._commit_binding(key, intent, project, None, result)
         return deepcopy(result)
 

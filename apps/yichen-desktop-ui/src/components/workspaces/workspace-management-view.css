@@ -503,6 +503,19 @@
   justify-self: start;
 }
 
+.workspace-connection-pending {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.workspace-connection-pending .icon-command {
+  flex: none;
+}
+
 .workspace-management-message,
 .workspace-empty-state {
   margin: 0;

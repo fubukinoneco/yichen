@@ -815,9 +815,8 @@ fn project_v2_content_preview(entry: &mut ExternalIndexV2Entry) {
 const V2_MAX_NEW_QUARANTINE_ROWS_PER_READ: usize = 1_024;
 const V2_LOGIC_SNAPSHOT_MAX_ENTRIES: usize = 50_000;
 
-fn v2_logic_snapshot_limit_exceeded(entry_count: usize, has_more: bool) -> bool {
-    entry_count > V2_LOGIC_SNAPSHOT_MAX_ENTRIES
-        || (entry_count == V2_LOGIC_SNAPSHOT_MAX_ENTRIES && has_more)
+fn v2_logic_snapshot_limit_exceeded(entry_count: usize, has_more: bool, max_entries: usize) -> bool {
+    entry_count > max_entries || (entry_count == max_entries && has_more)
 }
 
 fn v2_row_identity(row: &Row) -> Result<(String, i64), ExternalCollectionError> {
@@ -1195,9 +1194,32 @@ impl PostgresExternalCollectionStore {
         owner_id: &str,
         module_id: &str,
     ) -> Result<Vec<yichen_contracts::ExternalIndexV2Entry>, ExternalCollectionError> {
+        self.external_index_v2_read_module_snapshot(owner_id, module_id, V2_LOGIC_SNAPSHOT_MAX_ENTRIES, true)
+    }
+
+    /// Observes a bounded source snapshot without quarantining or changing rows.
+    pub fn external_index_v2_observe_module_sources(
+        &self,
+        owner_id: &str,
+        module_id: &str,
+        max_entries: usize,
+    ) -> Result<Vec<ExternalIndexV2Entry>, ExternalCollectionError> {
+        self.external_index_v2_read_module_snapshot(owner_id, module_id, max_entries, false)
+    }
+
+    fn external_index_v2_read_module_snapshot(
+        &self,
+        owner_id: &str,
+        module_id: &str,
+        max_entries: usize,
+        quarantine_invalid: bool,
+    ) -> Result<Vec<ExternalIndexV2Entry>, ExternalCollectionError> {
         validate_owner_id(owner_id)?;
         validate_module_id(module_id).map_err(v2_map_error)?;
-        let limit = yichen_contracts::EXTERNAL_INDEX_V2_LIST_LIMIT;
+        if max_entries == 0 || max_entries > V2_LOGIC_SNAPSHOT_MAX_ENTRIES {
+            return Err(invalid_input());
+        }
+        let limit = yichen_contracts::EXTERNAL_INDEX_V2_LIST_LIMIT.min(max_entries as u32);
         let mut client = self.client()?;
         let mut entries = Vec::new();
         let mut after = 0_i64;
@@ -1227,11 +1249,13 @@ impl PostgresExternalCollectionStore {
                 })?;
             let has_more = rows.len() as u32 > limit;
             let mut page_entries = Vec::with_capacity(rows.len().min(limit as usize));
-            for row in &rows {
+            let page_rows = if quarantine_invalid { rows.len() } else { limit as usize };
+            for row in rows.iter().take(page_rows) {
                 let (row_module_id, row_resource_id) = v2_row_identity(row)?;
                 after = row_resource_id;
                 match v2_row_to_entry(row) {
                     Ok(entry) => page_entries.push(entry),
+                    Err(error) if !quarantine_invalid => return Err(error),
                     Err(error) => {
                         v2_quarantine_invalid_row(
                             &mut client,
@@ -1246,7 +1270,7 @@ impl PostgresExternalCollectionStore {
             }
             let page_count = page_entries.len();
             entries.extend(page_entries);
-            if v2_logic_snapshot_limit_exceeded(entries.len(), has_more) {
+            if v2_logic_snapshot_limit_exceeded(entries.len(), has_more, max_entries) {
                 return Err(ExternalCollectionError::new(
                     ExternalCollectionErrorKind::ResultTooLarge,
                 ));
@@ -2894,14 +2918,17 @@ mod v2_tests {
         assert!(!v2_logic_snapshot_limit_exceeded(
             V2_LOGIC_SNAPSHOT_MAX_ENTRIES,
             false,
+            V2_LOGIC_SNAPSHOT_MAX_ENTRIES,
         ));
         assert!(v2_logic_snapshot_limit_exceeded(
             V2_LOGIC_SNAPSHOT_MAX_ENTRIES,
             true,
+            V2_LOGIC_SNAPSHOT_MAX_ENTRIES,
         ));
         assert!(v2_logic_snapshot_limit_exceeded(
             V2_LOGIC_SNAPSHOT_MAX_ENTRIES + 1,
             false,
+            V2_LOGIC_SNAPSHOT_MAX_ENTRIES,
         ));
     }
 

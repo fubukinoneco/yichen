@@ -31,18 +31,23 @@ import type {
   WorkspaceListResult,
 } from "../../../../.tmp/yichen-contracts/index.js";
 import {
-  discardPendingAiAttachment,
+  createAiDraftAttachmentMutations,
+  discardOwnedAiDraftAttachment,
+  findAiDraftAttachment,
   saveReceivedAiAttachment,
 } from "../ai/ai-attachment-actions.js";
 import {
+  AI_INTERACTION_FEEDBACK_MAX_LENGTH,
   type AiAttachmentMediaKind,
   type AiConversationAttachment,
   type AiConversationBlock,
+  type AiConversationInteractionTarget,
   type AiConversationMessage,
   type AiConversationProgress,
   type AiConversationReasoning,
   type AiFloatingAction,
   hasAiAttachmentCapacity,
+  isWholeNativeHistoryBody,
   normalizeConversationBlocks,
 } from "../ai/ai-floating-state.js";
 import { prepareAiConversationActivityContext } from "../ai/conversation-activity-context.js";
@@ -103,11 +108,21 @@ import {
   withAiAvatarControlContext,
 } from "../modules/ai-avatar/index.js";
 import {
+  createVisionControlPollLifecycle,
+  isVisionControlSentinelRequest,
+  isVisionControlSentinelSession,
+  VISION_CONTROL_SENTINEL_REQUEST_PREFIX,
+} from "../modules/vision-control/active-poll.js";
+import {
   buildVisionControlActiveRequest,
   buildVisionControlUserPrefix,
 } from "../modules/vision-control/prompt-contract.js";
-import { useVisionControlSentinel } from "../modules/vision-control/sentinel.js";
 import {
+  stopUnavailableVisionObservation,
+  useVisionControlSentinel,
+} from "../modules/vision-control/sentinel.js";
+import {
+  defaultVisionControlSettings,
   disableVisionControlForUnavailableTarget,
   loadVisionControlSettings,
   saveVisionControlSettings,
@@ -130,6 +145,7 @@ import {
   createTerminalDeliveryAcknowledger,
   listenForDesktopForeground,
   startBeichenTerminalCatchUp,
+  watchVisibleNativeTerminal,
 } from "../platform/beichen-terminal-catch-up.js";
 import { componentRuntime } from "../platform/component-runtime.js";
 import {
@@ -164,7 +180,10 @@ import {
   selectSystemFiles,
 } from "../tools/system-file-picker.js";
 import { overlappingWindowPairs } from "../windows/window-layout.js";
-import { windowLifecycleOperations } from "../windows/window-lifecycle-operation-coordinator.js";
+import {
+  type WindowLifecycleOperationContext,
+  windowLifecycleOperations,
+} from "../windows/window-lifecycle-operation-coordinator.js";
 import {
   activeDesktopWindows,
   createLayoutSnapshot,
@@ -200,10 +219,6 @@ import {
 import type { SettingsPopupAction } from "./settings-popup-state.js";
 import { observeStartupRead, type StartupReadObserver } from "./startup-progress.js";
 
-const VISION_CONTROL_SENTINEL_SESSION_PREFIX = "vision-control-sentinel-";
-const VISION_CONTROL_SENTINEL_REQUEST_PREFIX = "vision-poll-";
-const VISION_CONTROL_POLL_STALE_MS = 10 * 60 * 1_000;
-
 type BeichenConversationRuntimeObservation = Readonly<{
   personId: string;
   scope: string;
@@ -219,15 +234,18 @@ export function useAppController() {
   const aiAvatarPersonId = useRef<string | null>(null);
   const activeAiRequestId = useRef<string | null>(null);
   const aiSubmissionInFlight = useRef(new Set<string>());
+  const [lockedAiDraftAttachments, setLockedAiDraftAttachments] = useState<ReadonlySet<string>>(() => new Set());
+  const [aiDraftAttachmentMutations] = useState(() => createAiDraftAttachmentMutations(setLockedAiDraftAttachments));
   const quickSessionCreate = useRef<{ owner: string; operation: ConversationSessionMutation } | null>(null);
   const [aiSessionDirectoryEpoch, setAiSessionDirectoryEpoch] = useState(0);
   const [selectedConversationProjection, setSelectedConversationProjection] = useState<Readonly<{ owner: string; session: ConversationSessionRef }> | null>(null);
-  const visionControlPollInFlight = useRef<Readonly<{
-    requestId: string;
-    startedAtUnixMs: number;
-  }> | null>(null);
   const visionControlPollGeneration = useRef(0);
-  const visionControlActivePollSession = useRef<string | null>(null);
+  const [visionControlPoll] = useState(() => createVisionControlPollLifecycle({
+    readAdmission: beichenRuntime.readVisionControlPollAdmission,
+    cancel: beichenRuntime.cancel,
+    discard: beichenRuntime.discardAttachment,
+    notify: publishNotification,
+  }));
   const aiAvatarActionGate = useRef<AiAvatarConversationActionGate | null>(
     null,
   );
@@ -277,7 +295,14 @@ export function useAppController() {
   const [terminalExitPending, setTerminalExitPending] = useState(false);
   const [updateExitTarget, setUpdateExitTarget] = useState<AvailableUpdate | null>(null);
   const layoutSaveInFlight = useRef<object | null>(null);
-  const workspaceSwitchInFlight = useRef<object | null>(null);
+  const workspaceSwitchInFlight = useRef<{
+    target: string;
+    connecting: boolean;
+  } | null>(null);
+  const [pendingWorkspace, setPendingWorkspace] = useState<{
+    name: string;
+    cancel: () => void;
+  } | null>(null);
   const workspaceProjectionRefreshGuard = useRef(
     new WorkspaceProjectionRefreshGuard(),
   );
@@ -327,12 +352,7 @@ export function useAppController() {
   useEffect(() => {
     const invalidateActivePoll = () => {
       visionControlPollGeneration.current += 1;
-      const active = visionControlPollInFlight.current;
-      visionControlPollInFlight.current = null;
-      visionControlActivePollSession.current = null;
-      if (active !== null) {
-        void beichenRuntime.cancel(active.requestId).catch(() => undefined);
-      }
+      visionControlPoll.invalidate();
     };
     const invalidateStoredActivePoll = (event: StorageEvent) => {
       if (event.key === visionControlStorageKey) invalidateActivePoll();
@@ -347,7 +367,7 @@ export function useAppController() {
       );
       window.removeEventListener("storage", invalidateStoredActivePoll);
     };
-  }, []);
+  }, [visionControlPoll]);
 
   useEffect(() => {
     let disposed = false;
@@ -407,10 +427,18 @@ export function useAppController() {
     };
   }, [state.attempts.bootstrap]);
 
+  const cancelWorkspaceConnection = useCallback(() => {
+    if (!workspaceSwitchInFlight.current?.connecting) return;
+    workspaceSwitchInFlight.current = null;
+    setPendingWorkspace(null);
+    dispatch({ type: "command.finished", command: "workspace" });
+  }, []);
+
   const prepareExitFor = useCallback(async (update: AvailableUpdate | null) => {
     if (exitPlanActive.current || identityLogoutInFlight.current) {
       return;
     }
+    cancelWorkspaceConnection();
     exitPlanActive.current = true;
     setUpdateExitTarget(update);
     dispatch({ type: "command.started", command: "exit" });
@@ -457,7 +485,7 @@ export function useAppController() {
     } finally {
       exitRecovery.current.finish(hold, accepted);
     }
-  }, []);
+  }, [cancelWorkspaceConnection]);
   const prepareExit = useCallback(() => prepareExitFor(null), [prepareExitFor]);
   const prepareUpgrade = useCallback((target: AvailableUpdate) => { void prepareExitFor(target); }, [prepareExitFor]);
 
@@ -491,16 +519,7 @@ export function useAppController() {
       }
       if (event.type === "beichen.conversation_update") {
         if (isVisionControlSentinelRequest(event.update.request_id)) {
-          if (
-            visionControlPollInFlight.current?.requestId ===
-              event.update.request_id &&
-            (event.update.kind === "completed" ||
-              event.update.kind === "failed" ||
-              event.update.kind === "cancelled")
-          ) {
-            visionControlPollInFlight.current = null;
-            visionControlActivePollSession.current = null;
-          }
+          visionControlPoll.acceptUpdate(event.update);
           return;
         }
         if (
@@ -528,18 +547,7 @@ export function useAppController() {
         return;
       } else if (event.type === "beichen.outbound_notification") {
         if (isVisionControlSentinelSession(event.notification.session_id)) {
-          if (
-            event.notification.session_id !==
-            visionControlActivePollSession.current
-          ) {
-            return;
-          }
-          publishNotification({
-            source: "北辰中枢·视觉轮询",
-            message: event.notification.text,
-            level: "warning",
-            durationMs: 8_000,
-          });
+          visionControlPoll.acceptOutbound(event.notification);
           return;
         }
         outboundConversationRefresh.current(event.notification);
@@ -568,7 +576,7 @@ export function useAppController() {
       active = false;
       stop?.();
     };
-  }, [openClosePrompt, prepareExit, state.attempts.events]);
+  }, [openClosePrompt, prepareExit, state.attempts.events, visionControlPoll]);
 
   const authenticatedStatus =
     state.auth.status === "ready" && isAuthenticated(state.auth.value)
@@ -695,6 +703,7 @@ export function useAppController() {
   const authenticate = useCallback((auth: IdentityAuthStatus) => {
     workspaceProjectionRefreshGuard.current.invalidateAll();
     workspaceSwitchInFlight.current = null;
+    setPendingWorkspace(null);
     layoutSaveInFlight.current = null;
     desktopLayout.bindOwner(
       isAuthenticated(auth) ? (auth.person_id ?? null) : null,
@@ -733,7 +742,7 @@ export function useAppController() {
     if (
       state.privateSystems.status !== "ready" ||
       authenticatedStatus === null ||
-      workspaceSwitchInFlight.current !== null
+      workspaceSwitchInFlight.current?.connecting === false
     )
       return;
     const page = state.privateSystems.value.workspacePage;
@@ -796,8 +805,15 @@ export function useAppController() {
   const dispatchAi = useCallback((action: AiFloatingAction, sessionId?: string) => {
     dispatch({ type: "desktop.ai", action, ...(sessionId === undefined ? {} : { sessionId }) });
   }, []);
+  const dispatchAiComposer = useCallback((action: AiFloatingAction, sessionId?: string) => {
+    const appAction = { type: "desktop.ai", action, ...(sessionId === undefined ? {} : { sessionId }) } as const;
+    latestState.current = appReducer(latestState.current, appAction);
+    dispatch(appAction);
+  }, []);
   const selectAiSession = useCallback((sessionId: string | null) => {
-    dispatch({ type: "desktop.ai_session_selected", sessionId });
+    const action = { type: "desktop.ai_session_selected", sessionId } as const;
+    latestState.current = appReducer(latestState.current, action);
+    dispatch(action);
   }, []);
 
   const aiWorkspaceId =
@@ -817,6 +833,9 @@ export function useAppController() {
     projectionGenerationRef.current += 1;
   }
   const projectionGeneration = projectionGenerationRef.current;
+  function aiDraftAttachmentMutationKey(sessionId: string | null): string {
+    return JSON.stringify([state.attempts.privateSystems, aiPersonId, aiWorkspaceId, sessionId]);
+  }
   const selectConversationProjection = useCallback((session: ConversationSessionRef | null) => {
     if (projectionOwner === null || projectionGenerationRef.current !== projectionGeneration || (session !== null && session.source_workspace_id !== conversationWorkspaceId)) return;
     setSelectedConversationProjection(session === null ? null : { owner: projectionOwner, session });
@@ -850,6 +869,9 @@ export function useAppController() {
     state.privateSystems.status === "ready",
     runVisionControlActivePoll,
   );
+  useEffect(() => {
+    visionControlPoll.invalidateStale();
+  }, [visionControlPoll, authenticatedStatus, state.privateSystems, state.events.status, beichenConversationRuntimeState]);
   activeAiHistoryScope.current = aiHistoryScope;
   activeAiHistoryWorkspaceId.current = aiWorkspaceId;
   activeAiHistorySessionKey.current = aiHistorySessionKey;
@@ -885,6 +907,7 @@ export function useAppController() {
           event.type === "beichen.conversation_terminal_delivery" &&
           isVisionControlSentinelSession(event.delivery.session_id)
         ) {
+          visionControlPoll.acceptTerminalDelivery(event.delivery);
           void acknowledgeTerminalDelivery(authenticatedStatus, event.delivery.delivery_id, isOwnerCurrent)
             .catch(() => undefined);
           return;
@@ -909,6 +932,7 @@ export function useAppController() {
     openClosePrompt,
     prepareExit,
     state.events.status,
+    visionControlPoll,
   ]);
 
   useEffect(() => {
@@ -964,6 +988,23 @@ export function useAppController() {
   })();
   const beichenReadyDirectoryWorkspaceId = beichenConversationRichMediaEnabled &&
     beichenConversationRuntimeState?.scope === aiHistoryScope ? aiWorkspaceId : null;
+  const visibleNativeTurnPending = state.aiFloating.pendingRequestIds.length > 0;
+  useEffect(() => {
+    if (!aiHistoryVisible || aiHistorySessionKey === null || !beichenConversationRichMediaEnabled ||
+        state.events.status !== "ready" || authenticatedStatus === null) return;
+    return watchVisibleNativeTerminal({
+      document,
+      isCurrent: () => activeAiHistorySessionKey.current === aiHistorySessionKey &&
+        latestState.current.auth.status === "ready" && latestState.current.auth.value === authenticatedStatus,
+      hasPending: () => visibleNativeTurnPending && latestState.current.aiFloating.pendingRequestIds.length > 0,
+      wake: () => terminalInboxWake.current?.(),
+      schedule: (callback, delayMs) => {
+        const timer = globalThis.setTimeout(callback, delayMs);
+        return () => globalThis.clearTimeout(timer);
+      },
+    });
+  }, [aiHistoryVisible, aiHistorySessionKey, beichenConversationRichMediaEnabled,
+    state.events.status, authenticatedStatus, visibleNativeTurnPending]);
 
   function beichenConversationModeFor(
     personId: string | null | undefined,
@@ -1112,8 +1153,9 @@ export function useAppController() {
         });
       },
       errorCode: stableBeichenErrorCode,
-      reportFailure: (code) => {
-        if (isCurrent()) dispatchAi({ type: "ai.history_failed", code }, aiSessionId);
+      reportRetry: (retryCode) => {
+        // The initial reader still owns this page. Do not start a delta reader in parallel.
+        if (isCurrent()) dispatchAi({ type: "ai.history_loading", retryCode }, aiSessionId);
       },
       pause,
     });
@@ -1222,6 +1264,7 @@ export function useAppController() {
       workspaceProjectionRefreshGuard.current.isCurrentEpoch(epoch) &&
       latestState.current.attempts.bootstrap === bootstrapAttempt;
     workspaceSwitchInFlight.current = null;
+    setPendingWorkspace(null);
     layoutSaveInFlight.current = null;
     dispatch({ type: "command.finished", command: "workspace" });
     dispatch({ type: "command.finished", command: "layout" });
@@ -1306,13 +1349,15 @@ export function useAppController() {
     });
   }
 
-  async function runVisionControlActivePoll(
+  function runVisionControlActivePoll(
     settings: VisionControlSettings,
     targetId: string,
-  ): Promise<void> {
+    observationId: string,
+  ): void {
     const current = latestState.current;
     if (
       aiSubmissionInFlight.current.size > 0 ||
+      current.events.status !== "ready" ||
       current.privateSystems.status !== "ready" ||
       current.privateSystems.value.workspacePage.kind !== "local_personal" ||
       !current.privateSystems.value.mode.capability_policy.personal_beichen ||
@@ -1344,22 +1389,12 @@ export function useAppController() {
     }
     const pollGeneration = visionControlPollGeneration.current;
     const workspaceId = current.privateSystems.value.workspacePage.workspace_id;
-    const existingPoll = visionControlPollInFlight.current;
-    if (
-      existingPoll !== null &&
-      Date.now() - existingPoll.startedAtUnixMs < VISION_CONTROL_POLL_STALE_MS
-    ) {
-      return;
-    }
-    const requestId = `${VISION_CONTROL_SENTINEL_REQUEST_PREFIX}${conversationRandomHex(8)}`;
-    visionControlPollInFlight.current = {
-      requestId,
-      startedAtUnixMs: Date.now(),
-    };
+    const auth = current.auth.value;
     const pollStillCurrent = () => {
       if (visionControlPollGeneration.current !== pollGeneration) return false;
       const candidate = latestState.current;
       if (
+        candidate.events.status !== "ready" ||
         candidate.privateSystems.status !== "ready" ||
         candidate.privateSystems.value.workspacePage.kind !==
           "local_personal" ||
@@ -1369,7 +1404,7 @@ export function useAppController() {
           .personal_beichen ||
         candidate.auth.status !== "ready" ||
         !isAuthenticated(candidate.auth.value) ||
-        candidate.auth.value.person_id !== personId ||
+        candidate.auth.value !== auth ||
         beichenConversationModeFor(personId) !== "normal"
       ) {
         return false;
@@ -1390,101 +1425,56 @@ export function useAppController() {
         candidateSettings.activePrompt === latestSettings.activePrompt
       );
     };
-    const abandonStagedSnapshot = async (
-      snapshot: AiConversationAttachment,
-    ) => {
-      if (visionControlPollInFlight.current?.requestId === requestId) {
-        visionControlPollInFlight.current = null;
-      }
-      await beichenRuntime
-        .discardAttachment(snapshot.attachmentId)
-        .catch(() => undefined);
-    };
-    let pollSessionId: string | null = null;
-    try {
-      const snapshot = await beichenRuntime.stageScreenCapture(
+    const workspace = current.privateSystems.value.workspacePage;
+    const mode = current.privateSystems.value.mode;
+    visionControlPoll.run({
+      requestId: () => `${VISION_CONTROL_SENTINEL_REQUEST_PREFIX}${conversationRandomHex(8)}`,
+      isCurrent: pollStillCurrent,
+      capture: (requestId) => beichenRuntime.stageScreenCapture(
         latestSettings.sentinelResolution,
         latestSettings.captureObject,
         targetId,
-      );
-      if (!pollStillCurrent()) {
-        await abandonStagedSnapshot(snapshot);
-        return;
-      }
-      const prompt = buildVisionControlActiveRequest({
-        enabled: true,
-        modeName: latestSettings.modeName,
-        activePrompt: latestSettings.activePrompt,
-        hasSnapshot: true,
-      });
-      const safePersonId = String(personId)
-        .replace(/[^A-Za-z0-9._-]/g, "_")
-        .slice(0, 96);
-      const sessionId = `${VISION_CONTROL_SENTINEL_SESSION_PREFIX}${safePersonId}-${requestId}`;
-      pollSessionId = sessionId;
-      visionControlActivePollSession.current = sessionId;
-      const workspace = current.privateSystems.value.workspacePage;
-      const activityContext = buildActivityContextEnvelope(
-        {
-          surfaceKind: "system_surface",
-          surfaceId: "system:vision_control:active_poll",
-          title: "视觉模块主动轮询",
-          component: null,
-          scope: "system",
-          moduleId: "system.vision_control",
-        },
-        current.auth.value,
-        current.privateSystems.value.mode,
-        [],
-        null,
-        {
-          workspace_id: workspace.workspace_id,
-          display_name: workspace.display_name,
-        },
-      );
-      if (!pollStillCurrent()) {
-        if (visionControlActivePollSession.current === sessionId) {
-          visionControlActivePollSession.current = null;
-        }
-        await abandonStagedSnapshot(snapshot);
-        return;
-      }
-      const accepted = await beichenRuntime.send(
-        requestId,
-        sessionId,
-        "",
-        [],
-        {
-          ...activityContext,
-          projection: {
-            ...activityContext.projection,
-            fields: [...activityContext.projection.fields, ...prompt.observationFields],
+        { observationId, requestId },
+      ),
+      prepare: (requestId, snapshot) => {
+        const prompt = buildVisionControlActiveRequest({
+          enabled: true,
+          activePrompt: latestSettings.activePrompt.trim()
+            ? latestSettings.activePrompt
+            : defaultVisionControlSettings.activePrompt,
+          hasSnapshot: true,
+        });
+        const activityContext = buildActivityContextEnvelope(
+          {
+            surfaceKind: "system_surface",
+            surfaceId: "system:vision_control:active_poll",
+            title: "视觉模块主动轮询",
+            component: null,
+            scope: "system",
+            moduleId: "system.vision_control",
           },
-        },
-        { speechInput: false, speechOutput: false },
-        { text: prompt.text, attachments: [snapshot] },
-      );
-      if (accepted.request_id !== requestId) {
-        throw new Error("Beichen vision-control poll identity mismatch");
-      }
-      if (!pollStillCurrent()) {
-        await beichenRuntime.cancel(requestId).catch(() => undefined);
-        if (visionControlPollInFlight.current?.requestId === requestId) {
-          visionControlPollInFlight.current = null;
-        }
-        if (visionControlActivePollSession.current === sessionId) {
-          visionControlActivePollSession.current = null;
-        }
-      }
-    } catch (error: unknown) {
-      if (visionControlPollInFlight.current?.requestId === requestId) {
-        visionControlPollInFlight.current = null;
-      }
-      if (visionControlActivePollSession.current === pollSessionId) {
-        visionControlActivePollSession.current = null;
-      }
-      throw error;
-    }
+          auth,
+          mode,
+          [],
+          null,
+          { workspace_id: workspace.workspace_id, display_name: workspace.display_name },
+        );
+        return () => beichenRuntime.sendVisionControlPoll(
+          requestId,
+          observationId,
+          snapshot,
+          {
+            ...activityContext,
+            projection: {
+              ...activityContext.projection,
+              fields: [...activityContext.projection.fields, ...prompt.observationFields],
+            },
+          },
+          prompt.text,
+        );
+      },
+      targetUnavailable: (isCurrent) => stopUnavailableVisionObservation(observationId, isCurrent),
+    });
   }
 
   async function sendAiMessage(
@@ -1493,8 +1483,26 @@ export function useAppController() {
     activityContext: ActivityContextEnvelope,
     includeCurrentPageInfo = state.aiFloating.currentPageInfoEnabled,
     preserveComposer = false,
+    expectedInteraction?: AiConversationInteractionTarget,
   ) {
-    return submitAiMessage(text, attachments, activityContext, includeCurrentPageInfo, false, "conversation", preserveComposer);
+    const sessionId = aiSessionId;
+    let releaseDraft: (() => void) | undefined;
+    if (!preserveComposer && sessionId !== null) {
+      const current = latestState.current.aiFloating;
+      if (current.activeSessionId !== sessionId || current.stagingAttachments ||
+        attachments.length !== current.pendingAttachments.length || attachments.some((item, index) => {
+          const expected = current.pendingAttachments[index];
+          return expected === undefined || item.attachmentId !== expected.attachmentId || item.transferId !== expected.transferId;
+        })) return false;
+      const release = aiDraftAttachmentMutations.claim(aiDraftAttachmentMutationKey(sessionId));
+      if (release === null) return false;
+      releaseDraft = release;
+    }
+    try {
+      return await submitAiMessage(text, attachments, activityContext, includeCurrentPageInfo, false, "conversation", preserveComposer, undefined, expectedInteraction, releaseDraft);
+    } finally {
+      releaseDraft?.();
+    }
   }
 
   async function sendPlanningAnalysis(text: string, activityContext: ActivityContextEnvelope): Promise<boolean> {
@@ -1514,6 +1522,14 @@ export function useAppController() {
     return conversation.activeRequestId !== null || conversation.pendingRequestIds.length > 0 || conversation.pendingInteraction !== null;
   }
 
+  function isCurrentAiInteraction(target: AiConversationInteractionTarget, sessionId: string | null) {
+    const current = latestState.current.aiFloating;
+    return sessionId !== null && current.activeSessionId === sessionId &&
+      current.pendingInteraction?.runId === target.runId &&
+      current.pendingInteraction.interactionId === target.interactionId &&
+      current.interactionResponseRequestId === null;
+  }
+
   async function submitAiMessage(
     text: string,
     attachments: ReadonlyArray<AiConversationAttachment>,
@@ -1523,6 +1539,8 @@ export function useAppController() {
     intent: "conversation" | "planning_analysis" = "conversation",
     preserveComposer = false,
     automaticVoice?: ScopedVoiceSubmission,
+    expectedInteraction?: AiConversationInteractionTarget,
+    onDraftTaken?: () => void,
   ): Promise<boolean> {
     if (
       state.privateSystems.status !== "ready" ||
@@ -1539,6 +1557,8 @@ export function useAppController() {
     const sourceIsCurrent = () =>
       projectionGenerationRef.current === projectionGeneration && activeAiHistoryScope.current === personId && activeAiHistoryWorkspaceId.current === workspaceId;
     if (!sourceIsCurrent()) return false;
+    if (!preserveComposer && onDraftTaken === undefined &&
+      aiDraftAttachmentMutations.isLocked(aiDraftAttachmentMutationKey(initialSession))) return false;
     const checkVoiceSubmission = () => {
       if (automaticVoice === undefined) return;
       if (initialSession !== automaticVoice.sessionId || !automaticVoice.isCurrent() || !sourceIsCurrent()) {
@@ -1551,6 +1571,11 @@ export function useAppController() {
     const repairMode = conversationMode === "repair";
     const richMediaEnabled = conversationMode === "normal";
     const pendingInteraction = automaticVoice === undefined ? state.aiFloating.pendingInteraction : null;
+    if (expectedInteraction !== undefined &&
+      (pendingInteraction?.runId !== expectedInteraction.runId || pendingInteraction.interactionId !== expectedInteraction.interactionId)) {
+      return false;
+    }
+    if (pendingInteraction !== null && !isCurrentAiInteraction(pendingInteraction, initialSession)) return false;
     if (intent === "planning_analysis" && (conversationMode !== "normal" || pendingInteraction !== null)) return false;
     if (pendingInteraction?.kind === "confirmation") return false;
     if (
@@ -1656,7 +1681,6 @@ export function useAppController() {
     let contextText = visionEnabled
       ? buildVisionControlUserPrefix({
           enabled: true,
-          modeName: visionSettings.modeName,
           passivePrompt: visionSettings.passivePrompt,
           hasSnapshot: false,
         })
@@ -1707,7 +1731,6 @@ export function useAppController() {
           }
           contextText = buildVisionControlUserPrefix({
             enabled: true,
-            modeName: visionSettings.modeName,
             passivePrompt: visionSettings.passivePrompt,
             hasSnapshot: true,
           });
@@ -1742,21 +1765,23 @@ export function useAppController() {
       throw error;
     }
     const requestId = `conversation-${conversationRandomHex(8)}`;
-    dispatch({
-      type: "desktop.ai",
-      action: {
-        type: "ai.request_started",
-        requestId,
-        sessionId,
-        createdAtUnixMs: Date.now(),
-        text,
-        attachments: visibleAttachments,
-        ...(preserveComposer ? { preserveComposer: true } : {}),
-        ...(pendingInteraction === null
-          ? {}
-          : { interactionId: pendingInteraction.interactionId }),
-      },
-    });
+    const requestStarted = {
+      type: "ai.request_started",
+      requestId,
+      sessionId,
+      createdAtUnixMs: Date.now(),
+      text,
+      attachments: visibleAttachments,
+      ...(preserveComposer ? { preserveComposer: true } : {}),
+      ...(pendingInteraction === null
+        ? {}
+        : { interactionId: pendingInteraction.interactionId }),
+    } as const;
+    if (onDraftTaken === undefined) dispatchAi(requestStarted);
+    else {
+      dispatchAiComposer(requestStarted);
+      onDraftTaken();
+    }
     let invokingNative = false;
     try {
       const wireAttachments = richMediaEnabled ? visibleAttachments : [];
@@ -1841,16 +1866,23 @@ export function useAppController() {
   async function respondAiInteraction(
     decision: "accepted" | "rejected" | "cancelled",
     activityContext: ActivityContextEnvelope,
-    includeCurrentPageInfo = state.aiFloating.currentPageInfoEnabled,
+    includeCurrentPageInfo: boolean,
+    expectedInteraction: AiConversationInteractionTarget,
+    decisionFeedback = "",
   ) {
     const pending = state.aiFloating.pendingInteraction;
     const sessionId = state.aiFloating.activeSessionId;
     const submissionKey = JSON.stringify([aiPersonId, aiWorkspaceId, sessionId]);
+    const feedback = decisionFeedback.trim();
     if (
       pending === null ||
+      pending.runId !== expectedInteraction.runId ||
+      pending.interactionId !== expectedInteraction.interactionId ||
+      !isCurrentAiInteraction(expectedInteraction, sessionId) ||
       (pending.expiresAtUnixMs !== null &&
         pending.expiresAtUnixMs <= Date.now()) ||
       (pending.kind === "input" && decision !== "cancelled") ||
+      (feedback.length > 0 && (decision === "cancelled" || Array.from(feedback).length > AI_INTERACTION_FEEDBACK_MAX_LENGTH)) ||
       aiSubmissionInFlight.current.has(submissionKey) ||
       state.privateSystems.status !== "ready" ||
       !state.privateSystems.value.mode.capability_policy.personal_beichen ||
@@ -1860,7 +1892,11 @@ export function useAppController() {
     }
     const personId = authenticatedStatus?.person_id;
     if (personId === null || personId === undefined) return;
-    if (sessionId === null) return;
+    if (sessionId === null ||
+      projectionGenerationRef.current !== projectionGeneration ||
+      activeAiHistoryScope.current !== personId ||
+      activeAiHistoryWorkspaceId.current !== state.privateSystems.value.workspacePage.workspace_id) return;
+    const decisionLabel = decision === "accepted" ? "确认执行" : decision === "rejected" ? "拒绝执行" : "取消任务";
     const requestId = `conversation-${conversationRandomHex(8)}`;
     aiSubmissionInFlight.current.add(submissionKey);
     dispatch({
@@ -1870,13 +1906,9 @@ export function useAppController() {
         requestId,
         sessionId,
         createdAtUnixMs: Date.now(),
-        text:
-          decision === "accepted"
-            ? "确认执行"
-            : decision === "rejected"
-              ? "拒绝执行"
-              : "取消任务",
+        text: feedback ? `${decisionLabel}：${feedback}` : decisionLabel,
         attachments: [],
+        preserveComposer: true,
         interactionId: pending.interactionId,
       },
     });
@@ -1889,6 +1921,7 @@ export function useAppController() {
           interactionId: pending.interactionId,
           kind: pending.kind,
           decision,
+          ...(feedback ? { decisionFeedback: feedback } : {}),
         },
         "",
         [],
@@ -1906,6 +1939,7 @@ export function useAppController() {
         action: {
           type: "ai.request_submit_failed",
           requestId,
+          preserveComposer: true,
           code: stableBeichenErrorCode(error, "beichen.request_failed"),
         },
       });
@@ -2060,6 +2094,9 @@ export function useAppController() {
   }
 
   async function pickAiAttachments(kind: AiAttachmentMediaKind) {
+    const current = latestState.current.aiFloating;
+    if (current.activeSessionId !== aiSessionId || projectionGenerationRef.current !== projectionGeneration ||
+      aiDraftAttachmentMutations.isLocked(aiDraftAttachmentMutationKey(aiSessionId))) return;
     const conversationMode = beichenConversationModeFor(aiPersonId);
     if (conversationMode !== "normal") {
       dispatchAiAttachmentError(
@@ -2069,19 +2106,16 @@ export function useAppController() {
       );
       return;
     }
-    if (state.aiFloating.stagingAttachments) {
+    if (current.stagingAttachments) {
       return;
     }
     if (
-      !hasAiAttachmentCapacity(state.aiFloating.pendingAttachments.length, 1)
+      !hasAiAttachmentCapacity(current.pendingAttachments.length, 1)
     ) {
       dispatchAiAttachmentError("beichen.attachment_limit_exceeded");
       return;
     }
-    dispatch({
-      type: "desktop.ai",
-      action: { type: "ai.attachments_staging_started" },
-    });
+    dispatchAiComposer({ type: "ai.attachments_staging_started" }, aiSessionId ?? undefined);
     try {
       const selection = await selectSystemFiles(
         aiAttachmentPickerRequest(kind),
@@ -2109,8 +2143,9 @@ export function useAppController() {
       activeAiHistoryScope.current === aiHistoryScope && activeAiHistoryWorkspaceId.current === aiWorkspaceId;
     const current = latestState.current.aiFloating;
     if (sessionId === null || !sourceCurrent() || current.activeSessionId !== sessionId || current.stagingAttachments ||
+      aiDraftAttachmentMutations.isLocked(aiDraftAttachmentMutationKey(sessionId)) ||
       !hasAiAttachmentCapacity(current.pendingAttachments.length, 1) || beichenConversationModeFor(aiPersonId) !== "normal") return;
-    dispatchAi({ type: "ai.attachments_staging_started" }, sessionId);
+    dispatchAiComposer({ type: "ai.attachments_staging_started" }, sessionId);
     try {
       const attachment = await beichenRuntime.stagePastedImage(image, sessionId);
       if (!sourceCurrent() || beichenConversationModeFor(aiPersonId) !== "normal") {
@@ -2127,6 +2162,9 @@ export function useAppController() {
   }
 
   async function dropAiAttachments(paths: ReadonlyArray<string>) {
+    const current = latestState.current.aiFloating;
+    if (current.activeSessionId !== aiSessionId || projectionGenerationRef.current !== projectionGeneration ||
+      aiDraftAttachmentMutations.isLocked(aiDraftAttachmentMutationKey(aiSessionId))) return;
     const conversationMode = beichenConversationModeFor(aiPersonId);
     if (conversationMode !== "normal") {
       dispatchAiAttachmentError(
@@ -2136,22 +2174,19 @@ export function useAppController() {
       );
       return;
     }
-    if (paths.length === 0 || state.aiFloating.stagingAttachments) {
+    if (paths.length === 0 || current.stagingAttachments) {
       return;
     }
     if (
       !hasAiAttachmentCapacity(
-        state.aiFloating.pendingAttachments.length,
+        current.pendingAttachments.length,
         paths.length,
       )
     ) {
       dispatchAiAttachmentError("beichen.attachment_limit_exceeded");
       return;
     }
-    dispatch({
-      type: "desktop.ai",
-      action: { type: "ai.attachments_staging_started" },
-    });
+    dispatchAiComposer({ type: "ai.attachments_staging_started" }, aiSessionId ?? undefined);
     try {
       const selection = await registerDroppedSystemFiles(
         aiAttachmentPickerRequest("file"),
@@ -2228,8 +2263,30 @@ export function useAppController() {
   }
 
   async function removeAiAttachment(attachment: AiConversationAttachment) {
-    const action = await discardPendingAiAttachment(beichenRuntime, attachment);
-    if (aiAvatarPersonId.current === aiPersonId) dispatchAi(action, aiSessionId ?? undefined);
+    const sessionId = aiSessionId;
+    const sourceCurrent = () => aiAvatarPersonId.current === aiPersonId && projectionGenerationRef.current === projectionGeneration &&
+      activeAiHistoryScope.current === aiHistoryScope && activeAiHistoryWorkspaceId.current === aiWorkspaceId;
+    const current = latestState.current.aiFloating;
+    if (aiHistoryScope === null || sessionId === null || !sourceCurrent() ||
+      current.historyScope !== aiHistoryScope || current.activeSessionId !== sessionId) return;
+    const release = aiDraftAttachmentMutations.claim(aiDraftAttachmentMutationKey(sessionId));
+    if (release === null) return;
+    try {
+      const action = await discardOwnedAiDraftAttachment(beichenRuntime, current, attachment);
+      if (action === null) return;
+      const latest = latestState.current;
+      if (latest.attempts.privateSystems !== state.attempts.privateSystems || latest.auth.status !== "ready" ||
+        !isAuthenticated(latest.auth.value) || latest.auth.value.person_id !== aiPersonId ||
+        latest.auth.value.personal_workspace_id !== authenticatedStatus?.personal_workspace_id) return;
+      // View changes do not undo an exact release, but its failure is shown only in the original projection.
+      if (action.type === "ai.attachment_discard_failed" && !sourceCurrent()) return;
+      const origin = latest.aiFloating.activeSessionId === sessionId ? latest.aiFloating : latest.aiSessions.get(sessionId);
+      if (origin?.historyScope === aiHistoryScope && findAiDraftAttachment(origin, attachment) !== undefined) {
+        dispatchAiComposer(action, sessionId);
+      }
+    } finally {
+      release();
+    }
   }
 
   async function saveAiAttachment(attachment: AiConversationAttachment) {
@@ -2277,10 +2334,10 @@ export function useAppController() {
     forceReload = false,
   ) {
     const current = latestState.current;
+    const previous = workspaceSwitchInFlight.current;
     if (
-      workspaceSwitchInFlight.current !== null ||
-      current.busy.logout ||
-      current.busy.workspace ||
+      current.busy.logout || exitPlanActive.current ||
+      (!previous?.connecting && (previous !== null || current.busy.workspace)) ||
       current.privateSystems.status !== "ready"
     ) {
       if (forceReload && current.privateSystems.status === "ready") {
@@ -2301,8 +2358,11 @@ export function useAppController() {
       }
       return;
     }
-    const currentWorkspaceId =
-      current.privateSystems.value.workspacePage.workspace_id;
+    if (previous?.connecting) {
+      if (!forceReload && previous.target === workspaceId) return;
+      cancelWorkspaceConnection();
+    }
+    const currentWorkspaceId = current.privateSystems.value.workspacePage.workspace_id;
     if (
       currentWorkspaceId === workspaceId &&
       !forceReload &&
@@ -2311,11 +2371,15 @@ export function useAppController() {
       return;
     workspaceProjectionRefreshGuard.current.invalidateAll();
     const epoch = workspaceProjectionRefreshGuard.current.captureEpoch();
+    const flight = { target: workspaceId, connecting: false };
     const isCurrent = () =>
+      workspaceSwitchInFlight.current === flight &&
       workspaceProjectionRefreshGuard.current.isCurrentEpoch(epoch);
-    const flight = {};
     workspaceSwitchInFlight.current = flight;
     const currentPage = current.privateSystems.value.workspacePage;
+    const entry = current.privateSystems.value.workspaces.entries.find(
+      (item) => item.workspace_id === workspaceId,
+    );
     if (forceReload) {
       disposeAllComponentInstanceResources();
       remoteComponentRuntime.bindContext(
@@ -2344,8 +2408,24 @@ export function useAppController() {
       const result = await switchWorkspaceProjection({
         currentWorkspaceId,
         targetWorkspaceId: workspaceId,
-        switchWorkspace: (target) =>
-          workspaceRuntime.activate(target, connectionState),
+        switchWorkspace: (target) => target !== workspaceId
+          ? workspaceRuntime.switchTo(target)
+          : workspaceRuntime.activate(target, connectionState, {
+              disconnected: entry !== undefined &&
+                entry.kind !== "local_personal" && entry.connection_state !== "connected",
+              isCurrent,
+              setConnecting(connecting) {
+                // A forced identity refresh cannot expose the old projection again.
+                if (forceReload) return;
+                flight.connecting = connecting;
+                setPendingWorkspace(connecting ? {
+                  name: entry?.display_name ?? "工作区",
+                  cancel() {
+                    if (isCurrent()) cancelWorkspaceConnection();
+                  },
+                } : null);
+              },
+            }),
         listWorkspaces: () => workspaceRuntime.list(),
         loadWorkspacePage: (target) => workspacePageRuntime.get(target),
         layoutIdForWorkspace: desktopLayoutIdForWorkspace,
@@ -2398,6 +2478,7 @@ export function useAppController() {
     } finally {
       if (workspaceSwitchInFlight.current === flight) {
         workspaceSwitchInFlight.current = null;
+        setPendingWorkspace(null);
       }
     }
   }
@@ -2619,8 +2700,13 @@ export function useAppController() {
     requestedViewportStyleId: string | null = null,
     resourceUseId: string | null = null,
   ): Promise<ComponentCatalogOpenResult> {
-    return windowLifecycleOperations.run(() =>
+    const opening = latestState.current;
+    const workspaceEpoch = workspaceProjectionRefreshGuard.current.captureEpoch();
+    return windowLifecycleOperations.run((lifecycle) =>
       openCatalogComponentNow(
+        lifecycle,
+        opening,
+        workspaceEpoch,
         componentId,
         requestedInstanceId,
         createNew,
@@ -2631,26 +2717,45 @@ export function useAppController() {
   }
 
   async function openCatalogComponentNow(
+    lifecycle: WindowLifecycleOperationContext,
+    opening: AppState,
+    workspaceEpoch: number,
     componentId: string,
     requestedInstanceId: string | null = null,
     createNew = false,
     requestedViewportStyleId: string | null = null,
     resourceUseId: string | null = null,
   ): Promise<ComponentCatalogOpenResult> {
-    if (state.busy.component || state.privateSystems.status !== "ready") {
+    if (opening.busy.component || opening.privateSystems.status !== "ready") {
       return { status: "failed" };
     }
-    const workspacePage = state.privateSystems.value.workspacePage;
-    const openingLayoutEpoch = state.windowManager.layoutEpoch;
-    const openingContextCurrent = () => {
+    const workspacePage = opening.privateSystems.value.workspacePage;
+    const targetDesktopId = opening.windowManager.activeDesktopId;
+    const openingProjectionCurrent = () => {
       const current = latestState.current;
       return (
+        workspaceProjectionRefreshGuard.current.isCurrentEpoch(workspaceEpoch) &&
         current.privateSystems.status === "ready" &&
         current.privateSystems.value.workspacePage.workspace_id ===
           workspacePage.workspace_id &&
-        current.windowManager.layoutEpoch === openingLayoutEpoch
+        current.windowManager.layoutEpoch === opening.windowManager.layoutEpoch &&
+        current.windowManager.activeDesktopId === targetDesktopId
       );
     };
+    const openingContextCurrent = () =>
+      openingProjectionCurrent() &&
+      workspaceSwitchInFlight.current?.connecting !== false &&
+      !identityLogoutInFlight.current &&
+      !exitPlanActive.current &&
+      !exitRecovery.current.terminalPending;
+    if (!openingContextCurrent()) return { status: "failed" };
+    const assertOpeningContext = () => {
+      if (!openingContextCurrent()) throw new Error("remote.request_context_changed");
+    };
+    const awaitPreparation = <T>(response: Promise<T>): Promise<T> =>
+      workspacePage.kind === "local_personal"
+        ? response
+        : lifecycle.awaitRemotePreparation(response);
     const declared = workspacePage.components.find(
       (component) => component.component_id === componentId,
     );
@@ -2671,7 +2776,8 @@ export function useAppController() {
     dispatch({ type: "command.started", command: "component" });
     let retainedInstanceId: string | null = null;
     try {
-      const catalog = await componentRuntime.catalog();
+      const catalog = await awaitPreparation(componentRuntime.catalog());
+      assertOpeningContext();
       const registration = catalog.components.find(
         (component) => component.component_id === componentId,
       );
@@ -2684,7 +2790,6 @@ export function useAppController() {
         if (requestedInstanceId === null || createNew) {
           throw new Error("resource reservation projection invalid");
         }
-        const targetDesktopId = state.windowManager.activeDesktopId;
         const selectedViewportStyle = resolveComponentWindowViewportStyle(
           registration,
           defaultViewId,
@@ -2701,6 +2806,7 @@ export function useAppController() {
           selectedViewportStyle.viewport_style_id,
         );
         if (
+          !openingContextCurrent() ||
           !latestState.current.windowManager.desktops.some(
             (desktop) => desktop.desktopId === targetDesktopId,
           )
@@ -2725,6 +2831,7 @@ export function useAppController() {
             managerWithProjection,
             "组件视窗已打开，但布局尚未保存。请重新载入布局后再试。",
           );
+          if (!openingProjectionCurrent()) return { status: "failed" };
           if (savedRevision === null) {
             void recordYichenDiagnostic({
               code: "component.projection_restore_deferred",
@@ -2742,6 +2849,7 @@ export function useAppController() {
         return { status: "opened", instanceId: binding.instance_id };
       }
       const listed = await componentRuntime.list();
+      assertOpeningContext();
       let instance =
         requestedInstanceId === null
           ? createNew
@@ -2771,12 +2879,11 @@ export function useAppController() {
             "resume",
           )
         ).instance;
+        assertOpeningContext();
       }
       if (instance === undefined) {
-        const created = await componentRuntime.create(
-          catalog.catalog,
-          componentId,
-          createNew,
+        const created = await awaitPreparation(
+          componentRuntime.create(catalog.catalog, componentId, createNew),
         );
         if (
           created.instance === null ||
@@ -2786,11 +2893,11 @@ export function useAppController() {
         }
         instance = created.instance;
         retainedInstanceId = instance.instance_id;
+        assertOpeningContext();
       }
       if (instance.state !== "active") {
         throw new Error("component instance is not active");
       }
-      const targetDesktopId = state.windowManager.activeDesktopId;
       const currentProjection = latestState.current.windowManager.windows.find(
         (window) =>
           window.kind === "component_view" &&
@@ -2809,8 +2916,8 @@ export function useAppController() {
         throw new Error("component viewport style unavailable");
       }
       const savedProjection = pendingComponentProjections(
-        state.windowManager,
-        state.windowManager.activeDesktopId,
+        latestState.current.windowManager,
+        targetDesktopId,
         true,
       ).find(
         (projection) =>
@@ -2830,7 +2937,10 @@ export function useAppController() {
               ),
             controlInstance: (instanceId, expectedRevision) =>
               componentRuntime.control(instanceId, expectedRevision, "resume"),
-            activate: (...args) => componentRuntime.activate(...args),
+            activate: (...args) => {
+              assertOpeningContext();
+              return awaitPreparation(componentRuntime.activate(...args));
+            },
             release: (bindingId, expectedRevision) =>
               componentRuntime.release(bindingId, expectedRevision),
             transition: (ownerComponentId, instanceId, operation) =>
@@ -2880,12 +2990,14 @@ export function useAppController() {
           return { status: "opened", instanceId: rebound.binding.instance_id };
         }
         if (restored.permanent.length > 0) {
+          assertOpeningContext();
           const failure = restored.permanent[0];
           const cleanup = await commitPendingComponentProjectionRemoval(
-            state.windowManager,
+            latestState.current.windowManager,
             savedProjection,
             saveLayout,
           );
+          if (!openingProjectionCurrent()) throw new Error("remote.request_context_changed");
           if (cleanup.disposition !== "committed") {
             if (cleanup.disposition === "deferred") {
               void recordYichenDiagnostic({
@@ -2929,14 +3041,18 @@ export function useAppController() {
           throw new Error("component projection restoration deferred");
         }
       }
-      const activate = () =>
-        componentRuntime.activate(
-          instance.instance_id,
-          instance.revision,
-          defaultViewId,
-          targetDesktopId,
-          selectedViewportStyle.viewport_style_id,
+      const activate = () => {
+        assertOpeningContext();
+        return awaitPreparation(
+          componentRuntime.activate(
+            instance.instance_id,
+            instance.revision,
+            defaultViewId,
+            targetDesktopId,
+            selectedViewportStyle.viewport_style_id,
+          ),
         );
+      };
       const binding =
         existingInstanceState === null
           ? await activate()
@@ -2954,7 +3070,12 @@ export function useAppController() {
               },
             );
       if (!openingContextCurrent()) {
-        await compensateUnmaterializedBinding(binding, componentId);
+        if (
+          currentProjection?.kind !== "component_view" ||
+          currentProjection.bindingId !== binding.binding_id
+        ) {
+          await compensateUnmaterializedBinding(binding, componentId);
+        }
         throw new Error("remote.request_context_changed");
       }
       if (
@@ -2982,6 +3103,7 @@ export function useAppController() {
           managerWithProjection,
           "组件视窗已打开，但布局尚未保存。请重新载入布局后再试。",
         );
+        if (!openingProjectionCurrent()) return { status: "failed" };
         if (savedRevision === null) {
           void recordYichenDiagnostic({
             code: "component.projection_restore_deferred",
@@ -2998,7 +3120,10 @@ export function useAppController() {
       }
       return { status: "opened", instanceId: binding.instance_id };
     } catch (cause) {
-      if (!openingContextCurrent()) return { status: "failed" };
+      if (!openingContextCurrent()) {
+        dispatch({ type: "command.finished", command: "component" });
+        return { status: "failed" };
+      }
       const message =
         componentInstanceCapacityErrorText(cause) ??
         runtimeErrorText(cause, "无法打开组件");
@@ -3204,6 +3329,7 @@ export function useAppController() {
     controlCatalogComponent,
     selectSystemTool,
     selectWorkspace,
+    pendingWorkspace,
     updateWorkspaceDirectory,
     refreshWorkspaceProjection,
     dispatchSettings,
@@ -3215,6 +3341,7 @@ export function useAppController() {
     dispatchAi,
     selectAiSession,
     aiSessionDirectoryEpoch,
+    aiDraftAttachmentsLocked: lockedAiDraftAttachments.has(aiDraftAttachmentMutationKey(aiSessionId)),
     selectConversationProjection,
     selectedConversationProjection: selectedConversationProjection?.owner === projectionOwner ? selectedConversationProjection.session : null,
     registerVisibleAiConversation,
@@ -3432,11 +3559,13 @@ function fromHistoryMessage(value: {
             }),
           ),
         ];
+  const nativePublicBody = isWholeNativeHistoryBody(value.role, value.text, value.blocks?.length ?? 0, rawBlocks, progress);
   return {
     id: value.message_id,
     requestId: value.request_id,
     role: value.role,
     blocks: normalizeConversationBlocks(rawBlocks, progress),
+    ...(nativePublicBody ? { nativePublicBody: true } : {}),
     createdAtUnixMs: value.created_at_unix_ms,
     attachments,
   };
@@ -3485,14 +3614,6 @@ function conversationRandomHex(byteLength: number): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
     "",
   );
-}
-
-function isVisionControlSentinelSession(sessionId: string): boolean {
-  return sessionId.startsWith(VISION_CONTROL_SENTINEL_SESSION_PREFIX);
-}
-
-function isVisionControlSentinelRequest(requestId: string): boolean {
-  return requestId.startsWith(VISION_CONTROL_SENTINEL_REQUEST_PREFIX);
 }
 
 function handleRuntimeEvent(

@@ -67,6 +67,7 @@ _MAX_CACHED_INDEXES = 32
 _MAX_INDEX_BYTES = 8 * 1024 * 1024
 _MAX_ROLLOUT_READ_BYTES = 16 * 1024 * 1024
 _EVENT_FIELDS = {"version", "sequence", "event_id", "kind", "payload"}
+HISTORY_EVENT_VERSIONS = (1, 2)
 
 
 def require_id(value: str) -> str:
@@ -169,16 +170,40 @@ def _kind_valid(kind: object) -> bool:
     return type(kind) is str and 1 <= len(kind) <= 80
 
 
-def _decode_event(line: bytes, sequence: int) -> dict:
+def _event_version(kind: str, payload: dict) -> int:
+    if kind == "queue.state":
+        entry = payload.get("_entry")
+        if "_promotion" in payload or (type(entry) is dict and "_question_ui" in entry):
+            return 2
+    if (kind == "turn.command" and "question_reply" in payload
+            or kind == "turn.state" and "workbench_question" in payload):
+        return 2
+    if kind in {"approval.requested", "approval.resolved"}:
+        preview = payload.get("preview")
+        if ({"reviewer_reason", "_reviewer_reason_subject", "_approval_preview_subject", "feedback_pending"} & payload.keys()
+                or (kind == "approval.requested" and type(preview) is dict and "model_explanation" in preview)):
+            return 2
+    if (kind == "tool.state" and payload.get("state") == "approval_feedback_pending"
+            or kind == "item.completed" and payload.get("status") == "approval_feedback_pending"):
+        return 2
+    return 1
+
+
+def _decode_event(line: bytes, sequence: int | None) -> dict:
     if not 0 < len(line) <= MAX_EVENT_BYTES or not line.endswith(b"\n"):
         raise HistoryError("conversation.history_incomplete")
     try:
         event = _load_json(line)
         if (type(event) is not dict or event.keys() != _EVENT_FIELDS
-                or type(event["version"]) is not int or event["version"] != 1
-                or type(event["sequence"]) is not int or event["sequence"] != sequence
+                or type(event["version"]) is not int or event["version"] not in HISTORY_EVENT_VERSIONS
+                or type(event["sequence"]) is not int or event["sequence"] < 1
+                or (sequence is not None and event["sequence"] != sequence)
                 or not _kind_valid(event["kind"]) or type(event["payload"]) is not dict):
             raise ValueError("invalid event envelope")
+        # Some development histories already carry these fields under v1.
+        # Read them in place; only new extension frames use the v2 tag.
+        if event["version"] == 2 and _event_version(event["kind"], event["payload"]) != 2:
+            raise ValueError("invalid history extension")
         require_id(event["event_id"])
     except (ValueError, HistoryError, RecursionError) as error:
         raise HistoryError("conversation.history_invalid") from error
@@ -202,6 +227,40 @@ class EventPage:
     next_sequence: int
     has_more: bool
     tail_incomplete: bool = False
+
+
+def _read_window_ending_at(stream, end: int, limit: int, *, count: int | None) -> EventPage:
+    # One extra full event covers a crash fragment; one byte finds its delimiter.
+    start = max(0, end - MAX_PAGE_BYTES - MAX_EVENT_BYTES - 1)
+    stream.seek(start)
+    block = stream.read(end - start)
+    if len(block) != end - start:
+        raise HistoryError("conversation.history_changed")
+    complete_end = len(block) if not block or block.endswith(b"\n") else block.rfind(b"\n") + 1
+    incomplete = complete_end != len(block)
+    if incomplete and (count is not None or len(block) - complete_end > MAX_EVENT_BYTES
+                       or (start and not complete_end)):
+        raise HistoryError("conversation.history_invalid")
+    cursor = count
+    events = []
+    position = complete_end
+    while position and len(events) < limit:
+        delimiter = block.rfind(b"\n", 0, position - 1)
+        if delimiter < 0 and start:
+            break
+        first = delimiter + 1
+        if complete_end - first > MAX_PAGE_BYTES:
+            break
+        event = _decode_event(block[first:position], None if cursor is None else cursor - len(events))
+        if cursor is None:
+            cursor = event["sequence"]
+        if (event["sequence"] == 1) != (start + first == 0):
+            raise HistoryError("conversation.history_invalid")
+        events.append(event)
+        position = first
+    if complete_end and not events:
+        raise HistoryError("conversation.history_invalid")
+    return EventPage(tuple(reversed(events)), cursor or 0, False, incomplete)
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,6 +325,8 @@ class _HistoryIndex:
     recorded_usage_turns: set[tuple[str, str]] = field(default_factory=set)
     usage_steps: set[str] = field(default_factory=set)
     model_usage_gaps: set[str] = field(default_factory=set)
+    workbench_context_position: int = 0
+    workbench_compactions: dict[str, int] = field(default_factory=dict)
 
     def note(self, event: dict, *, offset: int, rollout_checked: bool = False, timing=()) -> None:
         sequence, kind, payload = event["sequence"], event["kind"], event["payload"]
@@ -352,6 +413,8 @@ class _HistoryIndex:
         request_id = payload.get("request_id")
         if kind == "turn.command" and type(request_id) is str and _ID.fullmatch(request_id):
             self.receipt_positions.setdefault(request_id, sequence)
+        if kind == "context.state":
+            self.workbench_context_position = sequence
         approval_id = payload.get("approval_id")
         if type(approval_id) is str and _ID.fullmatch(approval_id):
             if kind == "approval.requested":
@@ -384,6 +447,8 @@ class _HistoryIndex:
         if (kind == "turn.command" and payload.get("action") in ("start", "queue", "context.compact")
                 and payload.get("disposition") in ("accepted", "queued")):
             self.unsettled_turns.setdefault(turn_id, (epoch, "queued"))
+            if payload["action"] == "context.compact":
+                self.workbench_compactions[turn_id] = sequence
             if payload.get("action") == "start" and isinstance(payload.get("continuation_of"), dict):
                 owner = payload.get("_continuation_owner")
                 if isinstance(owner, str):
@@ -392,6 +457,7 @@ class _HistoryIndex:
             state = payload.get("state")
             if state in ("completed", "failed", "interrupted", "unknown"):
                 prior = self.unsettled_turns.pop(turn_id, None)
+                self.workbench_compactions.pop(turn_id, None)
                 self.last_terminal_turn = (sequence, offset) if prior is not None and prior[0] == epoch else None
                 owner = payload.get("_continuation_owner")
                 if (self.last_terminal_turn is not None and state == "failed" and payload.get("continuable") is True
@@ -614,7 +680,7 @@ class ConversationHistory:
             require_id(event_id)
             if kind not in {"item.completed", "turn.state"}:
                 raise HistoryError("conversation.seed_invalid")
-            encoded.extend(_encode_event({"version": 1, "sequence": sequence, "event_id": event_id,
+            encoded.extend(_encode_event({"version": _event_version(kind, payload), "sequence": sequence, "event_id": event_id,
                                           "kind": kind, "payload": payload}))
             if len(encoded) > MAX_SEED_BYTES:
                 raise HistoryError("conversation.seed_too_large")
@@ -744,7 +810,8 @@ class ConversationHistory:
                 or type(expected_sequence) is not int or expected_sequence < 0):
             raise HistoryError("conversation.event_invalid")
         sequence = expected_sequence + 1
-        event = {"version": 1, "sequence": sequence, "event_id": event_id, "kind": kind, "payload": payload}
+        event = {"version": _event_version(kind, payload), "sequence": sequence,
+                 "event_id": event_id, "kind": kind, "payload": payload}
         encoded = _encode_event(event)
         with self._guard:
             path = self._directory(conversation_id) / "events.jsonl"
@@ -757,7 +824,7 @@ class ConversationHistory:
                         previous = _decode_event(stream.readline(MAX_EVENT_BYTES + 1), sequence)
                         if previous["event_id"] != event_id:
                             raise HistoryError("conversation.sequence_conflict")
-                        if _encode_event(previous) != encoded:
+                        if _encode_event(previous) != _encode_event({**event, "version": previous["version"]}):
                             raise HistoryError("conversation.event_id_conflict")
                         # Settle a retry of the same event without another write.
                         started = True
@@ -928,6 +995,39 @@ class ConversationHistory:
                 index = self._index(conversation_id, stream)
                 active = index.unsettled_turns.get(turn_id)
                 return None if index.tail_incomplete or active is None else active[0]
+
+    def queue_promotion_status(self, conversation_id: str, receipt: dict, text: str) -> str | None:
+        """An accepted queue removal is not proof the current turn sampled it."""
+        with self._guard:
+            path = self._directory(conversation_id) / "events.jsonl"
+            with _open_events(path) as stream:
+                index = self._index(conversation_id, stream)
+                if index.tail_incomplete:
+                    return None
+                target = receipt["turn_id"], receipt["turn_epoch"]
+                item = index.rollout_items.get(receipt["request_id"])
+                if (item is not None and item.turn == target and item.kind == "user"
+                        and item.text_sha256 == hashlib.sha256(text.encode("utf-8")).hexdigest()):
+                    return "included"
+                active = index.unsettled_turns.get(target[0])
+                return "pending" if active is not None and active[0] == target[1] else "not_included"
+
+    def current_question(self, conversation_id: str, owner: str) -> dict | None:
+        """Read just the latest completed question, not an older or in-flight turn."""
+        with self._guard:
+            with _open_events(self._directory(conversation_id) / "events.jsonl") as stream:
+                index = self._index(conversation_id, stream)
+                if (index.tail_incomplete or index.last_terminal_turn is None or index.unsettled_turns
+                        or index.pending_approvals or index.unsettled_effects):
+                    return None
+                sequence, offset = index.last_terminal_turn
+                stream.seek(offset)
+                event = _decode_event(stream.readline(MAX_EVENT_BYTES + 1), sequence)
+                payload = event["payload"]
+                if (event["kind"] != "turn.state" or payload.get("state") != "completed"
+                        or payload.get("_question_owner") != owner or "workbench_question" not in payload):
+                    return None
+                return payload
 
     def continuation_candidate(self, conversation_id: str, owner: str) -> dict | None:
         """Return the unconsumed settled failure for this exact conversation owner."""
@@ -1141,6 +1241,74 @@ class ConversationHistory:
                     raise HistoryError("conversation.history_changed")
             next_sequence = after_sequence + len(events)
             return EventPage(tuple(events), next_sequence, next_sequence < index.count, index.tail_incomplete)
+
+    def preview_tail(self, conversation_id: str, *, limit: int) -> EventPage:
+        """Locate recent display records without constructing a cold index."""
+        if type(limit) is not int or not 1 <= limit <= MAX_PAGE_EVENTS:
+            raise HistoryError("conversation.cursor_invalid")
+        with self._guard:
+            path = self._directory(conversation_id) / "events.jsonl"
+            with _open_events(path) as stream:
+                signature = _signature(os.fstat(stream.fileno()))
+                page = _read_window_ending_at(stream, signature[2], limit, count=None)
+                if _signature(os.fstat(stream.fileno())) != signature:
+                    raise HistoryError("conversation.history_changed")
+                return page
+
+    def read_window(self, conversation_id: str, *, limit: int, through_sequence: int | None = None) -> EventPage:
+        """Read an indexed suffix ending at an inclusive sequence, without replaying that prefix."""
+        if (type(limit) is not int or not 1 <= limit <= MAX_PAGE_EVENTS
+                or (through_sequence is not None and (type(through_sequence) is not int or through_sequence < 0))):
+            raise HistoryError("conversation.cursor_invalid")
+        with self._guard:
+            path = self._directory(conversation_id) / "events.jsonl"
+            with _open_events(path) as stream:
+                index = self._index(conversation_id, stream)
+                through = index.count if through_sequence is None else through_sequence
+                if through > index.count:
+                    raise HistoryError("conversation.cursor_ahead")
+                if through < index.count:
+                    self._seek(stream, index, through)
+                    end = stream.tell()
+                elif index.tail_incomplete:
+                    page = _read_window_ending_at(stream, index.signature[2], limit, count=None)
+                    if (not page.tail_incomplete or page.next_sequence != through
+                            or _signature(os.fstat(stream.fileno())) != index.signature):
+                        raise HistoryError("conversation.history_changed")
+                    return page
+                else:
+                    end = index.signature[2]
+                page = _read_window_ending_at(stream, end, limit, count=through)
+                if _signature(os.fstat(stream.fileno())) != index.signature:
+                    raise HistoryError("conversation.history_changed")
+                return EventPage(page.events, through, through < index.count, index.tail_incomplete)
+
+    def workbench_window_facts(self, conversation_id: str, request_ids: tuple[str, ...]) -> dict:
+        """Select current facts by the owning index, independently of the visible page."""
+        with self._guard:
+            path = self._directory(conversation_id) / "events.jsonl"
+            with _open_events(path) as stream:
+                index = self._index(conversation_id, stream)
+                if index.tail_incomplete:
+                    raise HistoryError("conversation.history_incomplete")
+                if len(index.unsettled_turns) > 101 or len(index.pending_approvals) > 32:
+                    raise HistoryError("conversation.window_state_unavailable")
+                terminal = None
+                if index.last_terminal_turn is not None:
+                    sequence, offset = index.last_terminal_turn
+                    stream.seek(offset)
+                    terminal = _decode_event(stream.readline(MAX_EVENT_BYTES + 1), sequence)
+                return {
+                    "active_turns": [{"turn_id": uid, "turn_epoch": epoch, "state": state}
+                                     for uid, (epoch, state) in index.unsettled_turns.items()],
+                    "approvals": tuple(self._at(stream, index, pos) for pos in index.pending_approvals.values()),
+                    "terminal": terminal,
+                    "context": self._at(stream, index, index.workbench_context_position)
+                               if index.workbench_context_position else None,
+                    "compacting": bool(index.workbench_compactions),
+                    "receipts": [self._at(stream, index, pos) if (pos := index.receipt_positions.get(uid)) else None
+                                 for uid in request_ids],
+                }
 
     def delete_records(self, conversation_id: str) -> None:
         """Idempotent owned-file cleanup after durable closing and grant revocation."""

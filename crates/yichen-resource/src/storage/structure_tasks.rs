@@ -40,6 +40,216 @@ pub struct ResourceStructureTaskRecord {
     pub acknowledged: bool,
 }
 
+/// Read-only evidence for the caller of a single-package structure batch.
+/// Prompts, materials and the report body are not part of this projection.
+#[derive(Clone, Debug)]
+pub struct ResourceStructureRunReceipt {
+    pub status: ResourceManagerIndexRunStatus,
+    pub diagnostic_code: Option<String>,
+    pub execution_ref: Option<String>,
+    pub published: bool,
+    pub acknowledged: bool,
+}
+
+/// Furthest boundary proved by the resource owner's persisted structure ledger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceStructureTaskPhase {
+    BeforePreparation,
+    Prepared,
+    SubmittedBeforeDispatch,
+    DispatchStartedAcceptanceUnknown,
+    AcceptedAwaitingTerminalReport,
+    TerminalReportRecorded,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ResourceStructureTaskDiagnostic {
+    pub phase: ResourceStructureTaskPhase,
+    /// Local confirmation of ACK; false does not exclude a lost ACK response.
+    pub ack_recorded: Option<bool>,
+    pub publication_recorded: Option<bool>,
+}
+
+impl ResourceStructureTaskDiagnostic {
+    const UNKNOWN: Self = Self {
+        phase: ResourceStructureTaskPhase::Unknown,
+        ack_recorded: None,
+        publication_recorded: None,
+    };
+}
+
+pub(super) fn stage1_parent_runtime_diagnostic_sql() -> String {
+    // Keep the original selected-parent lookup. At most two structure matches
+    // are needed to reject ambiguity, not pick a sibling or a newer generation.
+    format!(
+        r#"
+SELECT b.runtime_session_id, r.entry_id, r.status AS parent_run_status,
+       r.attempt_count, r.worker_id, r.lease_expires_at_unix_ms,
+       r.updated_at_unix_ms AS parent_run_updated_at_unix_ms,
+       r.claim_source_snapshot::text AS parent_claim_source_snapshot,
+       COALESCE(({WORKBENCH_STRUCTURE_BATCH_SQL_PREDICATE}), false) AS workbench_structure,
+       d.*,
+       CASE WHEN d.structure_session_id IS NOT NULL AND r.claim_source_snapshot IS NULL
+            THEN b.payload::text END AS structure_history_batch,
+       CASE WHEN d.structure_session_id IS NOT NULL AND r.claim_source_snapshot IS NULL
+            THEN r.payload::text END AS structure_history_run
+FROM yichen_resource.index_batches b
+JOIN yichen_resource.index_runs r ON r.batch_id = b.batch_id
+LEFT JOIN LATERAL (
+    SELECT h.resource_id AS structure_head_resource_id,
+           s.session_id AS structure_session_id, s.status AS structure_session_status,
+           s.engine_id = $5 AS structure_session_engine_matches,
+           s.generation AS structure_generation, s.created_at_unix_ms AS structure_created_at,
+           s.root_binding_sha256 AS structure_root_binding,
+           s.source_fence_sha256 AS structure_source_fence,
+           EXISTS (SELECT 1 FROM yichen_resource.resource_stage1_run_bindings existing
+                   WHERE existing.session_id = s.session_id) AS structure_has_binding,
+           t.session_id IS NOT NULL AS structure_has_task,
+           bound.state AS structure_binding_state,
+           CASE WHEN bound.binding_id IS NOT NULL THEN t.submit_started END AS structure_submit_started,
+           bound.binding_id IS NOT NULL AND t.execution_ref IS NOT NULL AS structure_execution_bound,
+           bound.binding_id IS NOT NULL AND t.terminal_report IS NOT NULL AS structure_report_recorded,
+           bound.binding_id IS NOT NULL AND t.processing_disposition IS NOT NULL AS structure_disposition_recorded,
+           bound.binding_id IS NOT NULL AND COALESCE(t.acknowledged, false) AS structure_ack_recorded
+    FROM yichen_resource.resource_stage1_admission_heads h
+    LEFT JOIN yichen_resource.resource_stage1_sessions s
+      ON s.owner_id = h.owner_id AND s.batch_id = h.batch_id AND s.resource_id = h.resource_id
+         AND ((r.claim_source_snapshot->>'entry_id' = r.entry_id
+               AND r.claim_source_snapshot->>'resource_id' = s.resource_id::text
+               AND r.claim_source_snapshot->>'claimed_record_revision' = s.generation::text)
+              OR (r.claim_source_snapshot IS NULL AND r.status IN (3, 4, 5)))
+    LEFT JOIN yichen_resource.resource_structure_tasks t
+      ON t.owner_id = s.owner_id AND t.session_id = s.session_id
+    LEFT JOIN yichen_resource.resource_stage1_run_bindings bound
+      ON bound.binding_id = t.binding_id AND bound.session_id = s.session_id
+         AND bound.public_run_id = t.external_task_ref AND bound.stage = 'boundary'
+         AND t.workspace_id = $4
+    WHERE ({WORKBENCH_STRUCTURE_BATCH_SQL_PREDICATE})
+      AND h.owner_id = b.owner_id AND h.entry_id = r.entry_id
+      AND h.batch_id = b.batch_id AND h.run_id = r.run_id
+    LIMIT 2
+) d ON true
+WHERE b.owner_id = $1 AND b.batch_id = $2 AND r.run_id = $3
+"#
+    )
+}
+
+pub(super) fn structure_task_diagnostic_from_parent(
+    rows: &[postgres::Row],
+    owner_id: &str,
+    batch_id: &str,
+    run_id: &str,
+    claim: Option<&ResourceManagerIndexClaimSource>,
+    parent_status: ResourceManagerIndexRunStatus,
+) -> ResourceStructureTaskDiagnostic {
+    use ResourceStructureTaskPhase::*;
+    let unknown = ResourceStructureTaskDiagnostic::UNKNOWN;
+    let [row] = rows else { return unknown };
+    let Some(resource_id) = row.get::<_, Option<i64>>("structure_head_resource_id") else {
+        return unknown;
+    };
+    if claim.is_some_and(|source| db_id(source.resource_id).ok() != Some(resource_id)) {
+        return unknown;
+    }
+    let fresh = matches!(
+        parent_status,
+        ResourceManagerIndexRunStatus::Queued | ResourceManagerIndexRunStatus::WaitingForChannel
+    ) && row.get::<_, i32>("attempt_count") == 0;
+    let Some(session_status) = row.get::<_, Option<String>>("structure_session_status") else {
+        return if stage1_admission_head_is_occupied(parent_status) && (claim.is_some() || fresh) {
+            ResourceStructureTaskDiagnostic { phase: BeforePreparation, ..unknown }
+        } else {
+            unknown
+        };
+    };
+    if !row.get::<_, bool>("structure_session_engine_matches")
+        || claim.is_none()
+            && !has_matching_structure_history_root(row, owner_id, batch_id, run_id, parent_status)
+    {
+        return unknown;
+    }
+
+    let publication_recorded = Some(session_status == "published");
+    let Some(binding_state) = row.get::<_, Option<String>>("structure_binding_state") else {
+        return if !row.get::<_, bool>("structure_has_binding")
+            && !row.get::<_, bool>("structure_has_task")
+            && stage1_admission_head_is_occupied(parent_status)
+            && matches!(session_status.as_str(), "queued" | "running" | "paused")
+        {
+            ResourceStructureTaskDiagnostic { phase: BeforePreparation, ..unknown }
+        } else {
+            unknown
+        };
+    };
+    let Some(submit_started) = row.get::<_, Option<bool>>("structure_submit_started") else {
+        return unknown;
+    };
+    let execution_bound = row.get::<_, bool>("structure_execution_bound");
+    let report_recorded = row.get::<_, bool>("structure_report_recorded");
+    let disposition_recorded = row.get::<_, bool>("structure_disposition_recorded");
+    let ack_recorded = row.get::<_, bool>("structure_ack_recorded");
+    if execution_bound && !submit_started
+        || report_recorded && !execution_bound
+        || disposition_recorded && !report_recorded
+        || ack_recorded && !disposition_recorded
+    {
+        return unknown;
+    }
+    let phase = match (binding_state.as_str(), submit_started, execution_bound, report_recorded) {
+        ("prepared", false, false, false) => Prepared,
+        ("submitted", false, false, false) => SubmittedBeforeDispatch,
+        ("prepared" | "superseded", ..) => return unknown,
+        (_, true, false, false) => DispatchStartedAcceptanceUnknown,
+        (_, true, true, false) => AcceptedAwaitingTerminalReport,
+        (_, true, true, true) => TerminalReportRecorded,
+        _ => return unknown,
+    };
+    ResourceStructureTaskDiagnostic {
+        phase,
+        ack_recorded: report_recorded.then_some(ack_recorded),
+        publication_recorded,
+    }
+}
+
+fn has_matching_structure_history_root(
+    row: &postgres::Row,
+    owner: &str,
+    batch_id: &str,
+    run_id: &str,
+    parent_status: ResourceManagerIndexRunStatus,
+) -> bool {
+    let check = || -> Option<bool> {
+        let batch_payload = row.get::<_, Option<String>>("structure_history_batch")?;
+        let run_payload = row.get::<_, Option<String>>("structure_history_run")?;
+        let batch = parse_index_batch_payload(&batch_payload).ok()?;
+        let run = parse_index_run_payload(&run_payload).ok()?;
+        if batch.batch_id != batch_id
+            || run.batch_id != batch_id
+            || run.run_id != run_id
+            || run.status != parent_status
+            || run.entry_id != row.get::<_, String>("entry_id")
+        {
+            return Some(false);
+        }
+        let expected = crate::stage1_direct::build_resource_structure_session(
+            crate::stage1_direct::ResourceStructureSessionBuildInput {
+                owner,
+                batch: &batch,
+                run: &run,
+                resource_id: u64::try_from(row.get::<_, Option<i64>>("structure_head_resource_id")?).ok()?,
+                generation: u64::try_from(row.get::<_, Option<i64>>("structure_generation")?).ok()?,
+                session_id: row.get::<_, Option<String>>("structure_session_id")?,
+                source_fence_sha256: row.get::<_, Option<String>>("structure_source_fence")?,
+                now: u64::try_from(row.get::<_, Option<i64>>("structure_created_at")?).ok()?,
+            },
+        ).ok()?;
+        Some(row.get::<_, Option<String>>("structure_root_binding").as_deref() == Some(expected.root_binding_sha256.as_str()))
+    };
+    check() == Some(true)
+}
+
 fn task_from_row(row: &postgres::Row) -> ResourceStructureTaskRecord {
     ResourceStructureTaskRecord {
         owner_id: row.get("owner_id"),
@@ -72,6 +282,7 @@ impl PostgresResourceIdentityStore {
                 != Some(&binding.public_run_id)
             || submission.get("operation").and_then(Value::as_str) != Some("llm.task.submit")
             || binding.stage != ResourceStage1RunBindingStage::Boundary
+            || binding.state != ResourceStage1RunBindingState::Prepared
         {
             return Err(identity_error(ResourceIdentityErrorKind::InvalidRecord));
         }
@@ -85,7 +296,10 @@ impl PostgresResourceIdentityStore {
             &lookup,
         )?
         .ok_or_else(|| identity_error(ResourceIdentityErrorKind::RevisionConflict))?;
-        if runtime.session.session_id != binding.session_id || !runtime.parent_accepts_new_work {
+        if runtime.session.session_id != binding.session_id
+            || !runtime.parent_accepts_new_work
+            || runtime.resolved_route.is_some()
+        {
             return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
         }
         if runtime.bindings.iter().any(|existing| {
@@ -131,6 +345,60 @@ impl PostgresResourceIdentityStore {
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))
     }
 
+    /// Correlates the same owner, workspace, resource and original admission
+    /// even after the terminal parent has dropped its transient claim snapshot.
+    pub fn read_single_resource_structure_receipt(
+        &self,
+        owner: &str,
+        workspace: &str,
+        batch_id: &str,
+        run_id: &str,
+        entry_id: &str,
+        resource_id: u64,
+    ) -> Result<Option<ResourceStructureRunReceipt>, ResourceIdentityError> {
+        validate_owner_id(owner)?;
+        validate_ledger_id(workspace)?;
+        validate_ledger_id(batch_id)?;
+        validate_ledger_id(run_id)?;
+        validate_ledger_id(entry_id)?;
+        let resource_id = db_id(resource_id)?;
+        // A single resource batch has one parent run. Never choose an
+        // arbitrary generation or borrow a task from a different workspace
+        // if the durable records cannot establish a unique binding.
+        let row = self.client()?.query_opt(
+            &format!(
+                "SELECT r.status, COALESCE(r.error_code, r.last_feedback_code) AS diagnostic_code,
+                        t.execution_ref,
+                        COALESCE(t.execution_ref IS NOT NULL AND s.status = 'published', false) AS published,
+                        COALESCE(t.acknowledged, false) AS acknowledged
+                 FROM yichen_resource.index_batches b
+                 JOIN yichen_resource.index_runs r
+                   ON r.batch_id=b.batch_id AND r.run_id=$4 AND r.entry_id=$5
+                 LEFT JOIN yichen_resource.resource_stage1_sessions s
+                   ON s.owner_id=b.owner_id AND s.batch_id=b.batch_id AND s.resource_id=$6
+                 LEFT JOIN yichen_resource.resource_structure_tasks t
+                   ON t.owner_id=s.owner_id AND t.session_id=s.session_id AND t.workspace_id=$2
+                 WHERE b.owner_id=$1 AND b.batch_id=$3 AND b.resource_count=1
+                   AND ({WORKBENCH_STRUCTURE_BATCH_SQL_PREDICATE})"
+            ),
+            &[&owner, &workspace, &batch_id, &run_id, &entry_id, &resource_id],
+        ).map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
+        row.map(|row| {
+            let status = parse_index_run_status(row.get("status"))?;
+            Ok(ResourceStructureRunReceipt {
+                status,
+                diagnostic_code: if status == ResourceManagerIndexRunStatus::Completed {
+                    None
+                } else {
+                    row.get("diagnostic_code")
+                },
+                execution_ref: row.get("execution_ref"),
+                published: row.get("published"),
+                acknowledged: row.get("acknowledged"),
+            })
+        }).transpose()
+    }
+
     pub fn bind_resource_structure_task_execution(
         &self,
         owner_id: &str,
@@ -147,7 +415,7 @@ impl PostgresResourceIdentityStore {
             return Err(identity_error(ResourceIdentityErrorKind::InvalidRecord));
         }
         let count = self.client()?.execute("UPDATE yichen_resource.resource_structure_tasks SET execution_ref=$3,updated_at_unix_ms=GREATEST(updated_at_unix_ms,$4)
-            WHERE owner_id=$1 AND external_task_ref=$2 AND (execution_ref IS NULL OR execution_ref=$3)",
+            WHERE owner_id=$1 AND external_task_ref=$2 AND submit_started AND (execution_ref IS NULL OR execution_ref=$3)",
             &[&owner_id,&external_ref,&execution_ref,&(now as i64)])
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
         if count != 1 {
@@ -156,15 +424,31 @@ impl PostgresResourceIdentityStore {
         Ok(())
     }
 
-    /// Records the dispatch boundary under the original parent claim before
-    /// crossing into Workbench. This persistent bit is evidence only, not
-    /// authority to send again after the original worker is gone.
-    pub fn mark_resource_structure_task_submit_started(
+    /// Crosses the local dispatch boundary exactly once with the standby route
+    /// lease. Parent control and the current claim are locked until both the
+    /// binding and the Task marker advance or neither does.
+    pub fn begin_resource_structure_task_dispatch(
         &self,
         lookup: Stage1DirectSessionIndexRunLookup<'_>,
-        external_ref: &str,
+        workspace_id: &str,
+        context: &ResourceStage1ToolContext,
         now: u64,
     ) -> Result<(), ResourceIdentityError> {
+        validate_stage1_direct_session_index_run_lookup(&lookup)?;
+        validate_ledger_id(workspace_id)?;
+        context
+            .validate()
+            .map_err(|_| identity_error(ResourceIdentityErrorKind::InvalidRecord))?;
+        if lookup.expected_worker_id.is_none()
+            || context.owner_id != lookup.owner_id
+            || context.generation != lookup.generation
+            || context.stage != ResourceStage1RunBindingStage::Boundary
+            || context.target_id != RESOURCE_STAGE1_DIRECT_BOUNDARY_TARGET_ID
+            || context.expires_at_unix_ms <= now
+        {
+            return Err(identity_error(ResourceIdentityErrorKind::InvalidRecord));
+        }
+        let now_db = db_time(now)?;
         let mut client = self.client()?;
         let mut tx = client
             .transaction()
@@ -174,21 +458,52 @@ impl PostgresResourceIdentityStore {
             &mut tx,
             &lookup,
         )?
-        .filter(|runtime| runtime.parent_accepts_new_work)
         .ok_or_else(|| identity_error(ResourceIdentityErrorKind::RevisionConflict))?;
-        if !runtime.bindings.iter().any(|binding| {
-            binding.public_run_id == external_ref
-                && binding.stage == ResourceStage1RunBindingStage::Boundary
-                && binding.state == ResourceStage1RunBindingState::Submitted
-        }) {
+        if !runtime.parent_accepts_new_work
+            || runtime.session.status != ResourceStage1SessionStatus::Running
+        {
+            return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
+        }
+        let binding = runtime
+            .bindings
+            .iter()
+            .find(|binding| binding.binding_id == context.binding_id)
+            .ok_or_else(|| identity_error(ResourceIdentityErrorKind::BindingConflict))?;
+        if runtime.resolved_route.is_some()
+            || runtime.session.stage != ResourceStage1SessionStage::Boundary
+            || runtime.session.session_id != context.session_id
+            || runtime.session.source_fence_sha256 != context.source_fence_sha256
+            || binding.session_id != context.session_id
+            || binding.public_run_id != context.public_run_id
+            || binding.stage != context.stage
+            || binding.target_id != context.target_id
+            || binding.state != ResourceStage1RunBindingState::Prepared
+            || binding.updated_at_unix_ms > now
+            || binding.expires_at_unix_ms != context.expires_at_unix_ms
+            || binding.private_token_sha256 != stage1_private_token_sha256(&context.private_token)
+        {
             return Err(identity_error(ResourceIdentityErrorKind::BindingConflict));
         }
-        let now = i64::try_from(now)
+        let mut lifecycle = Stage1BindingLifecycle::new(binding.clone())
             .map_err(|_| identity_error(ResourceIdentityErrorKind::InvalidRecord))?;
+        lifecycle
+            .apply(ResourceStage1RunBindingState::Prepared, now, Stage1BindingCommand::Submit)
+            .map_err(|_| identity_error(ResourceIdentityErrorKind::InvalidRecord))?;
+        if compare_and_swap_stage1_run_binding_in_transaction(
+            &mut tx,
+            &lifecycle.into_snapshot(),
+            ResourceStage1RunBindingState::Prepared,
+        )? != 1
+        {
+            return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
+        }
         let count = tx.execute(
-            "UPDATE yichen_resource.resource_structure_tasks SET submit_started=true,updated_at_unix_ms=GREATEST(updated_at_unix_ms,$3)
-             WHERE owner_id=$1 AND external_task_ref=$2 AND session_id=$4 AND NOT submit_started",
-            &[&lookup.owner_id,&external_ref,&now,&runtime.session.session_id],
+            "UPDATE yichen_resource.resource_structure_tasks
+             SET submit_started=true, updated_at_unix_ms=GREATEST(updated_at_unix_ms,$6)
+             WHERE owner_id=$1 AND workspace_id=$2 AND session_id=$3 AND binding_id=$4
+               AND external_task_ref=$5 AND NOT submit_started AND execution_ref IS NULL",
+            &[&lookup.owner_id, &workspace_id, &context.session_id, &context.binding_id,
+              &context.public_run_id, &now_db],
         ).map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
         if count != 1 {
             return Err(identity_error(ResourceIdentityErrorKind::BindingConflict));
@@ -197,8 +512,8 @@ impl PostgresResourceIdentityStore {
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))
     }
 
-    /// A process-local host lease can be reacquired only through the current
-    /// parent claim. Rotating its digest fences handlers from the old worker.
+    /// Prepare or renew an exact process-local host lease under the current
+    /// parent claim. A Prepared Task remains unable to record acceptance.
     pub fn acquire_resource_structure_task_context(
         &self,
         lookup: Stage1DirectSessionIndexRunLookup<'_>,
@@ -226,8 +541,14 @@ impl PostgresResourceIdentityStore {
             .find(|b| b.binding_id == binding_id)
             .ok_or_else(|| identity_error(ResourceIdentityErrorKind::BindingConflict))?;
         if !runtime.parent_accepts_new_work
+            || runtime.session.status == ResourceStage1SessionStatus::Paused
+        {
+            return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
+        }
+        if runtime.resolved_route.is_some()
             || binding.stage != ResourceStage1RunBindingStage::Boundary
-            || is_stage1_terminal_session_status(runtime.session.status)
+            || runtime.session.stage != ResourceStage1SessionStage::Boundary
+            || runtime.session.status != ResourceStage1SessionStatus::Running
         {
             return Err(identity_error(ResourceIdentityErrorKind::BindingConflict));
         }
@@ -239,7 +560,11 @@ impl PostgresResourceIdentityStore {
         let count = tx.execute("UPDATE yichen_resource.resource_stage1_run_bindings b
             SET private_token_sha256=$3,expires_at_unix_ms=$5,updated_at_unix_ms=GREATEST(updated_at_unix_ms,$6)
             WHERE b.binding_id=$1 AND b.session_id=$2 AND EXISTS
-            (SELECT 1 FROM yichen_resource.resource_structure_tasks t WHERE t.binding_id=b.binding_id AND t.owner_id=$4)",
+            (SELECT 1 FROM yichen_resource.resource_structure_tasks t
+             WHERE t.binding_id=b.binding_id AND t.owner_id=$4 AND t.session_id=b.session_id
+               AND t.external_task_ref=b.public_run_id
+               AND ((b.state='prepared' AND NOT t.submit_started)
+                    OR (b.state IN ('submitted','running','agent_finalized') AND t.submit_started)))",
             &[&binding_id,&runtime.session.session_id,&private_token_sha256,&lookup.owner_id,
                 &lease_expires_at_db,&now_db])
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;

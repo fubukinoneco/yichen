@@ -3,7 +3,7 @@ use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::{Rc, Weak},
-    sync::Arc,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     thread::{self, ThreadId},
 };
 
@@ -16,16 +16,20 @@ use wry::{
 };
 use yichen_webview_native::{
     BrowserEnvironmentExitObservation, ClipRegion, ComponentRealmEvent, apply_clip_region,
-    install_component_realm_guard, observe_browser_environment_exit, post_component_realm_json,
-    runtime, verify_component_realm_connection_policy,
+    check_project_page_loaded, install_component_realm_guard, install_project_page_realm_guard,
+    observe_browser_environment_exit, post_component_realm_json, runtime,
+    verify_component_realm_connection_policy, verify_project_page_inputs, verify_project_page_profile,
 };
 
 use crate::{
-    MAX_MESSAGE_BYTES, PAGE_URL, RealmAssets, RealmDisplayLifecycle, RealmError, RealmLayout,
+    MAX_MESSAGE_BYTES, PAGE_URL, ProjectPageAssets, RealmAssets, RealmDisplayLifecycle, RealmError, RealmLayout,
     RealmPreparationState, RealmRetirement,
     assets::{AUTHOR_LOADER, connection_allowlist, is_author_page},
     policy_admission::PolicyAdmission,
 };
+
+#[cfg(test)]
+mod project_page_smoke;
 
 type Current = dyn Fn() -> Result<bool, &'static str> + Send + Sync;
 type Receive = dyn Fn(&str) + Send + Sync;
@@ -103,9 +107,32 @@ struct RealmInner {
     admission: Arc<PolicyAdmission>,
     requires_clip: bool,
     desired_layout: Cell<RealmLayout>,
+    visible_without_region: Cell<bool>,
     preparation: Cell<RealmPreparationState>,
+    project_source: Option<String>,
     view: Option<WebView>,
     context: Option<WebContext>,
+}
+
+enum Content {
+    Component(RealmAssets),
+    Project(ProjectPageAssets),
+}
+
+impl Content {
+    fn permits(&self, admission: &PolicyAdmission, media: bool, method: &str, uri: &str) -> bool {
+        match self {
+            Self::Component(assets) => admission.permits_request(assets, media, method, uri),
+            Self::Project(assets) => !admission.retired() && assets.permits(method, uri, admission.author_allowed()),
+        }
+    }
+
+    fn resolve(&self, ready: bool, uri: &wry::http::Uri, method: &str) -> Option<(&'static str, &[u8])> {
+        match self {
+            Self::Component(assets) => assets.resolve(uri.path()),
+            Self::Project(assets) => assets.resolve(method, &canonical_protocol_uri(uri), ready),
+        }
+    }
 }
 
 impl WindowsRealm {
@@ -123,8 +150,44 @@ impl WindowsRealm {
         callbacks: RealmCallbacks,
         media: Option<ScopedMediaHandler>,
     ) -> Result<Self, RealmError> {
+        let script = bootstrap_script(&bootstrap, layout.visible)?;
+        Self::create_inner(parent, profile, bundled_runtime, Content::Component(assets), Some(script),
+            layout, initial_clip, callbacks, media)
+    }
+
+    /// Project pages use the already-qualified controller transport, but expose no native message port.
+    pub fn create_project_page<W: HasWindowHandle>(
+        parent: &W,
+        profile: PathBuf,
+        bundled_runtime: Option<&runtime::BundledRuntime>,
+        assets: ProjectPageAssets,
+        layout: RealmLayout,
+        initial_clip: &ClipRegion,
+        current: impl Fn() -> Result<bool, &'static str> + Send + Sync + 'static,
+        prepared: impl Fn(RealmPreparationState) + Send + Sync + 'static,
+    ) -> Result<Self, RealmError> {
+        let callbacks = RealmCallbacks::new(current, || Ok(false), |_| {}, |_| {}).with_prepared_callback(prepared);
+        Self::create_inner(parent, profile, bundled_runtime, Content::Project(assets), None,
+            layout, Some(initial_clip), callbacks, None)
+    }
+
+    fn create_inner<W: HasWindowHandle>(
+        parent: &W,
+        profile: PathBuf,
+        bundled_runtime: Option<&runtime::BundledRuntime>,
+        assets: Content,
+        bootstrap: Option<String>,
+        layout: RealmLayout,
+        initial_clip: Option<&ClipRegion>,
+        callbacks: RealmCallbacks,
+        media: Option<ScopedMediaHandler>,
+    ) -> Result<Self, RealmError> {
         let layout = layout.validate()?;
-        let bootstrap = bootstrap_script(&bootstrap, layout.visible)?;
+        let project_source = match &assets {
+            Content::Project(assets) => Some(assets.source().to_owned()),
+            Content::Component(_) => None,
+        };
+        let gallery = matches!(&assets, Content::Project(page) if page.is_project_media());
         let callbacks = Arc::new(callbacks);
         require_current(&callbacks.current)?;
         runtime::prepare_creation().map_err(|_| RealmError::CreateFailed)?;
@@ -141,7 +204,7 @@ impl WindowsRealm {
             _ => return Err(RealmError::GuardUnavailable),
         }
         create_profile(&profile)?;
-        let mut context = WebContext::new(Some(profile));
+        let mut context = WebContext::new(Some(profile.clone()));
         let lifecycle = Arc::new(RealmDisplayLifecycle::new());
         let admission = Arc::new(PolicyAdmission::new());
         let pending_document: Rc<RefCell<Weak<RealmInner>>> = Rc::new(RefCell::new(Weak::new()));
@@ -158,6 +221,8 @@ impl WindowsRealm {
         let navigation_callbacks = Arc::clone(&callbacks);
         let navigation_lifecycle = Arc::clone(&lifecycle);
         let navigation_admission = Arc::clone(&admission);
+        let navigation_project_source = project_source.clone();
+        let project_navigation_available = AtomicBool::new(true);
 
         // Do not give the builder an author URL: all native guards precede Navigate.
         let mut builder = WebViewBuilder::new_with_web_context(&mut context)
@@ -169,52 +234,52 @@ impl WindowsRealm {
             .with_browser_accelerator_keys(false)
             .with_browser_extensions_enabled(false)
             .with_https_scheme(false)
-            .with_initialization_script(bootstrap)
+            .with_incognito(project_source.is_some())
             .with_custom_protocol("component".into(), move |_, request| {
                 let uri = canonical_protocol_uri(request.uri());
                 let permitted = !response_lifecycle.is_retired()
                     && (response_callbacks.current)().unwrap_or(false)
                     && request.body().is_empty()
-                    && response_admission.permits_request(
-                        &response_assets,
-                        false,
-                        request.method().as_str(),
-                        &uri,
-                    );
+                    && response_assets.permits(&response_admission, false, request.method().as_str(), &uri);
                 let (status, mime, body): (_, _, Cow<'static, [u8]>) = if permitted {
                     response_assets
-                        .resolve(request.uri().path())
+                        .resolve(response_admission.author_allowed(), request.uri(), request.method().as_str())
                         .map(|(mime, bytes)| (200, mime, Cow::Owned(bytes.to_vec())))
                         .unwrap_or((403, "text/plain", Cow::Borrowed(b"")))
                 } else {
                     (403, "text/plain", Cow::Borrowed(b""))
                 };
-                wry::http::Response::builder()
+                let (csp, connections) = match response_assets.as_ref() {
+                    Content::Component(_) => (content_security_policy(has_media), connection_allowlist(has_media)),
+                    Content::Project(assets) => (assets.csp(), assets.connections()),
+                };
+                let mut response = wry::http::Response::builder()
                     .status(status)
                     .header("Content-Type", mime)
-                    .header(
-                        "Content-Security-Policy",
-                        content_security_policy(has_media),
-                    )
+                    .header("Content-Security-Policy", csp)
                     .header("X-Content-Type-Options", "nosniff")
                     .header("Cache-Control", "no-store")
-                    .header("Connection-Allowlist", connection_allowlist(has_media))
+                    .header("Connection-Allowlist", connections);
+                if let Content::Project(assets) = response_assets.as_ref() {
+                    response = response.header("Referrer-Policy", "no-referrer")
+                        .header("X-DNS-Prefetch-Control", "off")
+                        .header("Permissions-Policy", "camera=(), microphone=(), display-capture=(), geolocation=(), clipboard-read=(), clipboard-write=(), usb=(), serial=(), hid=()");
+                    if status == 200 && assets.is_asset(request.uri().path()) {
+                        response = response.header("Access-Control-Allow-Origin", "null");
+                    }
+                }
+                response
                     .body(body)
                     .expect("closed realm response headers")
             })
-            .with_ipc_handler(move |request| {
-                if request.body().len() <= MAX_MESSAGE_BYTES
-                    && is_author_page(&request.uri().to_string())
-                    && !ipc_lifecycle.is_retired()
-                    && ipc_admission.author_allowed()
-                    && (ipc_callbacks.current)().unwrap_or(false)
-                {
-                    (ipc_callbacks.receive)(request.body());
-                }
-            })
             .with_navigation_handler(move |uri| {
                 let allowed = (navigation_callbacks.current)().unwrap_or(false)
-                    && navigation_lifecycle.admit_navigation(is_author_page(&uri));
+                    && if navigation_project_source.as_deref() == Some(uri.as_str()) {
+                        !navigation_lifecycle.is_retired() && navigation_admission.author_allowed()
+                            && project_navigation_available.swap(false, Ordering::AcqRel)
+                    } else {
+                        navigation_lifecycle.admit_navigation(is_author_page(&uri))
+                    };
                 if !allowed {
                     navigation_admission.retire();
                     if navigation_lifecycle.retire() {
@@ -234,6 +299,37 @@ impl WindowsRealm {
             })
             .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
             .with_download_started_handler(|_, _| false);
+        if gallery {
+            // The external gallery also has standalone-only file/clipboard
+            // actions. Do not offer them in an isolated display.
+            builder = builder.with_initialization_script(r#"
+                document.addEventListener('DOMContentLoaded', () => {
+                    const grid = document.getElementById('gallery');
+                    if (!grid) return;
+                    for (const id of ['upload', 'preview-copy', 'preview-download']) {
+                        const control = document.getElementById(id);
+                        if (control) control.hidden = true;
+                    }
+                    const hideCopy = () => {
+                        for (const button of grid.querySelectorAll('button[aria-label="复制路径"]')) button.hidden = true;
+                    };
+                    new MutationObserver(hideCopy).observe(grid, { childList: true });
+                    hideCopy();
+                }, {once:true});
+            "#);
+        }
+        if let Some(bootstrap) = bootstrap {
+            builder = builder.with_initialization_script(bootstrap).with_ipc_handler(move |request| {
+                if request.body().len() <= MAX_MESSAGE_BYTES
+                    && is_author_page(&request.uri().to_string())
+                    && !ipc_lifecycle.is_retired()
+                    && ipc_admission.author_allowed()
+                    && (ipc_callbacks.current)().unwrap_or(false)
+                {
+                    (ipc_callbacks.receive)(request.body());
+                }
+            });
+        }
         if let Some(media) = media {
             let media_callbacks = Arc::clone(&callbacks);
             let media_lifecycle = Arc::clone(&lifecycle);
@@ -267,22 +363,21 @@ impl WindowsRealm {
         if let Some(bundle) = bundled_runtime {
             bundle.check_controller(&view.controller()).map_err(|_| RealmError::GuardUnavailable)?;
         }
+        if project_source.is_some() {
+            verify_project_page_profile(&view.controller(), &view.environment(), &profile)
+                .map_err(|_| RealmError::GuardUnavailable)?;
+        }
         let request_callbacks = Arc::clone(&callbacks);
         let request_lifecycle = Arc::clone(&lifecycle);
         let request_admission = Arc::clone(&admission);
         let event_callbacks = Arc::clone(&callbacks);
         let event_lifecycle = Arc::clone(&lifecycle);
         let event_admission = Arc::clone(&admission);
-        let guard = install_component_realm_guard(
-            &view.controller(),
-            &view.environment(),
-            PAGE_URL,
-            move |method, uri| {
-                !request_lifecycle.is_retired()
-                    && (request_callbacks.current)().unwrap_or(false)
-                    && request_admission.permits_request(&assets, has_media, method, uri)
-            },
-            move |event| {
+        let permits = move |method: &str, uri: &str| {
+            !request_lifecycle.is_retired() && (request_callbacks.current)().unwrap_or(false)
+                && assets.permits(&request_admission, has_media, method, uri)
+        };
+        let on_native_event = move |event| {
                 let reason = match event {
                     ComponentRealmEvent::DocumentSourceDenied => RealmRetirement::NavigationDenied,
                     ComponentRealmEvent::ProcessFailed => RealmRetirement::ProcessFailed,
@@ -295,12 +390,27 @@ impl WindowsRealm {
                     (event_callbacks.retire_display)(reason);
                     (event_callbacks.prepared)(RealmPreparationState::Failed);
                 }
-            },
-        );
+        };
+        let guard = if let Some(source) = &project_source {
+            install_project_page_realm_guard(&view.controller(), &view.environment(), PAGE_URL, source.clone(), gallery, permits, on_native_event)
+        } else {
+            install_component_realm_guard(&view.controller(), &view.environment(), PAGE_URL, permits, on_native_event)
+        };
         if guard.is_err() {
             drop(view);
             drop(context);
             return Err(RealmError::GuardUnavailable);
+        }
+        if let Some(source) = &project_source {
+            let owner = Rc::clone(&pending_document);
+            check_project_page_loaded(&view.controller(), source.clone(), move |ok| {
+                let inner = owner.borrow().upgrade();
+                if let Some(inner) = inner {
+                    if !ok || inner.show_project_page().is_err() {
+                        inner.retire_display(RealmRetirement::NetworkIsolationFailed);
+                    }
+                }
+            }).map_err(|_| RealmError::GuardUnavailable)?;
         }
         if let Some(clip) = initial_clip {
             apply_clip_region(&view.controller(), clip).map_err(|_| RealmError::LayoutFailed)?;
@@ -318,7 +428,9 @@ impl WindowsRealm {
             admission,
             requires_clip: initial_clip.is_some(),
             desired_layout: Cell::new(layout),
+            visible_without_region: Cell::new(false),
             preparation: Cell::new(RealmPreparationState::Pending),
+            project_source,
             view: Some(view),
             context: Some(context),
         });
@@ -394,6 +506,22 @@ impl RealmInner {
             self.retire_display(RealmRetirement::NetworkIsolationFailed);
             return;
         };
+        if self.project_source.is_some() {
+            let pending = Rc::downgrade(self);
+            let started = verify_project_page_inputs(&view.controller(), move |ready| {
+                if let Some(inner) = pending.upgrade() {
+                    if ready { inner.verify_transport(); }
+                    else { inner.retire_display(RealmRetirement::NetworkIsolationFailed); }
+                }
+            });
+            if started.is_err() { self.retire_display(RealmRetirement::NetworkIsolationFailed); }
+        } else {
+            self.verify_transport();
+        }
+    }
+
+    fn verify_transport(self: &Rc<Self>) {
+        let Some(view) = &self.view else { return; };
         let pending = Rc::downgrade(self);
         let started = verify_component_realm_connection_policy(&view.controller(), move |result| {
             let Some(inner) = pending.upgrade() else {
@@ -433,12 +561,32 @@ impl RealmInner {
             return Err(RealmError::Retired);
         }
         (self.callbacks.author_load_started)();
+        if let Some(source) = &self.project_source {
+            return view.load_url(source).map_err(|_| RealmError::LoadFailed);
+        }
         view.evaluate_script(AUTHOR_LOADER)
             .map_err(|_| RealmError::LoadFailed)?;
         require_current(&self.callbacks.current)?;
         self.check_live()?;
         view.set_visible(self.desired_layout.get().visible)
             .map_err(|_| RealmError::LayoutFailed)?;
+        self.preparation.set(RealmPreparationState::Ready);
+        (self.callbacks.prepared)(RealmPreparationState::Ready);
+        Ok(())
+    }
+
+    fn show_project_page(&self) -> Result<(), RealmError> {
+        self.check_thread()?;
+        self.check_live()?;
+        require_current(&self.callbacks.current)?;
+        let view = self.view.as_ref().ok_or(RealmError::Retired)?;
+        let source = self.project_source.as_ref().ok_or(RealmError::LoadFailed)?;
+        if !self.admission.author_allowed() || self.preparation.get() != RealmPreparationState::Pending
+            || view.url().ok().as_ref() != Some(source)
+        {
+            return Err(RealmError::LoadFailed);
+        }
+        view.set_visible(self.desired_layout.get().visible).map_err(|_| RealmError::LayoutFailed)?;
         self.preparation.set(RealmPreparationState::Ready);
         (self.callbacks.prepared)(RealmPreparationState::Ready);
         Ok(())
@@ -451,40 +599,57 @@ impl RealmInner {
             return Err(RealmError::InvalidLayout);
         }
         self.check_live()?;
-        require_current(&self.callbacks.current)?;
         let view = self.view.as_ref().ok_or(RealmError::Retired)?;
-        view.set_visible(false)
-            .map_err(|_| RealmError::LayoutFailed)?;
-        view.set_bounds(bounds(layout))
-            .map_err(|_| RealmError::LayoutFailed)?;
-        if let Some(clip) = clip {
-            apply_clip_region(&view.controller(), clip).map_err(|_| RealmError::LayoutFailed)?;
+        // A full clip is implemented by *clearing* the HWND region. Between two
+        // such frames the container can resize without a hide/redraw/show cycle.
+        let full = layout.visible && clip.is_some_and(ClipRegion::is_full_surface);
+        let resize_only = self.visible_without_region.replace(false) && full;
+        let update = || {
+            require_current(&self.callbacks.current)?;
+            if !resize_only {
+                view.set_visible(false).map_err(|_| RealmError::LayoutFailed)?;
+            }
+            view.set_bounds(bounds(layout)).map_err(|_| RealmError::LayoutFailed)?;
+            if let Some(clip) = clip.filter(|_| !resize_only) {
+                apply_clip_region(&view.controller(), clip).map_err(|_| RealmError::LayoutFailed)?;
+            }
+            self.check_live()?;
+            require_current(&self.callbacks.current)
+        };
+        if let Err(error) = update() {
+            self.desired_layout.set(RealmLayout { visible: false, ..layout });
+            let _ = view.set_visible(false);
+            return Err(error);
         }
         self.desired_layout.set(layout);
-        require_current(&self.callbacks.current)?;
         if self.preparation.get() != RealmPreparationState::Ready {
             return Ok(());
         }
-        view.evaluate_script(&format!(
-            "window.__YICHEN_COMPONENT_VISIBILITY__?.({});",
-            layout.visible
-        ))
-        .map_err(|_| RealmError::LayoutFailed)?;
-        view.set_visible(layout.visible)
-            .map_err(|_| RealmError::LayoutFailed)
+        if !resize_only {
+            if self.project_source.is_none() {
+                view.evaluate_script(&format!("window.__YICHEN_COMPONENT_VISIBILITY__?.({});", layout.visible))
+                    .map_err(|_| RealmError::LayoutFailed)?;
+            }
+            view.set_visible(layout.visible).map_err(|_| RealmError::LayoutFailed)?;
+        }
+        self.visible_without_region.set(full);
+        Ok(())
     }
 
     /// Hiding is not retirement; the current session's owner may finish its handoff.
     fn hide(&self) -> Result<(), RealmError> {
         self.check_thread()?;
         self.check_live()?;
+        self.visible_without_region.set(false);
         self.desired_layout.set(RealmLayout {
             visible: false,
             ..self.desired_layout.get()
         });
         let view = self.view.as_ref().ok_or(RealmError::Retired)?;
-        view.evaluate_script("window.__YICHEN_COMPONENT_VISIBILITY__?.(false);")
-            .map_err(|_| RealmError::LayoutFailed)?;
+        if self.project_source.is_none() {
+            view.evaluate_script("window.__YICHEN_COMPONENT_VISIBILITY__?.(false);")
+                .map_err(|_| RealmError::LayoutFailed)?;
+        }
         view.set_visible(false)
             .map_err(|_| RealmError::LayoutFailed)
     }

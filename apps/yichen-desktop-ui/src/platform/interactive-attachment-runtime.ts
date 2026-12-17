@@ -4,7 +4,7 @@ import type { InteractiveConversationRef } from "./interactive-conversation-runt
 
 export const INTERACTIVE_ATTACHMENT_LIMIT = 4;
 export const CONVERSATION_PREVIEW_BYTE_LIMIT = 64 * 1024;
-const visualPreviewLimit = 10 * 1024 * 1024;
+const visualPreviewLimit = 16 * 1024 * 1024;
 const visualChunkSize = 1024 * 1024;
 export type InteractiveAttachment = Readonly<{ id: string; name: string; size: number; kind: "copy" | "reference" }>;
 type SelectedItem = Readonly<{ selection_ref: string; name: string; size: number }>;

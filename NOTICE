@@ -7,6 +7,26 @@ index does not replace any original copyright, attribution, source offer
 or license text, grant trademark rights, or approve a binary or model
 for distribution.
 
+Windows 0.2.4 - Beichen combined program
+
+On 2026-12-17 the YiChen project assembled beichen-sidecar.exe with
+PyMuPDF 1.26.7 and MuPDF 1.26.12 for PDF and notebook conversion. We
+distribute this combined program as a whole under the GNU Affero General
+Public License, version 3 (AGPLv3), without warranty to the extent
+permitted by law. This does not replace the Apache-2.0 grant for YiChen's
+own source or the licenses of independent applications and third-party
+materials. Preserve upstream notices and license choices.
+
+Corresponding source, build scripts and instructions are available
+without charge at the same release as the Windows binaries:
+  https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4
+  https://github.com/fubukinoneco/yichen/tree/v0.2.4
+  https://github.com/fubukinoneco/yichen/blob/v0.2.4/docs/public/build-from-source.md
+Use both the tagged source and YiChen-0.2.4-Notices-and-Sources.zip.
+The latter includes the license (pdf/AGPL-3.0.txt), the PyMuPDF and
+MuPDF sources and the original notices. License also available at:
+  https://www.gnu.org/licenses/agpl-3.0.html
+
 Original notices and component records in the development tree:
 
   Windows command runtime (Codex App Server, MXC and native libraries):
@@ -26,6 +46,12 @@ Original notices and component records in the development tree:
     assets/maintenance/LICENSE-minisign-verify.txt
   Chart software, fonts and icons:
     core/beichen_hub/data_chart_toolkit/assets/vendor/
+  Local notebook conversion (Windows):
+    core/shared/note_conversion/README.md
+    core/shared/note_conversion/inkimage/licenses/
+    third_party/note-conversion/samsung/README.md
+    third_party/note-conversion/samsung/LICENSE
+    tools/sidecar/note-conversion-wheels.lock.json
   Avatar renderer and Mochi2D browser runtime:
     apps/yichen-desktop-ui/public/ai-avatar/VRM_RENDERER_THIRD_PARTY_LICENSES.txt
     apps/yichen-desktop-ui/public/live2d/THIRD_PARTY_NOTICES.md

@@ -7,12 +7,19 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from ..contracts import AttachmentContentPart, ContentPart, StructuredContentPart
+from ..confirmation_policy import same_interaction_actor, same_interaction_session
+from ..contracts import (
+    AttachmentContentPart, AttachmentLocatorKind, AttachmentMediaType, ContentPart, InboundEvent,
+    InteractionResponsePayload, MessagePayload, ReferenceContentPart, ReferenceKind, StructuredContentPart,
+)
+from .interaction_text import strip_interaction_notice
+from .napcat import NAPCAT_CONNECTOR_ID
 from .napcat_forward import ForwardUnavailable
 from .napcat_message import normalize_onebot_message
 
 
 REPLY_CONTENT_TYPE = "qq.replied_message.v1"
+QQ_REPLY_IMAGE_PROOF = "beichen_qq_current_reply_image"
 MAX_REPLY_REFERENCES = 4
 _MAX_SEGMENTS = 48
 _MAX_TEXT_BYTES = 8 * 1024
@@ -73,6 +80,28 @@ class ReplyScope:
         if not target:
             return None
         return cls(self_id, kind, target, onebot_message_id(payload.get("message_id")), sent_time(payload.get("time")))
+
+    @classmethod
+    def for_interaction(cls, root: InboundEvent, trigger: InboundEvent) -> ReplyScope | None:
+        """The reply message may change; the bot, conversation and respondent may not."""
+        scope = cls.from_event(root.raw_payload) if isinstance(root.raw_payload, dict) else None
+        if scope is None or root.reply_target is None:
+            return None
+        if trigger.event_id != root.event_id:
+            current = cls.from_event(trigger.raw_payload) if isinstance(trigger.raw_payload, dict) else None
+            if (
+                current is None or (current.self_id, current.kind, current.target) != (scope.self_id, scope.kind, scope.target)
+                or not isinstance(trigger.payload, InteractionResponsePayload)
+                or not same_interaction_actor(root, trigger) or not same_interaction_session(root, trigger)
+            ):
+                return None
+        target = trigger.reply_target or root.reply_target
+        if (
+            target.adapter != root.reply_target.adapter or target.instance_id != root.reply_target.instance_id
+            or target.metadata.get("onebot_account_id", scope.self_id) != scope.self_id
+        ):
+            return None
+        return scope
 
     def verified_author(self, payload: Any, reference: int, *, journal: bool = False) -> str:
         if not isinstance(payload, dict) or onebot_message_id(payload.get("message_id")) != reference:
@@ -195,6 +224,52 @@ def unavailable_reply(reference: int | None, reason: str) -> StructuredContentPa
     return _quote_part(reference, status="unavailable", reason=reason, messages=[])
 
 
+def direct_reply_image_ids(quote: ContentPart, reference: str) -> set[str]:
+    """Read the direct reply's image slots without traversing nested references."""
+    if not isinstance(quote, StructuredContentPart) or quote.content_type != REPLY_CONTENT_TYPE:
+        return set()
+    data = quote.data
+    records = data.get("messages")
+    if (data.get("reference_id") != reference or data.get("provenance") != "quoted_not_authoritative"
+            or data.get("status") not in {"available", "partial"} or not isinstance(records, list) or len(records) != 1):
+        return set()
+    content = _mapping(records[0]).get("content")
+    if not isinstance(content, list):
+        return set()
+    return {
+        item["attachment_id"] for item in content[:_MAX_SEGMENTS]
+        if isinstance(item, dict) and item.get("kind") == "attachment" and item.get("media_type") == "image"
+        and item.get("status") == "available" and isinstance(item.get("attachment_id"), str)
+    }
+
+
+def current_reply_image_ids(event: InboundEvent) -> set[str]:
+    """Match the connector's materialized-image receipt to this exact reply event."""
+    if (event.source.adapter != NAPCAT_CONNECTOR_ID or event.source.module_id != NAPCAT_CONNECTOR_ID
+            or event.execution is None or not isinstance(event.payload, MessagePayload)):
+        return set()
+    result: set[str] = set()
+    parts = event.payload.content
+    for index, part in enumerate(parts[:-1]):
+        if not isinstance(part, ReferenceContentPart) or part.reference_kind != ReferenceKind.MESSAGE:
+            continue
+        ids = direct_reply_image_ids(parts[index + 1], part.reference_id)
+        if not ids:
+            continue
+        proof = {"event_id": str(event.event_id), "reference_id": part.reference_id}
+        for candidate in parts[index + 2:index + 2 + _MAX_ATTACHMENTS]:
+            if not isinstance(candidate, AttachmentContentPart):
+                break
+            attachment = candidate.attachment
+            if (attachment.attachment_id in ids and attachment.media_type == AttachmentMediaType.IMAGE
+                    and attachment.mime_type in {"image/png", "image/jpeg"}
+                    and type(attachment.size_bytes) is int and 0 < attachment.size_bytes <= _MAX_ATTACHMENT_BYTES
+                    and len(attachment.locators) == 1 and attachment.locators[0].kind == AttachmentLocatorKind.LOCAL_PATH
+                    and attachment.metadata.get(QQ_REPLY_IMAGE_PROOF) == proof):
+                result.add(attachment.attachment_id)
+    return result
+
+
 class ReplyReader:
     """Project only the directly quoted message. Nested references never cause actions."""
 
@@ -207,6 +282,7 @@ class ReplyReader:
 
     async def read(
         self, payload: dict[str, Any], reference: int, author_id: str, outer_id: int | None,
+        *, authored_by_bot: bool = False,
     ) -> tuple[str | None, list[ContentPart]]:
         segments, limited = _segments(payload.get("message"))
         if not segments:
@@ -225,7 +301,10 @@ class ReplyReader:
             kind = segment.get("type")
             data = _mapping(segment.get("data"))
             if kind == "text" or kind == "markdown":
-                value, truncated = _limited_text(data.get("text" if kind == "text" else "content"), self._text_bytes)
+                text = data.get("text" if kind == "text" else "content")
+                if authored_by_bot and isinstance(text, str) and kind == "text":
+                    text = strip_interaction_notice(text)
+                value, truncated = _limited_text(text, self._text_bytes)
                 self._text_bytes -= len(value.encode("utf-8"))
                 if value:
                     content.append({"kind": kind, "text": value, **({"truncated": True} if truncated else {})})

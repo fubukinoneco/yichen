@@ -26,6 +26,7 @@ from ..errors import (
     HUB_CAPABILITY_IDEMPOTENCY_CONFLICT,
     HubRuntimeError,
 )
+from ..public_web import PUBLIC_WEB_CAPABILITY, PUBLIC_WEB_TOOL
 from ..tool_failure_diagnostics import failure_output
 from ..xingshi_graph.codec import PayloadCodec
 from ..xingshi_graph.sqlite_database import SQLiteDatabase
@@ -196,6 +197,22 @@ class SQLiteToolExecutionRepository:
                 retryable=True,
             )
         return self._decode_result(row)
+
+    def owns_active_granted_execution(
+        self, request: ToolExecutionRequest, grant: CapabilityInvocationGrant,
+        binding: ToolExecutionCallerBinding,
+    ) -> bool:
+        """Prove the original provider admission still owns this in-flight handler."""
+        row = self._database.read_one(
+            """SELECT * FROM tool_executions WHERE execution_id = ? AND run_id = ?
+               AND tool_call_id = ? AND status = 'reserved' AND result_payload IS NULL""",
+            (request.execution_id, request.run_id, request.tool_call_id),
+        )
+        if row is None or self._decode_request(row) != request or self._decode_binding(row) != binding:
+            return False
+        consumed = self._decode_invocation_grant(row)
+        return (consumed is not None and consumed.used_count > grant.used_count
+                and self._same_invocation_grant_scope(consumed, grant))
 
     def reserve(
         self,
@@ -1003,6 +1020,47 @@ class SQLiteToolExecutionRepository:
             return None
         saved = self._decode_result(row)
         return saved.status if str(saved.execution_id) == execution_id else None
+
+    def delivered_public_web_results(
+        self, run_id: RunId,
+    ) -> list[tuple[ToolExecutionRequest, ToolExecutionResult, ToolResultDeliveryReceipt]]:
+        """Bounded, internal same-Run evidence; never a conversation projection."""
+        rows = self._database.read_all(
+            """SELECT request_codec, request_payload, request_sha256,
+                      result_codec, result_payload, result_sha256,
+                      caller_binding_codec, caller_binding_payload, caller_binding_sha256,
+                      delivery_receipt_codec, delivery_receipt_payload, delivery_receipt_sha256
+               FROM tool_executions
+               WHERE run_id = ? AND status = 'completed' AND origin_kind = 'model'
+                 AND request_bytes BETWEEN 1 AND 8192 AND length(request_payload) <= 8192
+                 AND result_bytes BETWEEN 1 AND 32768 AND length(result_payload) <= 32768
+                 AND caller_binding_bytes BETWEEN 1 AND 16384 AND length(caller_binding_payload) <= 16384
+                 AND delivery_receipt_bytes BETWEEN 1 AND 4096 AND length(delivery_receipt_payload) <= 4096
+               ORDER BY updated_at DESC, tool_call_id LIMIT 160""",
+            (run_id,),
+        )
+        delivered = []
+        for row in rows:
+            request = self._decode_request(row)
+            if (request.run_id != run_id or request.capability_id != PUBLIC_WEB_CAPABILITY
+                    or request.llm_name != PUBLIC_WEB_TOOL or not request.provider_call_id):
+                continue
+            binding = self._decode_binding(row)
+            if (binding is None or binding.origin_kind != ToolExecutionOriginKind.MODEL
+                    or (binding.run_id, binding.invocation_id) != (run_id, request.invocation_id)
+                    or (binding.source_adapter, binding.source_instance_id) != ("native_frontend", "native-default")
+                    or binding.origin_operation_id is not None or binding.parent_operation_id is not None
+                    or binding.protocol_invocation_id is not None):
+                continue
+            result, receipt = self._decode_result(row), self._decode_delivery_receipt(row)
+            if (receipt is not None and receipt.delivered_run_id == run_id and result.status == ToolExecutionStatus.SUCCEEDED
+                    and (result.execution_id, result.run_id, result.invocation_id, result.tool_call_id,
+                         result.provider_call_id, result.capability_id, result.llm_name)
+                    == (request.execution_id, run_id, request.invocation_id, request.tool_call_id,
+                        request.provider_call_id, PUBLIC_WEB_CAPABILITY, PUBLIC_WEB_TOOL)):
+                _validate_delivery_receipt(request, receipt)
+                delivered.append((request, result, receipt))
+        return delivered
 
     def read_tool_flow_request(
         self, *, run_id: RunId, tool_call_id: ToolCallId, execution_id: str,

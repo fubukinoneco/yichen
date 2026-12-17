@@ -140,6 +140,43 @@ impl NativeBeichenBrowserRun {
         Err("browser.document_isolation_unavailable")
     }
 
+    pub(crate) fn local_public_read(&self, request: &yichen_contracts::SidecarHostRequest,
+        native_main_renderer: bool) -> Result<Value, &'static str> {
+        use super::public_read;
+
+        let (url, expected) = public_read::admitted_target(request, &self.parent_request_id, native_main_renderer)?;
+        let result = tauri::async_runtime::block_on(public_read::read(url, expected, |url| self.public_read_generation(url)))?;
+        serde_json::to_value(result).map_err(|_| "browser_service.public_read_evidence_invalid")
+    }
+
+    pub(crate) fn local_public_read_policy(&self, request: &yichen_contracts::SidecarHostRequest,
+        native_main_renderer: bool) -> Result<Value, &'static str> {
+        let url = super::public_read::admitted_policy_target(request, &self.parent_request_id, native_main_renderer)?;
+        Ok(json!({"site_policy_generation": self.public_read_generation(url.as_str())?}))
+    }
+
+    pub(crate) fn local_public_media_policy(&self, request: &yichen_contracts::SidecarHostRequest,
+        native_main_renderer: bool) -> Result<Value, &'static str> {
+        use super::public_read;
+
+        public_read::require_parent(request, &self.parent_request_id, native_main_renderer,
+            public_read::MEDIA_POLICY_OPERATION)?;
+        self.check_current()?;
+        public_read::require_current_main(&self.app)?;
+        let result = public_read::public_media_policy(&self.app, &self.identity, request.payload.clone())?;
+        self.check_current()?;
+        public_read::require_current_main(&self.app)?;
+        Ok(result)
+    }
+
+    fn public_read_generation(&self, url: &str) -> Result<u64, &'static str> {
+        self.check_current()?;
+        super::public_read::require_current_main(&self.app)?;
+        let generation = super::public_read::site_read_generation(&self.app, &self.identity, url)?;
+        self.check_current()?;
+        Ok(generation)
+    }
+
     fn check(&self, context: &YichenToolExecutionContext) -> Result<(), &'static str> {
         if context.caller_principal != self.preparation_principal()?
             || context.actor_id != self.identity.native.owner_person_id

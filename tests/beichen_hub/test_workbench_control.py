@@ -27,11 +27,11 @@ from core.beichen_hub.sidecar_application import _SidecarYichenHostBridge, _publ
 from core.beichen_hub.sidecar_protocol import SidecarHostGatewayError
 from core.beichen_hub.xingshi_graph.recorder import XingshiRecorder
 from core.conversation_framework.beichen_control import workbench_agents
-from core.conversation_framework.native_host import NATIVE_CALLBACK, NATIVE_ROUTE
+from core.conversation_framework.native_host import NATIVE_CALLBACK, NATIVE_DIALOG_ROUTE, NATIVE_ROUTE
 from core.yichen_llm_workbench.v2.sidecar_runtime import SIDECAR_BEICHEN_TASK_PORT_REF
 from core.shared.workbench_control_wire import (
     BEICHEN_CONTROL_CURRENT, BEICHEN_CONTROL_GATEWAY, BEICHEN_CONTROL_INVOKE,
-    WORKBENCH_CONTROL_GROUP, WORKBENCH_HEADLESS_TASK_GROUP, WORKBENCH_SCHEDULE_GROUP,
+    WORKBENCH_CONTROL_GROUP, WORKBENCH_HEADLESS_TASK_GROUP, WORKBENCH_SCHEDULE_GROUP, action_schema,
 )
 from tests.beichen_hub.test_agent_runner import build_runtime, final_output, wait_until
 from tests.beichen_hub.test_conversation_diagnostics import _Responder, _TraceCapture, _record, _request, _sidecar
@@ -287,7 +287,7 @@ def test_beichen_retains_native_owner_scope_inside_a_project_plugin(production, 
     folder = tmp_path / "plugin-folder"
     folder.mkdir()
     pipe.callback_override = lambda frame, current: ({"path": str(folder)}
-        if frame["operation"] == NATIVE_CALLBACK and frame["parent_request_id"] == NATIVE_ROUTE
+        if frame["operation"] == NATIVE_CALLBACK and frame["parent_request_id"] == NATIVE_DIALOG_ROUTE
         and frame["payload"]["action"] == "directory.select" else current)
     try:
         selected = result(pipe.call(_CONVERSATION + "project.directory.select", {"request_id": uid()}))
@@ -382,6 +382,114 @@ def test_cold_disclosure_has_one_control_root_and_a_separate_headless_branch():
                 assert not validator.is_valid({**envelope, **invalid})
         else:
             assert set(definition.input_schema["properties"]) == {"cursor", "limit"}
+
+
+def test_enhanced_beichen_controls_keep_workbench_self_control_schema_unchanged():
+    read_actions = {"cards", "progress", "queue_list"}
+    write_actions = {"decide", "answer", "queue_update", "queue_remove", "queue_reorder"}
+    registrations = {reg.definition.llm_name: reg for reg in WorkbenchControlCapabilityProvider(None).load()}
+    for action in read_actions | write_actions:
+        reg = registrations[f"workbench_{action}"]
+        assert reg.definition.package_id == WORKBENCH_CONTROL_GROUP
+        assert reg.definition.capability_id not in D0_CAPABILITY_IDS
+        assert reg.definition.side_effect == (CapabilitySideEffect.READ if action in read_actions else CapabilitySideEffect.WRITE)
+        assert not reg.manual_confirmation_only
+        assert reg.definition.input_schema["additionalProperties"] is False
+        assert not {"card_approval", "card_write_access", "approval"} & reg.definition.input_schema["properties"].keys()
+        with pytest.raises(KeyError):
+            action_schema(action)
+
+    for action, fields in {"send": {"attachment_ids"}, "queue": {"attachment_ids"},
+                           "resume_queue": {"expected_turn_id", "expected_turn_epoch"}}.items():
+        assert fields <= registrations[f"workbench_{action}"].definition.input_schema["properties"].keys()
+        assert not fields & action_schema(action)["properties"].keys()
+    new_receipts = {"answer", "queue_update", "queue_remove", "queue_reorder"}
+    for action in new_receipts:
+        args = {"project_id": uid(), "conversation_id": uid(), "owner_epoch": 0,
+                "operation_id": uid(), "action": action}
+        assert Draft202012Validator(registrations["workbench_receipt"].definition.input_schema).is_valid(args)
+        assert not Draft202012Validator(action_schema("receipt")).is_valid(args)
+
+
+def test_enhanced_workbench_reads_preserve_the_existing_exact_owner_run_gateway():
+    calls = []
+
+    class Gateway:
+        def request(self, **packet):
+            calls.append(packet)
+            return {"status": "observed"}
+
+    bridge = _SidecarYichenHostBridge(Gateway())
+    bridge.begin(_PARENT)
+    bridge.bind_run(_RUN, _PARENT)
+    registrations = {reg.definition.llm_name: reg for reg in WorkbenchControlCapabilityProvider(bridge).load()}
+    target = {"project_id": uid(), "conversation_id": uid(), "owner_epoch": 0}
+    context = SimpleNamespace(run_id=_RUN, current_execution_id=uid(), is_cancelled=lambda: False)
+    for action in ("cards", "progress", "queue_list", "receipt"):
+        reg = registrations[f"workbench_{action}"]
+        args = {**target, "action": "queue_update", "operation_id": uid()} if action == "receipt" else target
+        assert reg.guard is None
+        observed = reg.handler.execute(args, context)
+        assert calls[-1] == {"parent_request_id": _PARENT, "operation": BEICHEN_CONTROL_GATEWAY, "timeout_seconds": 7.0,
+                             "payload": {"action": action, "arguments": args, "operation_id": observed["operation_id"]}}
+        bridge._connector_run_authorities[_RUN] = ("remote-connector", monotonic() + 30)
+        try:
+            assert reg.handler.execute(args, context)["code"] == "sidecar.host_gateway_context_unavailable"
+        finally:
+            bridge._connector_run_authorities.clear()
+    assert len(calls) == 4
+
+
+def test_enhanced_workbench_writes_recheck_local_operator_and_do_not_pass_core_claims():
+    connector = NativeInteractionConnector()
+    scope = {"owner_id": "owner", "principal_id": "native-owner", "workspace_id": "workspace",
+             "desktop_session_id": _SESSION, "desktop_worker_generation": 2, "host_command_operator": True}
+    captured = []
+    connector.submit_text(None, channel_id="test-channel", model_id="test-model", session_id=_SESSION,
+        workspace_id="workspace", actor_id="owner", trusted_host_scope=scope, text="Manage the workbench",
+        external_event_id=_PARENT, event_submitter=lambda event: captured.append(event) or SimpleNamespace(model_dump=lambda **_: {}))
+    root = captured.pop()
+    state = SimpleNamespace(native=True, calls=[])
+    caller = SimpleNamespace(origin_kind=ToolExecutionOriginKind.MODEL, origin_operation_id=None, parent_operation_id=None)
+    context = SimpleNamespace(root_event=root, trigger_event=root, actor=root.actor, session=root.session,
+        source=root.source, event_id=root.event_id, run_id=new_run_id(), current_execution_id=new_invocation_id(),
+        is_cancelled=lambda: False, monitoring_parent_invocation_id=None, execution_caller_binding=lambda: caller)
+
+    def unexpected_core_check(_):
+        pytest.fail("only the native transport checks the optional Beichen card elevation")
+
+    bridge = SimpleNamespace(verify_host_command_operator=lambda _ctx: state.native,
+        workbench_core_approver_facts=unexpected_core_check,
+        request_workbench_control=lambda _run, packet: state.calls.append(packet) or {"status": "observed"})
+    registrations = {reg.definition.llm_name: reg for reg in WorkbenchControlCapabilityProvider(bridge, unexpected_core_check).load()}
+    target = {"project_id": uid(), "conversation_id": uid(), "owner_epoch": 0}
+    updates = {"decide": {"card_id": uid(), "decision": "approve"}, "answer": {"card_id": uid(), "option_id": "a"},
+               "queue_update": {"expected_revision": 0, "entry_id": uid(), "text": "Change"},
+               "queue_remove": {"expected_revision": 0, "entry_id": uid()},
+               "queue_reorder": {"expected_revision": 0, "entry_ids": [uid()]},
+               "send": {"text": "Send", "attachment_ids": [uid()]}, "queue": {"text": "Queue", "attachment_ids": [uid()]},
+               "resume_queue": {"expected_revision": 0, "entry_id": uid(),
+                                "expected_turn_id": uid(), "expected_turn_epoch": uid()}}
+    for action, fields in updates.items():
+        args = {**target, **fields}
+        request = SimpleNamespace(arguments=args)
+        reg = registrations[f"workbench_{action}"]
+        assert Draft202012Validator(reg.definition.input_schema).is_valid(args)
+        state.native = True
+        assert reg.guard.evaluate(request, reg.definition, context).outcome == CapabilityPolicyOutcome.ALLOW
+        state.native = False
+        previous_calls = len(state.calls)
+        with pytest.raises(HubRuntimeError, match="current authenticated owner"):
+            reg.handler.execute(args, context)
+        assert reg.guard.evaluate(request, reg.definition, context).outcome == CapabilityPolicyOutcome.DENY
+        assert len(state.calls) == previous_calls
+
+        state.native = True
+        caller.parent_operation_id = "nested"
+        assert reg.guard.evaluate(request, reg.definition, context).outcome == CapabilityPolicyOutcome.DENY
+        caller.parent_operation_id = None
+        observed = reg.handler.execute(args, context)
+        assert state.calls[-1] == {"action": action, "arguments": args, "operation_id": observed["operation_id"]}
 
 
 def test_schedule_branch_preserves_exact_tools_and_excludes_beichen_automation():

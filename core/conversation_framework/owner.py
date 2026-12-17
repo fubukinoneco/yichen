@@ -16,17 +16,25 @@ from time import monotonic, time_ns
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
+from core.llm_core.approval_evidence import bounded_review_user_intent, review_public_text
 from core.shared.sequence_mcp_wire import MCP_HISTORY_FIELD, _interactive_history_binding_valid
 from core.shared.sequence_edit_wire import EDIT_HISTORY_FIELD, valid_edit_history
 from core.yichen_llm_workbench.v2.agent_runtime.contracts import (
     CONTEXT_RECEIPT,
     HARD_DENIAL_REASONS,
     INTERACTIVE_RECEIPT_OPERATIONS,
+    QUESTION_STALE,
     QUEUE_RECEIPT,
+    InteractiveApprovalFeedback,
     InteractiveApprovalRequired,
     InteractiveBinding,
+    InteractiveError,
     InteractiveHardDenial,
+    QuestionPrompt,
+    QuestionReply,
+    InteractiveReviewInputs,
     TurnRequest,
+    bounded_approval_text,
     valid_object_id,
 )
 from core.yichen_llm_workbench.v2.agent_runtime.context import valid_rollout_event
@@ -62,6 +70,7 @@ from .permission_policy import PERMISSION_MODES, PermissionPolicy
 from .plugins import PluginConversationPort
 from .project_plugin_lifecycle import ProjectPluginLifecycle, ProjectPluginSkillOwner, project_plugin_management_identity
 from .project_usage import ProjectUsageError, ProjectUsageStore, UsageSource, owner_scope
+from .review_target_evidence import ReviewTargetEvidence, review_target_evidence, verified_target_reference
 from .session_branch import branch_seed
 from .storage import (
     STORAGE_FAILURES, CatalogStore, MutationRecord, ProjectDirectoryRecord, ProjectPluginBinding, ProjectRecord,
@@ -80,6 +89,8 @@ _APPROVAL_REJECTION_LIMIT = 256
 _APPROVAL_SECONDS = 120
 _HUMAN_APPROVAL_SECONDS = 30 * 60
 _APPROVAL_MAX_BYTES = 64 * 1024
+_BEICHEN_APPROVAL_REASON_LIMIT = 480
+_BEICHEN_OPERATION_ID = "_beichen_operation_id"
 _APPROVAL_DENIAL_BY_STATUS = {"denied": "approval_denied", "expired": "approval_expired",
                               "invalidated": "approval_invalidated"}
 _APPROVAL_LIFECYCLE_REJECTIONS = {"expired": "approval_expired", "invalidated": "approval_invalidated",
@@ -143,6 +154,8 @@ class _BindingContext:
     control_current: Callable[[], bool] | None = field(default=None, repr=False)
     issued_selection: _ApprovalSelection | None = None
     steered_selection: _SteerSubmission | None = None
+    issued_review_revision: int | None = None
+    beichen_cards: bool = False
 
     @property
     def history_id(self) -> str:
@@ -157,6 +170,23 @@ class _BindingContext:
         if self.steered_selection is None:
             return self.permission_revision
         return digest(["conversation.steered-approval.v1", self.permission_revision, self.steered_selection.request_id])
+
+
+@dataclass(frozen=True, slots=True)
+class _DesignLivePreview:
+    context: _BindingContext
+    turn_id: str
+    turn_epoch: str
+    refs: tuple[str, ...]
+    content: dict = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class _LiveView:
+    revision: int = 0
+    items: tuple[dict, ...] = field(default=(), repr=False)
+    context: _BindingContext | None = None
+    design: _DesignLivePreview | None = None
 
 
 @dataclass(slots=True)
@@ -179,7 +209,14 @@ class _PendingApproval:
     reviewer_failure_reason: str | None = None
     reviewer_http_status: int | None = None
     reviewer_provider_code: str | None = None
+    reviewer_reason: str | None = field(default=None, repr=False)
     timing: dict | None = field(default=None, repr=False)
+    model_explanation: str | None = field(default=None, repr=False)
+    denial_feedback: str | None = field(default=None, repr=False)
+    approval_feedback: str | None = field(default=None, repr=False)
+    approval_feedback_seen: bool = False
+    original_arguments: dict | None = field(default=None, repr=False)
+    original_policy: ToolCapability | None = field(default=None, repr=False)
 
     @property
     def human_decision(self) -> bool:
@@ -252,12 +289,13 @@ class ConversationFramework:
         self._guard = RLock()
         self._changes = Condition(self._guard)
         self._live_revision = 0
-        self._live_items: OrderedDict[str, tuple[int, tuple[dict, ...], _BindingContext | None]] = OrderedDict()
+        self._live_items: OrderedDict[str, _LiveView] = OrderedDict()
         self._cleanup_guard = RLock()
         self._closed = False
         self._cursors: OrderedDict[str, _Cursor] = OrderedDict()
         self._agent_actors: dict[int, FrameworkActor] = {}
         self._issued: WeakKeyDictionary[InteractiveBinding, _BindingContext] = WeakKeyDictionary()
+        self._review_target_effects = ReviewTargetEvidence()
         self._steer_submissions: WeakKeyDictionary[InteractiveBinding, dict[str, _SteerSubmission]] = WeakKeyDictionary()
         self._scope_grant_steers: dict[str, str] = {}
         self._recovered: set[str] = set()
@@ -602,6 +640,10 @@ class ConversationFramework:
                 self._invalidate_stale_approvals(parent, None)
         return self._finish_deletion(result) if isinstance(result, str) else result
 
+    def _allow_logical_session_create(self, actor: FrameworkActor, project: ProjectRecord, request: SessionCreate,
+                                      key: str) -> bool:
+        return False
+
     def _mutate(self, actor: FrameworkActor, operation: str, request, key: str, request_sha: str, *,
                 session_grants: dict[str, list[SessionRight]] | None = None) -> dict | str:
         state = self._catalog.state
@@ -669,7 +711,7 @@ class ConversationFramework:
                         "directory_display_path": grant.display_path})
             else:
                 project = self._project(actor, request.project_id, "create_session")
-                if project.logical:
+                if project.logical and (branch or not self._allow_logical_session_create(actor, project, request, key)):
                     raise FrameworkError("project_denied")
             session = SessionRecord(conversation_id=conversation_id, project_id=project.project_id, agent_uid=uuid4().hex,
                                     title=title, owner_id=actor.subject_id, permission_mode=mode,
@@ -693,6 +735,7 @@ class ConversationFramework:
                 if project.project_plugin is not None or project.project_plugin_pending is not None:
                     raise FrameworkError("project_plugin_management_denied")
                 return self._prepare_delete(actor, key, request, request_sha, project, None)
+            self._require_no_bound_skill_change(project)
             changed = project.model_copy(update={"title": request.title, "revision": project.revision + 1,
                                                  "updated_at_unix_ms": now})
             result = {"mutation_id": request.mutation_id, "project": self._project_view(actor, changed)}
@@ -722,7 +765,13 @@ class ConversationFramework:
         project = self._project(actor, project_id, "manage")
         if not self._can_set_project_directories(actor, project):
             raise FrameworkError("project_directory_denied")
+        self._require_no_bound_skill_change(project)
         return project
+
+    def _require_no_bound_skill_change(self, project: ProjectRecord) -> None:
+        pending = self._catalog.state.mutations.get(project.project_plugin_pending)
+        if pending is not None and pending.operation in {"project.plugin.skill.add", "project.plugin.skill.remove"}:
+            raise FrameworkError("project_plugin_operation_pending")
 
     def _native_project_plugin_coordinator_available(self):
         return False
@@ -793,7 +842,7 @@ class ConversationFramework:
             previous = project.project_plugin
             if project.project_plugin_pending is not None:
                 raise FrameworkError("project_plugin_operation_pending")
-            if ((previous is not None and previous.registration is not None)
+            if ((previous is not None and (previous.registration is not None or previous.archive_skills))
                     or request.expected_plugin_id != (None if previous is None else previous.plugin_id)):
                 raise FrameworkError("project_plugin_binding_conflict")
             # Use only this root's own live catalog grants, never child roots, session extras or a path.
@@ -973,10 +1022,21 @@ class ConversationFramework:
             if session is None or not self._session_allowed(actor, project, session, "manage"):
                 raise FrameworkError("session_denied")
 
+    def _logical_session_removes_project(self, project: ProjectRecord, conversation_id: str) -> bool:
+        if not project.logical:
+            return False
+        anchor = self._catalog.state.design_session_anchors().get((project.project_id, conversation_id))
+        return anchor is None or anchor == conversation_id
+
     def _prepare_delete(self, actor: FrameworkActor, key: str, request, request_sha: str,
                         project: ProjectRecord, session: SessionRecord | None, *, plugin_intent=None) -> str:
         state = self._catalog.state
         project_ids = {project.project_id}
+        if (session is not None and self._logical_session_removes_project(project, session.conversation_id)
+                and any(item.project_id == project.project_id and item.conversation_id != session.conversation_id
+                        for item in state.sessions.values())):
+            # The original document key remains live until all other design conversations retire.
+            raise FrameworkError("session_busy")
         if session is None:
             for child in state.projects.values():
                 if child.parent_project_id == project.project_id:
@@ -1045,7 +1105,8 @@ class ConversationFramework:
                 targets = tuple(item for item in self._catalog.state.sessions.values()
                     if item.project_id in project_ids and item.state == "deleting"
                     and (mutation.conversation_id is None or item.conversation_id == mutation.conversation_id))
-                removing_project = mutation.conversation_id is None or self._catalog.state.projects[mutation.project_id].logical
+                removing_project = (mutation.conversation_id is None or self._logical_session_removes_project(
+                    self._catalog.state.projects[mutation.project_id], mutation.conversation_id))
                 try:
                     for item in targets:
                         self._agents.retire_committed_root(project_id=item.project_id, uid=item.agent_uid,
@@ -1085,8 +1146,7 @@ class ConversationFramework:
                         self.control_drafts.retire(item)
                     removed = {item.conversation_id for item in targets}
                     project = state.projects[mutation.project_id]
-                    remove_project = mutation.conversation_id is None or project.logical
-                    removed_projects = project_ids if remove_project else set()
+                    removed_projects = project_ids if removing_project else set()
                     for project_id in removed_projects:
                         self._project_usage.delete(project_id)
                     if self._forget_directory_grant is not None:
@@ -1095,7 +1155,7 @@ class ConversationFramework:
                                 self._forget_directory_grant(directory.grant_ref)
                     projects = {uid: item for uid, item in state.projects.items()
                                 if uid not in removed_projects}
-                    if remove_project and project.parent_project_id in projects:
+                    if removing_project and project.parent_project_id in projects:
                         parent = projects[project.parent_project_id]
                         projects[parent.project_id] = parent.model_copy(update={"revision": parent.revision + 1,
                                                                                 "updated_at_unix_ms": _now()})
@@ -1342,7 +1402,7 @@ class ConversationFramework:
 
     def issue_binding(self, project_id: str, conversation_id: str, *,
                       _effect_current=None, _append_start=None, _control_subject=None,
-                      _control_current=None) -> InteractiveBinding:
+                      _control_current=None, _beichen_cards: bool = False) -> InteractiveBinding:
         if not valid_object_id(project_id) or not valid_object_id(conversation_id):
             raise FrameworkError("request_invalid")
         actor = self._actor()
@@ -1351,6 +1411,11 @@ class ConversationFramework:
             project, session = self._session(actor, project_id, conversation_id, "read")
             if _control_subject is not None and "read" not in session.grants.get(_control_subject, ()):
                 raise FrameworkError("session_denied")
+            send = self._session_allowed(actor, project, session, "send")
+            if _beichen_cards is not False and (_beichen_cards is not True or not callable(_control_current)
+                    or _control_subject is not None or _effect_current is not None or _append_start is not None
+                    or not send or actor.subject_id != project.owner_id or actor.subject_id != session.owner_id):
+                raise FrameworkError("beichen_control_denied")
             self._recover_history(session)
             if conversation_id in self._unknown_history:
                 raise FrameworkError("history_result_unknown")
@@ -1358,19 +1423,33 @@ class ConversationFramework:
             if (agent is None or agent.owner_epoch != session.owner_epoch or agent.manager_uid is not None
                     or agent.project_id != project_id or agent.subject_id != session.owner_id):
                 raise FrameworkError("agent_source_unavailable")
-            send = self._session_allowed(actor, project, session, "send")
             selection = self._approval_selection(actor, session)
             return self._new_binding(_BindingContext(
                 actor, self._scope(actor, project, session), session.agent_uid,
                 self._permission_stamp(actor, project, session, selection), self._visible_refs(actor) if send else (),
                 self._visible_refs(actor, tool=True) if send else (), session.agent_uid, agent.owner_epoch,
                 effect_current=_effect_current, append_start=_append_start, control_subject=_control_subject,
-                control_current=_control_current, issued_selection=selection))
+                control_current=_control_current, issued_selection=selection,
+                issued_review_revision=self._promotion_review_revision(actor, selection), beichen_cards=_beichen_cards))
 
     @staticmethod
     def _direct_user_context(context: _BindingContext) -> bool:
         return (context.child is None and context.control_subject is None and context.control_current is None
                 and context.effect_current is None and context.append_start is None)
+
+    @staticmethod
+    def _beichen_card_context(context: _BindingContext) -> bool:
+        # A child may inherit the catalog context, but not this private entry point.
+        return context.beichen_cards and context.child is None
+
+    def _question_context(self, context: _BindingContext, session: SessionRecord) -> bool:
+        return session.owner_id == context.actor.subject_id and (
+            self._direct_user_context(context) or self._beichen_card_context(context))
+
+    def _promotion_review_revision(self, actor, selection):
+        if selection is not None and selection.mode in {"auto_review", "custom"}:
+            return self._workspace_permission_policy(actor.workspace_id).review_risk_revision
+        return None
 
     @staticmethod
     def _continuation_owner(context: _BindingContext) -> str:
@@ -1381,12 +1460,37 @@ class ConversationFramework:
     def _continuation_stamp(actor, project_id, history_id, agent_uid, owner_epoch) -> str:
         return digest([actor.workspace_id, actor.subject_id, project_id, history_id, agent_uid, owner_epoch])
 
+    def _question_answer(self, context: _BindingContext, session: SessionRecord, reply: QuestionReply, text: str) -> str:
+        if not self._question_context(context, session):
+            raise InteractiveError(QUESTION_STALE)
+        candidate = self._history.current_question(context.history_id, self._continuation_owner(context))
+        if (candidate is None or candidate["turn_id"] != reply.turn_id or candidate["turn_epoch"] != reply.turn_epoch
+                or candidate.get("final_item_id") != reply.question_id):
+            raise InteractiveError(QUESTION_STALE)
+        question = candidate["workbench_question"]
+        if QuestionPrompt.read_notice(question) is None or question["question_id"] != reply.question_id:
+            raise InteractiveError(QUESTION_STALE)
+        if reply.option_id is None:
+            return text
+        for option in question["options"]:
+            if option["option_id"] == reply.option_id:
+                return option["label"]
+        raise InteractiveError(QUESTION_STALE)
+
     def _new_binding(self, context: _BindingContext, *, read_child_model_notes=None,
-                     read_compaction_retain_percent=None, read_interactive_limits=None) -> InteractiveBinding:
+                     read_compaction_retain_percent=None, read_interactive_limits=None,
+                     read_design_template=None) -> InteractiveBinding:
         def read_continuation():
             with self._guard:
                 self._bound_scope(context, "send")
                 return self._history.continuation_candidate(context.history_id, self._continuation_owner(context))
+
+        def resolve_question_reply(reply, text):
+            with self._guard:
+                _, session = self._bound_scope(context, "send")
+                if self._beichen_card_context(context) and context.control_current() is not True:
+                    raise InteractiveError(QUESTION_STALE)
+                return self._question_answer(context, session, reply, text)
 
         def capture_compaction_owner():
             with self._guard:
@@ -1462,10 +1566,34 @@ class ConversationFramework:
                 self._signal_decision(pending, False)
             return True
 
+        def queue_promotion(target, saved, turn_id, turn_epoch, model_ref, write):
+            with self._guard:
+                _, destination, origin = self._check_queue_promotion(binding, target, saved, turn_id, turn_epoch, model_ref)
+                if write is None:
+                    return True
+                event_id, payload = write
+                receipt = payload.get("_receipt", {})
+                if "_promotion" not in payload or (receipt.get("turn_id"), receipt.get("turn_epoch")) != (turn_id, turn_epoch):
+                    raise InteractiveError("llm.interactive.scope_denied")
+                sequence = self._runtime_event(context, event_id, "queue.state", payload, allow_queue_promotion=True)
+                if self._direct_user_context(destination) and not self._direct_user_context(origin):
+                    self._fence_delegated_steer(origin, turn_id)
+                return sequence
+
+        def publish_design_preview(turn_id, epoch, refs, snapshot):
+            with self._changes:
+                if snapshot is not None and self._issued.get(binding) is not context:
+                    snapshot = None
+                self._publish_design_preview(context, turn_id, epoch, refs, snapshot)
+
         binding = InteractiveBinding(
             subject_id=context.actor.subject_id, project_id=context.scope.project_id, conversation_id=context.history_id,
             agent_uid=context.agent_uid, owner_epoch=context.agent_owner_epoch,
             authorize=lambda action, ref, arguments: self._authorize(context, action, ref, arguments),
+            authorize_tool_with_explanation=lambda ref, arguments, explanation: self._authorize(
+                context, "tool", ref, arguments, model_explanation=explanation),
+            _authorize_tool_for_turn=lambda ref, arguments, explanation, inputs: self._authorize(
+                context, "tool", ref, arguments, model_explanation=explanation, review_inputs=inputs),
             authorize_admitted_model=lambda ref: self._authorize(context, "admitted-model", ref, None),
             model_refs=context.model_refs, tool_refs=context.tool_refs,
             read_context=lambda max_bytes: self._context(context, max_bytes),
@@ -1490,6 +1618,8 @@ class ConversationFramework:
                               and self._plugin_mcp_policy(context, ref, arguments).disposition != "denied"),
             read_queue=None if context.child is not None else lambda: self._read_queue(context),
             read_continuation=read_continuation if self._direct_user_context(context) else None,
+            resolve_question_reply=(resolve_question_reply if self._question_context(
+                context, self._catalog.state.sessions[context.scope.conversation_id]) else None),
             read_rollout=lambda: self._rollout(context),
             publish_live_items=lambda turn_id, epoch, snapshot: self._publish_live(context, turn_id, epoch, snapshot),
             authority_revision=context.permission_revision,
@@ -1502,6 +1632,7 @@ class ConversationFramework:
             discover_sequence_skills=self._sequence_skill_discovery(binding_lookup=lambda: binding),
             check_sequence_skill_offers=self._sequence_skill_check(binding_lookup=lambda: binding),
             open_sequence_skill=self._sequence_skill_input(context, binding_lookup=lambda: binding),
+            open_disclosed_sequence_skill=self._sequence_skill_direct_input(context, binding_lookup=lambda: binding),
             tool_review_revision=lambda: (self._workspace_permission_policy(context.actor.workspace_id).review_risk_revision
                 if context.scope.permission_mode in {"auto_review", "custom"} else None),
             read_child_model_notes=read_child_model_notes,
@@ -1509,9 +1640,49 @@ class ConversationFramework:
             read_interactive_limits=read_interactive_limits,
             _apply_steer_policy=apply_steer_policy if context.child is None else None,
             _capture_compaction_owner=capture_compaction_owner if self._direct_user_context(context) else None,
+            _queue_promotion=(queue_promotion if self._direct_user_context(context)
+                              or self._beichen_card_context(context) else None),
+            _publish_design_preview=publish_design_preview if self._design_preview_refs(context) else None,
+            _read_design_template=(lambda: read_design_template(binding)) if read_design_template is not None else None,
         )
         self._issued[binding] = context
         return binding
+
+    def _check_queue_promotion(self, submitter, target, saved, turn_id, turn_epoch, model_ref):
+        contexts = tuple(self._issued.get(item) for item in (submitter, target, saved))
+        if any(item is None or not (self._direct_user_context(item) or self._beichen_card_context(item))
+               for item in contexts):
+            raise InteractiveError("llm.interactive.scope_denied")
+        current, destination, origin = contexts
+        try:
+            _, session = self._bound_scope(current, "send")
+            selection = self._approval_selection(current.actor, session)
+            review = self._promotion_review_revision(current.actor, selection)
+            for item in contexts:
+                self._bound_scope(item, "send")
+                if (item.actor != current.actor or item.history_id != current.history_id
+                        or item.agent_uid != current.agent_uid or item.agent_owner_epoch != current.agent_owner_epoch
+                        or item.permission_revision != current.permission_revision or item.approval_selection != selection
+                        or item.issued_review_revision != review
+                        or model_ref not in item.model_refs):
+                    raise InteractiveError("llm.interactive.queue_steer_policy_changed")
+            # The saved input and receiving turn keep identical tool ceilings. A
+            # Beichen submitter can move that input without borrowing those tools.
+            narrower_submitter = (self._beichen_card_context(current) and self._direct_user_context(origin)
+                and self._direct_user_context(destination) and set(current.tool_refs).issubset(destination.tool_refs))
+            if (origin.tool_refs != destination.tool_refs
+                    or (current.tool_refs != destination.tool_refs and not narrower_submitter)):
+                raise InteractiveError("llm.interactive.queue_steer_policy_changed")
+            if model_ref not in self._visible_refs(current.actor):
+                raise InteractiveError("llm.interactive.queue_steer_policy_changed")
+            agent = self._agents.owner_record(current.agent_uid)
+            if (agent is None or agent.turn_id != turn_id or agent.state not in ACTIVE
+                    or agent.state is AgentState.CANCELLING
+                    or self._history.unsettled_turn_epoch(current.history_id, turn_id) != turn_epoch):
+                raise InteractiveError("llm.interactive.turn_stale")
+        except (FrameworkError, *STORAGE_FAILURES, AgentConflict):
+            raise InteractiveError("llm.interactive.queue_steer_policy_changed") from None
+        return contexts
 
     def _sequence_skill_discovery(self, *, binding_lookup):
         return None
@@ -1520,6 +1691,9 @@ class ConversationFramework:
         return None
 
     def _sequence_skill_input(self, context, *, binding_lookup):
+        return None
+
+    def _sequence_skill_direct_input(self, context, *, binding_lookup):
         return None
 
     def _select_agent_skill(self, context, skill_ref):
@@ -1534,6 +1708,9 @@ class ConversationFramework:
         if type(actor) is not FrameworkActor or actor != context.actor:
             raise FrameworkError("actor_denied")
         project, session = self._session(actor, context.scope.project_id, context.scope.conversation_id, right)
+        if self._beichen_card_context(context) and (project.owner_id != actor.subject_id
+                                                    or session.owner_id != actor.subject_id):
+            raise FrameworkError("session_denied")
         if context.control_subject is not None:
             grants = session.grants.get(context.control_subject, ())
             if "read" not in grants or right not in grants:
@@ -1626,7 +1803,9 @@ class ConversationFramework:
                     raise FrameworkError("session_create_unknown" if prior.state == "preparing" else "session_closed")
                 self._session(context.actor, prior.project_id, prior.conversation_id, "read")
                 return deepcopy(prior.response)
-            return self._mutate(context.actor, "session.create", request, key, request_sha)
+            result = self._mutate(context.actor, "session.create", request, key, request_sha)
+            self._review_target_effects.remember_creation(self, binding, context, self._catalog.state.mutations[key])
+            return result
 
     def execute_agent_effect(self, binding: InteractiveBinding, turn_id: str, effect_id: str, arguments, *, launch):
         """Tool backend entry; no renderer operation can supply a binding or a launcher."""
@@ -1657,11 +1836,14 @@ class ConversationFramework:
                 raise FrameworkError("plugin_skill_unavailable")
             return self._plugins.read_skill(context, skill_ref, offset)
 
-    def _authorize(self, context: _BindingContext, action: str, ref: str | None, arguments: dict | None):
+    def _authorize(self, context: _BindingContext, action: str, ref: str | None, arguments: dict | None,
+                   *, model_explanation: str | None = None, review_inputs: InteractiveReviewInputs | None = None):
+        from core.shared.official_cli_wire import cli_model_id
         from core.yichen_llm_workbench.v2.plugins.mcp_host import is_plugin_mcp_ref
         from core.yichen_llm_workbench.v2.task_runtime_web_body import WEB_BODY_AUTHORITY_ACTION, WEB_BODY_DESCRIPTOR_REF
         from core.yichen_llm_workbench.v2.tools.web import WEB_OPEN_DESCRIPTOR_REF
-        if action in {"start", "queue", "steer", "interrupt", "queue.start"} and context.control_current is not None:
+        if (context.control_current is not None and action in {"start", "queue", "steer", "interrupt",
+                "queue.start", "queue.update", "queue.remove", "queue.reorder"}):
             if context.control_current() is not True:
                 return False
 
@@ -1681,6 +1863,10 @@ class ConversationFramework:
                     return False
             if action in {"start", "queue", "steer", "interrupt"} and ref is None:
                 return True
+            if cli_model_id(ref) is not None and action in {"start", "queue", "model_options", "model", "admitted-model"}:
+                # Only the local native owner can mint these private refs. The
+                # Furnace checks the live enabled/installed choice separately.
+                return context.actor.core_admin and ref in context.model_refs
             if action == "admitted-model" or (action == "start" and context.child is not None):
                 # Live actor/scope/permission-stamp checks ran above. A
                 # publication is not revocation of a previously admitted route.
@@ -1704,7 +1890,7 @@ class ConversationFramework:
                 AGENT_DESCRIPTOR_REF, PLUGIN_SKILL_DESCRIPTOR_REF, SIBLING_CREATE_DESCRIPTOR_REF, WEB_BODY_DESCRIPTOR_REF}
                 and not is_plugin_mcp_ref(ref)) or type(arguments) is not dict:
             return False
-        return self._authorize_tool(context, ref, arguments)
+        return self._authorize_tool(context, ref, arguments, model_explanation=model_explanation, review_inputs=review_inputs)
 
     def _plugin_mcp_policy(self, context, ref, arguments):
         from core.yichen_llm_workbench.v2.plugins.mcp_transport import MAX_MCP_ARGUMENT_BYTES
@@ -1757,7 +1943,9 @@ class ConversationFramework:
         value = self._resolve_attachment_input(context.actor, context.scope, attachment_id)
         with self._guard:
             self._bound_scope(context, "send")
-        return value
+        # A child/automation supplying an old attachment ID has not received
+        # a new user instruction to include the document text with its model.
+        return replace(value, current_user_document=self._direct_user_context(context))
 
     def _context(self, context: _BindingContext, max_bytes: int) -> tuple[tuple[str, str], ...]:
         with self._guard:
@@ -1786,9 +1974,15 @@ class ConversationFramework:
 
     def _publish_live(self, context: _BindingContext, turn_id: str, epoch: str, snapshot: dict | None) -> None:
         with self._changes:
+            previous = self._live_items.get(context.history_id, _LiveView())
+            design = previous.design
             if snapshot is None:
-                previous = self._live_items.get(context.history_id)
-                if previous is None or not previous[1] or previous[1][0]["turn_id"] != turn_id or previous[1][0]["turn_epoch"] != epoch:
+                if design is not None and (design.turn_id, design.turn_epoch) == (turn_id, epoch):
+                    design = None
+                item = previous.items[0] if previous.items else None
+                if item is None or (item["turn_id"], item["turn_epoch"]) != (turn_id, epoch):
+                    if design is not previous.design:
+                        self._store_live(context.history_id, previous.items, previous.context, design)
                     return
                 items = ()
             else:
@@ -1796,15 +1990,54 @@ class ConversationFramework:
                 items = tuple({"turn_id": turn_id, "turn_epoch": epoch, **item} for item in snapshot.values())
                 if len(items) > 32 or not all(valid_ledger_event("item.completed", item) for item in items):
                     raise FrameworkError("event_invalid")
-            self._live_revision += 1
-            self._live_items[context.history_id] = (self._live_revision, items, context if items else None)
-            self._live_items.move_to_end(context.history_id)
-            while len(self._live_items) > 256:
-                expired = next((uid for uid, (_, active, _) in self._live_items.items() if not active), None)
-                if expired is None:
-                    break
-                self._live_items.pop(expired)
-            self._changes.notify_all()
+            self._store_live(context.history_id, items, context if items else None, design)
+
+    def _store_live(self, conversation_id, items, context, design):
+        self._live_revision += 1
+        view = self._live_items[conversation_id] = _LiveView(self._live_revision, items, context, design)
+        self._live_items.move_to_end(conversation_id)
+        while len(self._live_items) > 256:
+            expired = next((uid for uid, live in self._live_items.items() if not live.items and live.design is None), None)
+            if expired is None:
+                break
+            self._live_items.pop(expired)
+        self._changes.notify_all()
+        return view
+
+    def _design_preview_refs(self, context):
+        return ()
+
+    def _design_preview_reader_current(self, actor, project, session):
+        return False
+
+    def _design_preview_current(self, preview):
+        context = preview.context
+        try:
+            if not valid_object_id(preview.turn_id) or not valid_object_id(preview.turn_epoch):
+                return False
+            refs = self._design_preview_refs(context)
+            if not preview.refs or not all(ref in refs for ref in preview.refs):
+                return False
+            record = self._agents.owner_record(context.agent_uid)
+            return (record is not None and record.turn_id == preview.turn_id
+                    and record.state in {AgentState.RUNNING, AgentState.WAITING}
+                    and self._history.unsettled_turn_epoch(context.history_id, preview.turn_id) == preview.turn_epoch)
+        except (FrameworkError, AgentConflict, *STORAGE_FAILURES):
+            return False
+
+    def _publish_design_preview(self, context, turn_id, epoch, refs, snapshot):
+        from core.design_preview import validate_design_preview
+
+        previous = self._live_items.get(context.history_id, _LiveView())
+        design = previous.design
+        content = validate_design_preview(snapshot) if snapshot is not None else None
+        candidate = None if content is None else _DesignLivePreview(context, turn_id, epoch, refs, content)
+        if candidate is None or not self._design_preview_current(candidate):
+            if design is None or (design.turn_id, design.turn_epoch) != (turn_id, epoch):
+                return
+            candidate = None
+        if candidate != design:
+            self._store_live(context.history_id, previous.items, previous.context, candidate)
 
     def _receipt(self, context: _BindingContext, request_id: str) -> dict | None:
         with self._guard:
@@ -1825,10 +2058,11 @@ class ConversationFramework:
                 if record["payload"].get("_receipt_subject") != context.actor.subject_id:
                     raise FrameworkError("mutation_conflict")
                 return {key: value for key, value in record["payload"].items() if key != "_receipt_subject"}
-            if "_continuation_owner" in record["payload"]:
-                if record["payload"]["_continuation_owner"] != self._continuation_owner(context):
-                    raise FrameworkError("mutation_conflict")
-                return {key: value for key, value in record["payload"].items() if key != "_continuation_owner"}
+            for stamp in ("_continuation_owner", "_question_owner"):
+                if stamp in record["payload"]:
+                    if record["payload"][stamp] != self._continuation_owner(context):
+                        raise FrameworkError("mutation_conflict")
+                    return {key: value for key, value in record["payload"].items() if key != stamp}
             return record["payload"]
 
     def _queue_receipt(self, context: _BindingContext, request_id: str) -> dict | None:
@@ -1843,7 +2077,7 @@ class ConversationFramework:
             incomplete, record = self._locate_operation_receipt(context.history_id, request_id)
             if incomplete:
                 raise FrameworkError("history_result_unknown")
-            return self._project_operation_receipt(operation, context.actor, request_id, record)
+            return self._project_operation_receipt(operation, context.actor, request_id, record, context.history_id)
 
     def read_operation_receipt(self, operation: str, request: TurnRequest) -> dict | None:
         """Reconcile the original command without issuing an execution binding or recovering history."""
@@ -1865,7 +2099,7 @@ class ConversationFramework:
                 raise FrameworkError("binding_denied")
             if incomplete or current.conversation_id in self._unknown_history:
                 return None
-            return self._project_operation_receipt(operation, actor, request.request_id, record)
+            return self._project_operation_receipt(operation, actor, request.request_id, record, current.conversation_id)
 
     def _operation_receipt_scope(self, actor: FrameworkActor, request: TurnRequest) -> SessionRecord:
         self._open()
@@ -1882,8 +2116,8 @@ class ConversationFramework:
             raise FrameworkError("history_unavailable") from error
         return incomplete, record
 
-    @staticmethod
-    def _project_operation_receipt(operation: str, actor: FrameworkActor, request_id: str, record: dict | None) -> dict | None:
+    def _project_operation_receipt(self, operation: str, actor: FrameworkActor, request_id: str,
+                                   record: dict | None, history_id: str) -> dict | None:
         if record is None or record["payload"].get("_receipt_subject") != actor.subject_id:
             return None
         payload = record["payload"]
@@ -1897,6 +2131,14 @@ class ConversationFramework:
                 or type(receipt.get("request_sha256")) is not str
                 or re.fullmatch(r"[a-f0-9]{64}", receipt["request_sha256"]) is None):
             return None
+        if operation == QUEUE_RECEIPT and (promotion := payload.get("_promotion")) is not None:
+            try:
+                status = self._history.queue_promotion_status(history_id, receipt, promotion["text"])
+            except STORAGE_FAILURES as error:
+                raise FrameworkError("history_unavailable") from error
+            if status is None:
+                return None
+            return {**receipt, "promotion": {"text": promotion["text"], "status": status}}
         return receipt
 
     def _read_provider_protocol(self, context: _BindingContext, model_ref, route, ids):
@@ -1952,8 +2194,13 @@ class ConversationFramework:
         self._bound_agent(context, session)
         return session
 
-    def _runtime_event(self, context: _BindingContext, event_id: str, kind: str, payload: dict) -> int:
+    def _runtime_event(self, context: _BindingContext, event_id: str, kind: str, payload: dict, *,
+                       allow_queue_promotion: bool = False) -> int:
         if kind not in _RUNTIME_EVENTS or type(payload) is not dict:
+            raise FrameworkError("event_invalid")
+        if ({"_question_owner", "answer_source", "decision_source", _BEICHEN_OPERATION_ID} & payload.keys()
+                or ("workbench_question" in payload and kind != "turn.state")
+                or ("question_reply" in payload and kind != "turn.command")):
             raise FrameworkError("event_invalid")
         if kind == "sequence.state" and (payload.keys() != {"turn_id", "turn_epoch", "state"}
                 or not valid_object_id(payload["turn_id"]) or not valid_object_id(payload["turn_epoch"])
@@ -1975,7 +2222,8 @@ class ConversationFramework:
         if kind in _ROLLOUT_EVENTS and (not valid_rollout_event(kind, payload)
                 or payload["authority_revision"] != context.permission_revision):
             raise FrameworkError("event_invalid")
-        if kind == "queue.state" and (context.child is not None or "timing" in payload or not validate_queue_event(payload)):
+        if kind == "queue.state" and (context.child is not None or "timing" in payload or not validate_queue_event(payload)
+                or ("_promotion" in payload and not allow_queue_promotion)):
             raise FrameworkError("event_invalid")
         if "timing" in payload:
             lane = ({} if context.child is None else {"lane_agent_uid": context.agent_uid,
@@ -1983,10 +2231,12 @@ class ConversationFramework:
             if kind != "effect.state" or not valid_effect_timing(event_id, payload, lane):
                 raise FrameworkError("event_invalid")
         with self._guard:
-            self._runtime_session(context)
+            session = self._runtime_session(context)
             if context.control_current is not None and (kind == "turn.command" or (
                     kind == "queue.state" and ("_receipt" in payload or "_entry" in payload))):
                 if context.control_current() is not True:
+                    if self._beichen_card_context(context) and "question_reply" in payload:
+                        raise InteractiveError(QUESTION_STALE)
                     raise FrameworkError("beichen_control_denied")
             if "plugin_notices" in payload or "_plugin_notice_subject" in payload:
                 notices = payload.get("plugin_notices")
@@ -2000,6 +2250,37 @@ class ConversationFramework:
                         pass  # Optional plugin metadata never prevents the core append.
             if kind in {"turn.command", "queue.state"} or (kind == "effect.state" and payload.get("state") == "dispatching"):
                 self._bound_scope(context, "send")
+            if "question_reply" in payload:
+                try:
+                    reply = QuestionReply.model_validate(payload["question_reply"])
+                except ValueError:
+                    raise FrameworkError("event_invalid") from None
+                if (payload.get("action") != "start" or payload.get("disposition") != "accepted"
+                        or "attachment_ids" in payload or "continuation_of" in payload
+                        or type(payload.get("text")) is not str):
+                    raise FrameworkError("event_invalid")
+                # Couple the resolved answer with the successor receipt while holding the owner lock.
+                if self._question_answer(context, session, reply, payload["text"]) != payload["text"]:
+                    raise InteractiveError(QUESTION_STALE)
+                payload = {**payload, "_question_owner": self._continuation_owner(context)}
+                if self._beichen_card_context(context):
+                    payload["answer_source"] = "beichen"
+            if "workbench_question" in payload:
+                notice = payload["workbench_question"]
+                if (payload.get("state") != "completed" or QuestionPrompt.read_notice(notice) is None
+                        or payload.get("final_item_id") != notice["question_id"]):
+                    raise FrameworkError("event_invalid")
+                can_publish = self._question_context(context, session)
+                if can_publish and self._beichen_card_context(context):
+                    try:
+                        self._bound_scope(context, "send")
+                    except (FrameworkError, *STORAGE_FAILURES, AgentConflict):
+                        can_publish = False  # An admitted turn may settle after the owner loses access.
+                if can_publish:
+                    payload = {**payload, "_question_owner": self._continuation_owner(context)}
+                else:
+                    # The assistant text can settle normally, without an actionable card.
+                    payload = {key: value for key, value in payload.items() if key != "workbench_question"}
             if kind == "turn.command" and "continuation_of" in payload:
                 candidate = (self._history.continuation_candidate(context.history_id, self._continuation_owner(context))
                              if self._direct_user_context(context) and payload.get("action") == "start" else None)
@@ -2023,6 +2304,14 @@ class ConversationFramework:
                     raise FrameworkError("binding_denied")
                 if "_receipt" in payload and payload["_receipt_subject"] != context.actor.subject_id:
                     raise FrameworkError("binding_denied")
+                if (promotion := payload.get("_promotion")) is not None:
+                    whole_queue = self._history.queue_snapshot(context.history_id, preview=False)
+                    source_id = promotion["entry_id"]
+                    if (promotion not in whole_queue["entries"] or promotion["_owner"] != {
+                            "subject_id": context.actor.subject_id, "owner_epoch": context.agent_owner_epoch,
+                            "revision": context.permission_revision} or payload["paused"] != queue["paused"]
+                            or payload["entries"] != [entry for entry in queue["entries"] if entry["entry_id"] != source_id]):
+                        raise InteractiveError("llm.interactive.queue_conflict")
                 if payload["paused"] and not payload["entries"]:
                     # A late interrupt settlement must not pause a just-drained queue again.
                     payload = {**payload, "paused": False}
@@ -2047,11 +2336,16 @@ class ConversationFramework:
             sequence = self._append(context.history_id, event_id, kind, payload)
             if (kind == "turn.command" and payload.get("action") == "steer" and payload.get("disposition") == "queued"
                     and not self._direct_user_context(context)):
-                # Do not let a delegated steer borrow a local turn's remembered directory access.
-                agent = self._agents.owner_record(context.agent_uid)
-                if agent is not None and agent.turn_id is not None and agent.turn_id == payload.get("turn_id"):
-                    self._scope_grant_steers[context.agent_uid] = agent.turn_id
+                self._fence_delegated_steer(context, payload.get("turn_id"))
             return sequence
+
+    def _fence_delegated_steer(self, context, turn_id) -> bool:
+        # Delegated text cannot borrow the receiving turn's remembered scope grants.
+        agent = self._agents.owner_record(context.agent_uid)
+        if agent is None or agent.turn_id is None or agent.turn_id != turn_id:
+            return False
+        self._scope_grant_steers[context.agent_uid] = turn_id
+        return True
 
     def _recover_history(self, session: SessionRecord) -> None:
         self._recover_history_id(session.conversation_id, direct=True)
@@ -2118,6 +2412,11 @@ class ConversationFramework:
 
     def read_events(self, project_id: str, conversation_id: str, *, after_sequence: int = 0, limit: int = 50,
                     wait_ms: int = 0, cancelled=None, after_live_revision: int | None = None) -> dict:
+        return self._read_events(project_id, conversation_id, after_sequence=after_sequence, limit=limit,
+                                 wait_ms=wait_ms, cancelled=cancelled, after_live_revision=after_live_revision)
+
+    def _read_events(self, project_id, conversation_id, *, after_sequence, limit, wait_ms, cancelled,
+                     after_live_revision, window=None):
         if type(wait_ms) is not int or not 0 <= wait_ms <= 1000:
             raise FrameworkError("request_invalid")
         actor = self._actor()
@@ -2128,13 +2427,12 @@ class ConversationFramework:
                 if self._actor() != actor or (cancelled is not None and cancelled.is_set()):
                     raise FrameworkError("read_cancelled")
                 project, session = self._session(actor, project_id, conversation_id, "read")
+                if window is not None:
+                    self._session_history.require_current(actor, session, window)
                 self._recover_history(session)
                 try:
                     page = self._history.read(conversation_id, after_sequence=after_sequence, limit=limit)
-                    projected_events = page.events
-                    if not project.logical and page.events:
-                        from .project_archive_chats import project_legacy_singletons
-                        projected_events = project_legacy_singletons(self._history, conversation_id, page)
+                    events = self._read_event_projection(actor, project, session, page)
                 except HistoryError as error:
                     if str(error) == "conversation.cursor_ahead":
                         raise FrameworkError("cursor_invalid") from error
@@ -2142,54 +2440,108 @@ class ConversationFramework:
                 except STORAGE_FAILURES as error:
                     raise FrameworkError("history_unavailable") from error
                 remaining = deadline - monotonic()
-                live_revision, live_items, live_context = self._live_items.get(conversation_id, (0, (), None))
-                if live_context is not None:
-                    try:
-                        self._bound_scope(live_context, "send")
-                    except (FrameworkError, *STORAGE_FAILURES, AgentConflict):
-                        # Clear the stale projection even before the physical worker
-                        # observes revocation and returns its terminal signal.
-                        self._live_revision += 1
-                        live_revision, live_items = self._live_revision, ()
-                        self._live_items[conversation_id] = (live_revision, live_items, None)
+                live = self._read_event_live(conversation_id)
                 if (page.events or page.has_more or page.tail_incomplete or remaining <= 0
-                        or (after_live_revision is not None and after_live_revision != live_revision)):
-                    can_approve = self._session_allowed(actor, project, session, "approve")
-                    events = []
-                    for event in projected_events:
-                        private_receipts = {MCP_HISTORY_FIELD, EDIT_HISTORY_FIELD, "_sequence_mcp_receipt_sha256",
-                                            "_sequence_edit_receipt_sha256", WINDOW_NOTE_FENCE_FIELD,
-                                            WINDOW_NOTE_RECEIPT_FIELD, "_continuation_owner",
-                                            "_continuation_reply_errors", "_continuation_prompt"}
-                        if private_receipts.intersection(event["payload"]):
-                            event = {**event, "payload": {key: value for key, value in event["payload"].items()
-                                if key not in private_receipts}}
-                        if "_plugin_notice_subject" in event["payload"]:
-                            source = event["payload"]["_plugin_notice_subject"]
-                            keep = source == actor.subject_id and self._feature(actor, "plugin.read")
-                            event = {**event, "payload": {key: value for key, value in event["payload"].items()
-                                if key != "_plugin_notice_subject" and (key != "plugin_notices" or keep)}}
-                        if event["kind"] in _ROLLOUT_EVENTS:
-                            event = {**event, "payload": {}}  # Keep the public cursor contiguous.
-                        if event["kind"] == "queue.state":
-                            event = {**event, "payload": queue_notification(event["payload"])}
-                        if event["kind"] == "turn.command" and event["payload"].get("action") == "context.compact":
-                            event = {**event, "payload": {key: value for key, value in event["payload"].items()
-                                                         if key != "_receipt_subject"}}
-                        if event["kind"] == "approval.requested":
-                            pending = self._approvals.get(event["payload"].get("approval_id"))
-                            if not can_approve or (pending is not None and pending.context.actor.subject_id != actor.subject_id
-                                                   and not actor.core_admin):
-                                event = {**event, "payload": {**event["payload"], "preview": {}}}
-                        events.append(self._project_timing(actor, session, event))
-                    can_continue = (not page.has_more and self._session_allowed(actor, project, session, "send")
-                        and self._history.continuation_candidate(conversation_id, self._continuation_stamp(
-                            actor, project_id, conversation_id, session.agent_uid, session.owner_epoch)) is not None)
-                    return {"events": events, "next_sequence": page.next_sequence,
-                            "has_more": page.has_more, "tail_incomplete": page.tail_incomplete,
-                            "queue": self._history.queue_snapshot(conversation_id, preview=True),
-                            "live_revision": live_revision, "live_items": list(live_items), "can_continue": can_continue}
+                        or (after_live_revision is not None and after_live_revision != live.revision)):
+                    result = self._read_event_response(actor, project, session, page, events, live)
+                    if window is not None:
+                        result.update(self._session_history.state(actor, project, session, page, window))
+                    return result
                 self._changes.wait(timeout=remaining)
+
+    def _read_event_live(self, conversation_id):
+        live = self._live_items.get(conversation_id, _LiveView())
+        items, context, design = live.items, live.context, live.design
+        if context is not None:
+            try:
+                self._bound_scope(context, "send")
+            except (FrameworkError, *STORAGE_FAILURES, AgentConflict):
+                # Clear the stale projection before the physical worker sees revocation.
+                items, context = (), None
+        if design is not None and not self._design_preview_current(design):
+            design = None
+        if context is not live.context or design is not live.design:
+            return self._store_live(conversation_id, items, context, design)
+        return live
+
+    def _read_event_response(self, actor, project, session, page, events, live):
+        uid = session.conversation_id
+        can_continue = (not page.has_more and self._session_allowed(actor, project, session, "send")
+            and self._history.continuation_candidate(uid, self._continuation_stamp(
+                actor, project.project_id, uid, session.agent_uid, session.owner_epoch)) is not None)
+        result = {"events": events, "next_sequence": page.next_sequence,
+                  "has_more": page.has_more, "tail_incomplete": page.tail_incomplete,
+                  "queue": self._history.queue_snapshot(uid, preview=True),
+                  "live_revision": live.revision, "live_items": list(live.items), "can_continue": can_continue}
+        design = live.design
+        if (design is not None and design.context.actor is actor
+                and self._design_preview_reader_current(actor, project, session)):
+            result["design_preview"] = dict(design.content)
+        return result
+
+    def _read_event_projection(self, actor, project, session, page, *, preview=False):
+        events = page.events
+        if not project.logical and events:
+            from .project_archive_chats import project_legacy_singletons, preview_legacy_singletons
+            events = (preview_legacy_singletons(events) if preview else
+                      project_legacy_singletons(self._history, session.conversation_id, page))
+        can_approve = self._session_allowed(actor, project, session, "approve")
+        return [self._read_event_fields(actor, session, event, can_approve=can_approve and not preview) for event in events]
+
+    def _read_event_fields(self, actor, session, event, *, can_approve):
+        # The desktop event protocol is independent of the on-disk codec.
+        if event["version"] != 1:
+            event = {**event, "version": 1}
+        private_receipts = {MCP_HISTORY_FIELD, EDIT_HISTORY_FIELD, "_sequence_mcp_receipt_sha256",
+                            "_sequence_edit_receipt_sha256", WINDOW_NOTE_FENCE_FIELD,
+                            WINDOW_NOTE_RECEIPT_FIELD, "_continuation_owner",
+                            "_continuation_reply_errors", "_continuation_prompt", "_budget_refusal", "_question_owner",
+                            _BEICHEN_OPERATION_ID}
+        if "workbench_question" in event["payload"] or "question_reply" in event["payload"]:
+            project = self._catalog.state.projects.get(session.project_id)
+            owns_question = (project is not None and actor.subject_id == session.owner_id
+                and self._session_allowed(actor, project, session, "send")
+                and event["payload"].get("_question_owner") == self._continuation_stamp(
+                    actor, session.project_id, session.conversation_id, session.agent_uid, session.owner_epoch))
+            if not owns_question:
+                private_receipts.update(("workbench_question", "question_reply", "answer_source"))
+        if private_receipts.intersection(event["payload"]):
+            event = {**event, "payload": {key: value for key, value in event["payload"].items()
+                                        if key not in private_receipts}}
+        if "_plugin_notice_subject" in event["payload"]:
+            source = event["payload"]["_plugin_notice_subject"]
+            keep = source == actor.subject_id and self._feature(actor, "plugin.read")
+            event = {**event, "payload": {key: value for key, value in event["payload"].items()
+                                        if key != "_plugin_notice_subject" and (key != "plugin_notices" or keep)}}
+        if event["kind"] in _ROLLOUT_EVENTS:
+            event = {**event, "payload": {}}  # Keep the public cursor contiguous.
+        if event["kind"] == "queue.state":
+            event = {**event, "payload": queue_notification(event["payload"], subject=actor.subject_id)}
+        if event["kind"] == "turn.command" and event["payload"].get("action") == "context.compact":
+            event = {**event, "payload": {key: value for key, value in event["payload"].items()
+                                         if key != "_receipt_subject"}}
+        if event["kind"] == "approval.requested":
+            payload = event["payload"]
+            pending = self._approvals.get(payload.get("approval_id"))
+            preview = payload.get("preview")
+            preview_subject = payload.get("_approval_preview_subject")
+            if not can_approve or (not actor.core_admin and (
+                    pending is not None and pending.context.actor.subject_id != actor.subject_id
+                    or "_approval_preview_subject" in payload and preview_subject != actor.subject_id)):
+                preview = {}
+            elif (pending is None and preview_subject is None and not actor.core_admin
+                  and type(preview) is dict and "model_explanation" in preview):
+                # Development records had no durable requester for this field.
+                preview = {key: value for key, value in preview.items() if key != "model_explanation"}
+            if preview is not payload.get("preview") or "_approval_preview_subject" in payload:
+                event = {**event, "payload": {**{key: value for key, value in payload.items()
+                           if key != "_approval_preview_subject"}, "preview": preview}}
+        if "_reviewer_reason_subject" in event["payload"]:
+            payload = event["payload"]
+            allowed = can_approve and (payload["_reviewer_reason_subject"] == actor.subject_id or actor.core_admin)
+            event = {**event, "payload": {key: value for key, value in payload.items()
+                                        if key != "_reviewer_reason_subject" and (key != "reviewer_reason" or allowed)}}
+        return self._project_timing(actor, session, event)
 
     def _project_timing(self, actor, session, event):
         payload = event["payload"]
@@ -2617,7 +2969,29 @@ class ConversationFramework:
             for pending in finished:
                 self._signal_decision(pending, False)
 
-    def _authorize_tool(self, context: _BindingContext, ref: str, arguments: dict):
+    def _review_user_intent(self, context, inputs, turn_id, turn_epoch):
+        if (not self._direct_user_context(context) or type(inputs) is not InteractiveReviewInputs
+                or (inputs.turn_id, inputs.turn_epoch) != (turn_id, turn_epoch)):
+            return None
+        quotes = []
+        complete = inputs.complete
+        for binding, text in inputs.messages:
+            sender = self._issued.get(binding)
+            if (sender is None or not self._direct_user_context(sender) or sender.actor != context.actor
+                    or (sender.history_id, sender.agent_uid, sender.agent_owner_epoch) !=
+                       (context.history_id, context.agent_uid, context.agent_owner_epoch)):
+                continue
+            try:
+                self._bound_scope(sender, "send")
+            except (FrameworkError, *STORAGE_FAILURES, AgentConflict):
+                complete = False
+            else:
+                if text.strip():
+                    quotes.append(text)
+        return bounded_review_user_intent(tuple(quotes), complete=complete)
+
+    def _authorize_tool(self, context: _BindingContext, ref: str, arguments: dict, *, model_explanation: str | None = None,
+                        review_inputs: InteractiveReviewInputs | None = None):
         # Resource owners may take their own locks and consult our scope. Never
         # hold the directory lock while asking them for an effect projection.
         policy, action_sha = self._tool_policy(context, ref, arguments)
@@ -2663,6 +3037,7 @@ class ConversationFramework:
                 return InteractiveHardDenial("approval_denied")
             stamp = digest([context.approval_revision, policy_revision, policy.requires_human_approval,
                             mode, review_model, agent.turn_id, turn_epoch])
+            adjusted = []
             for existing in self._approvals.values():
                 same_effect = existing.review.permission_revision == stamp or (
                     existing.review_escalation is not None and existing.review.permission_revision == digest([
@@ -2672,19 +3047,40 @@ class ConversationFramework:
                 if (existing.review.action_sha256 == action_sha and same_effect and existing.context == context
                         and existing.status in {"pending", "approved"}
                         and monotonic() < existing.deadline):
-                    return self._approval_capability(existing, arguments)
+                    if existing.approval_feedback is None or existing.context is context:
+                        return self._approval_capability(existing, arguments,
+                            after_feedback=existing.approval_feedback_seen)
+                if (existing.status == "approved" and existing.approval_feedback_seen
+                        and existing.context is context and existing.mode == mode
+                        and existing.review.ref == ref and existing.turn_id == agent.turn_id
+                        and existing.turn_epoch == turn_epoch and monotonic() < existing.deadline
+                        and self._approval_can_adjust(existing, arguments, policy)):
+                    adjusted.append(existing)
+            if len(adjusted) == 1:
+                return self._approval_capability(adjusted[0], arguments, after_feedback=True)
             if len(self._approvals) >= _APPROVAL_LIMIT:
                 self._reclaim_approval_capacity_locked(finished)
                 if len(self._approvals) >= _APPROVAL_LIMIT:
                     raise FrameworkError("approval_capacity")
+            explanation = bounded_approval_text(model_explanation)
+            intent = (self._review_user_intent(context, review_inputs, agent.turn_id, turn_epoch)
+                      if review_model is not None else None)
+            prior_effect = (review_target_evidence(self, context, descriptor_ref=ref, turn_id=agent.turn_id,
+                            turn_epoch=turn_epoch, preview=policy.preview) if review_model is not None else None)
+            target_reference = verified_target_reference(self, context, descriptor_ref=ref, preview=policy.preview,
+                                                         user_intent=intent)
             review = ApprovalReview(uuid4().hex, context.actor.subject_id, context.scope.project_id,
                                     context.scope.conversation_id, "tool", ref, action_sha, stamp,
                                     deepcopy(policy.preview),
-                                    "covered" if policy.disposition == "covered" else "within_owner_ceiling")
+                                    "covered" if policy.disposition == "covered" else "within_owner_ceiling",
+                                    user_intent=intent, model_explanation=explanation, observed_prior_effect=prior_effect,
+                                    verified_target_reference=target_reference)
             approval_seconds = _HUMAN_APPROVAL_SECONDS if human_required else _APPROVAL_SECONDS
             pending = _PendingApproval(context, review, mode, review_model, _now() + approval_seconds * 1000,
                                        monotonic() + approval_seconds, agent.turn_id, turn_epoch, denial_id,
-                                       risk_revision=policy.review_risk_revision)
+                                       risk_revision=policy.review_risk_revision,
+                                       model_explanation=explanation,
+                                       original_arguments=deepcopy(arguments), original_policy=deepcopy(policy))
             if mode == "auto_review" and review_model is None:
                 pending.review_escalation = "review_unavailable"
                 pending.reviewer_failure_reason = "model_unavailable"
@@ -2758,8 +3154,12 @@ class ConversationFramework:
         self._append(review.conversation_id, uuid4().hex, "approval.requested", {
             **self._approval_projection(pending), "action": review.action, "ref": review.ref,
             "mode": "user_approval" if escalation is not None else pending.mode,
-            "expires_at_unix_ms": pending.expires_at_unix_ms, "preview": review.preview,
+            "expires_at_unix_ms": pending.expires_at_unix_ms,
+            "preview": self._approval_request_preview(pending),
+            **({"_approval_preview_subject": pending.context.actor.subject_id}
+               if pending.model_explanation is not None else {}),
             **({"reason_code": escalation} if escalation is not None else {}),
+            **self._reviewer_reason_projection(pending),
             **({"review_decoder_reason": pending.reviewer_decoder_reason}
                if pending.reviewer_decoder_reason is not None else {}),
             **({"review_failure_reason": pending.reviewer_failure_reason}
@@ -2769,6 +3169,16 @@ class ConversationFramework:
             "timing": [*segments, timing],
         })
         pending.timing = timing
+
+    @staticmethod
+    def _approval_request_preview(pending):
+        return {**pending.review.preview, **({"model_explanation": pending.model_explanation}
+            if pending.model_explanation is not None else {})}
+
+    @staticmethod
+    def _reviewer_reason_projection(pending):
+        return ({"reviewer_reason": pending.reviewer_reason, "_reviewer_reason_subject": pending.context.actor.subject_id}
+                if pending.reviewer_reason is not None else {})
 
     @staticmethod
     def _approval_timing_lane(pending):
@@ -2782,12 +3192,52 @@ class ConversationFramework:
                 "permission_revision": pending.review.permission_revision, "status": pending.status,
                 "turn_id": pending.turn_id, "turn_epoch": pending.turn_epoch}
 
-    def _approval_capability(self, pending: _PendingApproval, arguments: dict) -> InteractiveApprovalRequired:
+    def _approval_capability(self, pending: _PendingApproval, arguments: dict, *,
+                             after_feedback: bool = False) -> InteractiveApprovalRequired:
         def denial_reason():
             with self._guard:
                 return _APPROVAL_DENIAL_BY_STATUS.get(pending.status)
 
-        return InteractiveApprovalRequired(pending.decision, lambda: self._consume_approval(pending, arguments), denial_reason)
+        def denial_feedback():
+            with self._guard:
+                return pending.denial_feedback if pending.status == "denied" else None
+
+        def sample_received():
+            with self._guard:
+                if pending.status == "approved" and pending.approval_feedback is not None and self._pending_current(pending):
+                    pending.approval_feedback_seen = True
+
+        def approval_feedback():
+            with self._guard:
+                if (not after_feedback and pending.status == "approved" and pending.approval_feedback is not None
+                        and not pending.approval_feedback_seen and self._pending_current(pending)):
+                    return InteractiveApprovalFeedback(pending.approval_feedback, sample_received)
+                return None
+
+        def reviewer_reason():
+            with self._guard:
+                reason = pending.reviewer_reason
+                if (reason is None or pending.status not in {"denied", "consumed"}
+                        or self._approval_turn_stopped(pending)):
+                    return None
+                self._bound_scope(pending.context, "send")
+                pending.reviewer_reason = None
+                return reason
+
+        return InteractiveApprovalRequired(pending.decision,
+            lambda: self._consume_approval(pending, arguments, after_feedback=after_feedback),
+            denial_reason, denial_feedback, approval_feedback=approval_feedback, reviewer_reason=reviewer_reason)
+
+    @staticmethod
+    def _approval_can_adjust(pending: _PendingApproval, arguments: dict, policy: ToolCapability, *,
+                             original_policy: ToolCapability | None = None) -> bool:
+        from .approval_adjustments import same_approved_effect
+
+        original = pending.original_policy if original_policy is None else original_policy
+        # Shared Sequence leases require the exact issued digest, not an equivalent action.
+        return (pending.original_arguments is not None and original is not None
+                and not pending.review.ref.startswith("descriptor:sequence.shared.mcp.")
+                and same_approved_effect(pending.review.ref, pending.original_arguments, arguments, original, policy))
 
     def _pending_current(self, pending: _PendingApproval) -> bool:
         return self._pending_inactive_status(pending) is None
@@ -2835,7 +3285,8 @@ class ConversationFramework:
             return "invalidated"
         return "expired" if monotonic() >= pending.deadline else None
 
-    def _finish_approval_locked(self, pending: _PendingApproval, status: str) -> bool:
+    def _finish_approval_locked(self, pending: _PendingApproval, status: str, *,
+                                beichen_operation_id: str | None = None) -> bool:
         approval_id = pending.review.approval_id
         if self._approvals.get(approval_id) is not pending or pending.status not in {"pending", "approved"}:
             return False
@@ -2847,11 +3298,15 @@ class ConversationFramework:
         rejection = _APPROVAL_LIFECYCLE_REJECTIONS.get(status)
         reason = rejection or _APPROVAL_DENIAL_BY_STATUS.get(status)
         try:
-            # Only approval.resolve can settle an explicit human denial.
+            # Explicit denials keep the exact effect's stable event ID, regardless of who decided.
             event_id = pending.human_denial_event_id if status == "denied" else uuid4().hex
             self._append(pending.context.scope.conversation_id, event_id, "approval.resolved",
                          {**self._approval_projection(pending),
                            **({"reason_code": reason} if reason is not None else {}),
+                           **({"decision_source": "beichen", _BEICHEN_OPERATION_ID: beichen_operation_id}
+                              if beichen_operation_id is not None and status in {"approved", "denied"} else {}),
+                           **(self._reviewer_reason_projection(pending) if status in {"approved", "denied", "consumed"} else {}),
+                           **({"feedback_pending": True} if status == "approved" and pending.approval_feedback else {}),
                            **({"timing": [finish_wait(pending.timing, pending.status)]}
                           if signal and pending.timing is not None else {})})
         except FrameworkError:
@@ -2996,12 +3451,14 @@ class ConversationFramework:
         approved = decision is True or (type(decision) is ApprovalReviewDecision and decision.outcome == "approve")
         escalation = ("review_escalated" if decision is False or
                       (type(decision) is ApprovalReviewDecision and decision.outcome == "escalate_user") else "review_unavailable")
+        reviewer_reason = review_public_text(decision.reason) if type(decision) is ApprovalReviewDecision else None
         with self._guard:
             if pending.status != "pending" or pending.review_escalation is not None:
                 return
             if (status := self._pending_inactive_status(pending)) is None:
                 status = "invalidated"
                 if approved:
+                    pending.reviewer_reason = reviewer_reason
                     status = "approved"
                 else:
                     try:
@@ -3009,6 +3466,7 @@ class ConversationFramework:
                         human_started = monotonic()
                         if human_started < pending.deadline:
                             pending.review_escalation = escalation
+                            pending.reviewer_reason = reviewer_reason if escalation == "review_escalated" else None
                             pending.reviewer_decoder_reason = decoder_reason
                             pending.reviewer_failure_reason = failure_reason
                             pending.reviewer_http_status, pending.reviewer_provider_code = http_status, provider_code
@@ -3024,6 +3482,102 @@ class ConversationFramework:
         if signal:
             self._signal_decision(pending, pending.status == "approved")
 
+    def _beichen_card_scope(self, actor, project, session, right):
+        self._open()
+        if (self._actor() != actor or (self._resolve_bound_actor is not None
+                and self._resolve_bound_actor(actor.subject_id, actor.workspace_id) != actor)):
+            raise FrameworkError("actor_denied")
+        current_project, current = self._session(actor, project.project_id, session.conversation_id, right)
+        if (current_project.owner_id != actor.subject_id or current.owner_id != actor.subject_id
+                or (current.agent_uid, current.owner_epoch) != (session.agent_uid, session.owner_epoch)):
+            raise FrameworkError("session_denied")
+        if current.conversation_id in self._unknown_history:
+            raise FrameworkError("history_result_unknown")
+        return current_project, current
+
+    @staticmethod
+    def _beichen_approval_requires_core(pending: _PendingApproval) -> bool:
+        return pending.original_policy is None or pending.original_policy.requires_human_approval
+
+    def _beichen_cards(self, actor, project, session, *, core: bool) -> tuple[dict, ...]:
+        with self._guard:
+            project, session = self._beichen_card_scope(actor, project, session, "read")
+            self._recover_history(session)
+            if session.conversation_id in self._unknown_history:
+                raise FrameworkError("history_result_unknown")
+            rows = []
+            if self._session_allowed(actor, project, session, "approve"):
+                for pending in self._approvals.values():
+                    review = pending.review
+                    if (review.conversation_id != session.conversation_id or review.project_id != project.project_id
+                            or pending.context.actor != actor or pending.context.scope.owner_epoch != session.owner_epoch
+                            or pending.status != "pending" or not pending.human_decision or not self._pending_current(pending)):
+                        continue
+                    requires_core = self._beichen_approval_requires_core(pending)
+                    rows.append({"kind": "approval", "card_id": review.approval_id,
+                        "turn_id": pending.turn_id, "turn_epoch": pending.turn_epoch,
+                        "can_decide": core is True or not requires_core, "requires_core": requires_core,
+                        "action": review.action, "ref": review.ref, "expires_at_unix_ms": pending.expires_at_unix_ms,
+                        "preview": deepcopy(self._approval_request_preview(pending)), **self._approval_timing_lane(pending),
+                        **({"reason_code": pending.review_escalation} if pending.review_escalation is not None else {})})
+            if self._session_allowed(actor, project, session, "send"):
+                stamp = self._continuation_stamp(actor, project.project_id, session.conversation_id,
+                                                 session.agent_uid, session.owner_epoch)
+                candidate = self._history.current_question(session.conversation_id, stamp)
+                if candidate is not None:
+                    notice = candidate["workbench_question"]
+                    question = QuestionPrompt.read_notice(notice)
+                    if question is not None and candidate.get("final_item_id") == notice["question_id"]:
+                        rows.append({"kind": "question", "card_id": notice["question_id"],
+                            "turn_id": candidate["turn_id"], "turn_epoch": candidate["turn_epoch"],
+                            "can_decide": True, "requires_core": False,
+                            "prompt": question.prompt, "options": deepcopy(notice["options"])})
+            return tuple(rows)
+
+    def _approval_to_resolve_locked(self, approval_id: str, proof: _ApprovalResolveProof) -> _PendingApproval:
+        pending = self._approvals.get(approval_id)
+        if pending is None:
+            closed = self._approval_rejections.get(approval_id)
+            raise FrameworkError(closed[1] if closed is not None and closed[0] == proof else "approval_denied")
+        if not pending.human_decision or _ApprovalResolveProof.issued(pending) != proof:
+            raise FrameworkError("approval_denied")
+        return pending
+
+    def _settle_explicit_approval_locked(self, pending, decision, *, approval_feedback, denial_feedback,
+                                         fresh=None, beichen_operation_id=None):
+        status = self._pending_inactive_status(pending)
+        if fresh is not None and fresh() is not True:
+            raise FrameworkError("beichen_control_denied")
+        if status is None:
+            if pending.status != "pending":
+                raise FrameworkError("approval_denied")
+            status = "approved" if decision == "approve" else "denied"
+        if status == "approved":
+            execution_deadline = monotonic() + _APPROVAL_SECONDS
+            execution_expiry = _now() + _APPROVAL_SECONDS * 1000
+            pending.approval_feedback = approval_feedback
+        signal = self._finish_approval_locked(pending, status, beichen_operation_id=beichen_operation_id)
+        if pending.status == "denied":
+            # Only the recorded, exact refusal can supply text to the waiting call.
+            pending.denial_feedback = denial_feedback
+        if status == "approved" and pending.status == "approved":
+            # Lengthen the wait for an explicit decision, not the resulting execution privilege.
+            pending.expires_at_unix_ms = min(pending.expires_at_unix_ms, execution_expiry)
+            if execution_deadline < pending.deadline:
+                pending.deadline = execution_deadline
+                self._reschedule_approval_timeout_locked(pending)
+        return self._approval_projection(pending), signal, self._approval_rejections.get(pending.review.approval_id)
+
+    def _explicit_approval_result(self, pending, settlement):
+        receipt, signal, closed = settlement
+        if signal:
+            self._signal_decision(pending, pending.status == "approved")
+        if closed is not None and closed[0] == _ApprovalResolveProof.issued(pending):
+            raise FrameworkError(closed[1])
+        if receipt["status"] == "invalidated":
+            raise FrameworkError("approval_result_unknown")
+        return receipt
+
     def _resolve_user_approval(self, request: ApprovalResolve) -> dict:
         actor = self._actor()
         with self._guard:
@@ -3031,45 +3585,72 @@ class ConversationFramework:
             _, session = self._session(actor, request.project_id, request.conversation_id, "approve")
             proof = _ApprovalResolveProof(actor, session.owner_epoch, request.project_id,
                 request.conversation_id, request.action_sha256, request.permission_revision)
-            pending = self._approvals.get(request.approval_id)
-            if pending is None:
-                closed = self._approval_rejections.get(request.approval_id)
-                raise FrameworkError(closed[1] if closed is not None and closed[0] == proof else "approval_denied")
-            if not pending.human_decision or _ApprovalResolveProof.issued(pending) != proof:
-                raise FrameworkError("approval_denied")
-            status = self._pending_inactive_status(pending)
-            if status is None:
-                if pending.status != "pending":
-                    raise FrameworkError("approval_denied")
-                status = "approved" if request.decision == "approve" else "denied"
-            if status == "approved":
-                execution_deadline = monotonic() + _APPROVAL_SECONDS
-                execution_expiry = _now() + _APPROVAL_SECONDS * 1000
-            signal = self._finish_approval_locked(pending, status)
-            if status == "approved" and pending.status == "approved":
-                # Lengthen the wait for the human decision, not the resulting execution privilege.
-                pending.expires_at_unix_ms = min(pending.expires_at_unix_ms, execution_expiry)
-                if execution_deadline < pending.deadline:
-                    pending.deadline = execution_deadline
-                    self._reschedule_approval_timeout_locked(pending)
-            receipt = self._approval_projection(pending)
-            closed = self._approval_rejections.get(request.approval_id)
-        if signal:
-            self._signal_decision(pending, pending.status == "approved")
-        if closed is not None and closed[0] == proof:
-            raise FrameworkError(closed[1])
-        if receipt["status"] == "invalidated":
-            raise FrameworkError("approval_result_unknown")
-        return receipt
+            pending = self._approval_to_resolve_locked(request.approval_id, proof)
+            settlement = self._settle_explicit_approval_locked(pending, request.decision,
+                approval_feedback=request.approval_feedback, denial_feedback=request.denial_feedback)
+        return self._explicit_approval_result(pending, settlement)
 
-    def _consume_approval(self, pending: _PendingApproval, arguments: dict) -> bool:
+    def _resolve_beichen_approval(self, actor, project, session, *, card_id, decision, reason, core: bool,
+                                  fresh, operation_id) -> dict:
+        if (type(decision) is not str or decision not in {"approve", "deny"} or not valid_object_id(card_id)
+                or not valid_object_id(operation_id) or type(core) is not bool or not callable(fresh)
+                or (reason is not None and (type(reason) is not str or len(reason) > _BEICHEN_APPROVAL_REASON_LIMIT))):
+            raise FrameworkError("beichen_control_request_invalid")
+        feedback = None
+        if reason:
+            feedback = bounded_approval_text("Beichen (not the human user): " + reason)
+            if feedback is None:
+                raise FrameworkError("beichen_control_request_invalid")
+            if not reason.strip():
+                feedback = None
+        with self._guard:
+            project, session = self._beichen_card_scope(actor, project, session, "approve")
+            issued = self._approvals.get(card_id)
+            if issued is None:
+                closed = self._approval_rejections.get(card_id)
+                if closed is None:
+                    raise FrameworkError("approval_denied")
+                bound_proof = closed[0]
+            else:
+                bound_proof = _ApprovalResolveProof.issued(issued)
+            # The card ID selects only the stored proof; its actor and scope must still match.
+            proof = replace(bound_proof, actor=actor, owner_epoch=session.owner_epoch,
+                            project_id=project.project_id, conversation_id=session.conversation_id)
+            pending = self._approval_to_resolve_locked(card_id, proof)
+            if self._beichen_approval_requires_core(pending) and core is not True:
+                raise FrameworkError("beichen_control_core_approval_required")
+
+            def current():
+                if fresh() is not True:
+                    return False
+                self._beichen_card_scope(actor, project, session, "approve")
+                return True
+
+            settlement = self._settle_explicit_approval_locked(pending, decision,
+                approval_feedback=feedback if decision == "approve" else None,
+                denial_feedback=feedback if decision == "deny" else None,
+                fresh=current, beichen_operation_id=operation_id)
+        receipt = self._explicit_approval_result(pending, settlement)
+        return {"card_id": card_id, "turn_id": receipt["turn_id"], "turn_epoch": receipt["turn_epoch"],
+                "status": receipt["status"], "decision_source": "beichen"}
+
+    def _consume_approval(self, pending: _PendingApproval, arguments: dict, *, after_feedback: bool = False) -> bool:
         with self._guard:
             if pending.status != "approved":
                 return False
             if (status := self._pending_inactive_status(pending)) is not None:
                 self._finish_approval_locked(pending, status)
                 return False
+            # The call that received a note can never dispatch. A new call must
+            # be authorized after a model sample received the user's feedback.
+            if pending.approval_feedback is not None and (not after_feedback or not pending.approval_feedback_seen):
+                return False
+            original_arguments = pending.original_arguments
         try:
+            adjusted = (after_feedback and original_arguments is not None
+                        and canonical(arguments) != canonical(original_arguments))
+            if adjusted:
+                original_policy, original_sha = self._tool_policy(pending.context, pending.review.ref, original_arguments)
             policy, action_sha = self._tool_policy(pending.context, pending.review.ref, arguments)
             # A human decision does not depend on a still-configured reviewer.
             model = (self._approval_model(pending.context) if pending.mode == "auto_review" and pending.review_escalation is None
@@ -3077,6 +3658,16 @@ class ConversationFramework:
             stamp = digest([pending.context.approval_revision, self._effect_approval_revision(policy),
                             policy.requires_human_approval, pending.mode,
                             model, pending.turn_id, pending.turn_epoch])
+            if adjusted:
+                original_stamp = digest([pending.context.approval_revision, self._effect_approval_revision(original_policy),
+                    original_policy.requires_human_approval, pending.mode, model, pending.turn_id, pending.turn_epoch])
+                effect_matches = (original_sha == pending.review.action_sha256
+                    and original_stamp == pending.review.permission_revision
+                    and self._tool_approval_mode(pending.context.scope.permission_mode, original_policy,
+                                                 context=pending.context) == pending.mode
+                    and self._approval_can_adjust(pending, arguments, policy, original_policy=original_policy))
+            else:
+                effect_matches = action_sha == pending.review.action_sha256 and stamp == pending.review.permission_revision
         except FrameworkError:
             with self._guard:
                 if pending.status == "approved":
@@ -3085,7 +3676,7 @@ class ConversationFramework:
         with self._guard:
             status = self._pending_inactive_status(pending)
             if (pending.status != "approved" or status is not None
-                    or action_sha != pending.review.action_sha256 or stamp != pending.review.permission_revision
+                    or not effect_matches
                     or policy.disposition == "denied"
                     or self._tool_approval_mode(pending.context.scope.permission_mode, policy,
                                                 context=pending.context) != pending.mode
@@ -3094,7 +3685,7 @@ class ConversationFramework:
                     self._finish_approval_locked(pending, status or "invalidated")
                 return False
             self._finish_approval_locked(pending, "consumed")
-            if pending.status == "consumed":
+            if pending.status == "consumed" and not adjusted:
                 from .sequence_effect_lease import _capture_owner_consumed
                 _capture_owner_consumed(self, pending, arguments, policy, action_sha, stamp)
             return pending.status == "consumed"

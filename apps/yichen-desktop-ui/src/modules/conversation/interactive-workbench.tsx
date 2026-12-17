@@ -1,7 +1,6 @@
 import { Bot, CalendarClock, ChevronDown, ChevronRight, CircleHelp, Clock3, ExternalLink, Folder, FolderOpen, FolderPlus, Globe, LoaderCircle, MessageCircle, PanelRight, Pencil, Pin, Plus, Puzzle, RefreshCw, Settings2, ShieldCheck, SquarePen, X } from "lucide-react";
-import { createContext, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createContext, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ConversationTargets } from "../../ai/conversation-targets.js";
-import { workbenchConversationLink } from "../../platform/workbench-conversation-link.js";
 import { ChatBrowserWorkspace, type ConversationBrowserRender, type ConversationLinkOpen } from "../../components/browser/chat-browser-workspace.js";
 import { canAutoRevealChatDocument, ChatLocalDocument, type ChatDocumentController } from "../../components/browser/chat-local-document.js";
 import { fullApprovalHostCommandNotice, permissionModeLabels } from "../../components/settings/llm-workbench/shared.js";
@@ -23,12 +22,13 @@ import {
 } from "../../platform/interactive-conversation-runtime.js";
 import { LocalConfirmationForm, LocalConfirmationLayer } from "../../ui/confirmation-layer.js";
 import { ContextMenuLayer, type ContextMenuCommand } from "../../ui/context-menu-layer.js";
-import { workbenchPresentationStorage, type ConversationInspectorPresentation } from "../../platform/workbench-presentation-storage.js";
+import { workbenchBranchBookmarks, workbenchPresentationStorage, type ConversationInspectorPresentation, type WorkbenchBranchBookmark } from "../../platform/workbench-presentation-storage.js";
 import { ConversationInspector, useConversationInspector, type ConversationInspectorRequest, type ConversationInspectorView } from "./conversation-inspector.js";
 import { ConversationLocalFiles } from "./conversation-local-files.js";
 import { InteractiveAgentActivity, interactiveAgentToolRef, useInteractiveAgentActivity } from "./interactive-agents.js";
 import { InteractiveAttachmentFiles } from "./interactive-attachment-files.js";
 import { InteractiveBackups } from "./interactive-backups.js";
+import { branchNavigation, BranchPicker } from "./interactive-branch-picker.js";
 import { resolveWorkbenchModel, type ConversationModelChoice } from "./conversation-model-picker.js";
 import { InteractiveConversationComposer, type InteractiveConversationInput } from "./interactive-conversation-composer.js";
 import { interactiveProjectTree } from "./interactive-directory.js";
@@ -38,7 +38,9 @@ import { useInteractiveModelCatalog } from "./use-interactive-model-catalog.js";
 import { useInteractivePresentation } from "./use-interactive-presentation.js";
 import { useInteractiveSessionSidebar } from "./use-interactive-session-sidebar.js";
 import { InteractivePluginPanel, pageUnavailableReason, useInteractivePlugins, type InteractivePluginController, type LocalProjectPluginManagement } from "./interactive-plugins.js";
-import { ProjectPluginDialog, ProjectPluginPage, useProjectPlugins, type ProjectPluginAction, type ProjectPluginController } from "./interactive-project-plugins.js";
+import { ProjectPluginDialog, ProjectPluginOperationScope, ProjectPluginPage, ProjectPluginRecovery, projectPluginCommand,
+  useProjectPluginOperationScope, useProjectPlugins, type ProjectPluginAction, type ProjectPluginController,
+  type ProjectPluginLanding } from "./interactive-project-plugins.js";
 import { ProjectPluginArchiveDialog, useProjectPluginArchives, type ProjectPluginArchiveController } from "./project-plugin-archive.js";
 import { ProjectPluginCreate } from "./project-plugin-create.js";
 import { InteractiveProjectUsagePanel } from "./interactive-project-usage.js";
@@ -174,6 +176,7 @@ type Workspace = Readonly<{
   toggleProject: (projectId: string) => void;
   renderBrowser: ConversationBrowserRender | null;
   openLink: ConversationLinkOpen | null;
+  selectLinkedSession: (link: string) => Promise<void>;
   documents: ChatDocumentController | null;
   attachmentRuntime: InteractiveAttachmentRuntime | null;
   voiceRuntime: InteractiveVoiceRuntime | null;
@@ -181,6 +184,9 @@ type Workspace = Readonly<{
   surfaceBlocked: boolean;
   siblingCreated: (session: Session, sequence: number) => void;
   branch: (session: Session, boundary: InteractiveSummaryBoundary) => void;
+  branchLinks: readonly WorkbenchBranchBookmark[];
+  selectBranch: (target: Session) => void;
+  branchRead: "reading" | "unavailable" | null;
   branchPending: boolean;
   branchDisabledReason: string | undefined;
   branchNotice: Readonly<{ error: string; unknown: boolean; busy: boolean; retry: () => void }> | null;
@@ -190,11 +196,24 @@ type Workspace = Readonly<{
   projectArchives: ProjectPluginArchiveController;
   exportProjectPlugin: (project: InteractiveProject) => void;
   editProjectPlugin: (project: InteractiveProject, action: ProjectPluginAction) => void;
-  openProjectPlugin: (project: InteractiveProject) => void;
+  openProjectPlugin: (project: InteractiveProject, landing?: ProjectPluginLanding) => void;
+  locateProjectPluginFolders: (project: InteractiveProject) => boolean;
   schedules: InteractiveScheduleController;
   scheduleDirectory: Directory;
 }>;
 const WorkspaceContext = createContext<Workspace | null>(null);
+export function useProjectPluginFolderNavigation(runtime: InteractiveConversationRuntime) {
+  const workspace = useContext(WorkspaceContext);
+  return workspace?.runtime === runtime ? workspace.locateProjectPluginFolders : undefined;
+}
+export function useLocalWorkbenchSessionHost(workspaceId: string) {
+  const workspace = useContext(WorkspaceContext);
+  // A private surface owns its own session and activation, not the directory's selection.
+  if (workspace === null || workspace.workspaceId !== workspaceId || workspace.presentationOwnerId === null ||
+      workspace.runtime !== interactiveConversationRuntime) return null;
+  return { personId: workspace.presentationOwnerId, attachmentRuntime: workspace.attachmentRuntime,
+    voiceRuntime: workspace.voiceRuntime, openLink: workspace.openLink, renderBrowser: workspace.renderBrowser } as const;
+}
 const SidebarContext = createContext<ReturnType<typeof useInteractiveSessionSidebar>>({
   pinnedSessions: [], activeSessions: [], activeProjects: [], keys: new Set(), activity: new Map(),
   catalogGeneration: null, available: false, full: false, saveError: false, setPinned() {},
@@ -232,6 +251,9 @@ function InteractiveConversationDirectory({ active, composeVisible = true, backg
   const [compose, setCompose] = useState(homeCompose);
   const [busy, setBusy] = useState(false);
   const owner = useMemo<DirectoryOwner>(() => ({ workspaceId, presentationOwnerId, runtime }), [workspaceId, presentationOwnerId, runtime]);
+  const requestedPluginFolders = useRef<Readonly<{ owner: DirectoryOwner; id: string; pluginId: string }> | null>(null);
+  const branchBook = useMemo(() => workbenchBranchBookmarks(owner.presentationOwnerId, owner.workspaceId), [owner]);
+  const branchLinks = useSyncExternalStore(branchBook.subscribe, branchBook.snapshot, branchBook.snapshot);
   const [dialogState, setDialog] = useState<Readonly<{ owner: typeof owner; value: Dialog }> | null>(null);
   const dialog = dialogState?.owner === owner ? dialogState.value : null;
   const [folderInfo, setFolderInfo] = useState<Readonly<{ owner: typeof owner; projectId: string }> | null>(null);
@@ -254,6 +276,7 @@ function InteractiveConversationDirectory({ active, composeVisible = true, backg
   currentOwner.current = owner;
   const navigation = useRef(0);
   const visibleNavigation = navigation.current;
+  const branchReadSequence = useRef(0);
   const [scheduleReferences, setScheduleReferences] = useState<Readonly<{ scope: typeof referenceScope; directory: Directory }> | null>(null);
   const readGeneration = useRef(0);
   const readPages = useRef({ projects: 1, sessions: 1 });
@@ -340,13 +363,27 @@ function InteractiveConversationDirectory({ active, composeVisible = true, backg
   const refresh = useCallback(async (more?: DirectoryRead, initial = false) => { await readDirectory(more, initial); }, [readDirectory]);
   const latestRefresh = useRef(refresh);
   latestRefresh.current = refresh;
-  const projectPlugins = useProjectPlugins(runtime.projectPlugins, active, owner, refresh);
+  const projectPluginOperations = useProjectPluginOperationScope(runtime.projectPlugins, owner);
+  const projectPlugins = useProjectPlugins(runtime.projectPlugins, active, owner, refresh, projectPluginOperations);
   const projectArchives = useProjectPluginArchives(active && runtime.projectPlugins !== undefined
     ? archiveRuntime ?? (runtime === interactiveConversationRuntime ? projectPluginArchiveRuntime : undefined)
     : undefined, referenceScope);
   const creatingProjectPlugin = active && createProjectPluginFor === referenceScope;
   const projectPluginBlocked = projectPlugins.busy || projectPlugins.unknown || projectPlugins.dialog !== null ||
     creatingProjectPlugin || projectArchives.busy || projectArchives.dialog !== null;
+  const branchRouteKey = selected === null ? null : sessionKey(selected);
+  const branchRouteReady = active && composeVisible && selected?.can_branch === true && !busy && unknown === null &&
+    dialog === null && !projectPluginBlocked && !schedules.isOpen && plugins.view === null && projectPlugins.projectId === null;
+  const branchRoute = useMemo(() => ({ owner, key: branchRouteKey, ready: branchRouteReady }), [owner, branchRouteKey, branchRouteReady]);
+  const currentBranchRoute = useRef(branchRoute);
+  currentBranchRoute.current = branchRoute;
+  const linkRouteReady = active && composeVisible && workspaceId !== null && selected?.session.source_workspace_id === workspaceId &&
+    dialog === null && !projectPluginBlocked && !schedules.isOpen && plugins.view === null && projectPlugins.projectId === null;
+  const linkRoute = useMemo(() => ({ referenceScope, key: branchRouteKey, ready: linkRouteReady }), [referenceScope, branchRouteKey, linkRouteReady]);
+  const currentLinkRoute = useRef(linkRoute);
+  currentLinkRoute.current = linkRoute;
+  const linkReadSequence = useRef(0);
+  const [branchRead, setBranchRead] = useState<Readonly<{ route: typeof branchRoute; nav: number; state: "reading" | "unavailable" }> | null>(null);
   recoveryAllowed.current = active && composeVisible && !busy && unknown === null && !projectPluginBlocked;
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -527,6 +564,13 @@ function InteractiveConversationDirectory({ active, composeVisible = true, backg
     }
   }
 
+  function rememberBranch(session: Session, command: SessionBranch) {
+    checkBranchedSession(session, command);
+    const { project_id, conversation_id, owner_epoch, ...point } = command.request.source;
+    branchBook.remember({ source: { project_id, conversation_id, owner_epoch }, point,
+      child: { ...interactiveScopeOf(session), owner_epoch: session.owner_epoch } });
+  }
+
   function adoptCreatedSession(session: Session, first?: SubmittedCompose, recovered = false) {
     if (first !== undefined) {
       const store = sessionState(session);
@@ -592,7 +636,7 @@ function InteractiveConversationDirectory({ active, composeVisible = true, backg
           if (session.title !== operation.session.request.title) throw new Error("llm.interactive.session_scope_mismatch");
           adoptCreatedSession(session, first);
         } else if (operation.session.action === "branch") {
-          checkBranchedSession(session, operation.session);
+          rememberBranch(session, operation.session);
           if (available.current && navigation.current === branchNavigation) adoptCreatedSession(session);
         } else {
           setSelected((value) => value?.session.conversation_id === session.session.conversation_id ? session : value);
@@ -646,12 +690,12 @@ function InteractiveConversationDirectory({ active, composeVisible = true, backg
       const receipt = await runtime.readDirectoryReceipt(operation);
       if (!stillCurrent()) return;
       if (receipt.status === "unknown") { setOperationError("未找到已确认回执，不能判断操作是否生效。"); return; }
-      if ("session" in operation && operation.session.action === "branch" && localBranch && receipt.conversation_id !== null) {
+      if ("session" in operation && operation.session.action === "branch" && receipt.conversation_id !== null) {
         const session = await readCreatedSession(runtime, receipt.project_id, receipt.conversation_id, stillCurrent);
         if (!stillCurrent()) return;
         if (session === null) { setOperationError("分支已创建，但会话暂不可打开。请刷新后重试。"); return; }
-        checkBranchedSession(session, operation.session);
-        if (navigation.current === branchNavigation) adoptCreatedSession(session);
+        rememberBranch(session, operation.session);
+        if (localBranch && navigation.current === branchNavigation) adoptCreatedSession(session);
       }
       if (first !== undefined && "session" in operation && operation.session.action === "create") {
         if (receipt.conversation_id === null || (operation.session.request.project_id !== null && operation.session.request.project_id !== receipt.project_id)) {
@@ -744,6 +788,53 @@ function InteractiveConversationDirectory({ active, composeVisible = true, backg
       source: { ...interactiveScopeOf(source), owner_epoch: source.owner_epoch, ...boundary } } } });
   }
 
+  function selectSession(session: Session) {
+    if (projectPluginBlocked) return;
+    if (selected === null || sessionKey(selected) !== sessionKey(session) || schedules.isOpen || plugins.view !== null || projectPlugins.projectId !== null) navigation.current += 1;
+    schedules.close(); plugins.close(); projectPlugins.close(); setCompose(homeCompose); setSelected(session); setFolderInfo(null);
+  }
+
+  async function selectLinkedSession(link: string) {
+    const resolve = runtime.resolveSessionLink;
+    if (!linkRoute.ready || currentLinkRoute.current !== linkRoute || navigation.current !== visibleNavigation || workspaceId === null ||
+        resolve === undefined) throw new Error("conversation.framework.session_link_unavailable");
+    const which = ++linkReadSequence.current;
+    const current = () => mounted.current && available.current && currentLinkRoute.current === linkRoute &&
+      navigation.current === visibleNavigation && which === linkReadSequence.current;
+    try {
+      const target = await resolve(link, workspaceId);
+      if (!current()) return;
+      if (target.state !== "open" || target.session.source_workspace_id !== workspaceId) {
+        throw new Error("conversation.framework.session_link_unavailable");
+      }
+      selectSession(target);
+    } catch (cause) {
+      if (current()) throw cause;
+    }
+  }
+
+  async function selectBranch(target: Session) {
+    if (!branchRoute.ready || currentBranchRoute.current !== branchRoute || workspaceId === null || navigation.current !== visibleNavigation ||
+      currentReferenceScope.current !== referenceScope || !available.current || target.session.source_workspace_id !== workspaceId) return;
+    const which = ++branchReadSequence.current;
+    const current = () => mounted.current && available.current && currentReferenceScope.current === referenceScope &&
+      currentBranchRoute.current === branchRoute && navigation.current === visibleNavigation && which === branchReadSequence.current;
+    setBranchRead({ route: branchRoute, nav: visibleNavigation, state: "reading" });
+    try {
+      const live = await readCreatedSession(runtime, target.project_id, target.session.conversation_id, current);
+      if (!current()) return;
+      if (live === null || live.state !== "open" || live.session.source_workspace_id !== workspaceId || sessionKey(live) !== sessionKey(target)) {
+        throw new Error("conversation_reference_changed");
+      }
+      setBranchRead(null);
+      selectSession(live);
+    } catch {
+      if (!current()) return;
+      setBranchRead({ route: branchRoute, nav: visibleNavigation, state: "unavailable" });
+      void refresh("preserve");
+    }
+  }
+
   function submit(title: string, permission: InteractivePermissionMode, directoryRef?: string) {
     if (dialog === null || dialog.kind === "project-folders" || unknown !== null || managementLocked(dialogTarget(dialog), dialog.kind === "project-delete")) return;
     if ((dialog.kind.endsWith("create") || dialog.kind.endsWith("rename")) && !validInteractiveTitle(title)) return;
@@ -780,12 +871,52 @@ function InteractiveConversationDirectory({ active, composeVisible = true, backg
   const close = () => { if (!busy) setDialog(null); };
   const canManageProjects = active && currentOwner.current === owner && !inFlight.current && unknown === null && dialog === null && !projectPluginBlocked &&
     !plugins.busy && !plugins.unknown && !plugins.servicePending;
-  function openProjectPlugin(project: InteractiveProject) {
+  function openProjectPlugin(project: InteractiveProject, landing: ProjectPluginLanding = "home") {
     if (!canManageProjects) return;
     navigation.current += 1;
     schedules.close(); plugins.close();
-    projectPlugins.open(project);
+    projectPlugins.open(project, landing);
   }
+  function locateProjectPluginFolders(project: InteractiveProject) {
+    if (active || owner.workspaceId === null || owner.presentationOwnerId === null || runtime.projectPlugins === undefined ||
+      project.parent_project_id !== null || project.project_plugin === undefined || project.project_plugin_pending ||
+      !project.capabilities.inspect_project_plugin || !project.capabilities.manage_project_plugin || !project.capabilities.set_directories ||
+      projectPluginOperations.read().pending !== null || projectPluginOperations.read().running) return false;
+    requestedPluginFolders.current = { owner, id: project.project_id, pluginId: project.project_plugin.plugin_id };
+    return true;
+  }
+  const openPluginLocation = useRef(openProjectPlugin);
+  openPluginLocation.current = openProjectPlugin;
+  useEffect(() => {
+    if (!active) return;
+    return () => { if (requestedPluginFolders.current?.owner === owner) requestedPluginFolders.current = null; };
+  }, [active, owner]);
+  useEffect(() => {
+    const request = requestedPluginFolders.current;
+    if (!canManageProjects || directory.loading || request === null || request.owner !== owner) return;
+    let live = true;
+    const initialNavigation = navigation.current;
+    const current = () => live && available.current && currentOwner.current === owner && requestedPluginFolders.current === request;
+    void readManagementTarget(runtime, { projectId: request.id }, workspaceId, current).then(project => {
+      if (!current()) return;
+      requestedPluginFolders.current = null;
+      if (navigation.current !== initialNavigation) return;
+      if (project == null || "session" in project || project.parent_project_id !== null || project.project_plugin?.plugin_id !== request.pluginId ||
+        project.project_plugin_pending || !project.capabilities.inspect_project_plugin || !project.capabilities.manage_project_plugin ||
+        !project.capabilities.set_directories) {
+        setOperationError("当前无法打开这个项目的文件夹设置。");
+        return;
+      }
+      projectParents.set(project.project_id, project.parent_project_id);
+      setDirectory(value => ({ ...value, projects: merged(value.projects, [project], entry => entry.project_id, true) }));
+      openPluginLocation.current(project, "files");
+    }, () => {
+      if (!current()) return;
+      requestedPluginFolders.current = null;
+      if (navigation.current === initialNavigation) setOperationError("暂时无法读取项目文件夹设置。");
+    });
+    return () => { live = false; };
+  }, [canManageProjects, directory.loading, owner, projectParents, runtime, workspaceId]);
   function onCreatedProjectPlugin(projectId: string) {
     if (!mounted.current || currentReferenceScope.current !== referenceScope) return;
     setCreateProjectPluginFor(null);
@@ -816,15 +947,13 @@ function InteractiveConversationDirectory({ active, composeVisible = true, backg
   });
   return <WorkspaceContext.Provider value={{ active, composeVisible, workspaceId, presentationOwnerId, directory, selected, compose, openCompose, sendCompose,
     folderInfoProjectId: folderInfo?.owner === owner ? folderInfo.projectId : null,
-    select: (session) => {
-      if (projectPluginBlocked) return;
-      if (selected === null || sessionKey(selected) !== sessionKey(session) || schedules.isOpen || plugins.view !== null || projectPlugins.projectId !== null) navigation.current += 1;
-      schedules.close(); plugins.close(); projectPlugins.close(); setCompose(homeCompose); setSelected(session); setFolderInfo(null);
-    }, edit, runtime, sessionState, refresh: refreshFromSidebar, managementLocked, resolveManagementAncestry, managementNotices,
-    collapsedProjects, toggleProject, renderBrowser, openLink, documents, attachmentRuntime: attachmentRuntime ?? null, voiceRuntime: voiceRuntime ?? null,
+    select: selectSession, edit, runtime, sessionState, refresh: refreshFromSidebar, managementLocked, resolveManagementAncestry, managementNotices,
+    collapsedProjects, toggleProject, renderBrowser, openLink, selectLinkedSession, documents,
+    attachmentRuntime: attachmentRuntime ?? null, voiceRuntime: voiceRuntime ?? null,
     nativeFilesAvailable, surfaceBlocked: dialog !== null || projectPlugins.dialog !== null || creatingProjectPlugin ||
       projectArchives.dialog !== null || projectArchives.busy, siblingCreated,
-    branch: createBranch,
+    branch: createBranch, branchLinks, selectBranch: (target) => { void selectBranch(target); },
+    branchRead: branchRead?.route === branchRoute && branchRead.nav === visibleNavigation ? branchRead.state : null,
     branchPending: localBranch && busy,
     branchDisabledReason: unknown !== null ? "请先核对上一次操作。"
       : selected !== null && managementLocked(sessionTarget(selected)) ? "请先核对此会话的管理操作。"
@@ -834,7 +963,8 @@ function InteractiveConversationDirectory({ active, composeVisible = true, backg
     plugins: { ...plugins, open: (view) => { if (!projectPluginBlocked) { navigation.current += 1; projectPlugins.close(); plugins.open(view); } } },
     projectPlugins, projectManagement, projectArchives,
     exportProjectPlugin: (project) => {
-      if (canManageProjects && !managementLocked(projectTarget(project)) && project.parent_project_id === null && project.capabilities.manage_project_plugin &&
+      if (canManageProjects && !managementLocked(projectTarget(project)) && !projectPlugins.skillChanges.forProject(project.project_id)?.operation &&
+        project.parent_project_id === null && project.capabilities.manage_project_plugin &&
         project.project_plugin !== undefined && !project.project_plugin_pending) void projectArchives.previewExport(project);
     },
     editProjectPlugin: (project, action) => {
@@ -843,14 +973,16 @@ function InteractiveConversationDirectory({ active, composeVisible = true, backg
       schedules.close(); plugins.close();
       void projectPlugins.edit(project, action);
     },
-    openProjectPlugin,
+    openProjectPlugin, locateProjectPluginFolders,
     scheduleDirectory: scheduleReferences?.scope === referenceScope ? scheduleReferences.directory : emptyDirectory,
     schedules: { ...schedules, show: () => { if (projectPluginBlocked) return false;
       const opened = schedules.show(); if (opened) { navigation.current += 1; plugins.close(); projectPlugins.close(); } return opened; } },
     locked: busy || unknown !== null || projectPluginBlocked, creating: busy && unknown === null && dialog === null,
     unknown: unknown !== null && !busy, reconcile: () => void reconcile(), operationError: localBranch ? null : operationError }}>
     <InteractiveSchedulesStyles />
-    <SidebarContext.Provider value={sidebar}>{children}</SidebarContext.Provider>
+    <ProjectPluginOperationScope.Provider value={projectPluginOperations}>
+      <SidebarContext.Provider value={sidebar}>{children}</SidebarContext.Provider>
+    </ProjectPluginOperationScope.Provider>
     {creatingProjectPlugin ? <ProjectPluginCreate runtime={runtime} onClose={() => setCreateProjectPluginFor(null)} onCreated={onCreatedProjectPlugin} /> : null}
     <ProjectPluginArchiveDialog controller={projectArchives} onImported={(value) => onCreatedProjectPlugin(value.project_id)} />
     {projectPlugins.dialog !== null ? <ProjectPluginDialog key={`${projectPlugins.dialog.project.project_id}/${projectPlugins.dialog.action}`}
@@ -1226,13 +1358,17 @@ export function InteractiveWorkbenchSidebar({ plugins }: Readonly<{ plugins?: re
     if (!pending && menuProject.capabilities.set_directories) commands.push(command("project-folders", "设置项目文件夹", { kind: "project-folders", project: menuProject }));
     if (!pending && !managed && menuProject.capabilities.delete) commands.push(command("delete", "删除项目", { kind: "project-delete", project: menuProject }, true));
     if (pending) commands.push({ commandId: "project-plugin-pending", label: "查看未完成的项目插件操作",
-      run: () => workspace?.openProjectPlugin(menuProject) });
-    else if (managed && manageProjectPlugin) {
-      commands.push(pluginCommand("update", "编辑项目插件"));
-      if (workspace?.projectArchives.available) commands.push({ commandId: "project-plugin-export", label: "打包插件",
-        disabled: workspace.managementLocked(projectTarget(menuProject)),
+      run: () => workspace?.openProjectPlugin(menuProject, "settings") });
+    else if (managed) {
+      commands.push({ commandId: "project-plugin-settings", label: projectPluginCommand.settings,
+        run: () => workspace?.openProjectPlugin(menuProject, "settings") });
+      if (manageProjectPlugin) {
+        commands.push(pluginCommand("update", projectPluginCommand.update));
+        if (workspace?.projectArchives.available) commands.push({ commandId: "project-plugin-export", label: projectPluginCommand.export,
+        disabled: workspace.managementLocked(projectTarget(menuProject)) || Boolean(workspace.projectPlugins.skillChanges.forProject(menuProject.project_id)?.operation),
         run: () => workspace.exportProjectPlugin(menuProject) });
-      commands.push(pluginCommand("release", "释放为普通项目"), pluginCommand("delete", "删除项目插件", true));
+        commands.push(pluginCommand("release", projectPluginCommand.release), pluginCommand("delete", projectPluginCommand.delete, true));
+      }
     }
     else if (!managed && manageProjectPlugin) commands.push(pluginCommand("convert", "转换为项目插件"));
   } else if (menuSession !== undefined) {
@@ -1241,14 +1377,19 @@ export function InteractiveWorkbenchSidebar({ plugins }: Readonly<{ plugins?: re
       commands.push({ commandId: pinned ? "unpin-session" : "pin-session", label: pinned ? "取消置顶" : "置顶会话",
         disabled: !pinned && sidebar.full, run: () => sidebar.setPinned(menuSession, !pinned) });
     }
-    if (workspace) commands.push({ commandId: "copy-conversation-link", label: "复制对话 ID（链接）", run: () => {
-      const generation = ++copyScope.current;
-      setCopyError(null);
-      void (async () => {
-        const page = await workspace.runtime.readAgents(interactiveScopeOf(menuSession));
-        if (copyScope.current === generation) await navigator.clipboard.writeText(workbenchConversationLink(menuSession, page.self.agent_uid));
-      })().catch(() => { if (copyScope.current === generation) setCopyError("未能复制对话链接，请重新打开菜单再试。"); });
-    } });
+    const copy = workspace?.runtime.copySessionLink;
+    if (copy !== undefined) {
+      const copyReference = (shortOnly: boolean) => {
+        const generation = ++copyScope.current;
+        setCopyError(null);
+        void (async () => {
+          const { link, shortId } = await copy(menuSession);
+          if (copyScope.current === generation) await navigator.clipboard.writeText(shortOnly ? shortId : link);
+        })().catch(() => { if (copyScope.current === generation) setCopyError("未能复制对话引用，请重新打开菜单再试。"); });
+      };
+      commands.push({ commandId: "copy-conversation-link", label: "复制对话 ID（链接）", run: () => copyReference(false) },
+        { commandId: "copy-conversation-short-id", label: "复制短 ID", run: () => copyReference(true) });
+    }
     if (menuSession.capabilities.rename) commands.push(command("rename", "重命名会话", { kind: "session-rename", session: menuSession }));
     if (menuSession.capabilities.close) commands.push(command("delete", "删除会话", { kind: "session-delete", session: menuSession }, true));
   }
@@ -1341,7 +1482,7 @@ export function InteractiveWorkbenchSidebar({ plugins }: Readonly<{ plugins?: re
         aria-current={plugin.selected ? "page" : undefined}
         onClick={() => { workspace?.schedules.close(); setPluginsOpen(false); plugin.open(); }}><Puzzle size={14} aria-hidden="true" /><span>{plugin.title}</span></button>)
         : <p>{pluginController?.loading ? "正在读取插件目录" : installedPlugins === undefined && pluginController?.runtime === undefined
-          ? "插件目录未接入" : pluginController?.error && !pluginController.catalog ? "插件目录读取失败" : "暂无插件"}</p>}
+          ? "插件目录未接入" : pluginController?.error && !pluginController.catalog ? "插件目录读取失败" : "暂无可用的插件页面"}</p>}
       {projectPluginRoots.length > 0 ? <>
         <p>易辰项目插件</p>
         <ul className="interactive-project-plugin-tree" aria-label="易辰项目插件">{projectPluginRoots.map((project) => projectRow(project))}</ul>
@@ -1356,10 +1497,8 @@ export function InteractiveWorkbenchSidebar({ plugins }: Readonly<{ plugins?: re
       {workspace.projectArchives.error !== null && workspace.projectArchives.dialog === null ? <p role="alert">{workspace.projectArchives.error}</p> : null}
       {workspace.projectArchives.notice !== null ? <p role="status">{workspace.projectArchives.notice}</p> : null}
       {workspace.projectPlugins.error !== null && workspace.projectPlugins.dialog === null ? <p role="alert">{workspace.projectPlugins.error}</p> : null}
-      {workspace.projectPlugins.unknown ? <button type="button" className="interactive-directory-more" disabled={workspace.projectPlugins.busy}
-        onClick={() => void workspace.projectPlugins.reconcile()}>核对项目插件操作</button> : null}
-      {workspace.projectPlugins.canContinue ? <button type="button" className="interactive-directory-more" disabled={workspace.projectPlugins.busy}
-        onClick={() => void workspace.projectPlugins.continueOriginal()}>继续原操作</button> : null}
+      {workspace.projectPlugins.notice !== null ? <p role="status">{workspace.projectPlugins.notice}</p> : null}
+      {workspace.projectPlugins.projectId === null ? <ProjectPluginRecovery controller={workspace.projectPlugins} /> : null}
       {workspace.unknown && workspace.branchNotice === null ? <button type="button" className="interactive-directory-more" onClick={workspace.reconcile}>核对原操作</button> : null}
       {workspace.managementNotices.map((notice) => <div key={notice.key}>
         <p role="alert">{notice.text}</p>
@@ -1396,13 +1535,14 @@ function InteractiveComposePage({ localAvailable, dropTarget }: Readonly<{
   const canCreate = workspace !== null && composeTargetAvailable(workspace.compose, workspace.directory);
   const targetLocked = workspace !== null && workspace.managementLocked(projectTarget(workspace.compose.project));
   const hasDefault = resolveWorkbenchModel({ kind: "default" }, catalog) !== null;
+  const canUseSelection = hasDefault || resolveWorkbenchModel(choice, catalog)?.model.officialCli === true;
   const canSend = active && canCreate && !targetLocked && !workspace.locked && !workspace.surfaceBlocked &&
-    !workspace.directory.loading && workspace.directory.error === null && hasDefault;
+    !workspace.directory.loading && workspace.directory.error === null && canUseSelection;
   const unavailableText = !localAvailable ? "此工作区不支持本机对话"
     : !active || read === undefined ? "工作台对话暂未接入"
       : catalogMessage ?? (workspace.unknown ? "创建结果未确认"
           : workspace.directory.error !== null ? "会话目录不可用" : targetLocked ? "项目管理操作结果未确认" : !canCreate ? "此项目不可创建会话"
-            : !hasDefault ? "工作台默认对话模型未配置或不可用" : null);
+            : !canUseSelection ? "工作台默认对话模型未配置或不可用" : null);
   function send(input: InteractiveConversationInput) {
     const model = resolveWorkbenchModel(choice, catalog);
     if (!canSend || input.attachmentIds.length !== 0 || model === null || model.modelRef !== input.modelRef) return;
@@ -1412,6 +1552,9 @@ function InteractiveComposePage({ localAvailable, dropTarget }: Readonly<{
     <div className="next-workbench-empty"><SquarePen size={25} aria-hidden="true" /><h1>新对话</h1></div>
     {retry ? <button type="button" className="interactive-session__control" onClick={retry}>重新读取模型目录</button> : null}
     <InteractiveConversationComposer value={text} onChange={setText} catalog={catalog} choice={choice} onSelectModel={setChoice}
+      filesUnavailableText={workspace?.compose.project
+        ? "请先在项目中选择或新建会话，再添加附件。"
+        : "请先在侧栏选择会话或点「新对话」创建会话，再添加附件。"}
       unavailableText={unavailableText} sending={workspace?.creating === true}
       dropTarget={dropTarget} shortcutActive={active}
       autoFocus={workspace?.compose.project != null} {...(canSend ? { onSend: send } : {})} />
@@ -1428,7 +1571,7 @@ function ProjectFolderInfo({ project }: Readonly<{ project: InteractiveProject }
   </section>;
 }
 
-async function observedSidebar(root: RefObject<HTMLDivElement | null>, view: ConversationInspectorView | null,
+export async function observedSidebar(root: RefObject<HTMLDivElement | null>, view: ConversationInspectorView | null,
   current: () => boolean): Promise<SidebarDisposition | null> {
   for (let attempt = 0; attempt < 6; attempt++) {
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -1439,12 +1582,13 @@ async function observedSidebar(root: RefObject<HTMLDivElement | null>, view: Con
   return null;
 }
 
-export function InteractiveWorkbenchPage({ localAvailable, presentationOwnerId = null, userAvatar, renderFiles, renderBrowser }: Readonly<{
+export function InteractiveWorkbenchPage({ localAvailable, presentationOwnerId = null, userAvatar, renderFiles, renderBrowser, onOpenExternalCliSettings }: Readonly<{
   localAvailable: boolean;
   presentationOwnerId?: string | null;
   userAvatar?: ReactNode;
   renderFiles?: (session: Session, active: boolean) => ReactNode;
   renderBrowser?: (session: Session["session"], active: boolean) => ReactNode;
+  onOpenExternalCliSettings?: (() => void) | undefined;
 }>) {
   const workspace = useContext(WorkspaceContext);
   const selected = workspace?.active ? workspace.selected : null;
@@ -1453,9 +1597,9 @@ export function InteractiveWorkbenchPage({ localAvailable, presentationOwnerId =
   const composeProject = workspace?.active ? workspace.compose.project : null;
   const title = selected?.title ?? (composeProject === null ? "新对话" : `${composeProject.title} / 新对话`);
   const selectedKey = selected === null ? "" : sessionKey(selected);
-  const linkGeneration = useRef(0);
-  useEffect(() => () => { linkGeneration.current++; }, [selectedKey, workspace?.workspaceId, workspace?.active,
-    workspace?.surfaceBlocked, workspace?.plugins.view, workspace?.projectPlugins.projectId, schedulesOpen]);
+  const branchMenu = useMemo(() => selected !== null && workspace?.directory.error === null && workspace.workspaceId === selected.session.source_workspace_id
+    ? branchNavigation(selected, workspace.directory.sessions, workspace.branchLinks, workspace.directory.sessionsNext !== null)
+    : null, [selected, workspace?.workspaceId, workspace?.directory, workspace?.branchLinks]);
   const selectedScope = useMemo(() => selected === null ? null : interactiveScopeOf(selected), [selected?.project_id, selected?.session.conversation_id]);
   const selectedProject = selected === null || selected.logical_project ? undefined :
     workspace?.directory.projects.find((project) => project.project_id === selected.project_id);
@@ -1552,9 +1696,13 @@ export function InteractiveWorkbenchPage({ localAvailable, presentationOwnerId =
   }, [openView]);
   if (workspace?.active && workspace.projectPlugins.projectId !== null) {
     const projectId = workspace.projectPlugins.projectId;
+    const project = workspace.directory.projects.find((entry) => entry.project_id === projectId);
     return <section className="next-workbench" aria-label="对话工作台" data-workbench-overlay-open={workspace.surfaceBlocked}>
       <ProjectPluginPage key={projectId} projectId={projectId} controller={workspace.projectPlugins}
-        project={workspace.directory.projects.find((entry) => entry.project_id === projectId)} edit={workspace.editProjectPlugin}
+        project={project} edit={workspace.editProjectPlugin} conversationRuntime={workspace.runtime} workspaceId={workspace.workspaceId}
+        externalBusy={workspace.locked || workspace.surfaceBlocked || workspace.managementLocked(projectTarget(project))}
+        deleteBlocked={workspace.managementLocked(projectTarget(project), true)}
+        setFolders={p => workspace.edit({ kind: "project-folders", project: p })}
         {...(workspace.projectArchives.available ? { exportArchive: workspace.exportProjectPlugin } : {})}
         {...(workspace.projectArchives.inspectSkill ? { inspectArchivedSkill: workspace.projectArchives.inspectSkill } : {})} />
     </section>;
@@ -1562,6 +1710,7 @@ export function InteractiveWorkbenchPage({ localAvailable, presentationOwnerId =
   if (workspace?.active && workspace.plugins.view !== null && !schedulesOpen) {
     return <section className="next-workbench" aria-label="对话工作台" data-workbench-overlay-open={workspace.surfaceBlocked}>
       <InteractivePluginPanel controller={workspace.plugins} scope={selectedScope} scopeIdentity={selectedKey} conversationTitle={selected?.title ?? null}
+        onOpenExternalCliSettings={onOpenExternalCliSettings}
         {...(workspace.projectManagement === undefined ? {} : { projectManagement: workspace.projectManagement })} />
     </section>;
   }
@@ -1569,18 +1718,8 @@ export function InteractiveWorkbenchPage({ localAvailable, presentationOwnerId =
   const targets: React.ContextType<typeof ConversationTargets> =
     !localAvailable || !workspace?.active || workspace.surfaceBlocked || schedulesOpen || selected === null || selectedScope === null
       ? null : {
-        openConversation: async (target) => {
-          const generation = ++linkGeneration.current;
-          const current = () => linkGeneration.current === generation;
-          if (target.workspace !== selected.session.source_workspace_id) throw new Error("conversation_workspace_mismatch");
-          const entry = workspace.directory.sessions.find(item => item.project_id === target.project &&
-            item.session.conversation_id === target.conversation) ??
-            await readCreatedSession(workspace.runtime, target.project, target.conversation, current);
-          if (!current() || !entry || entry.session.source_workspace_id !== target.workspace) throw new Error("conversation_not_found");
-          const page = await workspace.runtime.readAgents(interactiveScopeOf(entry));
-          if (!current() || page.self.agent_uid !== target.agent) throw new Error("conversation_reference_changed");
-          workspace.select(entry);
-        },
+        openConversation: (_target, link) => workspace.selectLinkedSession(link),
+        ...(workspace.locked ? {} : { openNewConversation: () => workspace.openCompose(null) }),
         ...(openLink === null ? {} : { openLink: (url) => { openView("browser"); return openLink(selected.session, url); } }),
         ...(workspace.attachmentRuntime === null || !hasNativeBrowserRuntime() ? {} : {
           fileAction: (attachment, action) => attachment.kind === "workbench"
@@ -1596,6 +1735,8 @@ export function InteractiveWorkbenchPage({ localAvailable, presentationOwnerId =
           {workspace?.active && (selected !== null || composeProject !== null) ? <button type="button" className="interactive-workbench-home"
             title="返回空白对话" disabled={workspace.locked} onClick={() => workspace.openCompose(null)}>对话工作台</button> : <span>对话工作台</span>}
           <ChevronRight size={13} aria-hidden="true" /><strong title={title}>{title}</strong>
+          {branchMenu && workspace ? <BranchPicker location="header" choices={branchMenu.related} select={workspace.selectBranch}
+            loadMore={() => void workspace.refresh("sessions")} disabled={workspace.locked || workspace.directory.loading || workspace.branchRead === "reading"} /> : null}
           {documentTarget !== null && selected !== null && workspace?.documents ? <ChatLocalDocument
             key={selectedKey} controller={workspace.documents}
             binding={{ key: conversationSessionKey(selected.session), target: documentTarget,
@@ -1619,6 +1760,8 @@ export function InteractiveWorkbenchPage({ localAvailable, presentationOwnerId =
             }}><PanelRight size={17} aria-hidden="true" /></button> : null}
         </div>
         <div className="next-workbench-body" ref={workbenchBody}>
+          {workspace?.branchRead === "reading" ? <div className="interactive-branch-notice" role="status">正在打开分支…</div>
+            : workspace?.branchRead === "unavailable" ? <div className="interactive-branch-notice" role="alert">暂时无法核对这个分支，未切换会话。</div> : null}
           {workspace?.active && workspace.branchNotice ? <div className="interactive-branch-notice">
             <p role="alert">{workspace.branchNotice.error}</p>
             {workspace.branchNotice.unknown ? <>
@@ -1629,6 +1772,7 @@ export function InteractiveWorkbenchPage({ localAvailable, presentationOwnerId =
           {workspace !== null && workspace.active && selected !== null ?
             <InteractiveSession key={selectedKey} session={selected} runtime={workspace.runtime} state={workspace.sessionState(selected)} active={!schedulesOpen}
               directoryWriteLocked={selectedDirectoryLocked}
+              {...(!localAvailable || workspace.locked || workspace.surfaceBlocked ? {} : { onOpenNewConversation: () => workspace.openCompose(null) })}
               {...(workspace.voiceRuntime === null ? {} : { voiceRuntime: workspace.voiceRuntime })}
               userAvatar={userAvatar} onAgentActivity={notifyActivity}
               onInspectorProjection={projectInspector}
@@ -1636,6 +1780,9 @@ export function InteractiveWorkbenchPage({ localAvailable, presentationOwnerId =
               onSiblingCreated={(sequence) => workspace.siblingCreated(selected, sequence)}
               {...(selected.can_branch !== true ? {} : { onBranch: (boundary: InteractiveSummaryBoundary) => workspace.branch(selected, boundary),
                 branchPending: workspace.branchPending,
+                ...(branchMenu === null ? {} : { renderBranchChoices: (point: InteractiveSummaryBoundary) =>
+                  <BranchPicker location="answer" choices={branchMenu.fromAnswer(point)} select={workspace.selectBranch}
+                    loadMore={() => void workspace.refresh("sessions")} disabled={workspace.locked || workspace.directory.loading || workspace.branchRead === "reading"} /> }),
                 ...(workspace.branchDisabledReason === undefined ? {} : { branchDisabledReason: workspace.branchDisabledReason }) })}
               {...(workspace.attachmentRuntime === null ? {} : {
                 attachmentRuntime: workspace.attachmentRuntime,

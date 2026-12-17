@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream};
+#[cfg(test)]
+use std::net::Ipv4Addr;
+use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -997,24 +999,35 @@ impl DesktopInterconnectState {
         network: &DesktopInterconnectNetworkState,
     ) -> Result<(), &'static str> {
         network.with_ports_lease(|lease| {
-            let _operation = self
-                .personal_operation
-                .lock()
-                .map_err(|_| "interconnect.runtime_unavailable")?;
-            if self.keepalive_stopped.load(Ordering::Acquire) { return Err("interconnect.runtime_stopped"); }
-            let result = self.try_start_personal_listener(
-                identity,
-                components,
-                lease.ports().personal_device_port,
-                lease,
-            );
-            if let Err(error) = result
-                && let Ok(mut inner) = self.inner.lock()
-            {
-                inner.personal_error = Some(error);
-            }
-            result
+            self.start_personal_listener_with_lease(identity, components, lease)
         })
+    }
+
+    pub(crate) fn start_personal_listener_with_lease(
+        &self,
+        identity: &DesktopIdentityState,
+        components: &DesktopComponentState,
+        lease: InterconnectPortsLease,
+    ) -> Result<(), &'static str> {
+        let _operation = self
+            .personal_operation
+            .lock()
+            .map_err(|_| "interconnect.runtime_unavailable")?;
+        if self.keepalive_stopped.load(Ordering::Acquire) {
+            return Err("interconnect.runtime_stopped");
+        }
+        let result = self.try_start_personal_listener(
+            identity,
+            components,
+            lease.ports().personal_device_port,
+            lease,
+        );
+        if let Err(error) = result
+            && let Ok(mut inner) = self.inner.lock()
+        {
+            inner.personal_error = Some(error);
+        }
+        result
     }
 
     fn try_start_personal_listener(
@@ -1043,7 +1056,7 @@ impl DesktopInterconnectState {
         let host_scope = identity.authenticated_interconnect_scope()?
             .ok_or("identity.authentication_required")?;
         let app_handle = self.app_handle().ok();
-        let addresses = network_addresses::local_https_candidates(bind_port);
+        let addresses = network_addresses::scoped_https_candidates(network_lease.scope(), bind_port, &[]);
         let catalog = components.catalog_snapshot()?;
         let prepared = identity
             .with_authenticated_interconnect_material(|root, device, profile| {
@@ -1113,12 +1126,17 @@ impl DesktopInterconnectState {
             invitation: invitation.clone(),
         })
         .map_err(|_| "interconnect.invitation_creation_failed")?;
+        let bind_address = network_addresses::listen_address(network_lease.scope(), bind_port);
+        #[cfg(test)]
+        assert!(bind_address.ip().is_loopback());
         let listener = RemoteTlsListener::bind(
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, bind_port)),
+            bind_address,
             Arc::clone(&config),
             RemoteTransportTimeouts::default(),
         )
         .map_err(|_| "interconnect.personal_listener_bind_failed")?;
+        #[cfg(test)]
+        assert_eq!(listener.local_addr().unwrap(), bind_address);
         identity.check_interconnect_scope(&host_scope)?;
         let context = Arc::new(PeerHostContext {
             server_id: host_license.device_id().as_str().to_owned(),
@@ -1246,48 +1264,61 @@ impl DesktopInterconnectState {
         restore_generation: Option<(u64, &AuthenticatedInterconnectScope)>,
     ) -> Result<(), &'static str> {
         network.with_ports_lease(|lease| {
-            let _operation = self
-                .server_operation
+            self.start_server_listener_with_lease(identity, postgres, catalog, lease, restore_generation)
+        })
+    }
+
+    pub(crate) fn start_server_listener_with_lease(
+        &self,
+        identity: &DesktopIdentityState,
+        postgres: &DesktopPostgresState,
+        catalog: yichen_server::ServerWorkspaceContentCatalog,
+        lease: InterconnectPortsLease,
+        restore_generation: Option<(u64, &AuthenticatedInterconnectScope)>,
+    ) -> Result<(), &'static str> {
+        let _operation = self
+            .server_operation
+            .lock()
+            .map_err(|_| "interconnect.runtime_unavailable")?;
+        if self.keepalive_stopped.load(Ordering::Acquire) {
+            return Err("interconnect.runtime_stopped");
+        }
+        if let Some((_, scope)) = restore_generation {
+            identity.check_interconnect_scope(scope)?;
+        }
+        {
+            let mut inner = self
+                .inner
                 .lock()
                 .map_err(|_| "interconnect.runtime_unavailable")?;
-            if self.keepalive_stopped.load(Ordering::Acquire) { return Err("interconnect.runtime_stopped"); }
-            if let Some((_, scope)) = restore_generation {
-                identity.check_interconnect_scope(scope)?;
-            }
-            {
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .map_err(|_| "interconnect.runtime_unavailable")?;
-                if let Some((expected_generation, _)) = restore_generation {
-                    if !inner.server_restore_in_progress
-                        || inner.server_restore_generation != expected_generation
-                    {
-                        return Err("server.listener_restore_cancelled");
-                    }
-                } else {
-                    inner.server_restore_generation =
-                        inner.server_restore_generation.wrapping_add(1).max(1);
-                    inner.server_restore_in_progress = false;
-                    inner.server_error = None;
+            if let Some((expected_generation, _)) = restore_generation {
+                if !inner.server_restore_in_progress
+                    || inner.server_restore_generation != expected_generation
+                {
+                    return Err("server.listener_restore_cancelled");
                 }
+            } else {
+                inner.server_restore_generation =
+                    inner.server_restore_generation.wrapping_add(1).max(1);
+                inner.server_restore_in_progress = false;
+                inner.server_error = None;
             }
-            let result = self.try_start_server_listener(
-                identity,
-                postgres,
-                catalog,
-                lease.ports().circle_server_port,
-                lease,
-                restore_generation.map(|(_, scope)| scope),
-            );
-            if let Err(error) = result
-                && error != "server.listener_restore_cancelled"
-                && let Ok(mut inner) = self.inner.lock()
-            {
-                inner.server_error = Some(error);
-            }
-            result
-        })
+        }
+        let result = self.try_start_server_listener(
+            identity,
+            postgres,
+            catalog,
+            lease.ports().circle_server_port,
+            lease,
+            restore_generation.map(|(_, scope)| scope),
+        );
+        if let Err(error) = result
+            && error != "server.listener_restore_cancelled"
+            && let Ok(mut inner) = self.inner.lock()
+        {
+            inner.server_error = Some(error);
+        }
+        result
     }
 
     fn try_start_server_listener(
@@ -1350,12 +1381,10 @@ impl DesktopInterconnectState {
         expected_scope: Option<&AuthenticatedInterconnectScope>,
     ) -> Result<Arc<ServerHostContext>, &'static str> {
         if self.keepalive_stopped.load(Ordering::Acquire) { return Err("interconnect.runtime_stopped"); }
-        if !network_addresses::https_candidates_use_port(
+        let bind_address = network_lease.server_bind_address(
             &material.license.claims.candidate_addresses,
             bind_port,
-        ) {
-            return Err("interconnect.network.server_license_port_mismatch");
-        }
+        )?;
         let server_config =
             build_multiplexed_server_config(&material.tls_certificate_der, &material.tls_private_key)
                 .map_err(|_| "server.tls_material_invalid")?;
@@ -1483,12 +1512,20 @@ impl DesktopInterconnectState {
             authority, domain, yichen_interconnect::binary_data::BinaryDataLimits::default(),
         ).map_err(|_| "transfer.runtime_unavailable")?;
         let transfer_services = transfer_listener::ListenerTransferServices::new(binary, Arc::clone(&self.server_admission))?;
+        #[cfg(test)]
+        assert!(bind_address.ip().is_loopback());
         let listener = RemoteTlsListener::bind(
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, bind_port)),
+            bind_address,
             server_config,
             RemoteTransportTimeouts::default(),
         )
         .map_err(|_| "server.listener_bind_failed")?;
+        #[cfg(test)]
+        {
+            let actual = listener.local_addr().expect("bound TLS listener");
+            assert_eq!(actual, bind_address);
+            eprintln!("server_tls_listener_bound={actual}");
+        }
         self.install_server_listener(Arc::clone(&context), listener, network_lease, transfer_services)?;
         Ok(context)
     }
@@ -1595,6 +1632,7 @@ impl DesktopInterconnectState {
                 self.refresh_personal_workspace_descriptor(
                     identity,
                     lease.ports().personal_device_port,
+                    lease.scope(),
                 )
             });
             if update.is_err() {
@@ -1604,6 +1642,7 @@ impl DesktopInterconnectState {
                 let _ = self.refresh_personal_workspace_descriptor(
                     identity,
                     lease.ports().personal_device_port,
+                    lease.scope(),
                 );
             }
             if was_enabled
@@ -1630,6 +1669,7 @@ impl DesktopInterconnectState {
         &self,
         identity: &DesktopIdentityState,
         port: u16,
+        listen_scope: yichen_contracts::InterconnectListenScope,
     ) -> Result<(), &'static str> {
         identity
             .with_authenticated_interconnect_material(|root, device, profile| {
@@ -1643,7 +1683,7 @@ impl DesktopInterconnectState {
                     &crate::interconnect_preferences::PersonalWorkspaceNameStore::load(profile)?,
                     tls.certificate_der(),
                     tls.fingerprint().as_str(),
-                    network_addresses::local_https_candidates(port),
+                    network_addresses::scoped_https_candidates(listen_scope, port, &[]),
                     ipc::unix_time_ms()?,
                 )?;
                 Ok(())
@@ -5498,6 +5538,122 @@ impl KnownServerProjection {
     }
 }
 
+// A request may see its initial cached session and a concurrent refresh before
+// doing its own authentication. Only an explicit authentication rejection retries.
+const MAX_SERVER_INVOCATION_ATTEMPTS: usize = 3;
+
+enum ServerInvocationSession<T> {
+    Cached(RemoteAuthenticatedSession),
+    Refreshed(T),
+}
+
+struct RefreshedServerInvocationSession {
+    connection: RemoteTlsConnection,
+    session: RemoteAuthenticatedSession,
+    projection: KnownServerProjection,
+}
+
+fn cached_known_server_session(
+    runtime: &DesktopInterconnectState,
+    known: &KnownWorkspaceConnection,
+    scope: &AuthenticatedInterconnectScope,
+    certificate_sha256: &str,
+) -> Result<Option<RemoteAuthenticatedSession>, &'static str> {
+    Ok(runtime.cached_remote_session(
+        &known.workspace_id,
+        &scope.native.owner_person_id,
+        &scope.native.device_id,
+        certificate_sha256,
+        ipc::unix_time_ms()?,
+    )?.filter(|session| cached_server_session_matches(known, session)))
+}
+
+fn acquire_server_invocation_session<T>(
+    identity: &DesktopIdentityState,
+    runtime: &DesktopInterconnectState,
+    known: &KnownWorkspaceConnection,
+    scope: &AuthenticatedInterconnectScope,
+    certificate_sha256: &str,
+    refresh: impl FnOnce() -> Result<T, &'static str>,
+) -> Result<ServerInvocationSession<T>, &'static str> {
+    let gate = runtime.remote_authentication_gate(
+        &known.workspace_id,
+        &scope.native.owner_person_id,
+        &scope.native.device_id,
+    )?;
+    let _authentication = gate.lock().map_err(|_| "remote.session_cache_unavailable")?;
+    identity.check_interconnect_scope(scope)?;
+    // Waiters can reuse a matching session published by the previous handshake.
+    // Neither returned variant carries the authentication lock into business I/O.
+    match cached_known_server_session(runtime, known, scope, certificate_sha256)? {
+        Some(session) => Ok(ServerInvocationSession::Cached(session)),
+        None => refresh().map(ServerInvocationSession::Refreshed),
+    }
+}
+
+fn refresh_server_invocation_session(
+    identity: &DesktopIdentityState,
+    runtime: &DesktopInterconnectState,
+    known: &KnownWorkspaceConnection,
+    scope: &AuthenticatedInterconnectScope,
+    server_license: &ServerLicense,
+    pinned: &PinnedServerCertificate,
+) -> Result<RefreshedServerInvocationSession, &'static str> {
+    let hello = build_hello_scoped(
+        identity,
+        scope,
+        &server_license.claims.workspace_id,
+        RemoteHandshakeIntent::MemberAuthentication,
+    )?;
+    let device_license = encoded_device_license_scoped(identity, scope)?;
+    let client = RemoteTlsClient::new(pinned, RemoteTransportTimeouts::default())
+        .map_err(|_| "remote.client_configuration_failed")?;
+    let locator = resolve_server_connection_locator(scope, server_license, known)?;
+    let mut connection = target_locator::connect(&client, &locator)?;
+    let authenticated = authenticate_connection_scoped(
+        identity,
+        scope,
+        &mut connection,
+        server_license,
+        hello,
+        device_license,
+        known.member_card.clone(),
+        None,
+        load_server_account_authentication(scope, known)?,
+    )?;
+    if authenticated.session.kind != RemoteAuthenticatedSessionKind::ServerMember
+        || authenticated.session.workspace_id != known.workspace_id
+        || authenticated.session.server_id.as_deref() != known.server_id.as_deref()
+        || known.member_card.as_ref().is_none_or(|card| {
+            authenticated.session.member_id.as_deref() != Some(card.claims.member_id.as_str())
+        })
+    {
+        let _ = connection.shutdown();
+        return Err("remote.authentication_binding_invalid");
+    }
+    let refreshed_at = ipc::unix_time_ms()?;
+    let (entry, page, updated_connection) =
+        server_projection_from_authentication(known, server_license, &authenticated, refreshed_at)?;
+    remember_authenticated_remote_session(
+        identity,
+        runtime,
+        scope,
+        &server_license.claims.tls_certificate_sha256,
+        authenticated.session.clone(),
+        refreshed_at,
+    )?;
+    Ok(RefreshedServerInvocationSession {
+        connection,
+        session: authenticated.session,
+        projection: KnownServerProjection {
+            entry,
+            page,
+            updated_connection,
+            selected_locator: Some(locator),
+        },
+    })
+}
+
 pub(crate) fn invoke_known_server_resource_scoped(
     identity: &DesktopIdentityState,
     runtime: &DesktopInterconnectState,
@@ -5546,19 +5702,31 @@ fn invoke_known_server_resource_scoped_unqueued(
     };
     let pinned = yichen_interconnect::verify_known_server_license(&server_license)
         .map_err(|_| "server.invitation_invalid")?;
-    let person_id = &scope.native.owner_person_id;
-    let device_id = &scope.native.device_id;
     let certificate_sha256 = server_license.claims.tls_certificate_sha256.as_str();
-    let now = ipc::unix_time_ms()?;
-
-    if let Some(session) = runtime.cached_remote_session(
-        &known.workspace_id,
-        &person_id,
-        &device_id,
-        certificate_sha256,
-        now,
-    )? && cached_server_session_matches(known, &session)
-    {
+    let mut cached = cached_known_server_session(runtime, known, scope, certificate_sha256)?;
+    let mut attempts = 0;
+    let (resource_result, projection_update, session) = loop {
+        let session = match cached.take() {
+            Some(session) => session,
+            None => match acquire_server_invocation_session(
+                identity, runtime, known, scope, certificate_sha256,
+                || refresh_server_invocation_session(identity, runtime, known, scope, &server_license, &pinned),
+            )? {
+                ServerInvocationSession::Cached(session) => session,
+                ServerInvocationSession::Refreshed(mut fresh) => {
+                    identity.check_interconnect_scope(scope)?;
+                    let result = invoke_server_resource_on_connection(
+                        &mut fresh.connection, known, &resource, &fresh.session, &server_license,
+                    );
+                    let _ = fresh.connection.shutdown();
+                    identity.check_interconnect_scope(scope).map_err(|code| {
+                        if resource.effect == RemoteRequestEffect::Mutation { "remote.mutation_effect_uncertain" } else { code }
+                    })?;
+                    break (uncertain_mutation_result(result, resource.effect)?, Some(fresh.projection), fresh.session);
+                }
+            },
+        };
+        attempts += 1;
         let result = invoke_server_resource_with_session(
             identity, runtime, scope,
             &pinned,
@@ -5567,137 +5735,25 @@ fn invoke_known_server_resource_scoped_unqueued(
             &resource,
             &session,
         );
-        match result {
-            Ok(Ok(result)) => {
-                runtime.mark_remote_session_success(&session, ipc::unix_time_ms()?)?;
-                return Ok(KnownServerResourceInvocation {
-                    resource_result: Ok(result),
-                    projection_update: None,
-                });
+        let error = match &result {
+            Ok(Ok(_)) => None,
+            Ok(Err(error)) => Some(error.code.as_str()),
+            Err(error) => Some(*error),
+        };
+        if error.is_some_and(remote_session_requires_authentication) {
+            runtime.invalidate_remote_session_if_current(&session)?;
+            if attempts < MAX_SERVER_INVOCATION_ATTEMPTS {
+                continue;
             }
-            Ok(Err(error)) if remote_session_requires_authentication(&error.code) => {
-                runtime.invalidate_remote_session_if_current(&session)?;
-            }
-            Ok(Err(error)) => {
-                return Ok(KnownServerResourceInvocation {
-                    resource_result: Err(error),
-                    projection_update: None,
-                });
-            }
-            Err(error) if remote_session_requires_authentication(error) => {
-                runtime.invalidate_remote_session_if_current(&session)?;
-            }
-            Err(error) => return Err(error),
         }
-    }
-
-    let authentication_gate =
-        runtime.remote_authentication_gate(&known.workspace_id, &person_id, &device_id)?;
-    let _authentication = authentication_gate
-        .lock()
-        .map_err(|_| "remote.session_cache_unavailable")?;
-    let now = ipc::unix_time_ms()?;
-    if let Some(session) = runtime.cached_remote_session(
-        &known.workspace_id,
-        &person_id,
-        &device_id,
-        certificate_sha256,
-        now,
-    )? && cached_server_session_matches(known, &session)
-    {
-        let result = invoke_server_resource_with_session(
-            identity, runtime, scope,
-            &pinned,
-            &server_license,
-            known,
-            &resource,
-            &session,
-        );
-        match result {
-            Ok(Ok(result)) => {
-                runtime.mark_remote_session_success(&session, ipc::unix_time_ms()?)?;
-                return Ok(KnownServerResourceInvocation {
-                    resource_result: Ok(result),
-                    projection_update: None,
-                });
-            }
-            Ok(Err(error)) if remote_session_requires_authentication(&error.code) => {
-                runtime.invalidate_remote_session_if_current(&session)?;
-            }
-            Ok(Err(error)) => {
-                return Ok(KnownServerResourceInvocation {
-                    resource_result: Err(error),
-                    projection_update: None,
-                });
-            }
-            Err(error) if remote_session_requires_authentication(error) => {
-                runtime.invalidate_remote_session_if_current(&session)?;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-
-    let hello = build_hello_scoped(
-        identity,
-        scope,
-        &server_license.claims.workspace_id,
-        RemoteHandshakeIntent::MemberAuthentication,
-    )?;
-    let device_license = encoded_device_license_scoped(identity, scope)?;
-    let client = RemoteTlsClient::new(&pinned, RemoteTransportTimeouts::default())
-        .map_err(|_| "remote.client_configuration_failed")?;
-    let locator = resolve_server_connection_locator(scope, &server_license, known)?;
-    let mut connection = target_locator::connect(&client, &locator)?;
-    let authenticated = authenticate_connection_scoped(
-        identity,
-        scope,
-        &mut connection,
-        &server_license,
-        hello,
-        device_license,
-        known.member_card.clone(),
-        None,
-        load_server_account_authentication(scope, known)?,
-    )?;
-    if authenticated.session.kind != RemoteAuthenticatedSessionKind::ServerMember
-        || authenticated.session.workspace_id != known.workspace_id
-        || authenticated.session.server_id.as_deref() != known.server_id.as_deref()
-        || authenticated.session.member_id.is_none()
-    {
-        let _ = connection.shutdown();
-        return Err("remote.authentication_binding_invalid");
-    }
-    let refreshed_at = ipc::unix_time_ms()?;
-    let (entry, page, updated_connection) = server_projection_from_authentication(
-        known,
-        &server_license,
-        &authenticated,
-        refreshed_at,
-    )?;
-    remember_authenticated_remote_session(identity, runtime, scope, certificate_sha256,
-        authenticated.session.clone(), refreshed_at)?;
-    let resource_result = invoke_server_resource_on_connection(
-        &mut connection,
-        known,
-        &resource,
-        &authenticated.session,
-        &server_license,
-    );
-    let _ = connection.shutdown();
-    identity.check_interconnect_scope(scope).map_err(|code| {
-        if resource.effect == RemoteRequestEffect::Mutation { "remote.mutation_effect_uncertain" } else { code }
-    })?;
-    if resource_result.as_ref().is_ok_and(Result::is_ok) {
-        runtime.mark_remote_session_success(&authenticated.session, ipc::unix_time_ms()?)?;
+        break (result?, None, session);
+    };
+    if resource_result.is_ok() {
+        runtime.mark_remote_session_success(&session, ipc::unix_time_ms()?)?;
     }
     Ok(KnownServerResourceInvocation {
-        resource_result: uncertain_mutation_result(resource_result, resource.effect)?,
-        projection_update: Some(KnownServerProjection {
-            entry,
-            page,
-            updated_connection,
-            selected_locator: Some(locator),
-        }),
+        resource_result,
+        projection_update,
     })
 }
 
@@ -5867,19 +5923,40 @@ fn invoke_known_server_capability_checked(
     };
     let pinned = yichen_interconnect::verify_known_server_license(&server_license)
         .map_err(|_| "server.invitation_invalid")?;
-    let person_id = &scope.native.owner_person_id;
-    let device_id = &scope.native.device_id;
     let certificate_sha256 = server_license.claims.tls_certificate_sha256.as_str();
-    let now = ipc::unix_time_ms()?;
-
-    if let Some(session) = runtime.cached_remote_session(
-        &known.workspace_id,
-        &person_id,
-        &device_id,
-        certificate_sha256,
-        now,
-    )? && cached_server_session_matches(known, &session)
-    {
+    let mut cached = cached_known_server_session(runtime, known, scope, certificate_sha256)?;
+    let reuse_only = matches!(
+        invocation.action.as_str(),
+        "component.instance_close" | "component.session_close"
+    );
+    let mut attempts = 0;
+    let (capability_result, projection_update, session) = loop {
+        let session = match cached.take() {
+            Some(session) => session,
+            None if reuse_only => return Err("remote.session_expired"),
+            None => match acquire_server_invocation_session(
+                identity, runtime, known, scope, certificate_sha256,
+                || refresh_server_invocation_session(identity, runtime, known, scope, &server_license, &pinned),
+            )? {
+                ServerInvocationSession::Cached(session) => session,
+                ServerInvocationSession::Refreshed(mut fresh) => {
+                    identity.check_interconnect_scope(scope)?;
+                    let result = invoke_server_capability_on_connection_checked(
+                        &mut fresh.connection, known, &invocation, &fresh.session, before_send,
+                    );
+                    let _ = fresh.connection.shutdown();
+                    let result = if crate::remote_capability_commands::is_managed_server_session(&invocation)
+                        || crate::remote_capability_commands::is_explicit_direct_thread(&invocation)
+                    {
+                        uncertain_mutation_result(result, invocation.effect)
+                    } else {
+                        result
+                    };
+                    break (result, Some(fresh.projection), fresh.session);
+                }
+            },
+        };
+        attempts += 1;
         let result = invoke_server_capability_with_session_checked(
             identity, runtime, scope,
             &pinned,
@@ -5889,132 +5966,18 @@ fn invoke_known_server_capability_checked(
             &session,
             before_send,
         );
-        match result {
-            Ok((result, idempotency)) => {
-                runtime.mark_remote_session_success(&session, ipc::unix_time_ms()?)?;
-                return Ok(KnownServerCapabilityInvocation {
-                    capability_result: Ok(result),
-                    projection_update: None,
-                    idempotency,
-                });
-            }
-            Err(error) if before_send.is_none() && remote_session_requires_authentication(error) => {
-                runtime.invalidate_remote_session_if_current(&session)?;
-            }
-            Err(error) => {
-                return Ok(KnownServerCapabilityInvocation {
-                    capability_result: Err(error),
-                    projection_update: None,
-                    idempotency: None,
-                });
+        if before_send.is_none()
+            && result.as_ref().is_err_and(|error| remote_session_requires_authentication(error))
+        {
+            runtime.invalidate_remote_session_if_current(&session)?;
+            if attempts < MAX_SERVER_INVOCATION_ATTEMPTS {
+                continue;
             }
         }
-    }
-
-    if matches!(
-        invocation.action.as_str(),
-        "component.instance_close" | "component.session_close"
-    ) {
-        return Err("remote.session_expired");
-    }
-    let authentication_gate =
-        runtime.remote_authentication_gate(&known.workspace_id, &person_id, &device_id)?;
-    let _authentication = authentication_gate
-        .lock()
-        .map_err(|_| "remote.session_cache_unavailable")?;
-    let now = ipc::unix_time_ms()?;
-    if let Some(session) = runtime.cached_remote_session(
-        &known.workspace_id,
-        &person_id,
-        &device_id,
-        certificate_sha256,
-        now,
-    )? && cached_server_session_matches(known, &session)
-    {
-        let capability_result = invoke_server_capability_with_session_checked(
-            identity, runtime, scope,
-            &pinned,
-            &server_license,
-            known,
-            &invocation,
-            &session,
-            before_send,
-        );
-        match capability_result {
-            Ok((result, idempotency)) => {
-                runtime.mark_remote_session_success(&session, ipc::unix_time_ms()?)?;
-                return Ok(KnownServerCapabilityInvocation {
-                    capability_result: Ok(result),
-                    projection_update: None,
-                    idempotency,
-                });
-            }
-            Err(error) if before_send.is_none() && remote_session_requires_authentication(error) => {
-                runtime.invalidate_remote_session_if_current(&session)?;
-            }
-            Err(error) => {
-                return Ok(KnownServerCapabilityInvocation {
-                    capability_result: Err(error),
-                    projection_update: None,
-                    idempotency: None,
-                });
-            }
-        }
-    }
-
-    let hello = build_hello_scoped(
-        identity,
-        scope,
-        &server_license.claims.workspace_id,
-        RemoteHandshakeIntent::MemberAuthentication,
-    )?;
-    let device_license = encoded_device_license_scoped(identity, scope)?;
-    let client = RemoteTlsClient::new(&pinned, RemoteTransportTimeouts::default())
-        .map_err(|_| "remote.client_configuration_failed")?;
-    let locator = resolve_server_connection_locator(scope, &server_license, known)?;
-    let mut connection = target_locator::connect(&client, &locator)?;
-    let authenticated = authenticate_connection_scoped(
-        identity,
-        scope,
-        &mut connection,
-        &server_license,
-        hello,
-        device_license,
-        known.member_card.clone(),
-        None,
-        load_server_account_authentication(scope, known)?,
-    )?;
-    if authenticated.session.kind != RemoteAuthenticatedSessionKind::ServerMember
-        || authenticated.session.workspace_id != known.workspace_id
-        || authenticated.session.server_id.as_deref() != known.server_id.as_deref()
-        || authenticated.session.member_id.is_none()
-    {
-        let _ = connection.shutdown();
-        return Err("remote.authentication_binding_invalid");
-    }
-    let refreshed_at = ipc::unix_time_ms()?;
-    let (entry, page, updated_connection) = server_projection_from_authentication(
-        known,
-        &server_license,
-        &authenticated,
-        refreshed_at,
-    )?;
-    remember_authenticated_remote_session(identity, runtime, scope, certificate_sha256,
-        authenticated.session.clone(), refreshed_at)?;
-    let capability_result = invoke_server_capability_on_connection_checked(
-        &mut connection,
-        known,
-        &invocation,
-        &authenticated.session,
-        before_send,
-    );
-    let capability_result = if crate::remote_capability_commands::is_managed_server_session(&invocation)
-        || crate::remote_capability_commands::is_explicit_direct_thread(&invocation) {
-        uncertain_mutation_result(capability_result, invocation.effect)
-    } else { capability_result };
-    let _ = connection.shutdown();
+        break (result, None, session);
+    };
     if capability_result.is_ok() {
-        runtime.mark_remote_session_success(&authenticated.session, ipc::unix_time_ms()?)?;
+        runtime.mark_remote_session_success(&session, ipc::unix_time_ms()?)?;
     }
     let (capability_result, idempotency) = match capability_result {
         Ok((result, idempotency)) => (Ok(result), idempotency),
@@ -6023,12 +5986,7 @@ fn invoke_known_server_capability_checked(
     Ok(KnownServerCapabilityInvocation {
         capability_result,
         idempotency,
-        projection_update: Some(KnownServerProjection {
-            entry,
-            page,
-            updated_connection,
-            selected_locator: Some(locator),
-        }),
+        projection_update,
     })
 }
 
@@ -8128,6 +8086,7 @@ pub(crate) fn map_remote_failure(code: &str) -> &'static str {
         "beichen.not_running" => "beichen.not_running",
         "beichen.not_ready" => "beichen.not_ready",
         "beichen.request_timed_out" => "beichen.request_timed_out",
+        "beichen.ordinary_request_slots_exhausted" => "beichen.ordinary_request_slots_exhausted",
         "beichen.protocol_timed_out" => "beichen.protocol_timed_out",
         "beichen.protocol_disconnected" => "beichen.protocol_disconnected",
         "beichen.request_owner_mismatch" => "beichen.request_owner_mismatch",
@@ -9468,6 +9427,111 @@ mod tests {
     }
 
     #[test]
+    fn server_invocation_authentication_releases_the_gate_before_slow_business() {
+        use std::sync::mpsc::channel;
+        use yichen_contracts::{
+            SERVER_MEMBER_CARD_DEFAULT_GROUP, SERVER_MEMBER_CARD_SCHEMA_VERSION,
+            ServerMemberCardClaims, ServerMemberDeviceClaim, ServerMemberRole,
+        };
+
+        let fixture = AppearanceAuthLockFixture::new();
+        let identity = fixture.identity.as_ref();
+        let scope = &fixture.scope();
+        let runtime = &DesktopInterconnectState::default();
+        let now = ipc::unix_time_ms().unwrap();
+        let session = &RemoteAuthenticatedSession {
+            created_at_unix_ms: now,
+            idle_expires_at_unix_ms: now + 60_000,
+            expires_at_unix_ms: now + 60_000,
+            ..appearance_auth_test_session(scope, 1)
+        };
+        let known = &KnownWorkspaceConnection {
+            workspace_id: session.workspace_id.clone(),
+            display_name: "Synthetic source".into(),
+            kind: WorkspaceEntryKind::Server,
+            invitation_code: String::new(),
+            server_id: session.server_id.clone(),
+            member_card: Some(ServerMemberCard {
+                claims: ServerMemberCardClaims {
+                    schema_version: SERVER_MEMBER_CARD_SCHEMA_VERSION,
+                    server_id: session.server_id.clone().unwrap(),
+                    workspace_id: session.workspace_id.clone(),
+                    member_id: session.member_id.clone().unwrap(),
+                    person_id: session.person_id.clone(),
+                    role: ServerMemberRole::Member,
+                    primary_role_id: SERVER_ROLE_MEMBER_ID.into(),
+                    status: ServerMemberStatus::Active,
+                    group_ids: vec![SERVER_MEMBER_CARD_DEFAULT_GROUP.into()],
+                    allowed_devices: vec![ServerMemberDeviceClaim {
+                        device_id: session.device_id.clone(),
+                        device_public_key: scope.device_public_key.clone(),
+                    }],
+                    policy_generation: session.policy_generation,
+                    issued_at_unix_ms: now,
+                    expires_at_unix_ms: now + 60_000,
+                    account_authorization: None,
+                },
+                signature: "1".repeat(128),
+            }),
+            device_id: None,
+            application_id: None,
+            personal_workspace_descriptor: None,
+            personal_link_id: None,
+            local_alias: None,
+            cached_role: None,
+            cached_role_id: None,
+            cached_role_display_name: None,
+            public_description: None,
+            cached_role_at_unix_ms: None,
+            last_diagnostic: None,
+        };
+        let cert = "fixture-certificate";
+        let limit = Duration::from_secs(5);
+        let gate = runtime.remote_authentication_gate(
+            &known.workspace_id, &scope.native.owner_person_id, &scope.native.device_id,
+        ).unwrap();
+        let (auth_entered, in_auth) = channel();
+        let (complete_auth, auth_reply) = channel();
+        let (slow_entered, in_slow) = channel();
+        let (complete_slow, slow_reply) = channel();
+        let (waiter_entered, waiter_ready) = channel();
+        let (fast_finished, fast_reply) = channel();
+        thread::scope(|threads| {
+            threads.spawn(move || {
+                let acquired = acquire_server_invocation_session(identity, runtime, known, scope, cert, || {
+                    auth_entered.send(()).unwrap();
+                    auth_reply.recv_timeout(limit).unwrap();
+                    remember_authenticated_remote_session(identity, runtime, scope, cert, session.clone(), now)
+                }).unwrap();
+                assert!(matches!(acquired, ServerInvocationSession::Refreshed(())));
+                slow_entered.send(()).unwrap();
+                slow_reply.recv_timeout(limit * 2).expect("release the slow operation");
+            });
+            in_auth.recv_timeout(limit).unwrap();
+            assert!(matches!(gate.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+            threads.spawn(move || {
+                assert!(cached_known_server_session(runtime, known, scope, cert).unwrap().is_none());
+                waiter_entered.send(()).unwrap();
+                let acquired = acquire_server_invocation_session::<()>(identity, runtime, known, scope, cert, || {
+                    panic!("the refresh must be single-flight for the same session binding")
+                }).unwrap();
+                let ServerInvocationSession::Cached(reused) = acquired else {
+                    panic!("a cold waiter must reuse the published session");
+                };
+                fast_finished.send(reused.session_id).unwrap();
+            });
+            waiter_ready.recv_timeout(limit).unwrap();
+            complete_auth.send(()).unwrap();
+            in_slow.recv_timeout(limit).unwrap();
+            let fast = fast_reply.recv_timeout(limit);
+            let released = gate.try_lock().is_ok();
+            let _ = complete_slow.send(());
+            assert_eq!(fast, Ok(session.session_id.clone()), "another cold caller must finish while the first operation is blocked");
+            assert!(released, "the authentication gate must be free during the slow operation");
+        });
+    }
+
+    #[test]
     fn remote_authentication_gate_capacity_evicts_only_idle_entries() {
         const CAPACITY: usize = 128;
         let idle_state = DesktopInterconnectState::default();
@@ -10340,6 +10404,7 @@ mod tests {
             components: &components,
             postgres: &postgres,
             health: &health,
+            network: &network,
         };
         let degraded = server_health_refresh(
             control,
@@ -11486,12 +11551,13 @@ mod tests {
                 .expect("listener database clients"),
         )
         .expect("prepared listener clients");
-        let network_lease = InterconnectPortsLease::for_test(
+        let network_lease = InterconnectPortsLease::for_test_on_loopback(
             &server_root.join("network-lock"),
             InterconnectPorts {
                 personal_device_port: personal_port,
                 circle_server_port: server_port,
             },
+            server_ip,
         )
         .expect("network lease");
         let runtime = DesktopInterconnectState::for_transport_only_server_fixture();
@@ -11780,10 +11846,79 @@ mod tests {
             },
         )
         .expect("send public conversation message");
-        assert_eq!(
-            successful_capability_result(&sent).data["result"]["message"]["author_member_id"],
-            member_id
-        );
+        let legacy = successful_capability_result(&sent);
+        let first = &legacy.data["result"]["message"];
+        assert_eq!(first["author_member_id"], member_id);
+
+        // The next message uses the current ordered format. Reconcile with a read, not a resend.
+        let content = yichen_contracts::ConversationContentV1 {
+            version: 1,
+            parts: [("lead", "开篇\n"), ("middle", body_text), ("end", "\n收尾")]
+                .into_iter()
+                .map(|(id, text)| yichen_contracts::ConversationContentPartV1::Text {
+                    part_id: id.into(), text: text.into(),
+                })
+                .collect(),
+        };
+        let key = ipc::random_hex(16).unwrap();
+        let send = WorkspaceRemoteCapabilityInvokeRequest {
+            workspace_id: workspace_id.clone(),
+            content_id: SERVER_CONVERSATION_CONTENT_ID.to_owned(),
+            action: yichen_contracts::CONVERSATION_CONTENT_SEND_ACTION.into(),
+            effect: RemoteRequestEffect::Mutation,
+            idempotency_key: Some(key.clone()),
+            arguments: serde_json::json!({
+                "mutation_id": key, "target": {"kind": "public_room"},
+                "reply_to_message_id": first["message_id"],
+                "body_text": content.legacy_body(), "content": content,
+            }),
+        };
+        let fingerprint = capability_fingerprint_for_test(&serde_json::to_value(&send).unwrap());
+        let reply = invoke_capability_for_test(&mut joined.connection, &workspace_id, &session_id, send)
+            .expect("send ordered reply");
+        assert_eq!(reply.idempotency.as_ref().unwrap().origin, IdempotencyResultOrigin::Executed);
+        let reply = successful_capability_result(&reply);
+        let result = &reply.data["result"];
+        let message = &result["message"]["message"];
+        assert_eq!(message["author_member_id"], member_id);
+        assert_eq!(message["thread_id"], first["thread_id"]);
+        assert_eq!(message["reply_to_message_id"], first["message_id"]);
+        assert_eq!(message["thread_sequence"], first["thread_sequence"].as_u64().unwrap() + 1);
+        assert_eq!(result["message"]["content"], serde_json::to_value(&content).unwrap());
+        let mut read = |action: &str, arguments| {
+            let request = WorkspaceRemoteCapabilityInvokeRequest {
+                workspace_id: workspace_id.clone(), content_id: SERVER_CONVERSATION_CONTENT_ID.into(),
+                action: action.into(), effect: RemoteRequestEffect::ReadOnly,
+                idempotency_key: None, arguments,
+            };
+            let response = invoke_capability_for_test(&mut joined.connection, &workspace_id, &session_id, request)
+                .expect("read the remote conversation");
+            successful_capability_result(&response).data
+        };
+        let receipt = read(yichen_contracts::CONVERSATION_CONTENT_RECEIPT_ACTION, serde_json::json!({
+            "mutation_id": key, "request_fingerprint": fingerprint,
+        }));
+        assert_eq!(receipt["receipt"]["mutation_id"], key);
+        assert_eq!(receipt["receipt"]["request_fingerprint"], fingerprint);
+        assert_eq!(&receipt["receipt"]["result"], result);
+        let latest = read(yichen_contracts::CONVERSATION_CONTENT_MESSAGES_ACTION,
+            serde_json::json!({"thread_id": first["thread_id"], "limit": 1}));
+        let page = &latest["content_message_page"];
+        assert_eq!(page["messages"], serde_json::json!([result["message"]]));
+        assert_eq!(page["next_before_thread_sequence"], message["thread_sequence"]);
+        let prior = read(yichen_contracts::CONVERSATION_CONTENT_MESSAGES_ACTION, serde_json::json!({
+            "thread_id": first["thread_id"], "limit": 1,
+            "before_thread_sequence": page["next_before_thread_sequence"],
+        }));
+        let prior = &prior["content_message_page"]["messages"][0];
+        assert_eq!(&prior["message"], first);
+        assert_eq!(prior["content"]["parts"][0]["text"], body_text);
+        let old_client = read(crate::remote_capability_adapter::CONVERSATION_MESSAGES_LIST_ACTION,
+            serde_json::json!({"thread_id": first["thread_id"], "limit": 1}));
+        assert_eq!(old_client["message_page"]["messages"], serde_json::json!([message]));
+        assert_eq!(message["body_text"], content.legacy_body());
+        println!("mutual_message mutation={key} message={} seq={} parts=3 receipt=exact pages=2 legacy=ok",
+            message["message_id"], message["thread_sequence"]);
     }
 
     #[test]
@@ -12208,12 +12343,13 @@ mod tests {
         drop(access_store);
         drop(policy_store);
 
-        let lease = InterconnectPortsLease::for_test(
+        let lease = InterconnectPortsLease::for_test_on_loopback(
             &root.join("network-lock"),
             InterconnectPorts {
                 personal_device_port: personal_port,
                 circle_server_port: server_port,
             },
+            server_ip,
         )
         .expect("network lease");
         let runtime_state = DesktopInterconnectState::for_transport_only_server_fixture();
@@ -13422,12 +13558,13 @@ mod tests {
                 restarted_material,
                 content_catalog,
                 server_port,
-                InterconnectPortsLease::for_test(
+                InterconnectPortsLease::for_test_on_loopback(
                     &root.join("network-lock"),
                     InterconnectPorts {
                         personal_device_port: personal_port,
                         circle_server_port: server_port,
                     },
+                    server_ip,
                 )
                 .expect("restarted listener port lease"),
                 clients,
@@ -13493,6 +13630,10 @@ mod tests {
         }
     }
 
+    fn capability_fingerprint_for_test(payload: &Value) -> String {
+        hex(&Sha256::digest(serde_json::to_vec(payload).expect("capability payload bytes")))
+    }
+
     fn invoke_capability_wire_for_test(
         connection: &mut RemoteTlsConnection,
         workspace_id: &str,
@@ -13503,9 +13644,7 @@ mod tests {
         let idempotency = invocation.idempotency_key.as_ref().map(|key| {
             IdempotencyContext::new(
                 key.clone(),
-                hex(&Sha256::digest(
-                    serde_json::to_vec(&payload).expect("capability payload bytes"),
-                )),
+                capability_fingerprint_for_test(&payload),
                 WORKSPACE_REMOTE_CAPABILITY_INVOKE_OPERATION,
             )
             .expect("capability idempotency")
@@ -13713,7 +13852,7 @@ mod tests {
     }
 
     #[test]
-    fn remote_failure_mapping_does_not_echo_arbitrary_server_text() {
+    fn bc01_remote_failure_mapping_does_not_echo_arbitrary_server_text() {
         assert_eq!(
             map_remote_failure("database.password=secret"),
             "remote.request_rejected"
@@ -13723,6 +13862,7 @@ mod tests {
             "beichen.not_running",
             "beichen.not_ready",
             "beichen.request_timed_out",
+            "beichen.ordinary_request_slots_exhausted",
             "beichen.protocol_timed_out",
             "beichen.protocol_disconnected",
             "beichen.request_owner_mismatch",

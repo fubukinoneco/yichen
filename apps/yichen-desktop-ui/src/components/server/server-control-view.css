@@ -877,7 +877,18 @@
   gap: 4px;
 }
 
+.server-invitation-row strong[role="status"] {
+  margin-inline-start: 10px;
+}
+
+.server-invitation-row strong[role="status"]:not(.server-control-error) {
+  color: var(--color-text-primary);
+}
+
 .server-invitation-row code {
+  max-block-size: 4.5em;
+  overflow-y: auto;
+  line-height: 1.5;
   overflow-wrap: anywhere;
   color: var(--color-text-primary);
   font-size: 12px;

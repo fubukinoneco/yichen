@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
@@ -17,6 +17,9 @@ from .contracts import (
 from .ports import GovernanceProjectionRequest, IdentityProjectionRequest
 from .self_identity import is_beichen_self_identity
 
+if TYPE_CHECKING:
+    from ..contracts.schedule import ScheduleRegisteredAuthority
+
 
 XINGSHI_IDENTITY_RESOLVE_OPERATION = "xingshi.identity.resolve"
 BEICHEN_GOVERNANCE_PROJECT_OPERATION = "beichen.governance.project"
@@ -26,10 +29,26 @@ BEICHEN_GOVERNANCE_AUTHORIZE_CURRENT_OPERATION = (
 BEICHEN_GOVERNANCE_AUTHORIZE_BEICHEN_OPERATION = (
     "beichen.governance.authorize_beichen"
 )
+BEICHEN_GOVERNANCE_AUTHORIZE_BOUND_OWNER_OPERATION = (
+    "beichen.connector_ingress_host.governance_authorize_bound_owner"
+)
 
 
 class HostProjectionContractError(RuntimeError):
     """The trusted host returned a response outside the projection contract."""
+
+
+def bound_owner_expectations(authority: ScheduleRegisteredAuthority, permission: HardPermission) -> dict[str, object]:
+    """Expected facts the native owner compares, not identity selectors or a grant."""
+    return {
+        "owner_id": authority.owner_id,
+        "native_principal_id": authority.native_principal_id,
+        "workspace_id": authority.workspace_id,
+        "person_id": authority.person_id,
+        "permission_group_id": authority.permission_group_id,
+        "minimum_governance_revision": authority.governance_revision,
+        "permission": permission.value,
+    }
 
 
 class HostProjectionBridge(Protocol):
@@ -42,6 +61,12 @@ class HostProjectionBridge(Protocol):
 
     def request_beichen_service(
         self,
+        permission: HardPermission,
+    ) -> dict[str, object]: ...
+
+    def request_bound_owner_authority(
+        self,
+        authority: ScheduleRegisteredAuthority,
         permission: HardPermission,
     ) -> dict[str, object]: ...
 
@@ -164,9 +189,11 @@ def _status(payload: object, operation: str) -> str:
     return status
 
 
-def _validate(model: type[_HostResponse], payload: object, operation: str) -> _HostResponse:
+def _validate(
+    model: type[_HostResponse], payload: object, operation: str, *, strict: bool | None = None,
+) -> _HostResponse:
     try:
-        return model.model_validate(payload)
+        return model.model_validate(payload, strict=strict)
     except ValidationError as error:
         raise HostProjectionContractError(
             f"{operation}: response does not match the exact contract"
@@ -336,7 +363,7 @@ class HostGovernanceProjectionPort:
 
 
 class HostCurrentEffectAuthorizer:
-    """Reauthorizes an exact M2 person through the trusted run-scoped host."""
+    """Reauthorize effects with the matching current native governance owner."""
 
     def __init__(self, bridge: HostProjectionBridge) -> None:
         self._bridge = bridge
@@ -392,6 +419,26 @@ class HostCurrentEffectAuthorizer:
             )
         return value.allowed
 
+    def authorize_bound_owner_tool(
+        self,
+        authority: ScheduleRegisteredAuthority,
+        permission: HardPermission,
+    ) -> bool:
+        if permission is not HardPermission.WORKSPACE_WRITE or permission.value not in authority.permissions:
+            return False
+        response = self._bridge.request_bound_owner_authority(authority, permission)
+        operation = BEICHEN_GOVERNANCE_AUTHORIZE_BOUND_OWNER_OPERATION
+        value = _validate(_CurrentAuthorizationResponse, response, operation, strict=True)
+        assert isinstance(value, _CurrentAuthorizationResponse)
+        if (
+            value.person_id != authority.person_id
+            or value.permission != permission.value
+            or value.permission_group_id != authority.permission_group_id
+            or value.governance_revision < authority.governance_revision
+        ):
+            raise HostProjectionContractError(f"{operation}: response scope mismatch")
+        return value.allowed
+
     def _current_response(
         self,
         *,
@@ -437,6 +484,7 @@ class HostCurrentEffectAuthorizer:
 
 __all__ = [
     "BEICHEN_GOVERNANCE_AUTHORIZE_BEICHEN_OPERATION",
+    "BEICHEN_GOVERNANCE_AUTHORIZE_BOUND_OWNER_OPERATION",
     "BEICHEN_GOVERNANCE_AUTHORIZE_CURRENT_OPERATION",
     "BEICHEN_GOVERNANCE_PROJECT_OPERATION",
     "XINGSHI_IDENTITY_RESOLVE_OPERATION",

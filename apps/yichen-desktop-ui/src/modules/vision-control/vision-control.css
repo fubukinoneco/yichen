@@ -52,6 +52,23 @@
 .vision-control-sidebar-controls .vision-control-sidebar-toggle {
   grid-template-columns: minmax(0, 1fr) 24px;
 }
+.vision-control-permission {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.vision-control-permission small {
+  display: block;
+  margin-top: 3px;
+  color: var(--color-text-muted, #54676c);
+  font-size: 12px;
+}
+.vision-control-sidebar .vision-control-permission {
+  margin: 0 0 12px;
+  font-size: 12px;
+}
 .vision-control-status-chip[data-state="enabled"] {
   color: #1a7f4b;
 }
@@ -111,10 +128,6 @@
 .vision-control-settings-section h2 {
   font-size: 14px;
   margin: 0 0 2px;
-}
-.vision-control-inline-state {
-  color: var(--color-text-muted, #54676c);
-  font-size: 12px;
 }
 .vision-control-runtime-actions {
   display: flex;
@@ -176,12 +189,6 @@
   cursor: pointer;
   color: inherit;
   padding: 4px;
-}
-.vision-control-dialog-note {
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--color-text-muted, #54676c);
-  margin: 0;
 }
 .vision-control-dialog-step {
   min-width: 0;

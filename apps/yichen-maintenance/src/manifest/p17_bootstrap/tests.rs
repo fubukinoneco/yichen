@@ -207,15 +207,15 @@ fn browser_module_v2_requires_only_localfiles_and_resource_forward_schema_steps(
 #[test]
 fn browser_owner_forward_projects_only_the_four_reviewed_owner_versions() {
     let projections = predecessor_projections();
-    let current = current_browser_support();
+    let reviewed = reviewed_019_support();
     for projection in [&projections.regular, &projections.special] {
         let old = &projection.support;
-        assert!(only_browser_owner_forward_schema_steps(old, &current));
+        assert!(only_browser_owner_forward_schema_steps(old, reviewed));
         assert!(!only_browser_owner_forward_schema_steps(old, historical_browser_support()));
-        assert!(!only_browser_owner_forward_schema_steps(&current, old));
+        assert!(!only_browser_owner_forward_schema_steps(reviewed, old));
         for (module, version) in [("yichen.localfiles", 19), ("yichen.resource", 52),
             ("yichen.modstore", 5), ("yichen.server", 37)] {
-            let mut wrong = current.clone();
+            let mut wrong = reviewed.clone();
             let row = wrong.owner_schema_matrix["database_scopes"]["workspace"]["modules"].as_array_mut().unwrap()
                 .iter_mut().find(|row| row["module"] == module).unwrap();
             row["target_version"] = version.into();
@@ -224,26 +224,35 @@ fn browser_owner_forward_projects_only_the_four_reviewed_owner_versions() {
         let mut duplicated = old.clone();
         let rows = duplicated.owner_schema_matrix["database_scopes"]["workspace"]["modules"].as_array_mut().unwrap();
         rows.push(rows.iter().find(|row| row["module"] == "yichen.modstore").unwrap().clone());
-        assert!(!only_browser_owner_forward_schema_steps(&duplicated, &current));
-        let mut reordered = current.clone();
+        assert!(!only_browser_owner_forward_schema_steps(&duplicated, reviewed));
+        let mut reordered = reviewed.clone();
         reordered.owner_schema_matrix["database_scopes"]["workspace"]["modules"].as_array_mut().unwrap().swap(0, 1);
         assert!(!only_browser_owner_forward_schema_steps(old, &reordered));
-        let mut wrong = current.clone();
+        let mut wrong = reviewed.clone();
         wrong.owner_schema_matrix["database_scopes"]["workspace"]["minimum_readable"] = 1.into();
         assert!(!only_browser_owner_forward_schema_steps(old, &wrong));
 
-        let mut wrong = current.clone();
+        let mut wrong = reviewed.clone();
         wrong.sidecar_schema_matrix.as_mut().unwrap().families[0].target_version = 30;
         assert!(!only_browser_owner_forward_schema_steps(old, &wrong));
-        let mut wrong = current.clone();
+        let mut wrong = reviewed.clone();
         wrong.sidecar_schema_matrix.as_mut().unwrap().families[1].target_version += 1;
+        assert!(!only_browser_owner_forward_schema_steps(old, &wrong));
+        let mut wrong = reviewed.clone();
+        let formal = wrong.owner_schema_matrix["database_scopes"].as_object_mut().unwrap().values_mut()
+            .filter_map(|scope| scope["modules"].as_array_mut()).flatten()
+            .find(|row| row["module"] == "yichen.xingshi.formal").unwrap();
+        formal["target_version"] = serde_json::json!(8);
         assert!(!only_browser_owner_forward_schema_steps(old, &wrong));
         let mut wrong = old.clone();
         let rows = &mut wrong.sidecar_schema_matrix.as_mut().unwrap().families;
         rows.push(rows[0].clone());
-        assert!(!only_browser_owner_forward_schema_steps(&wrong, &current));
+        assert!(!only_browser_owner_forward_schema_steps(&wrong, reviewed));
     }
 }
+
+#[cfg(windows)]
+mod round_desktop_release;
 
 #[test]
 #[ignore = "requires both exact retained 0.1.8 program manifests; no applications are started"]

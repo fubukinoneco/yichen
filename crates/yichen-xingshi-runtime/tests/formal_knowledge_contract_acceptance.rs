@@ -924,6 +924,57 @@ fn verify_journal_initial_periods(
     );
 }
 
+fn verify_internalized_revision_visibility(store: &PostgresXingshiFormalStore, db: &mut Client) {
+    use yichen_xingshi_runtime::{KnowledgeListRequest, KnowledgeReadRequest, KnowledgeScope::*};
+
+    let workspace = "internalization";
+    let other = "other-workspace";
+    let id = "knowledge-identical";
+    seed(db, workspace);
+    seed(db, other);
+    let list = |ws: &str, scope| {
+        store.list_knowledge(ws, &KnowledgeListRequest {
+            scope, query: Some("Known concept".into()), limit: 1, offset: 0,
+        }, false).unwrap()
+    };
+    let promote = |revision| {
+        store.internalize_knowledge(workspace, "promote", NOW, serde_json::from_value(json!({
+            "sources": [{"id": id, "revision": revision}],
+            "entry": {"title": "Known concept", "content": "Reviewed"}
+        })).unwrap())
+    };
+    assert_eq!(promote(10).unwrap_err().kind(), XingshiFormalErrorKind::Conflict);
+    assert_eq!(list(workspace, Temporary).total, 1);
+    assert_eq!(list(workspace, Formal).total, 0);
+    let formal = promote(11).unwrap().record;
+    assert_eq!(list(workspace, Formal).records[0].id, formal.id);
+    assert_eq!(list(workspace, Temporary).total, 0);
+    assert_eq!(list(workspace, Pending).total, 0);
+    assert_eq!(list(other, Temporary).total, 1);
+    assert_eq!(count(db, workspace, id), 1, "keep the original for provenance");
+    assert_eq!(promote(11).unwrap_err().kind(), XingshiFormalErrorKind::Conflict);
+    let read = KnowledgeReadRequest { scope: Temporary, id: id.into(), revision: Some(11), byte_offset: 0 };
+    assert_eq!(store.read_knowledge(workspace, &read).unwrap_err().kind(), XingshiFormalErrorKind::NotFound);
+    let query = serde_json::from_value(json!({
+        "workspace_id": workspace, "dataset": "temporary_knowledge", "query_text": "Known concept",
+        "limit": 10, "offset": 0, "max_output_bytes": 40960
+    })).unwrap();
+    assert_eq!(store.query_business_page(&query).unwrap()["records"], json!([]));
+    let frozen = store.freeze_formal_task_targets::<XingshiFormalError>(
+        workspace, TASK, &[], |_| unreachable!(),
+    ).unwrap().unwrap();
+    assert_eq!(frozen["temporary_knowledge"].as_array().unwrap().len(), 2);
+    let next = store.write_knowledge(workspace, "new-revision", NOW + 1,
+        serde_json::from_value(json!({
+            "scope": "temporary", "target": {"id": id, "revision": 11},
+            "title": "Known concept", "content": "Known concept revised"
+        })).unwrap(),
+    ).unwrap();
+    assert_eq!(list(workspace, Pending).records[0].revision, next.record.revision);
+    assert_eq!(store.query_business_page(&query).unwrap()["records"].as_array().unwrap().len(), 1);
+    assert_eq!(list(workspace, Formal).records[0].revision, formal.revision);
+}
+
 #[test]
 #[ignore = "requires the prepared PostgreSQL Windows runtime; uses only a fresh isolated cluster"]
 fn formal_knowledge_lifecycle_is_atomic_versioned_and_idempotent() {
@@ -989,6 +1040,7 @@ fn formal_knowledge_lifecycle_is_atomic_versioned_and_idempotent() {
         );
     }
 
+    verify_internalized_revision_visibility(&store, &mut inspect);
     let workspace = "knowledge-success";
     seed(&mut inspect, workspace);
     let frozen = store

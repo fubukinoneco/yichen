@@ -739,8 +739,9 @@ fn consume_stage1_direct_claim_once(
         stage1_structure_only: claim.batch.stage1_structure_only,
         force_structure_rebuild: claim.batch.stage1_structure_only && claim.batch.force,
     };
-    let runtime =
-        manager.stage1_direct_runtime(&claim.owner_id, Arc::clone(store), llm.runtime_bridge())?;
+    let runtime = manager.stage1_direct_runtime(
+        &claim.owner_id, &claim.runtime_session_id, store, llm.runtime_bridge(),
+    )?;
     let outcome = runtime.run_once(&request, identity)?;
     if claim.batch.stage1_structure_only {
         // Structure-only batches have no review queue: the boundary proposal
@@ -779,6 +780,21 @@ fn consume_stage1_direct_claim_once(
         | ResourceStage1DirectRuntimeOutcome::SourceChanged => {
             let error_code = if outcome == ResourceStage1DirectRuntimeOutcome::SourceChanged {
                 "resource.index_source_changed"
+            } else if claim.batch.stage1_structure_only {
+                // The task list reads the parent failure. Preserve the local
+                // submission outcome rather than reporting every case as a
+                // generic failure (especially a potentially delivered Task).
+                let session = store.load_stage1_direct_runtime_snapshot_for_index_run(
+                    stage1_direct_lookup_for_claim(&claim),
+                ).map_err(|_| "resource.index_storage_unavailable")?;
+                match session.as_ref().and_then(|s| s.session.last_error_code.as_deref()) {
+                    Some("llm.workbench.chat_unconfigured") => "llm.workbench.chat_unconfigured",
+                    Some("llm.workbench.operation_forbidden") => "llm.workbench.operation_forbidden",
+                    Some("resource.structure.agent_name_pool_exhausted") => "resource.structure.agent_name_pool_exhausted",
+                    Some("resource.structure.task_unconfirmed") => "resource.structure.task_unconfirmed",
+                    Some("resource.structure.source_unavailable") => "resource.structure.source_unavailable",
+                    _ => "resource.stage1_direct_failed",
+                }
             } else {
                 "resource.stage1_direct_failed"
             };
@@ -810,7 +826,8 @@ const fn stage1_outer_watchdog_runs_child(disposition: Stage1PreSessionTimeoutDi
 /// this may take over a still-heartbeating parent only after the session's
 /// frozen outer deadline has elapsed. The worker-id fence revokes stale write
 /// authority before the direct runtime records the exact timeout outcome.
-pub(crate) fn maintain_stage1_outer_watchdog_once(
+#[allow(dead_code)]
+fn maintain_stage1_outer_watchdog_once(
     store: &Arc<PostgresResourceIdentityStore>,
     llm: &DesktopLlmWorkbenchState,
     identity: &crate::auth::DesktopIdentityState,
@@ -818,6 +835,9 @@ pub(crate) fn maintain_stage1_outer_watchdog_once(
     owner_id: &str,
     worker_id: &str,
 ) -> Result<ResourceIndexConsumerOutcome, &'static str> {
+    if !crate::resource_manager::LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+        return Err(crate::resource_manager::INDEX_LEGACY_EXECUTION_DISABLED);
+    }
     const WATCHDOG_BATCH_LIMIT: usize = 16;
     let mut processed = 0_usize;
     for _ in 0..WATCHDOG_BATCH_LIMIT {
@@ -2059,8 +2079,208 @@ pub fn consume_resource_index_once(
     manager: &DesktopResourceManagerState,
     owner_id: &str,
     worker_id: &str,
+    _trace: &TraceContext,
+) -> Result<ResourceIndexConsumerOutcome, &'static str> {
+    let operation = match manager.begin_operation(owner_id.to_owned()) {
+        Ok(operation) => operation,
+        Err(_) => return Ok(ResourceIndexConsumerOutcome::Contended),
+    };
+    let fence = operation.epoch_fence();
+    let runtime_session_id = manager.runtime_session_id();
+    let now = unix_time_ms()?;
+    let recovered = store
+        .recoverable_structure_index_run(
+            owner_id,
+            &runtime_session_id,
+            worker_id,
+            now,
+            lease_deadline(now)?,
+        )
+        .map_err(|_| "resource.index_storage_unavailable")?;
+    let claim = if let Some(recovered) = recovered {
+        recovered.claim
+    } else if let Some(batch) = store
+        .next_ready_structure_index_batch(owner_id, &runtime_session_id, now)
+        .map_err(|_| "resource.index_storage_unavailable")?
+    {
+        let Some(claim) = store
+            .claim_next_structure_index_run_in_batch(
+                owner_id,
+                &runtime_session_id,
+                worker_id,
+                &batch.batch_id,
+                now,
+                lease_deadline(now)?,
+            )
+            .map_err(|_| "resource.stage1_direct_claim_failed")?
+        else {
+            return Ok(ResourceIndexConsumerOutcome::Contended);
+        };
+        claim
+    } else {
+        return store
+            .has_scheduled_structure_index_run(owner_id, &runtime_session_id)
+            .map(|scheduled| {
+                if scheduled {
+                    ResourceIndexConsumerOutcome::AwaitingSchedule
+                } else {
+                    ResourceIndexConsumerOutcome::Idle
+                }
+            })
+            .map_err(|_| "resource.index_storage_unavailable");
+    };
+    drop(operation);
+    if !claim.batch.stage1_structure_only
+        || claim.batch.execution_snapshot.route_state
+            != ResourceIndexExecutionRouteState::WorkbenchManaged
+    {
+        return Err(crate::resource_manager::INDEX_LEGACY_EXECUTION_DISABLED);
+    }
+    consume_stage1_direct_claim_once(store, llm, identity, manager, &fence, claim)
+}
+
+pub(crate) fn consume_retired_index_cancellation_once(
+    store: &Arc<PostgresResourceIdentityStore>,
+    llm: &DesktopLlmWorkbenchState,
+    manager: &DesktopResourceManagerState,
+    owner_id: &str,
+    worker_id: &str,
+) -> Result<ResourceIndexConsumerOutcome, &'static str> {
+    let operation = match manager.begin_operation(owner_id.to_owned()) {
+        Ok(operation) => operation,
+        Err(_) => return Ok(ResourceIndexConsumerOutcome::Contended),
+    };
+    let fence = operation.epoch_fence();
+    let now = unix_time_ms()?;
+    let recovered = store
+        .recoverable_legacy_index_cancellation(
+            owner_id,
+            &manager.runtime_session_id(),
+            worker_id,
+            now,
+            lease_deadline(now)?,
+        )
+        .map_err(|error| {
+            error
+                .invariant_code()
+                .unwrap_or("resource.index_storage_unavailable")
+        })?;
+    drop(operation);
+    let Some(recovered) = recovered else {
+        return Ok(ResourceIndexConsumerOutcome::Idle);
+    };
+    let claim = recovered.claim;
+    if claim.batch.execution_snapshot.route_state
+        == ResourceIndexExecutionRouteState::WorkbenchManaged
+    {
+        return Err("resource.index_legacy_cancellation_invalid");
+    }
+    manager
+        .ensure_epoch_fence(&fence)
+        .map_err(|_| "resource.index_session_interrupted")?;
+    if claim.batch.engine_selector == ResourceIndexBatchEngineSelector::Stage1DirectV1 {
+        let runtime = manager.stage1_direct_runtime(
+            owner_id, &claim.runtime_session_id, store, llm.runtime_bridge(),
+        )?;
+        let request = ResourceStage1DirectRuntimeRequest {
+            owner_id: owner_id.to_owned(),
+            workspace_id: manager.authenticated_resource_workspace_id(owner_id)?,
+            batch_id: claim.batch.batch_id.clone(),
+            parent_run_id: claim.run.run_id.clone(),
+            resource_id: claim.resource.resource_id,
+            generation: claim.resource.record_revision,
+            runtime_session_id: claim.runtime_session_id.clone(),
+            parent_worker_id: claim.worker_id.clone(),
+            stage1_started_at_unix_ms: claim
+                .stage1_started_at_unix_ms
+                .ok_or("resource.stage1_direct_start_missing")?,
+            task_timeout_seconds: 0,
+            package_root: PathBuf::from(&claim.resource.absolute_folder_path),
+            ignored_root_entry_names: vec![claim.resource.credential_file_name.clone()],
+            stage1_structure_only: claim.batch.stage1_structure_only,
+            force_structure_rebuild: claim.batch.stage1_structure_only && claim.batch.force,
+        };
+        match runtime.cancel_retired_direct_session_once(&request)? {
+            ResourceStage1DirectRuntimeOutcome::NoSession
+            | ResourceStage1DirectRuntimeOutcome::Cancelled => {}
+            ResourceStage1DirectRuntimeOutcome::Deferred => {
+                return Ok(ResourceIndexConsumerOutcome::Deferred);
+            }
+            _ => return Err("resource.index_legacy_cancellation_invalid"),
+        }
+    }
+    if let Some(invocation) = claim.run.llm_invocation.as_ref() {
+        let trace = crate::ipc::fresh_trace()?;
+        let port = ActorPinnedDirectIndexLlm {
+            workbench: llm.runtime_bridge(),
+            actor_id: owner_id,
+        };
+        let release = (if invocation_requires_provider_cancellation(invocation) {
+            request_invocation_cancellation(&port, &trace, invocation)
+                .and_then(confirm_retired_invocation_cancellation)
+        } else {
+            Ok(())
+        })
+        .and_then(|()| {
+            release_v4_invocation_sessions(
+                &port,
+                &trace,
+                Some(invocation),
+                ResourceFactResearchReleaseReason::BatchCancelled,
+            )
+        });
+        if let Err(error) = release {
+            // Keep the real invocation and CancelRequested if remote release is unproven.
+            store
+                .record_index_run_cleanup_diagnostic(
+                    owner_id,
+                    &claim.batch.batch_id,
+                    &claim.run.run_id,
+                    "resource.index_cancel_requested",
+                    &error.code,
+                    unix_time_ms()?,
+                )
+                .map_err(|_| "resource.index_cleanup_diagnostic_failed")?;
+            return Ok(ResourceIndexConsumerOutcome::Deferred);
+        }
+    }
+    manager
+        .ensure_epoch_fence(&fence)
+        .map_err(|_| "resource.index_session_interrupted")?;
+    store
+        .checkpoint_index_batch_control(&claim, unix_time_ms()?)
+        .map_err(|_| "resource.index_control_checkpoint_failed")?;
+    Ok(ResourceIndexConsumerOutcome::Advanced)
+}
+
+fn confirm_retired_invocation_cancellation(
+    poll: Option<LlmToolboxPollResult>,
+) -> Result<(), DirectIndexExecutionError> {
+    // A cold legacy recovery cannot infer that a missing submit was never accepted.
+    if let Some(poll) = poll
+        && cancellation_result_confirms_stop(&poll)?
+    {
+        return Ok(());
+    }
+    Err(llm_execution_error(
+        crate::resource_manager::INDEX_LEGACY_CANCEL_UNCONFIRMED.to_owned(),
+        DirectIndexErrorDisposition::HoldForRecovery,
+    ))
+}
+
+#[allow(dead_code)]
+fn consume_retired_resource_index_once(
+    store: &Arc<PostgresResourceIdentityStore>,
+    llm: &DesktopLlmWorkbenchState,
+    identity: &crate::auth::DesktopIdentityState,
+    manager: &DesktopResourceManagerState,
+    owner_id: &str,
+    worker_id: &str,
     trace: &TraceContext,
 ) -> Result<ResourceIndexConsumerOutcome, &'static str> {
+    if !crate::resource_manager::LOCAL_INDEX_STAGE1_FACTS_ENABLED {
+        return Err(crate::resource_manager::INDEX_LEGACY_EXECUTION_DISABLED);
+    }
     let operation = match manager.begin_operation(owner_id.to_owned()) {
         Ok(operation) => operation,
         Err(_) => return Ok(ResourceIndexConsumerOutcome::Contended),
@@ -11573,6 +11793,328 @@ mod tests {
     use yichen_resource::ResourceManagerIndexClaimSource;
 
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires managed scratch and the prepared PostgreSQL Windows runtime"]
+    fn structure_single_file_worker_prepares_first_task() {
+        exercise_structure_single_file_worker(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires managed scratch and the prepared PostgreSQL Windows runtime"]
+    fn structure_single_file_worker_prepares_after_same_workspace_store_rebind() {
+        exercise_structure_single_file_worker(true);
+    }
+
+    #[cfg(windows)]
+    fn exercise_structure_single_file_worker(rebind_store: bool) {
+        use yichen_contracts::{
+            ResourceManagerScanScope, ResourceStage1RunBindingStage, ResourceStage1RunBindingState,
+            default_resource_stage1_direct_prompt_catalog,
+        };
+        use yichen_postgres_runtime::{
+            BootstrapCredential, DatabaseTarget, PostgresClusterInitializer, PostgresProcessManager,
+            WorkspaceDatabaseKey,
+        };
+        use yichen_resource::{
+            ResourceManagerCredentialAcquirer, ResourceStructureTaskPhase,
+            SingleFileCredentialPackageRequest, StageIndexBatchesRequest,
+            build_single_file_credential_package, normalize_manager_credential_for_index,
+            read_manager_resource_at_credential_path, resource_migration_set,
+        };
+
+        let scratch = std::env::var_os("YICHEN_ARTIFACT_OUTPUT").expect("managed run scratch");
+        let root = tempfile::Builder::new()
+            .prefix("rm-")
+            .tempdir_in(scratch)
+            .expect("isolated fixture root");
+        let pg = PathBuf::from(std::env::var_os("YICHEN_POSTGRES_RUNTIME").expect("fixture runtime"));
+        let data = root.path().join("cluster");
+        let password = BootstrapCredential::from_secret(random_hex(32).unwrap()).unwrap();
+        PostgresClusterInitializer::new(&pg, &data)
+            .unwrap()
+            .initialize(&password)
+            .unwrap();
+        let mut cluster = PostgresProcessManager::new(&pg, &data, password).unwrap();
+        cluster.start().expect("isolated PostgreSQL start");
+        let databases = cluster.database_catalog().unwrap();
+        let workspace = WorkspaceDatabaseKey::new(random_hex(16).unwrap()).unwrap();
+        databases.ensure_workspace_database(&workspace).unwrap();
+        let target = DatabaseTarget::workspace(&workspace);
+        databases
+            .apply_migrations(&target, &resource_migration_set().unwrap())
+            .unwrap();
+        let open_store = || {
+            Arc::new(PostgresResourceIdentityStore::new_with_worker(
+                databases.connect(&target).unwrap(),
+                databases.connect(&target).unwrap(),
+                databases.connect(&target).unwrap(),
+            ))
+        };
+        let startup_store = open_store();
+        let layout = yichen_runtime::DataRootLayout::initialize(
+            &std::env::current_exe().unwrap(),
+            Some(&root.path().join("runtime")),
+        )
+        .unwrap();
+        let identity = crate::auth::DesktopIdentityState::new_for_test(layout.clone(), "rm-fixture");
+        let workbench = DesktopLlmWorkbenchState::new(layout);
+        let manager = DesktopResourceManagerState::new(
+            Arc::new(yichen_files::ControlledFileRegistry::default()),
+            root.path().join("managed"),
+        );
+        let owner = "structure-single-file-owner";
+        let workspace_id = "structure-single-file-workspace";
+        manager
+            .bind_authenticated_resource_workspace(owner, workspace_id)
+            .unwrap();
+        let runtime_id = manager.runtime_session_id();
+        let prewarmed = rebind_store.then(|| {
+            // The cancellation worker calls this before the first user batch.
+            manager
+                .stage1_direct_runtime(owner, &runtime_id, &startup_store, workbench.runtime_bridge())
+                .unwrap()
+        });
+        let store = if rebind_store {
+            // Reactivating the same workspace constructs fresh connections and
+            // a fresh projection cache. Both store handles still see the same DB.
+            open_store()
+        } else {
+            Arc::clone(&startup_store)
+        };
+        assert_eq!(manager.runtime_session_id(), runtime_id);
+
+        let note = b"Offline single-file structure fixture.\n";
+        let source_hash = Sha256::digest(note);
+        let import_identity = Sha256::digest(format!("txt:{source_hash:x}").as_bytes());
+        let display_name = format!("text-{import_identity:x}");
+        let package_root = root.path().join("imports").join(&display_name);
+        fs::create_dir_all(&package_root).unwrap();
+        let primary_entry = "source.txt";
+        let source = package_root.join(primary_entry);
+        fs::write(&source, note).unwrap();
+        let modified_at_unix_ms = u64::try_from(
+            fs::metadata(&source)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let now = unix_time_ms().unwrap();
+        let reservation = store.reserve(now).unwrap();
+        let record = store
+            .activate(reservation.resource_id, reservation.revision, now)
+            .unwrap();
+        let package = build_single_file_credential_package(&SingleFileCredentialPackageRequest {
+            resource_id: record.resource_id,
+            display_name,
+            primary_entry: primary_entry.into(),
+            media_type: "text/plain".into(),
+            size_bytes: note.len() as u64,
+            modified_at_unix_ms: Some(modified_at_unix_ms),
+            now_unix_ms: now,
+        })
+        .unwrap();
+        let credential = ResourceManagerCredentialAcquirer::new()
+            .persist_single_file_managed(&package_root, &package)
+            .unwrap();
+        let source = read_manager_resource_at_credential_path(&package_root.join(credential), now)
+            .expect("managed import file projection");
+        assert_eq!(source.script_facts.boundary_kind, ResourceBoundaryKind::SingleFile);
+        assert_eq!(source.script_facts.primary_entry_ref, primary_entry);
+        assert!(source.items.is_empty());
+        assert_eq!(source.record_revision, 1);
+
+        let worker = format!("resource-index-worker-0-{}", random_hex(16).unwrap());
+        let scope = ResourceManagerScanScope {
+            scan_scope_id: "resource-catalog".into(),
+            root_display_name: "Synthetic resources".into(),
+            activated_at_unix_ms: now,
+            generation: 1,
+        };
+        store
+            .save_catalog_location_inventory(owner, 0, &scope, std::slice::from_ref(&source), now)
+            .unwrap();
+        let mut resource = normalize_manager_credential_for_index(&source, now).unwrap();
+        resource.record_revision += 1;
+        resource.status = ResourceManagerIndexStatus::WaitingForChannel;
+        resource.index_execution = yichen_contracts::ResourceManagerIndexExecution {
+            last_feedback_code: Some("resource.index_waiting_for_channel".into()),
+            ..Default::default()
+        };
+        let batch = ResourceManagerIndexBatch {
+            batch_id: format!("resource-index-{}", random_hex(16).unwrap()),
+            prompt: String::new(),
+            engine_selector: ResourceIndexBatchEngineSelector::Stage1DirectV1,
+            stage1_direct_prompt_catalog: Some(default_resource_stage1_direct_prompt_catalog()),
+            execution_mode: ResourceIndexStageExecutionMode::Automatic,
+            stage_workflow: None,
+            fact_review_rerun: None,
+            stage1_direct_target_plan: None,
+            fact_reindex_entries: Vec::new(),
+            scheme_revision: 1,
+            default_max_output_tokens: yichen_contracts::RESOURCE_INDEX_DEFAULT_MAX_OUTPUT_TOKENS,
+            custom_fields: Vec::new(),
+            prompt_catalog: None,
+            pipeline_snapshot: None,
+            execution_snapshot: ResourceIndexExecutionSnapshot::workbench_managed(),
+            resolved_llm_route: None,
+            force: false,
+            stage1_structure_only: true,
+            status: ResourceManagerIndexRunStatus::WaitingForChannel,
+            resource_count: 1,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
+        };
+        let run = ResourceManagerIndexRun {
+            run_id: format!("resource-index-run-{}", random_hex(16).unwrap()),
+            batch_id: batch.batch_id.clone(),
+            entry_id: resource.entry_id.clone(),
+            expected_revision: source.record_revision,
+            status: ResourceManagerIndexRunStatus::WaitingForChannel,
+            error_code: None,
+            llm_invocation: None,
+            stage1_direct_target_plan: None,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
+        };
+        store
+            .stage_index_batches(StageIndexBatchesRequest {
+                owner_id: owner,
+                runtime_session_id: &runtime_id,
+                expected_generation: scope.generation,
+                next_scope: &ResourceManagerScanScope {
+                    generation: scope.generation + 1,
+                    ..scope
+                },
+                resources: &[resource],
+                batches: std::slice::from_ref(&batch),
+                runs: std::slice::from_ref(&run),
+                expected_binding: None,
+                now_unix_ms: now,
+            })
+            .expect("transactional structure admission with a durable head");
+
+        let lane = Arc::new(store.worker_lane());
+        let now = unix_time_ms().unwrap();
+        let lease = lease_deadline(now).unwrap();
+        assert!(lane.recoverable_structure_index_run(owner, &runtime_id, &worker, now, lease)
+            .unwrap().is_none());
+        let ready = lane.next_ready_structure_index_batch(owner, &runtime_id, now)
+            .unwrap().expect("first schedule pass sees staged batch");
+        assert_eq!(ready.batch_id, batch.batch_id);
+        let claim = lane.claim_next_structure_index_run_in_batch(
+            owner, &runtime_id, &worker, &ready.batch_id, now, lease,
+        ).unwrap().expect("worker claims first structure run");
+        assert_eq!(claim.run.run_id, run.run_id);
+        assert_eq!(claim.run.status, ResourceManagerIndexRunStatus::Running);
+        assert_eq!(claim.batch.status, ResourceManagerIndexRunStatus::Running);
+        assert_eq!(claim.resource.record_revision, 3);
+        let lookup = stage1_direct_lookup_for_claim(&claim);
+        assert!(matches!(
+            ensure_stage1_direct_session_for_claim(&lane, &claim, now).unwrap(),
+            Stage1DirectSessionEnsureDisposition::Ready
+        ));
+        let request = ResourceStage1DirectRuntimeRequest {
+            owner_id: owner.into(),
+            workspace_id: workspace_id.into(),
+            batch_id: claim.batch.batch_id.clone(),
+            parent_run_id: run.run_id.clone(),
+            resource_id: claim.resource.resource_id,
+            generation: claim.resource.record_revision,
+            runtime_session_id: runtime_id,
+            parent_worker_id: worker.clone(),
+            stage1_started_at_unix_ms: claim.stage1_started_at_unix_ms.unwrap(),
+            task_timeout_seconds: 0,
+            package_root: PathBuf::from(&claim.resource.absolute_folder_path),
+            ignored_root_entry_names: vec![claim.resource.credential_file_name.clone()],
+            stage1_structure_only: true,
+            force_structure_rebuild: false,
+        };
+        let runtime = manager
+            .stage1_direct_runtime(owner, &request.runtime_session_id, &lane, workbench.runtime_bridge())
+            .unwrap();
+        let snapshot = || lane.load_stage1_direct_runtime_snapshot_for_index_run(lookup)
+            .unwrap().expect("worker claim resolves to its durable child");
+        let queued = snapshot();
+        assert_eq!(queued.session.status, ResourceStage1SessionStatus::Queued);
+        assert_eq!(queued.parent_control_state, ResourceManagerIndexControlState::Active);
+        assert!(queued.bindings.is_empty());
+        if let Some(prewarmed) = prewarmed.as_ref() {
+            let old = startup_store
+                .load_stage1_direct_runtime_snapshot_for_index_run(lookup)
+                .unwrap()
+                .expect("both connections see the current durable child");
+            assert_eq!(old.session, queued.session);
+            assert!(!old.parent_accepts_new_work);
+            // The new projection must not create a second dispatch gate.
+            let gate = prewarmed.hold_gate_for_test(&request);
+            assert_eq!(runtime.run_once(&request, &identity), Ok(ResourceStage1DirectRuntimeOutcome::Deferred));
+            assert_eq!(snapshot().session, queued.session);
+            drop(gate);
+        }
+        let first = runtime.run_once(&request, &identity);
+        let started = snapshot();
+        eprintln!(
+            "structure generation={} first={first:?} parent_accepts={} child={:?}:{}",
+            started.session.generation, queued.parent_accepts_new_work,
+            started.session.status, started.session.state_revision,
+        );
+        let next_pass = || {
+            consume_resource_index_once(
+                &Arc::new(store.worker_lane()), &workbench, &identity, &manager, owner,
+                &worker, &crate::ipc::fresh_trace().unwrap(),
+            )
+        };
+        assert!(queued.parent_accepts_new_work);
+        assert_eq!(first, Ok(ResourceStage1DirectRuntimeOutcome::Advanced));
+        assert_eq!(started.session.status, ResourceStage1SessionStatus::Running);
+        assert_eq!(started.session.state_revision, queued.session.state_revision + 1);
+        assert!(started.bindings.is_empty());
+
+        let second = next_pass();
+        let prepared = snapshot();
+        let diagnostic = store.load_stage1_direct_parent_runtime_diagnostic(
+            owner, workspace_id, &batch.batch_id, &run.run_id,
+        ).unwrap().unwrap();
+        let phase = diagnostic.structure_task.map(|task| task.phase);
+        eprintln!("structure second phase={phase:?} binding_count={}", prepared.bindings.len());
+        assert!(matches!(second.unwrap(), ResourceIndexConsumerOutcome::Advanced));
+        assert_eq!(prepared.session.session_id, queued.session.session_id);
+        assert_eq!(prepared.session.generation, 3);
+        assert_eq!(diagnostic.parent_run_status, ResourceManagerIndexRunStatus::Running);
+        assert_eq!(diagnostic.parent_attempt_count, 1);
+        assert_eq!(phase, Some(ResourceStructureTaskPhase::Prepared));
+        let [binding] = prepared.bindings.as_slice() else {
+            panic!("expected exactly one durable structure binding");
+        };
+        assert_eq!(binding.stage, ResourceStage1RunBindingStage::Boundary);
+        assert_eq!(binding.state, ResourceStage1RunBindingState::Prepared);
+        let task = lane.load_resource_structure_task(owner, &binding.public_run_id)
+            .unwrap().expect("binding has exactly one durable task");
+        assert_eq!(task.binding_id, binding.binding_id);
+        assert_eq!(task.workspace_id, workspace_id);
+        assert!(!task.submit_started);
+        assert!(task.execution_ref.is_none());
+
+        manager.clear().unwrap();
+        assert!(matches!(
+            manager.stage1_direct_runtime(owner, &request.runtime_session_id, &lane, workbench.runtime_bridge()),
+            Err("resource.index_session_interrupted")
+        ));
+        drop(runtime);
+        drop(prewarmed);
+        drop(manager);
+        drop(lane);
+        drop(store);
+        drop(startup_store);
+        cluster.stop(yichen_runtime::StopReason::ApplicationShutdown).unwrap();
+    }
 
     #[test]
     fn standard_consumer_accepts_only_stage1_review_ready() {

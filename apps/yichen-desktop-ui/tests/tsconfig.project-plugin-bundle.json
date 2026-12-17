@@ -1,0 +1,9 @@
+{
+  "extends": "../tsconfig.test.json",
+  "include": [
+    "../src/env.d.ts",
+    "../src/components/settings/llm-workbench-settings.tsx",
+    "project-plugin-archive.test.tsx",
+    "project-plugin-skill-limit-setting.test.tsx"
+  ]
+}

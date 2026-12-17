@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { createRequire } from "node:module";
+import test, { type TestContext } from "node:test";
 
+import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ServerNetworkOperationProgress } from "../src/components/server/server-network-operation-progress.js";
 import {
@@ -9,8 +11,110 @@ import {
   serverListenerCapacityErrorMessage,
   serverNetworkErrorMessage,
 } from "../src/components/server/server-network-view.js";
+import type {
+  InterconnectNetworkRuntimePort,
+  InterconnectNetworkSettingsSnapshot,
+} from "../src/platform/interconnect-network-runtime.js";
 import { DesktopRuntimeError } from "../src/platform/ipc-client.js";
 import type { ServerControlListener } from "../src/platform/server-control-runtime.js";
+import { windowsFirewallRuntime } from "../src/platform/windows-firewall-runtime.js";
+
+const networkSettings: InterconnectNetworkSettingsSnapshot = {
+  schema_version: 1,
+  revision: 7,
+  personal_device_port: 28450,
+  circle_server_port: 28451,
+  listen_scope: "all_interfaces",
+  personal_device_port_locked: false,
+  circle_server_port_locked: false,
+};
+
+type NetworkUpdate = Parameters<InterconnectNetworkRuntimePort["update"]>[0];
+
+async function mountNetworkForm(
+  t: TestContext,
+  serviceScope: "personal_device" | "server",
+  initialSettings: InterconnectNetworkSettingsSnapshot,
+  validateUpdate?: (request: NetworkUpdate) => void,
+) {
+  const { JSDOM } = createRequire(import.meta.url)("jsdom");
+  const dom = new JSDOM("<!doctype html><div id='root'></div>");
+  const document: Document = dom.window.document;
+  const previous = new Map<string, PropertyDescriptor | undefined>();
+  for (const [name, value] of Object.entries({
+    window: dom.window,
+    document,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  })) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+  }
+  t.mock.method(windowsFirewallRuntime, "status", async () => {
+    throw new Error("fixture.no_native_firewall");
+  });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root")!);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  });
+
+  const requests: NetworkUpdate[] = [];
+  let snapshot = initialSettings;
+  const runtime: InterconnectNetworkRuntimePort = {
+    status: async () => snapshot,
+    update: async (request) => {
+      requests.push(request);
+      validateUpdate?.(request);
+      snapshot = {
+        ...snapshot,
+        revision: snapshot.revision + 1,
+        personal_device_port: request.personal_device_port,
+        circle_server_port: request.circle_server_port,
+        listen_scope: request.listen_scope ?? snapshot.listen_scope,
+      };
+      return snapshot;
+    },
+  };
+  await act(async () => root.render(
+    <ServerNetworkView {...{ serviceScope, initialSettings, runtime }} />,
+  ));
+
+  const port = (id: string) => {
+    const input = document.querySelector<HTMLInputElement>(`#${id}`);
+    assert.ok(input, id);
+    return input;
+  };
+  const saveButton = () => {
+    const button = document.querySelector<HTMLButtonElement>(".interconnect-port-savebar button");
+    assert.ok(button);
+    return button;
+  };
+  return {
+    document,
+    requests,
+    port,
+    saveButton,
+    portIds: () => Array.from(document.querySelectorAll(".interconnect-port-grid input"), ({ id }) => id),
+    selectScope: (value: InterconnectNetworkSettingsSnapshot["listen_scope"]) => act(async () => {
+      const select = document.querySelector<HTMLSelectElement>(".interconnect-port-grid select");
+      assert.ok(select);
+      select.value = value;
+      select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    }),
+    editPort: (id: string, value: string) => act(async () => {
+      const input = port(id);
+      assert.ok(!input.disabled, id);
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    }),
+    save: () => act(async () => saveButton().click()),
+  };
+}
 
 const listener: ServerControlListener = {
   desired_enabled: true,
@@ -129,6 +233,7 @@ test("personal device network page exposes only its editable port", () => {
         revision: 7,
         personal_device_port: 31_450,
         circle_server_port: 31_451,
+        listen_scope: "all_interfaces",
         personal_device_port_locked: false,
         circle_server_port_locked: false,
       }}
@@ -152,6 +257,7 @@ test("a transient legacy lock remains visible while an operation is active", () 
         revision: 3,
         personal_device_port: 28_450,
         circle_server_port: 28_451,
+        listen_scope: "all_interfaces",
         personal_device_port_locked: false,
         circle_server_port_locked: true,
       }}
@@ -171,6 +277,7 @@ test("equal port drafts are rejected before save", () => {
         revision: 1,
         personal_device_port: 30_000,
         circle_server_port: 30_000,
+        listen_scope: "all_interfaces",
         personal_device_port_locked: false,
         circle_server_port_locked: false,
       }}
@@ -178,8 +285,119 @@ test("equal port drafts are rejected before save", () => {
   );
 
   assert.match(html, /个人设备端口和服务器端口不能相同/);
-  assert.match(html, /保存端口/);
+  assert.match(html, /保存网络设置/);
   assert.match(html, /disabled=""/);
+});
+
+test("both network pages show the same loopback scope without mounting firewall controls", () => {
+  const settings = {
+    schema_version: 1,
+    revision: 4,
+    personal_device_port: 28_450,
+    circle_server_port: 28_451,
+    personal_device_port_locked: false,
+    circle_server_port_locked: false,
+    listen_scope: "loopback_only",
+  } satisfies InterconnectNetworkSettingsSnapshot;
+  for (const serviceScope of ["personal_device", "server"] as const) {
+    const markup = renderToStaticMarkup(
+      <ServerNetworkView serviceScope={serviceScope} initialSettings={settings} />,
+    );
+    assert.match(markup, /监听范围/);
+    assert.match(markup, /同时适用于个人设备和服务器/);
+    assert.match(markup, /value="loopback_only" selected="">仅本机/);
+    assert.match(markup, /仅本机监听不查询或更改防火墙规则/);
+    assert.doesNotMatch(markup, /检测防火墙|正在读取启动时防火墙快照/);
+  }
+});
+
+for (const serviceScope of ["personal_device", "server"] as const) {
+  test(`${serviceScope}: changing the shared scope saves both visible ports atomically`, async (t) => {
+    const personal = serviceScope === "personal_device";
+    const primaryId = personal ? "personal-device-port" : "circle-server-port";
+    const companionId = personal ? "circle-server-port" : "personal-device-port";
+    const initial = {
+      ...networkSettings,
+      listen_scope: personal ? "all_interfaces" : "loopback_only",
+    } satisfies InterconnectNetworkSettingsSnapshot;
+    const nextScope = personal ? "loopback_only" : "all_interfaces";
+    const companionPort = personal ? 28451 : 28450;
+    const form = await mountNetworkForm(t, serviceScope, initial, (request) => {
+      const submittedCompanion = personal ? request.circle_server_port : request.personal_device_port;
+      if (submittedCompanion === companionPort) {
+        throw new DesktopRuntimeError("interconnect.network.port_unavailable", "trace-conflict");
+      }
+    });
+
+    assert.deepEqual(form.portIds(), [primaryId]);
+    await form.editPort(primaryId, "28452");
+    await form.selectScope(nextScope);
+    assert.deepEqual(form.portIds(), [primaryId, companionId]);
+    assert.equal(form.port(companionId).value, String(companionPort));
+    await form.save();
+    assert.match(form.document.querySelector(".interconnect-port-error")?.textContent ?? "", /请检查个人设备和服务器的两个端口/u);
+    assert.equal(form.port(primaryId).value, "28452", "failed save keeps both drafts");
+
+    await form.editPort(companionId, "28452");
+    assert.equal(form.saveButton().disabled, true);
+    await form.editPort(companionId, "28453");
+    await form.save();
+    assert.deepEqual(form.requests, [
+      {
+        expected_revision: 7,
+        personal_device_port: personal ? 28452 : companionPort,
+        circle_server_port: personal ? companionPort : 28452,
+        listen_scope: nextScope,
+      },
+      {
+        expected_revision: 7,
+        personal_device_port: personal ? 28452 : 28453,
+        circle_server_port: personal ? 28453 : 28452,
+        listen_scope: nextScope,
+      },
+    ]);
+    assert.deepEqual(form.portIds(), [primaryId]);
+    assert.match(form.document.querySelector(".interconnect-port-savebar")?.textContent ?? "", /两项服务的监听范围已保存/u);
+  });
+}
+
+test("reverting the shared scope drops only the companion port draft", async (t) => {
+  const form = await mountNetworkForm(t, "personal_device", networkSettings);
+  await form.editPort("personal-device-port", "28452");
+  await form.selectScope("loopback_only");
+  await form.editPort("circle-server-port", "28453");
+  await form.selectScope("all_interfaces");
+  assert.deepEqual(form.portIds(), ["personal-device-port"]);
+
+  await form.selectScope("loopback_only");
+  assert.equal(form.port("circle-server-port").value, "28451");
+  await form.editPort("circle-server-port", "1000");
+  assert.equal(form.saveButton().disabled, true);
+  await form.selectScope("all_interfaces");
+  assert.equal(form.port("personal-device-port").value, "28452");
+  await form.save();
+  assert.deepEqual(form.requests, [{
+    expected_revision: 7,
+    personal_device_port: 28452,
+    circle_server_port: 28451,
+  }]);
+});
+
+test("a companion port retains its own lock without blocking an unchanged port", async (t) => {
+  const form = await mountNetworkForm(t, "server", {
+    ...networkSettings,
+    personal_device_port_locked: true,
+  });
+  await form.selectScope("loopback_only");
+  assert.equal(form.port("personal-device-port").disabled, true);
+  assert.equal(form.port("circle-server-port").disabled, false);
+  await form.save();
+  assert.deepEqual(form.requests, [{
+    expected_revision: 7,
+    personal_device_port: 28450,
+    circle_server_port: 28451,
+    listen_scope: "loopback_only",
+  }]);
 });
 
 test("stable desktop error codes produce actionable port messages", () => {

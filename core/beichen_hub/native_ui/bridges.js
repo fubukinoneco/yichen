@@ -23,6 +23,8 @@ function xingshiFormalHostError(code) {
     "beichen.state_unavailable": "暂不能获取北辰状态，当前操作暂不可用。",
     "beichen.request_failed": "北辰请求处理失败。",
     "beichen.request_timed_out": "请求超时，暂时无法确认操作结果。",
+    "beichen.ordinary_request_slots_exhausted": "此前有请求仍未返回，北辰暂不接收新的普通请求。请先核对已有结果，不要重复提交；若持续未恢复，可在北辰设置中手动重载。",
+    "beichen.settings.work_mode_switch_unconfirmed": "未收到可确认的切换结果，请先读取当前工作模式，不要重复切换。",
     "beichen.runtime_not_started": "北辰尚未启动，暂时无法完成当前请求。",
     "beichen.settings_request_invalid": "设置请求无效，暂时无法完成此操作。",
     "sidecar.handler_failed": "北辰后台处理请求失败。",

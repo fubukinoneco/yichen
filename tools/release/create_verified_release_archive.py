@@ -13,6 +13,7 @@ import zipfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "architecture"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from check_release_schema_matrix import PERSISTENT_CATALOG_PATH, uncomposed_codec_admission_failures, validate_persistent_catalog
+from tools.release.release_source_inputs import private_release_member
 from tools.release.windows_command_sandbox_assets import LOCAL_ONLY, sandbox_payload
 
 
@@ -169,6 +170,8 @@ def _validate_relative_path(relative: PurePosixPath) -> None:
     parts = relative.parts
     if not parts or relative.is_absolute():
         raise ArchiveValidationError(f"unsafe release path: {relative}")
+    if private_release_member(parts):
+        raise ArchiveValidationError(f"release contains forbidden persistent path: {relative}")
     folded_parts = tuple(part.casefold() for part in parts)
     normalized_parts = tuple(part.casefold().rstrip(" .") for part in parts)
     if (

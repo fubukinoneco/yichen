@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -38,17 +39,36 @@ from core.llm_core.contracts import (
     NO_AUTH_ONLY_ADAPTERS,
     RejectedChannelRecord,
 )
+from core.resource_knowledge.tasks import CONVERSATION_STORE_OPERATIONS, KnowledgeError, knowledge_event_kind
+from core.resource_knowledge.workspace import (
+    FRAMEWORK_READS as KNOWLEDGE_FRAMEWORK_READS,
+    OPERATIONS as KNOWLEDGE_OPERATIONS,
+    KnowledgeWorkspaceOwner,
+)
 
 from core.beichen_hub.application import (
     BeichenApplication,
     XingshiFormalHealthUpdate,
 )
+from core.beichen_hub.automation_event_policy import is_trusted_automation_system_event
+from core.beichen_hub.autonomous_tool_admission import (
+    AUTONOMOUS_TOOL_CHECK_OPERATION,
+    AUTONOMOUS_TOOL_EXECUTE_OPERATION,
+    AUTONOMOUS_TOOL_TIMEOUT_SECONDS,
+    AutonomousToolAdmissions,
+    is_autonomous_tool_callback,
+)
+from core.beichen_hub.note_input import NATIVE_NOTE_RANGE_BYTES, NATIVE_NOTE_SIGNATURE
 from core.beichen_hub.channel_management import CHANNEL_MANAGEMENT_OPERATIONS, BeichenChannelManagement
 from core.beichen_hub.channel_mutations import BeichenChannelMutations
 from core.beichen_hub.capture_evidence import (
     VISION_CAPTURE_MODE_METADATA,
     VISION_CAPTURE_MODES,
+    VISION_OBSERVER_SCOPE_KEY,
     trusted_desktop_capture_scope,
+)
+from core.beichen_hub.vision_observer import (
+    VISION_OBSERVER_SCOPE_INVALID, VISION_OBSERVER_SURFACE_ID, vision_observer_event_scope, vision_observer_requested,
 )
 from core.beichen_hub.bounded_call import BoundedBlockingCall, BlockingCallBusy
 from core.beichen_hub.speech_delivery import is_speech_delivery_feedback, submit_speech_failure
@@ -83,6 +103,11 @@ from core.beichen_hub.browser_lifecycle_diagnostics import (
 )
 from core.beichen_hub.business_mutation_diagnostics import journal_mutation_projection
 from core.beichen_hub.conversation_budget_diagnostics import conversation_budget_projection
+from core.beichen_hub.connectors.napcat import NAPCAT_CONNECTOR_ID
+from core.beichen_hub.conversation_citations import (
+    confirmed_native_text, native_final_text_block, prove_native_public_citations,
+)
+from core.beichen_hub.conversation_context import conversation_source_event
 from core.beichen_hub.conversation_history import (
     ConversationHistoryStore,
     ConversationHistoryStoreError,
@@ -106,6 +131,7 @@ from core.beichen_hub.contracts import (
     HubResponseKind,
     HubResponse,
     InboundEvent,
+    HubRunPhase,
     HubRunState,
     HubRunStatus,
     EventType,
@@ -165,6 +191,10 @@ from core.beichen_hub.information_control import (
     HostGovernanceProjectionPort,
     HostIdentityProjectionPort,
 )
+from core.beichen_hub.information_control.host_projection import (
+    BEICHEN_GOVERNANCE_AUTHORIZE_BOUND_OWNER_OPERATION,
+    bound_owner_expectations,
+)
 from core.beichen_hub.information_control.state import InformationRecordStatus
 from core.beichen_hub.governance import GovernanceCapabilityProvider, HardPermission
 from core.beichen_hub.governance.content_apply import (
@@ -177,6 +207,9 @@ from core.beichen_hub.governance.content_apply import (
     parse_governance_apply_command,
 )
 from core.beichen_hub.native_frontend import NativeFrontendAdapter
+from core.beichen_hub.native_text_stream import NativeTextStream
+from core.beichen_hub.connectors.native import bind_native_expression_reply, native_expression_reply_supported
+from core.beichen_hub.conversation_expression import native_expression_as_plain_text
 from core.beichen_hub.prompting import DefaultAttachmentMaterializer
 from core.beichen_hub.prompting.ai_avatar import (
     AiAvatarActionOutputFilter,
@@ -286,6 +319,23 @@ from core.beichen_hub.sidecar_protocol import (
     SidecarResponder,
 )
 
+if TYPE_CHECKING:
+    from core.beichen_hub.capabilities.provider import ToolExecutionContext
+    from core.beichen_hub.contracts.schedule import ScheduleRegisteredAuthority
+    from core.beichen_hub.scheduling.service import ScheduleService
+
+
+def _resolve_autonomous_run_authority(
+    schedule_service: ScheduleService, context: ToolExecutionContext,
+) -> tuple[bool, dict[str, object] | None]:
+    # Only the owner-side resolver knows what woke the Run. Downstream gets
+    # its liveness and optionally the current native binding to compare.
+    plan = schedule_service.resolve_autonomous_model_run(context)
+    if plan is None:
+        return False, None
+    grant = plan.registered_authority
+    return True, bound_owner_expectations(grant, HardPermission.WORKSPACE_WRITE) if grant is not None else None
+
 
 CONVERSATION_OPERATION = "conversation.send"
 CONVERSATION_SUBMIT_OPERATION = "conversation.submit"
@@ -319,9 +369,10 @@ CONVERSATION_HISTORY_MESSAGES_OPERATION = "conversation.history_messages"
 NATIVE_CONVERSATION_SESSION_OPERATIONS = frozenset({
     "conversation.session_list", "conversation.session_create", "conversation.session_rename",
     "conversation.session_close", "conversation.session_admit", "conversation.session_attachment_admit",
+    "conversation.session_citations",
 })
 NATIVE_TTS_SILENT_SURFACE_IDS = frozenset({
-    "system:vision_control:active_poll", "desktop:agent-bridge",
+    VISION_OBSERVER_SURFACE_ID, "desktop:agent-bridge",
 })
 FRONTEND_EMBED_INFO_OPERATION = "frontend.embed_info"
 SETTINGS_PROMPT_READ_OPERATION = "settings.prompt.read"
@@ -732,6 +783,8 @@ class _SidecarYichenHostBridge:
         self._repair_event_provider: Any = None
         self._repair_result_observer: Any = None
         self._speech_feedback_path_provider: Callable[[InboundEvent], ChannelPath] | None = None
+        self.autonomous_tools: AutonomousToolAdmissions | None = None
+        self.knowledge_owner: KnowledgeWorkspaceOwner | None = None
 
     def bind_self_repair(
         self, event_provider: Any, result_observer: Any, *,
@@ -771,6 +824,9 @@ class _SidecarYichenHostBridge:
             self._connector_ingress_parent = parent_request_id
         self._connector_ready.set()
 
+    def registered_authority_ready(self) -> bool:
+        return self._connector_ready.is_set()
+
     def publish_activity(self, payload: dict[str, object]) -> None:
         with self._lock:
             parent = self._connector_ingress_parent
@@ -802,12 +858,23 @@ class _SidecarYichenHostBridge:
         elif preserve_absence and (original is not None or current is not None):
             raise SidecarHostGatewayError("sidecar.host_gateway_context_invalid")
 
-    def _restore_owned_internal_authority(self, run_id: str) -> None:
+    def _owned_run_event(self, run_id: str) -> InboundEvent | None:
         provider = self._repair_event_provider
-        cache = self._recovery_cache
-        if provider is None:
+        return provider(run_id) if provider is not None else None
+
+    @staticmethod
+    def _automation_has_no_interactive_parent(event: InboundEvent | None) -> bool:
+        return event is not None and (
+            event.event_type == EventType.SCHEDULED_TASK_TRIGGER or is_trusted_automation_system_event(event)
+        )
+
+    def _restore_owned_internal_authority(self, run_id: str, event: InboundEvent | None) -> None:
+        if event is None:
             return
-        event = provider(run_id)
+        cache = self._recovery_cache
+        if knowledge_event_kind(event) is not None:
+            # Dedicated knowledge tools hold a stricter native parent, not the active dialogue parent.
+            raise SidecarHostGatewayError("knowledge.task_scope_unavailable")
         speech_feedback = is_speech_delivery_feedback(event)
         if not is_trusted_xingshi_notice(event) and not speech_feedback:
             state = cache.status() if cache is not None else {}
@@ -1128,6 +1195,16 @@ class _SidecarYichenHostBridge:
         host_scope = issued.get("host_scope")
         metadata = dict(event.source.metadata)
         metadata.pop(CONNECTOR_INGRESS_TRUSTED_HOST_SCOPE_METADATA, None)
+        from .historical_attachments import HISTORY_OWNER_SCOPE
+
+        metadata.pop(HISTORY_OWNER_SCOPE, None)
+        history_scope = issued.get("history_owner_scope")
+        if history_scope is not None:
+            if (event.source.adapter != NAPCAT_CONNECTOR_ID or event.source.module_id != NAPCAT_CONNECTOR_ID
+                    or not isinstance(history_scope, dict) or set(history_scope) != {"owner_id", "workspace_id"}
+                    or not all(isinstance(value, str) and 0 < len(value) <= 256 for value in history_scope.values())):
+                raise SidecarHostGatewayError("sidecar.host_gateway_context_invalid")
+            metadata[HISTORY_OWNER_SCOPE] = dict(history_scope)
         if host_scope is not None:
             if isinstance(host_scope, dict) and host_scope.get("scope_kind") == "xingshi_notice":
                 metadata[CONNECTOR_INGRESS_TRUSTED_HOST_SCOPE_METADATA] = dict(host_scope)
@@ -1166,6 +1243,8 @@ class _SidecarYichenHostBridge:
         )
 
     def release_run(self, run_id: str) -> None:
+        if self.autonomous_tools is not None:
+            self.autonomous_tools.retire_run(run_id)
         with self._lock:
             binding = self._connector_run_authorities.pop(run_id, None)
             self._qq_speech_feedback_contexts.pop(run_id, None)
@@ -1248,14 +1327,26 @@ class _SidecarYichenHostBridge:
         operation: str,
         payload: dict[str, object],
     ) -> dict[str, object]:
-        self._restore_owned_internal_authority(run_id)
+        if operation in {BEICHEN_GOVERNANCE_AUTHORIZE_BOUND_OWNER_OPERATION, AUTONOMOUS_TOOL_EXECUTE_OPERATION}:
+            raise SidecarHostGatewayError("sidecar.host_gateway_context_invalid")
+        if self.knowledge_owner is not None:
+            try:
+                knowledge_response = self.knowledge_owner.framework_request(run_id, operation, payload)
+            except KnowledgeError as error:
+                raise SidecarHostGatewayError(error.code) from error
+            if knowledge_response is not None:
+                return knowledge_response
+        event = self._owned_run_event(run_id)
+        self._restore_owned_internal_authority(run_id, event)
         with self._lock:
             self._prune_expired_run_parents(time.monotonic())
             connector_binding = self._connector_run_authorities.get(run_id)
             qq_feedback_context = self._qq_speech_feedback_contexts.get(run_id)
             connector_parent = self._connector_ingress_parent
             binding = self._run_parents.get(run_id)
-            parent = binding[0] if binding is not None else self._active_parent
+            parent = binding[0] if binding is not None else None
+            if parent is None and not self._automation_has_no_interactive_parent(event):
+                parent = self._active_parent
         if connector_binding is not None and connector_parent is not None:
             if operation == "xingshi.cognition.context" and qq_feedback_context is not None:
                 # System feedback has no inbound M01 projection; only its exact
@@ -1274,7 +1365,7 @@ class _SidecarYichenHostBridge:
             if self._repair_result_observer is not None:
                 self._repair_result_observer(run_id, operation, result)
             return result
-        if self._repair_event_provider is not None and self._is_pdi_event(self._repair_event_provider(run_id)):
+        if event is not None and self._is_pdi_event(event):
             raise SidecarHostGatewayError("sidecar.host_gateway_context_unavailable")
         if parent is None:
             raise SidecarHostGatewayError("sidecar.host_gateway_context_unavailable")
@@ -1300,6 +1391,24 @@ class _SidecarYichenHostBridge:
         # rebind a retired Run for a model-only local document operation.
         return self._gateway.request(parent_request_id=binding[0], operation=operation, payload=payload)
 
+    def request_knowledge_host(self, parent_request_id: str, operation: str, payload: dict) -> dict:
+        if operation not in {
+            "resource.knowledge.sources", "resource.knowledge.prepare", "resource.knowledge.read",
+            "resource.knowledge.list_full",
+            "resource.knowledge.bind_run", "resource.knowledge.release", "xingshi.knowledge.list", "xingshi.knowledge.read",
+            "xingshi.knowledge.write", "xingshi.knowledge.internalize",
+        } | KNOWLEDGE_FRAMEWORK_READS:
+            raise SidecarHostGatewayError("knowledge.operation_not_allowed")
+        return self._gateway.request(parent_request_id=parent_request_id, operation=operation, payload=payload)
+
+    def request_conversation_knowledge_host(self, context, operation: str, payload: dict) -> dict:
+        if operation not in {"xingshi.knowledge." + action for action in CONVERSATION_STORE_OPERATIONS}:
+            raise SidecarHostGatewayError("knowledge.operation_not_allowed")
+        parent = self._bound_native_action_parent(context)
+        if parent is None:
+            raise SidecarHostGatewayError("sidecar.host_gateway_context_unavailable")
+        return self._gateway.request(parent_request_id=parent, operation=operation, payload=payload)
+
     def read_project_skill_files(self, parent_run_id: str, packet: dict) -> dict:
         from core.shared.project_skill_file_wire import GATEWAY
         with self._lock:
@@ -1320,7 +1429,32 @@ class _SidecarYichenHostBridge:
         return self._gateway.request(parent_request_id=binding[0], operation=BEICHEN_CONTROL_GATEWAY,
                                      payload=payload, timeout_seconds=7.0)
 
-    def _host_command_operator_parent(self, context) -> str | None:
+    def _autonomous_tool_parent(self, run_id: str) -> str | None:
+        with self._lock:
+            self._prune_expired_run_parents(time.monotonic())
+            if run_id in self._run_parents or run_id in self._connector_run_authorities:
+                return None
+            return self._connector_ingress_parent
+
+    def can_use_autonomous_tool(self, context, tool_group: str, action: str) -> bool:
+        return (self.autonomous_tools is not None and self._autonomous_tool_parent(context.run_id) is not None
+                and self.autonomous_tools.can_admit(context, tool_group, action))
+
+    def request_autonomous_tool(self, context, tool_group: str, command: dict[str, object]) -> dict[str, object]:
+        owner = self.autonomous_tools
+        parent = self._autonomous_tool_parent(context.run_id)
+        if owner is None or parent is None:
+            raise SidecarHostGatewayError("sidecar.host_gateway_context_unavailable")
+        invocation_ref = owner.admit(context, tool_group, command)
+        try:
+            return self._gateway.request(
+                parent_request_id=parent, operation=AUTONOMOUS_TOOL_EXECUTE_OPERATION,
+                payload={"invocation_ref": invocation_ref}, timeout_seconds=AUTONOMOUS_TOOL_TIMEOUT_SECONDS,
+            )
+        finally:
+            owner.release(invocation_ref)
+
+    def _bound_native_action_parent(self, context) -> str | None:
         event = context.trigger_event or context.root_event
         parent = event.source.external_event_id if event is not None else None
         # No fallback to an unrelated current parent when a Run or pending
@@ -1334,7 +1468,7 @@ class _SidecarYichenHostBridge:
         return parent
 
     def verify_host_command_operator(self, context) -> bool:
-        parent = self._host_command_operator_parent(context)
+        parent = self._bound_native_action_parent(context)
         if parent is None:
             return False
         result = self._gateway.request(parent_request_id=parent,
@@ -1342,11 +1476,70 @@ class _SidecarYichenHostBridge:
         return set(result) == {"allowed"} and result["allowed"] is True
 
     def workbench_core_approver_facts(self, context) -> dict:
-        parent = self._host_command_operator_parent(context)
+        parent = self._bound_native_action_parent(context)
         if parent is None:
             return {}
         return self._gateway.request(parent_request_id=parent,
             operation="beichen.governance.tool_approval_authority", payload={}, timeout_seconds=4.0)
+
+    def can_read_public_web(self, context) -> bool:
+        return self._bound_native_action_parent(context) is not None
+
+    def public_web_policy_generation(self, context, url: str) -> int | None:
+        from .public_web import PUBLIC_WEB_POLICY_OPERATION
+
+        parent = self._bound_native_action_parent(context)
+        if parent is None or context.is_cancelled():
+            raise SidecarHostGatewayError("browser_service.public_read_scope_denied")
+        result = self._gateway.request(parent_request_id=parent, operation=PUBLIC_WEB_POLICY_OPERATION,
+                                       payload={"url": url}, timeout_seconds=4.0)
+        generation = result.get("site_policy_generation")
+        if set(result) == {"site_policy_generation"} and type(generation) is int and 0 <= generation < 2**64:
+            return generation
+        return None
+
+    def _public_media_connector(self, context) -> tuple[str, str] | None:
+        with self._lock:
+            self._prune_expired_run_parents(time.monotonic())
+            binding = self._connector_run_authorities.get(str(context.run_id))
+            parent = self._connector_ingress_parent
+            if binding is None or parent is None:
+                return None
+            return parent, binding[0]
+
+    def can_check_public_media_policy(self, context, channel: str) -> bool:
+        return channel in {"qq", "framework"} and self._public_media_connector(context) is not None
+
+    def public_media_policy_generation(self, context, channel: str, url: str, purpose: str) -> int | None:
+        from .public_media import PUBLIC_MEDIA_POLICY_OPERATION
+
+        if context.is_cancelled() or purpose not in {"discover", "download"}:
+            raise SidecarHostGatewayError("browser_service.public_read_scope_denied")
+        payload = {"url": url, "purpose": purpose}
+        if channel == "native" and (parent := self._bound_native_action_parent(context)) is not None:
+            result = self._gateway.request(parent_request_id=parent, operation=PUBLIC_MEDIA_POLICY_OPERATION,
+                                           payload=payload, timeout_seconds=4.0)
+        elif channel in {"qq", "framework"} and (binding := self._public_media_connector(context)) is not None:
+            result = self._gateway.request(parent_request_id=binding[0],
+                operation=CONNECTOR_INGRESS_GATEWAY_DISPATCH_OPERATION, payload={
+                    "authority_token": binding[1], "run_id": str(context.run_id),
+                    "operation": PUBLIC_MEDIA_POLICY_OPERATION, "payload": payload,
+                }, timeout_seconds=4.0)
+        else:
+            raise SidecarHostGatewayError("browser_service.public_read_scope_denied")
+        generation = result.get("site_policy_generation")
+        return generation if (set(result) == {"site_policy_generation"} and type(generation) is int
+                              and 0 <= generation < 2**64) else None
+
+    def read_public_web(self, context, url: str, *, expected_site_policy_generation: int | None = None) -> dict:
+        parent = self._bound_native_action_parent(context)
+        if parent is None or context.current_execution_id is None or context.is_cancelled():
+            raise SidecarHostGatewayError("beichen.public_web_origin_unavailable")
+        payload: dict[str, object] = {"url": url}
+        if expected_site_policy_generation is not None:
+            payload["expected_site_policy_generation"] = expected_site_policy_generation
+        return self._gateway.request(parent_request_id=parent, operation="beichen.browser.public_read",
+                                     payload=payload, timeout_seconds=15.0)
 
     def describe_local_borrowed_file(self, parent_request_id: str, attachment_id: str) -> dict[str, object]:
         try:
@@ -1374,6 +1567,36 @@ class _SidecarYichenHostBridge:
         if context.is_cancelled() or not isinstance(read, dict) or read.get("path") != path:
             return None
         return read
+
+    def read_local_note_range(self, context, attachment, offset: int, length: int) -> bytes | None:
+        if context.is_cancelled() or context.current_execution_id is None or not 0 <= length <= NATIVE_NOTE_RANGE_BYTES:
+            return None
+        parent = self._bound_native_action_parent(context)
+        if parent is None:
+            return None
+        locator, = attachment.locators
+        transfer = attachment.metadata.get("transfer_id")
+        if not isinstance(transfer, str) or transfer != locator.metadata.get("transfer_id"):
+            return None
+        args = {"attachment_id": attachment.attachment_id, "transfer_id": transfer,
+                "size_bytes": attachment.size_bytes, "offset": offset, "length": length}
+        if locator.kind != AttachmentLocatorKind.NATIVE_BORROWED_FILE:
+            signature = locator.metadata.get(NATIVE_NOTE_SIGNATURE)
+            if not isinstance(signature, str) or re.fullmatch(r"[0-9a-f]{64}", signature) is None:
+                return None
+            args["cached_signature"] = signature
+        try:
+            result = self._gateway.request(parent_request_id=parent, operation="beichen.local_attachment.read_note_range",
+                                           payload=args, timeout_seconds=4.0)
+            if (context.is_cancelled() or set(result) != {"attachment_id", "offset", "bytes_base64"}
+                    or result["attachment_id"] != attachment.attachment_id or type(result["offset"]) is not int
+                    or result["offset"] != offset or not isinstance(encoded := result["bytes_base64"], str)
+                    or len(encoded) != 4 * ((length + 2) // 3)):
+                return None
+            data = base64.b64decode(encoded, validate=True)
+            return data if len(data) == length else None
+        except (SidecarHostGatewayError, ValueError):
+            return None
 
     def present_local_document(self, context, capture):
         with self._lock:
@@ -1426,6 +1649,25 @@ class _SidecarYichenHostBridge:
             payload={"permission": permission.value},
         )
 
+    def request_bound_owner_authority(
+        self,
+        authority: ScheduleRegisteredAuthority,
+        permission: HardPermission,
+    ) -> dict[str, object]:
+        """Revalidate a stored owner binding without creating an interactive principal."""
+        if permission is not HardPermission.WORKSPACE_WRITE or permission.value not in authority.permissions:
+            raise SidecarHostGatewayError("sidecar.host_gateway_context_invalid")
+        with self._lock:
+            parent = self._connector_ingress_parent
+        if parent is None:
+            raise SidecarHostGatewayError("sidecar.host_gateway_context_unavailable")
+        return self._gateway.request(
+            parent_request_id=parent,
+            operation=BEICHEN_GOVERNANCE_AUTHORIZE_BOUND_OWNER_OPERATION,
+            payload=bound_owner_expectations(authority, permission),
+            timeout_seconds=4.0,
+        )
+
     def sequence_edit_issuer(self, kind, viewer, *, dispatch_id=None, phase=None):
         from core.shared.sequence_edit_wire import EditIssuer
 
@@ -1465,9 +1707,14 @@ class _SidecarYichenHostBridge:
         with self._lock:
             self._prune_expired_run_parents(time.monotonic())
             binding = self._run_parents.get(run_id)
-            parent = binding[0] if binding is not None else self._active_parent
+            parent = binding[0] if binding is not None else None
+            active_parent = self._active_parent
             connector_parent = self._connector_ingress_parent
             connector_bound = run_id in self._connector_run_authorities
+        if parent is None and active_parent is not None and not self._automation_has_no_interactive_parent(
+            self._owned_run_event(run_id)
+        ):
+            parent = active_parent
         if parent is None and connector_parent is not None and connector_bound:
             parent = connector_parent
         if parent is None:
@@ -1549,6 +1796,7 @@ class SidecarApplicationRuntime:
         self.frontend: Any | None = None
         self._frontend_started = False
         self.yichen_bridge: _SidecarYichenHostBridge | None = None
+        self._knowledge_owner: KnowledgeWorkspaceOwner | None = None
         self._conversations: dict[str, tuple[Any, threading.Event, threading.Lock]] = {}
         self._conversations_lock = threading.Lock()
         self._speech_input_worker = BoundedBlockingCall("native-speech-input")
@@ -1705,6 +1953,18 @@ class SidecarApplicationRuntime:
         history = self.conversation_history
         workspace_id = intent.physical_target.get("workspace_id")
         session_id = intent.physical_target.get("session_id")
+        if intent.physical_target.get(VISION_OBSERVER_SCOPE_KEY) is True:
+            runtime = self.application.runtime if self.application is not None else None
+            record = runtime.get_run_record(run_id) if runtime is not None else None
+            scope = vision_observer_event_scope(record.root_event if record is not None else None)
+            if (scope is None or record.state.status != HubRunStatus.RUNNING or intent.origin_run_id != run_id
+                    or (intent.owner_id, intent.principal_id, workspace_id, session_id) != (
+                        scope["owner_id"], scope["principal_id"], scope["workspace_id"], scope["desktop_session_id"],
+                    )):
+                raise DesktopOutboundPrePublicationError("beichen.outbound.vision_observer_context_unavailable")
+            # A private alert is not a history row. Settle only from the correlated native receipt.
+            return bridge.request(run_id, DESKTOP_OUTBOUND_PUBLISH_OPERATION,
+                                  {"intent_id": intent.intent_id, "session_id": session_id, "text": intent.text})
         if (
             history is None
             or not isinstance(workspace_id, str)
@@ -1845,9 +2105,13 @@ class SidecarApplicationRuntime:
 
     def start(self, host_gateway: SidecarHostGateway | None = None) -> None:
         from .activity_projection import CoalescedActivityPublisher
+        from .capabilities.public_media import PublicMediaProvider
+        from .capabilities.public_web import PublicWebProvider
         from .capabilities.workbench_control import WorkbenchControlCapabilityProvider
         from .sequence_protocol.project_file_reader import ProjectFileReader
         from .live_conversation import LiveBodyPublisher
+        from core.resource_knowledge.capabilities import KnowledgeTaskCapabilities
+        from .xingshi_graph.knowledge_capabilities import XingshiKnowledgeCapabilityProvider
 
         application: BeichenApplication | None = None
         activity_publisher: CoalescedActivityPublisher | None = None
@@ -1856,6 +2120,7 @@ class SidecarApplicationRuntime:
         bridge: _SidecarYichenHostBridge | None = None
         cognition_recovery_cache: CognitionRecoveryCache | None = None
         self_repair_dispatcher: SelfRepairDispatcher | None = None
+        knowledge_owner: KnowledgeWorkspaceOwner | None = None
         start_component = "llm_config"
         start_diagnostic_code = "beichen.llm_config_start_failed"
         start_logical_path: str | None = "config/llm_core"
@@ -1886,6 +2151,13 @@ class SidecarApplicationRuntime:
             current_effect_authorizer = (
                 HostCurrentEffectAuthorizer(bridge) if bridge is not None else None
             )
+            if bridge is not None and self._native_owner_person_id is not None:
+                knowledge_owner = KnowledgeWorkspaceOwner(
+                    self.roots.data_root / "runtime_state" / "beichen_hub" / "resource_knowledge",
+                    person_id=self._native_owner_person_id, application=lambda: application,
+                    conversation_host=bridge.request_conversation_knowledge_host,
+                )
+                bridge.knowledge_owner = knowledge_owner
             if bridge is not None:
                 body_publisher = LiveBodyPublisher(bridge.publish_live_body)
                 activity_publisher = CoalescedActivityPublisher(
@@ -1904,6 +2176,8 @@ class SidecarApplicationRuntime:
                 def submit_scoped(trusted, accepted):
                     def bind(submission):
                         accepted(submission)
+                        if submission.accepted and not submission.duplicate and trusted.source.adapter == NAPCAT_CONNECTOR_ID:
+                            application.historical_attachments.remember_inbound(trusted)
                         if _on_model_accepted is not None:
                             _on_model_accepted(submission)
 
@@ -1927,6 +2201,8 @@ class SidecarApplicationRuntime:
                 finally:
                     if bridge is not None:
                         bridge.release_run(run_id)
+                    if knowledge_owner is not None:
+                        knowledge_owner.observe_terminal(run_id)
 
             def agent_task_registry_provider() -> object | None:
                 # The gateway creates the local Beichen wait before submitting
@@ -1974,6 +2250,10 @@ class SidecarApplicationRuntime:
             application = BeichenApplication(
                 project_root=self.roots.data_root,
                 resource_root=self.roots.resource_root,
+                native_conversation_history=lambda: self.conversation_history,
+                project_skill_catalog=getattr(self.roots, "project_skill_catalog", None),
+                project_skill_owner_person=self._native_owner_person_id,
+                history_original_owner=self._native_owner_person_id,
                 sovits_dependency_snapshot=self._dependency_snapshot,
                 core_config_dir=core_config,
                 channel_permit_root=self.roots.channel_permit_root,
@@ -2016,8 +2296,15 @@ class SidecarApplicationRuntime:
                                 )
                             ),
                         ),
+                        *((KnowledgeTaskCapabilities(knowledge_owner.book_for_tools),
+                           XingshiKnowledgeCapabilityProvider(knowledge_owner.store_tool, configurable_fields=True))
+                          if knowledge_owner is not None else ()),
                         WorkbenchControlCapabilityProvider(bridge,
                             current_effect_authorizer.authorize_beichen_tool if current_effect_authorizer is not None else None),
+                        PublicWebProvider(bridge),
+                        PublicMediaProvider(bridge, lambda: application.llm_core_runtime.artifacts,
+                            authorize_qq_write=current_effect_authorizer.authorize_tool
+                            if current_effect_authorizer is not None else None),
                         ProjectFileReader(lambda: application, bridge),
                         WorkbenchEditGrantProvider(
                             lambda: application.workbench_sequence_edits if application is not None else None,
@@ -2048,6 +2335,7 @@ class SidecarApplicationRuntime:
                         HostFormalMemoryContextProvider(
                             bridge,
                             recovery_active=cognition_recovery_cache.is_active,
+                            local_dialogue_context=True,
                         ),
                         HostCognitionContextProvider(
                             bridge,
@@ -2084,6 +2372,12 @@ class SidecarApplicationRuntime:
                     if current_effect_authorizer is not None
                     else None
                 ),
+                schedule_authority_revalidator=(
+                    current_effect_authorizer.authorize_bound_owner_tool
+                    if current_effect_authorizer is not None
+                    else None
+                ),
+                schedule_authority_ready=(bridge.registered_authority_ready if bridge is not None else None),
                 governance_requester_revalidator=(
                     current_effect_authorizer.verify_requester
                     if current_effect_authorizer is not None
@@ -2107,6 +2401,11 @@ class SidecarApplicationRuntime:
                 recovery_state_provider=cognition_recovery_cache.status,
             )
             if bridge is not None:
+                if self._native_owner_person_id is not None:
+                    bridge.autonomous_tools = AutonomousToolAdmissions(
+                        lambda context: _resolve_autonomous_run_authority(application.schedule_service, context),
+                        application.runtime_state.tool_executions.owns_active_granted_execution,
+                    )
                 def freeze_meme_snapshot(request):
                     producer = request["producer"]
                     if producer is not None:
@@ -2135,6 +2434,7 @@ class SidecarApplicationRuntime:
                     return bridge.request(run_id, "beichen.data_chart.generated.freeze", request)
                 application.data_chart_service.bind_native_materializer(freeze_generated_chart)
                 application.engineering_directory_access.bind_native_attachment_reader(bridge.read_local_borrowed_text)
+                application.note_capabilities.bind_native_note_reader(bridge.read_local_note_range)
                 application.framework_channel.bind_native_pdi_scope_verifier(bridge.verify_pdi_scope)
                 def rebind_pdi_run(record,admission):
                     bridge.rebind_pdi_run(record,admission)
@@ -2144,7 +2444,12 @@ class SidecarApplicationRuntime:
                     bridge.rebind_pdi_workbench_feedback(record,admission)
                     application.runtime.notify_execution_readiness()
                 application.framework_channel.bind_native_pdi_feedback_rebinder(rebind_pdi_feedback)
-                application.runtime.bind_execution_readiness(bridge.pdi_execution_ready)
+                def execution_ready(event, run_id):
+                    if knowledge_event_kind(event) is not None:
+                        return knowledge_owner is not None and knowledge_owner.execution_ready(event, run_id)
+                    return bridge.pdi_execution_ready(event, run_id)
+
+                application.runtime.bind_execution_readiness(execution_ready)
                 self_repair_dispatcher = SelfRepairDispatcher(
                     cache=cognition_recovery_cache,
                     submit_event=lambda event: bridge.submit_connector_event(
@@ -2164,7 +2469,8 @@ class SidecarApplicationRuntime:
                     ),
                 )
             else:
-                application.runtime.bind_execution_readiness(lambda event,run_id:not _SidecarYichenHostBridge._is_pdi_event(event))
+                application.runtime.bind_execution_readiness(lambda event,run_id:
+                    knowledge_event_kind(event) is None and not _SidecarYichenHostBridge._is_pdi_event(event))
             application.information_control.bind_final_information_observer(
                 lambda information, event_id: _record_cognition_recovery_information(
                     cognition_recovery_cache,
@@ -2221,6 +2527,7 @@ class SidecarApplicationRuntime:
             self._channel_mutations = channel_mutations
             self._external_sequence_closed = False
         self._connector_event_submitter = submit_connector_event if bridge is not None else None
+        self._knowledge_owner = knowledge_owner
         self._migration_native_gateway = host_gateway
         self._activity_publisher = activity_publisher
         self._live_body_publisher = body_publisher
@@ -2249,6 +2556,8 @@ class SidecarApplicationRuntime:
         try:
             self._advance_start_progress("bootstrap.normal.application_start", start_component)
             application.start_cognition(shared_effects_receipt=shared_effects_receipt)
+            if self._knowledge_owner is not None:
+                self._knowledge_owner.retire_previous_worker_runs()
             start_component = "native_frontend"
             start_diagnostic_code = "beichen.frontend_construct_failed"
             self._advance_start_progress(
@@ -2392,6 +2701,9 @@ class SidecarApplicationRuntime:
         cleanup_error: BaseException | None = None
         if self._bootstrap_effects_gate is not None:
             self._bootstrap_effects_gate.cancel()
+        knowledge_owner, self._knowledge_owner = self._knowledge_owner, None
+        if knowledge_owner is not None:
+            knowledge_owner.close()
         with self._external_sequence_lock:
             external = self._external_sequence_owner
             furnace = self._furnace_private_owner
@@ -2624,6 +2936,8 @@ class SidecarApplicationRuntime:
                     person=lambda: self._native_owner_person_id,
                     ready=lambda: self.shared_services_ready() and gateway.status == LLMGatewayStatus.RUNNING,
                     catalog_ready=self.shared_services_ready,
+                    read_model_roles=lambda: application.model_role_settings.get(for_chat_images=True),
+                    official_cli=getattr(application, "official_cli_agents", None),
                 )
         try:
             responder.complete(owner.dispatch(request.operation, request.payload))
@@ -2655,11 +2969,14 @@ class SidecarApplicationRuntime:
 
     def handle_project_navigation(self, request, responder, *, generation, fence) -> None:
         from contextlib import contextmanager
+        from .sequence_protocol.project_bound_skills import PACKET as BOUND_PACKET
         from .sequence_protocol.project_navigation_owner import PACKET, ProjectNavigationOwner
 
         application = self.application
         try:
-            packet = PACKET.validate_python(request.payload)
+            selector = request.payload.get("action") if isinstance(request.payload, dict) else None
+            bound = isinstance(selector, str) and selector.startswith("bound_")
+            packet = (BOUND_PACKET if bound else PACKET).validate_python(request.payload)
 
             @contextmanager
             def current_scope():
@@ -2671,7 +2988,10 @@ class SidecarApplicationRuntime:
                     yield
 
             with current_scope():
-                owner = ProjectNavigationOwner(application.tool_package_author, application.sequence_resources_access)
+                owner = (application.project_bound_skills if bound else
+                         ProjectNavigationOwner(application.tool_package_author, application.sequence_resources_access))
+                if owner is None:
+                    raise RuntimeError("Native project Skill authority unavailable")
             result = owner.dispatch(packet, current_scope)
             with current_scope():
                 pass
@@ -2733,6 +3053,21 @@ class SidecarApplicationRuntime:
 
         if request.operation == "beichen.channels.fence":
             self._handle_channel_fence(request, responder)
+            return
+
+        if request.operation in KNOWLEDGE_OPERATIONS:
+            owner, bridge = self._knowledge_owner, self.yichen_bridge
+            if owner is None or bridge is None or self.application is None:
+                responder.fail("knowledge.beichen_runtime_unavailable", retryable=True)
+                return
+            try:
+                responder.complete(owner.dispatch(
+                    request.operation, request.payload,
+                    lambda operation, payload: bridge.request_knowledge_host(request.request_id, operation, payload),
+                    cancelled=cancelled.is_set,
+                ))
+            except (KnowledgeError, SidecarHostGatewayError) as exc:
+                responder.fail(exc.code)
             return
 
         if request.operation in CHANNEL_MANAGEMENT_OPERATIONS:
@@ -2826,6 +3161,17 @@ class SidecarApplicationRuntime:
             return
         if request.operation == CONNECTOR_INGRESS_HOST_INSTALL_OPERATION:
             self._handle_connector_ingress_host_install(request, responder)
+            return
+        if request.operation == AUTONOMOUS_TOOL_CHECK_OPERATION:
+            bridge = self.yichen_bridge
+            owner = bridge.autonomous_tools if bridge is not None else None
+            if owner is None or not is_autonomous_tool_callback(request.request_id):
+                responder.fail("conversation.framework.beichen_control_denied")
+                return
+            try:
+                responder.complete(owner.check(request.payload, cancelled=cancelled.is_set))
+            except SidecarHostGatewayError as error:
+                responder.fail(error.code)
             return
         if request.operation == XINGSHI_NOTICE_OPERATION:
             self._handle_xingshi_notice(request, responder)
@@ -3713,8 +4059,19 @@ class SidecarApplicationRuntime:
                     raise ValueError("beichen.conversation_session_invalid")
                 store.require_native_message_attachment(**scope, **data)
                 result = {"admitted": True}
+            elif operation == "citations":
+                if not isinstance(data, dict) or data.keys() != {"session_id", "request_id", "text_sha256"}:
+                    raise ValueError("beichen.conversation_session_invalid")
+                result = {"citations": store.native_public_citations(**scope, **data)}
             else:
                 result = store.mutate_native_session(**scope, operation=operation, request=data)
+                if operation == "close" and self.application is not None:
+                    self.application.capability_executor.revoke_public_web_approval(
+                        scope["actor_id"], scope["source_workspace_id"], result["session"]["session"]["conversation_id"],
+                    )
+                    self.application.historical_attachments.revoke_native_history(
+                        scope["actor_id"], scope["source_workspace_id"], result["session"]["session"]["conversation_id"],
+                    )
             responder.complete(result)
         except ConversationHistoryStoreError as error:
             if error.beichen_requires_repair:
@@ -5724,7 +6081,7 @@ class SidecarApplicationRuntime:
             responder.complete(_conversation_trace_not_found(query.flow, query.category)
                 if isinstance(query, _ConversationTraceRequest) else _conversation_diagnostics_not_found(query.flow))
             return
-        source_event = _conversation_diagnostics_source_event(
+        source_event = conversation_source_event(
             record,
             request_id=query.request_id,
             flow=query.flow,
@@ -5876,6 +6233,9 @@ class SidecarApplicationRuntime:
         native_closure_reason = "native_conversation_consumer_failed"
         speech_status: dict[str, Any] | None = None
         model_admission = None
+        vision_observer = False
+        visible_text: NativeTextStream | None = None
+        native_text_streams = None
         recovery_cache = getattr(self, "cognition_recovery_cache", None)
 
         def record_user_history(text: str) -> None:
@@ -5930,6 +6290,11 @@ class SidecarApplicationRuntime:
                 progress = _append_progress_block(assistant_blocks, progress)
                 assistant_progress[str(progress["item_id"])] = progress
 
+        def emit_visible_text(invocation_id: str | None = None) -> None:
+            if visible_text is not None:
+                for frame in visible_text.drain(invocation_id):
+                    responder.event("delta", frame)
+
         def record_conversation_activity() -> None:
             if bridge is None:
                 raise ValueError("xingshi.organizer.activity_host_unavailable")
@@ -5962,9 +6327,14 @@ class SidecarApplicationRuntime:
                 request.payload,
                 allowed_root=self.roots.data_root,
                 allow_vision_capture_modes=bridge is not None and request.operation == CONVERSATION_SUBMIT_OPERATION,
+                allow_vision_observer=bridge is not None and request.operation == CONVERSATION_SUBMIT_OPERATION,
+                reserve_vision_observer_surface=request.operation == CONVERSATION_SUBMIT_OPERATION,
+                native_stream_owner=(self._native_owner_person_id if bridge is not None
+                                     and request.operation == CONVERSATION_SUBMIT_OPERATION else None),
                 describe_borrowed=(None if bridge is None or request.operation != "conversation.submit" else
                     lambda attachment_id: bridge.describe_local_borrowed_file(request.request_id, attachment_id)),
             )
+            vision_observer = vision_observer_requested(payload["trusted_host_scope"])
             core = getattr(application, "llm_core_runtime", None)
             if (isinstance(core, LLMCoreRuntime) and core.config_store.channels_default_available
                     and (payload["speech_input"] or _native_tts_reply_policy_applies(payload))):
@@ -6099,7 +6469,7 @@ class SidecarApplicationRuntime:
                 and duplicate_record.native_response_closed_reason == NATIVE_CONVERSATION_INTERRUPTED
             ):
                 raise ValueError("beichen.conversation_interrupted_by_restart")
-            if not defer_activity_until_cancel and duplicate_record is None:
+            if not vision_observer and not defer_activity_until_cancel and duplicate_record is None:
                 record_conversation_activity()
         except SpeechServiceError as error:
             speech_status = {
@@ -6148,20 +6518,45 @@ class SidecarApplicationRuntime:
             return
         try:
             trusted_scope = payload.get("trusted_host_scope")
-            bind_operator_on_admission = (
+            bind_on_admission = (
                 bridge is not None and isinstance(trusted_scope, dict)
-                and trusted_scope.get("host_command_operator") is True
+                and (request.operation == CONVERSATION_SUBMIT_OPERATION
+                     or vision_observer or trusted_scope.get("host_command_operator") is True)
             )
-            if bind_operator_on_admission:
-                def submit_operator_event(event, **options):
+            desktop_expression_delivery = (
+                bind_on_admission and request.operation == CONVERSATION_SUBMIT_OPERATION
+                and not vision_observer and _native_surface_id(payload) not in NATIVE_TTS_SILENT_SURFACE_IDS
+            )
+            if (desktop_expression_delivery and payload["native_visible_text_stream"] and self.shared_services_ready()
+                    and (history_payload is not None or interaction_response is not None)):
+                native_text_streams = application.llm_gateway.native_text_streams
+
+            def visible_text_admitted() -> bool:
+                return (not cancelled.is_set() and self.application is application and self.yichen_bridge is bridge
+                        and self._native_owner_person_id == payload["actor_id"] and self.shared_services_ready())
+
+            retain_on_admission = (not vision_observer and isinstance(trusted_scope, dict)
+                                   and self._native_owner_person_id == payload["actor_id"] and bool(visible_chat_attachments))
+            if bind_on_admission or retain_on_admission:
+                def submit_bound_event(event, **options):
+                    if desktop_expression_delivery:
+                        event = bind_native_expression_reply(event)
+
                     def bind(accepted):
-                        if accepted.accepted or accepted.duplicate:
+                        nonlocal visible_text
+                        if bind_on_admission and (accepted.accepted or accepted.duplicate):
                             bridge.bind_run(str(accepted.run_id), request.request_id)
+                        if retain_on_admission and accepted.accepted and not accepted.duplicate:
+                            application.historical_attachments.remember_inbound(
+                                event, visible_ids={item.attachment_id for item in visible_chat_attachments},
+                            )
+                        if (native_text_streams is not None and accepted.scheduled and not accepted.duplicate
+                                and event.source.external_event_id == request.request_id):
+                            visible_text = native_text_streams.open(request.request_id, str(accepted.run_id), visible_text_admitted)
                     return application.runtime.submit_event_with_acceptance(event, on_accepted=bind, **options)
 
-                # Install exact native host authority before the coordinator
-                # enqueues the Run, including immediately resumed confirmations.
-                adapter = NativeFrontendAdapter(application, event_submitter=submit_operator_event)
+                # Bind the exact native parent before the coordinator can execute the Run.
+                adapter = NativeFrontendAdapter(application, event_submitter=submit_bound_event)
             thinking_status = {
                 "kind": "status",
                 "status": "progress",
@@ -6170,7 +6565,7 @@ class SidecarApplicationRuntime:
             }
             if history is not None and history_payload is not None:
                 record_user_history(payload["text"])
-            page_context = _page_context(payload["activity_context"])
+            page_context = {} if vision_observer else _page_context(payload["activity_context"])
             automatic_speech_requested = False
             if _native_tts_reply_policy_applies(payload):
                 try:
@@ -6338,6 +6733,7 @@ class SidecarApplicationRuntime:
                     interaction_id=interaction_response["interaction_id"],
                     interaction_kind=interaction_response["kind"],
                     decision=interaction_response["decision"],
+                    decision_feedback=interaction_response.get("decision_feedback"),
                     text=payload["model_text"],
                     channel_id=channel_id,
                     model_id=model_id,
@@ -6357,15 +6753,14 @@ class SidecarApplicationRuntime:
                 if (
                     interaction_response["kind"] == InteractionKind.CONFIRMATION
                     and history_payload is None
+                    and submitted.get("resumed") and not submitted.get("duplicate")
                 ):
                     history_payload = payload
-                    # Persist the validated action receipt without changing model input.
-                    record_user_history(
-                        "确认执行"
-                        if interaction_response["decision"]
-                        == InteractionDecision.ACCEPTED
-                        else "拒绝执行"
-                    )
+                    from .interaction_answers import native_decision_text
+
+                    record_user_history(native_decision_text(
+                        interaction_response["decision"], interaction_response.get("decision_feedback"),
+                    ))
             run_id = str(submitted["run_id"])
             if submitted.get("accepted") and not submitted.get("duplicate"):
                 scope = payload.get("trusted_host_scope")
@@ -6374,7 +6769,7 @@ class SidecarApplicationRuntime:
                         "native", scope["workspace_id"], payload["session_id"],
                         f"{request.request_id}:user", payload["text"], "user", scope["owner_id"],
                     )
-            if bridge is not None and not bind_operator_on_admission:
+            if bridge is not None and not bind_on_admission:
                 bridge.bind_run(run_id, request.request_id)
             def completed_payload():
                 result = {"status": "completed", "run_id": run_id}
@@ -6383,7 +6778,7 @@ class SidecarApplicationRuntime:
                     result["completion_reason"] = reason
                 return result
             responder = yield submitted
-            if bool(submitted.get("duplicate")):
+            if not vision_observer and bool(submitted.get("duplicate")):
                 delivered = [
                     result.response
                     for result in application.runtime.inspect_run_responses(run_id)
@@ -6437,7 +6832,11 @@ class SidecarApplicationRuntime:
                         )
                     return
             consumer_id = f"sidecar-{request.request_id}"
-            deadline = None
+            expression_root = (
+                application.runtime.get_run_record(run_id).root_event
+                if desktop_expression_delivery and automatic_speech_requested else None
+            )
+            deadline = time.monotonic() + application.agent_runner.config.max_active_seconds if vision_observer else None
             seen_progress_records: set[str] = set()
             cot_scope = {
                 "workspace_id": payload["workspace_id"],
@@ -6450,6 +6849,9 @@ class SidecarApplicationRuntime:
             terminal_publication_deadline = None
             while deadline is None or time.monotonic() < deadline:
                 if cancelled.is_set():
+                    if visible_text is not None:
+                        visible_text.invalidate()
+                        emit_visible_text()
                     native_closure_reason = "native_conversation_cancelled"
                     application.runtime.cancel_run(
                         run_id, reason="sidecar_request_cancelled"
@@ -6458,6 +6860,24 @@ class SidecarApplicationRuntime:
                     return
                 now = time.monotonic()
                 current = application.runtime.get_run(run_id)
+                if vision_observer:
+                    # Only the correlated outbound tool can publish an observer alert.
+                    if current.status == HubRunStatus.COMPLETED:
+                        conversation_succeeded = True
+                        responder.complete(completed_payload())
+                        return
+                    if current.status == HubRunStatus.CANCELLED:
+                        responder.fail("sidecar.request_cancelled")
+                        return
+                    if current.status in {HubRunStatus.WAITING_FOR_INPUT, HubRunStatus.WAITING_FOR_CONFIRMATION}:
+                        responder.fail("beichen.conversation_vision_observer_interaction_unsupported")
+                        return  # The conversation closure below cancels the parked Run.
+                    if current.status in {HubRunStatus.FAILED, HubRunStatus.TIMED_OUT}:
+                        code, retryable = _public_conversation_run_failure(current)
+                        responder.fail(code, retryable=retryable)
+                        return
+                    responder = yield {"status": "pending", "run_id": run_id, "current_status": current.status.value}
+                    continue
                 terminal_response_expected = False
                 if current.status in {HubRunStatus.FAILED, HubRunStatus.TIMED_OUT}:
                     retry_terminal = getattr(application.runtime, "retry_native_terminal_response", None)
@@ -6490,8 +6910,10 @@ class SidecarApplicationRuntime:
                     output_modality = None
                     # Text items can split avatar commands mid-token, just as
                     # the visible output stream does; preserve their boundaries.
+                    expressions = native_expression_reply_supported(expression_root, target=response.reply_target)
                     response_text = "".join(
-                        item.text for item in response.items
+                        native_expression_as_plain_text(item.text) if expressions else item.text
+                        for item in response.items
                         if isinstance(item, ResponseTextItem)
                     )
                     speech_filter = AiAvatarActionOutputFilter(page_context.get("ai_avatar_mode"), page_context.get("ai_avatar_control_profile"))
@@ -6567,6 +6989,7 @@ class SidecarApplicationRuntime:
                             response.response_id, consumer_id=delivery.consumer_id, lease_id=delivery.lease_id,
                             prepared_delivery={"attachments": [speech_attachment.model_dump(mode="json")] if speech_attachment is not None else [], "speech_error": speech_error},
                         )
+                    response_text_start = len(assistant_text)
                     emit_response_items(response)
                     if speech_attachment is not None:
                         _emit_response_item(responder, {"kind": "attachment", "attachment": speech_attachment.model_dump(mode="json")}, artifact_manager=application.llm_core_runtime.artifacts)
@@ -6589,10 +7012,37 @@ class SidecarApplicationRuntime:
                             update_existing=True,
                         )
                         response_history_written = True
-                    application.runtime.ack_response(response.response_id, consumer_id=delivery.consumer_id, lease_id=delivery.lease_id, output_modality=output_modality)
+                    acknowledgement = application.runtime.ack_response(
+                        response.response_id, consumer_id=delivery.consumer_id, lease_id=delivery.lease_id,
+                        output_modality=output_modality,
+                    )
                     if speech_error is not None and response_history_written and history_payload is not None:
                         self._submit_native_speech_failure(application, response, speech_error, history_payload)
                     if response.kind == HubResponseKind.FINAL:
+                        if (desktop_expression_delivery and history is not None and history_payload is not None
+                                and history_payload["history_workspace_id"] == DESKTOP_CONVERSATION_HISTORY_WORKSPACE_ID
+                                and getattr(acknowledgement, "status", None) == ResponseDeliveryStatus.DELIVERED
+                                and trusted_scope.get("host_command_operator") is True and visible_text_admitted()):
+                            final_text = confirmed_native_text("".join(assistant_text[response_text_start:]))
+                            if (final_text is not None and "[[cite:" in final_text
+                                    and native_final_text_block(assistant_blocks) == final_text):
+                                try:
+                                    scope = tuple(trusted_scope[key] for key in (
+                                        "owner_id", "principal_id", "workspace_id", "desktop_session_id",
+                                        "desktop_worker_generation",
+                                    ))
+                                    citations = prove_native_public_citations(
+                                        application, delivery, request_id=request.request_id,
+                                        expected_scope=scope, final_text=final_text,
+                                    )
+                                    if citations and visible_text_admitted():
+                                        history.record_native_public_citations(
+                                            source_workspace_id=scope[2], actor_id=scope[0], session_id=scope[3],
+                                            request_id=request.request_id, delivered_text=final_text, citations=citations,
+                                        )
+                                except Exception:
+                                    # A missing proof never turns an already delivered answer into a failure.
+                                    pass
                         for progress in _emit_tool_progress(
                             application, run_id, responder, seen_progress_records,
                             cot_scope=cot_scope,
@@ -6661,6 +7111,9 @@ class SidecarApplicationRuntime:
                         responder.complete(completed_payload())
                         return
                 if state.status == HubRunStatus.CANCELLED:
+                    if visible_text is not None:
+                        visible_text.invalidate()
+                        emit_visible_text()
                     responder.fail("sidecar.request_cancelled")
                     return
                 if state.status in {
@@ -6691,9 +7144,17 @@ class SidecarApplicationRuntime:
                             if time.monotonic() >= terminal_publication_deadline:
                                 terminal_response_expected = False
                     if not terminal_response_expected:
+                        if visible_text is not None:
+                            visible_text.invalidate()
+                            emit_visible_text()
                         code, retryable = _public_conversation_run_failure(state)
                         responder.fail(code, retryable=retryable)
                         return
+                if visible_text is not None:
+                    if state.status in {HubRunStatus.QUEUED, HubRunStatus.FAILED, HubRunStatus.TIMED_OUT}:
+                        visible_text.invalidate()
+                    emit_visible_text(state.current_invocation_id if state.status == HubRunStatus.RUNNING
+                                      and state.phase == HubRunPhase.CALLING_MODEL else None)
                 responder = yield {"status": "pending", "run_id": run_id,
                                    "current_status": state.status.value}
 
@@ -6710,6 +7171,8 @@ class SidecarApplicationRuntime:
         except Exception:
             responder.fail("beichen.conversation_submit_failed", retryable=True)
         finally:
+            if visible_text is not None:
+                native_text_streams.close(visible_text)
             close_native = getattr(application.runtime, "close_native_conversation", None)
             if run_id is not None and not conversation_succeeded and callable(close_native):
                 close_native(run_id, reason_code=native_closure_reason)
@@ -8288,7 +8751,7 @@ def _native_caption_focus_span(payload: dict[str, Any]) -> tuple[int, int] | Non
         return (len(context) + 2, len(payload["model_text"].rstrip())) if context else None
     projection = payload["activity_context"].get("projection")
     surface = projection.get("surface") if isinstance(projection, dict) else None
-    if not isinstance(surface, dict) or surface.get("surface_id") != "system:vision_control:active_poll":
+    if not isinstance(surface, dict) or surface.get("surface_id") != VISION_OBSERVER_SURFACE_ID:
         # An attachment-only turn can still have UI context, but has no user question.
         return (0, 0) if context else None
     # An active poll without a verified image and exact goal never forwards its full prompt.
@@ -8319,15 +8782,18 @@ def _native_caption_focus_span(payload: dict[str, Any]) -> tuple[int, int] | Non
     return (start, end) if 0 < start < end < len(context) else (0, 0)
 
 
-def _native_tts_reply_policy_applies(payload: dict[str, Any]) -> bool:
-    """Apply interactive reply preferences, never background/context-only requests."""
+def _native_surface_id(payload: dict[str, Any]) -> str | None:
     projection = payload["activity_context"].get("projection")
     surface = projection.get("surface") if isinstance(projection, dict) else None
-    if isinstance(surface, dict):
-        surface_id = surface.get("surface_id")
-        if isinstance(surface_id, str) and surface_id in NATIVE_TTS_SILENT_SURFACE_IDS:
-            return False
-    return bool(payload["text"].strip() or payload["attachments"])
+    surface_id = surface.get("surface_id") if isinstance(surface, dict) else None
+    return surface_id if isinstance(surface_id, str) else None
+
+
+def _native_tts_reply_policy_applies(payload: dict[str, Any]) -> bool:
+    """Apply interactive reply preferences, never background/context-only requests."""
+    return _native_surface_id(payload) not in NATIVE_TTS_SILENT_SURFACE_IDS and bool(
+        payload["text"].strip() or payload["attachments"],
+    )
 
 
 def _require_native_interaction(application, payload) -> None:
@@ -8353,6 +8819,9 @@ def _validate_conversation_payload(
     allowed_root: Path | None = None,
     describe_borrowed=None,
     allow_vision_capture_modes: bool = False,
+    allow_vision_observer: bool = False,
+    reserve_vision_observer_surface: bool = False,
+    native_stream_owner: str | None = None,
 ) -> dict[str, Any]:
     required = {
         "text",
@@ -8373,6 +8842,7 @@ def _validate_conversation_payload(
         "speech_voice_id",
         "interaction_response",
         "history_workspace_id",
+        "native_visible_text_stream",
     }
     if not required.issubset(payload) or not set(payload).issubset(allowed):
         raise ValueError("beichen.conversation_payload_invalid")
@@ -8430,10 +8900,37 @@ def _validate_conversation_payload(
         actor_id=actor_id,
         workspace_id=workspace_id,
         session_id=session_id,
+        allow_vision_observer=allow_vision_observer,
     )
+    vision_observer = vision_observer_requested(trusted_host_scope)
+    projection = activity_context.get("projection")
+    surface = projection.get("surface") if isinstance(projection, dict) else None
+    observer_surface = isinstance(surface, dict) and surface.get("surface_id") == VISION_OBSERVER_SURFACE_ID
+    if (reserve_vision_observer_surface or allow_vision_observer) and observer_surface and not vision_observer:
+        raise ValueError(VISION_OBSERVER_SCOPE_INVALID)
+    native_visible_text_stream = payload.get("native_visible_text_stream") is True
+    if "native_visible_text_stream" in payload and (
+        not native_visible_text_stream or actor_id != native_stream_owner or trusted_host_scope is None
+        or trusted_host_scope.get("host_command_operator") is not True or vision_observer or observer_surface
+        or history_workspace_id != DESKTOP_CONVERSATION_HISTORY_WORKSPACE_ID
+        or isinstance(surface, dict) and surface.get("surface_id") == "desktop:agent-bridge"
+        or interaction_response is not None and interaction_response["decision"] == InteractionDecision.CANCELLED
+    ):
+        raise ValueError("beichen.conversation_visible_text_scope_invalid")
+    if vision_observer:
+        if (
+            text != "" or raw_attachments or len(raw_context_attachments) != 1 or not context_text.strip()
+            or speech_input is not False or speech_output is not False or speech_voice_id is not None
+            or interaction_response is not None or not isinstance(projection, dict)
+            or not isinstance(surface, dict) or surface.get("kind") != "system_surface"
+            or not observer_surface
+            or not isinstance(projection.get("fields"), list) or len(projection["fields"]) != 2
+        ):
+            raise ValueError(VISION_OBSERVER_SCOPE_INVALID)
     combined_attachments = _validate_conversation_attachments(
         [*raw_attachments, *raw_context_attachments], allowed_root=allowed_root,
         describe_borrowed=describe_borrowed if trusted_host_scope is not None else None,
+        allow_native_note_signature=describe_borrowed is not None and trusted_host_scope is not None and not vision_observer,
     )
     if "vision_capture_modes" in payload:
         modes = payload["vision_capture_modes"]
@@ -8511,7 +9008,7 @@ def _validate_conversation_payload(
         or trusted_host_scope is None
     ):
         raise ValueError("beichen.conversation_history_scope_invalid")
-    return {
+    validated = {
         "text": text,
         "context_text": context_text,
         "session_id": session_id,
@@ -8527,7 +9024,25 @@ def _validate_conversation_payload(
         "speech_voice_id": speech_voice_id.strip() if speech_voice_id else None,
         "interaction_response": interaction_response,
         "trusted_host_scope": trusted_host_scope,
+        "native_visible_text_stream": native_visible_text_stream,
     }
+    if vision_observer:
+        capture = context_attachments[0]
+        locator = capture.locators[0]
+        if (
+            capture.media_type != AttachmentMediaType.IMAGE or capture.mime_type != "image/png"
+            or locator.kind != AttachmentLocatorKind.LOCAL_PATH or not locator.temporary
+            or payload.get("vision_capture_modes") != {capture.attachment_id: "vision_only"}
+            or _native_caption_focus_span(validated) == (0, 0)
+        ):
+            raise ValueError(VISION_OBSERVER_SCOPE_INVALID)
+        try:
+            with Path(locator.value).open("rb") as stream:
+                if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+                    raise ValueError(VISION_OBSERVER_SCOPE_INVALID)
+        except OSError as error:
+            raise ValueError(VISION_OBSERVER_SCOPE_INVALID) from error
+    return validated
 
 
 def _validate_native_trusted_host_scope(
@@ -8536,10 +9051,11 @@ def _validate_native_trusted_host_scope(
     actor_id: str,
     workspace_id: str,
     session_id: str,
+    allow_vision_observer: bool = False,
 ) -> dict[str, object] | None:
     if value is None:
         return None
-    if not isinstance(value, dict) or trusted_desktop_capture_scope(value) is None:
+    if not isinstance(value, dict) or trusted_desktop_capture_scope(value, allow_vision_observer=allow_vision_observer) is None:
         raise ValueError("beichen.conversation_host_scope_invalid")
     generation = value.get("desktop_worker_generation")
     if (
@@ -8563,7 +9079,7 @@ def _validate_conversation_interaction_response(
     if value is None:
         return None
     required = {"run_id", "interaction_id", "kind"}
-    allowed = {*required, "decision"}
+    allowed = {*required, "decision", "decision_feedback"}
     if (
         not isinstance(value, dict)
         or not required.issubset(value)
@@ -8581,6 +9097,9 @@ def _validate_conversation_interaction_response(
         decision = (
             InteractionDecision(raw_decision) if raw_decision is not None else None
         )
+        from .interaction_answers import validate_decision_feedback
+
+        decision_feedback = validate_decision_feedback(value.get("decision_feedback"), decision)
     except (TypeError, ValueError) as exc:
         raise ValueError("beichen.interaction_response_invalid") from exc
     if (
@@ -8598,6 +9117,7 @@ def _validate_conversation_interaction_response(
         "interaction_id": interaction_id,
         "kind": kind,
         "decision": decision,
+        **({"decision_feedback": decision_feedback} if decision_feedback is not None else {}),
     }
 
 
@@ -8660,29 +9180,6 @@ def _conversation_diagnostics_not_found(flow: str) -> dict[str, object]:
         "browser_lifecycle": [],
         "journal_mutations": [],
     }
-
-
-def _conversation_diagnostics_source_event(
-    record: Any,
-    *,
-    request_id: str,
-    flow: str,
-) -> InboundEvent | None:
-    if flow == "message":
-        event = record.root_event
-        return (
-            event
-            if event.event_type == EventType.MESSAGE
-            and event.source.external_event_id == request_id
-            else None
-        )
-    for event in reversed(record.interaction_events):
-        if (
-            event.event_type == EventType.INTERACTION_RESPONSE
-            and event.source.external_event_id == request_id
-        ):
-            return event
-    return None
 
 
 def _conversation_diagnostics_scope_matches(
@@ -9253,7 +9750,7 @@ def _conversation_debug_source(
     if not _valid_identifier(workspace_id):
         return None
     for flow in ("message", "interaction"):
-        source = _conversation_diagnostics_source_event(record, request_id=request_id, flow=flow)
+        source = conversation_source_event(record, request_id=request_id, flow=flow)
         if (
             source is not None
             and source.session.session_id == query["session_id"]
@@ -9378,6 +9875,7 @@ def _validate_conversation_attachments(
     *,
     allowed_root: Path | None,
     describe_borrowed=None,
+    allow_native_note_signature: bool = False,
 ) -> list[AttachmentReference]:
     from .framework_content import public_metadata
     if not isinstance(value, list) or len(value) > MAX_CONVERSATION_ATTACHMENTS:
@@ -9403,7 +9901,8 @@ def _validate_conversation_attachments(
         if borrowed:
             if set(item) != required_fields | {"source_kind"} or not callable(describe_borrowed):
                 raise ValueError("beichen.attachment_unavailable")
-        elif "local_path" not in item or not set(item).issubset(required_fields | {"local_path", "capture_origin", "metadata"}):
+        elif ("local_path" not in item or not set(item).issubset(required_fields | {
+                "local_path", "capture_origin", "metadata", NATIVE_NOTE_SIGNATURE})):
             raise ValueError("beichen.attachment_invalid")
         attachment_id = item.get("attachment_id")
         transfer_id = item.get("transfer_id")
@@ -9415,6 +9914,12 @@ def _validate_conversation_attachments(
         local_path = item.get("local_path")
         capture_origin = item.get("capture_origin")
         image_metadata = public_metadata(item.get("metadata", {}))
+        note_signature = item.get(NATIVE_NOTE_SIGNATURE)
+        if NATIVE_NOTE_SIGNATURE in item and (
+            not allow_native_note_signature or media_kind not in {"file", "image"}
+            or not isinstance(note_signature, str) or re.fullmatch(r"[0-9a-f]{64}", note_signature) is None
+        ):
+            raise ValueError("beichen.attachment_invalid")
         if image_metadata and media_kind != "image":
             raise ValueError("beichen.attachment_invalid")
         if (
@@ -9489,7 +9994,8 @@ def _validate_conversation_attachments(
                         kind=AttachmentLocatorKind.NATIVE_BORROWED_FILE if borrowed else AttachmentLocatorKind.LOCAL_PATH,
                         value=str(resolved),
                         temporary=temporary,
-                        metadata={"transfer_id": transfer_id},
+                        metadata={"transfer_id": transfer_id,
+                                  **({NATIVE_NOTE_SIGNATURE: note_signature} if note_signature is not None else {})},
                     )
                 ],
                 metadata={
@@ -10506,6 +11012,7 @@ def _emit_response_item(
             "prompt": str(item.get("prompt") or ""),
             "subject": item.get("subject"),
             "expected_format": item.get("expected_format"),
+            **({"options": item["options"]} if kind == "input_request" and item.get("options") else {}),
             "expires_at_unix_ms": expires_at_unix_ms,
             "metadata": item.get("metadata") or {},
         }

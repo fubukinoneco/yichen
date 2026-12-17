@@ -168,6 +168,9 @@ pub fn invoke(
         return match invocation.result {
             Ok(result)=>{
                 crate::remote_capability_commands::complete_attachment_send_retention(&app,&scope,&request.payload,&result);
+                crate::interconnect_debug::record_server_conversation_result(
+                    true, &request.payload, &result, invocation.confirmed_by_receipt, &trace.trace_id,
+                );
                 succeeded(trace,request.command_id,result)
             },
             Err(code)=>{
@@ -188,6 +191,9 @@ pub fn invoke(
         && let Ok(Some(scope))=identity.authenticated_interconnect_scope() {
         crate::remote_capability_commands::complete_attachment_receipt_retention(&app,&scope,&request.payload,&result);
     }
+    crate::interconnect_debug::record_server_conversation_result(
+        true, &request.payload, &result, false, &trace.trace_id,
+    );
     let response = succeeded(trace, request.command_id, result)?;
     if crate::remote_capability_commands::is_managed_server_session(&request.payload)
         && let Some(origin) = origin {

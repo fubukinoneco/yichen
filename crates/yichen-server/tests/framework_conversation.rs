@@ -31,6 +31,9 @@ use yichen_server::{
     ServerWorkspaceRecord, ServerWorkspaceState, server_migration_set,
 };
 
+#[path = "fixtures/legacy_threads.rs"]
+mod legacy_threads;
+
 #[derive(Default)]
 struct MemorySecrets(Mutex<BTreeMap<String, Vec<u8>>>);
 
@@ -328,7 +331,10 @@ fn run_framework_scenario(upgrade: bool) {
                 ).expect("legacy human messages gain no native source or relay authority").get::<_, i64>(0),
                 0,
             );
-            assert_eq!(snapshot(&mut client, "conversation_threads"), old_threads);
+            legacy_threads::assert_session_upgrade(
+                &old_threads,
+                &snapshot(&mut client, "conversation_threads"),
+            );
             assert_eq!(
                 client
                     .query_one(

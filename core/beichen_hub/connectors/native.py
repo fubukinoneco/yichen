@@ -3,9 +3,10 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 
-from ..capture_evidence import trusted_desktop_capture_scope
+from ..capture_evidence import VISION_OBSERVER_SCOPE_KEY, trusted_desktop_capture_scope
 from ..contracts import (
     AttachmentReference,
+    ActorKind,
     ConnectorManifest,
     ConnectorSource,
     ConnectorTrustLevel,
@@ -21,7 +22,9 @@ from ..contracts import (
     PayloadPart,
     PayloadPartType,
     ReplyPolicy,
+    ReplyTarget,
     RoutingPolicy,
+    SessionScope,
     StandardActor,
     StandardActorKind,
     StandardInformation,
@@ -38,6 +41,8 @@ NATIVE_RUNTIME_ADAPTER = "native_frontend"
 NATIVE_RUNTIME_INSTANCE_ID = "native-default"
 NATIVE_DESKTOP_SESSION_ID = "desktop-conversation"
 NATIVE_CAPTION_FOCUS_SPAN = "beichen_native_caption_focus_span"
+_NATIVE_EXPRESSION_REPLY = "beichen_native_reply_expression"
+_NATIVE_EXPRESSION_VERSION = "yc1"
 
 _VISIBLE_PAGE_CONTEXT_LIMITS = {
     "page_name": 256,
@@ -48,6 +53,67 @@ _VISIBLE_PAGE_CONTEXT_LIMITS = {
 }
 _INTERNAL_HINT_CODE_LIMIT = 128
 _INTERNAL_HINT_TEXT_LIMIT = 512
+
+
+def _matches_desktop_reply(event: InboundEvent, target: ReplyTarget | None) -> bool:
+    return (
+        target is not None
+        and target.adapter == NATIVE_RUNTIME_ADAPTER
+        and target.instance_id == NATIVE_RUNTIME_INSTANCE_ID
+        and target.metadata.get("connector_id") == NATIVE_CONNECTOR_ID
+        and target.address.get("scope") == "direct"
+        and target.address.get("session_id") == event.session.session_id
+        and target.address.get("actor_id") == event.actor.external_id
+    )
+
+
+def _trusted_desktop_reply(event: InboundEvent) -> ReplyTarget | None:
+    target = event.reply_target
+    scope = event.source.metadata.get("beichen_trusted_host_scope")
+    source = event.source.metadata.get("source")
+    source_metadata = source.get("metadata") if isinstance(source, dict) else None
+    if (
+        event.source.adapter != NATIVE_RUNTIME_ADAPTER
+        or event.source.instance_id != NATIVE_RUNTIME_INSTANCE_ID
+        or event.source.module_id != NATIVE_CONNECTOR_ID
+        or event.actor.kind != ActorKind.USER
+        or event.session.scope != SessionScope.DIRECT
+        or not event.direct_user_interaction
+        or not _matches_desktop_reply(event, target)
+        or trusted_desktop_capture_scope(scope) is None
+        or scope["principal_id"] != event.actor.external_id
+        or scope["desktop_session_id"] != event.session.session_id
+        or not isinstance(source_metadata, dict)
+        or source_metadata.get("workspace_id") != scope["workspace_id"]
+    ):
+        return None
+    return target
+
+
+def bind_native_expression_reply(event: InboundEvent) -> InboundEvent:
+    """Stamp the confirmed ordinary desktop delivery, not the generic native connector."""
+    target = _trusted_desktop_reply(event)
+    if target is None or event.event_type not in {EventType.MESSAGE, EventType.INTERACTION_RESPONSE}:
+        return event
+    return event.model_copy(update={"reply_target": target.model_copy(update={
+        "metadata": {**target.metadata, _NATIVE_EXPRESSION_REPLY: _NATIVE_EXPRESSION_VERSION},
+    })})
+
+
+def native_expression_reply_supported(
+    root_event: InboundEvent | None, *, target: ReplyTarget | None = None,
+) -> bool:
+    if root_event is None or root_event.event_type != EventType.MESSAGE:
+        return False
+    root_target = _trusted_desktop_reply(root_event)
+    if root_target is None or root_target.metadata.get(_NATIVE_EXPRESSION_REPLY) != _NATIVE_EXPRESSION_VERSION:
+        return False
+    # Continuation can have a different reply-to message, but not a different
+    # output channel, principal, or desktop conversation.
+    return target is None or (
+        _matches_desktop_reply(root_event, target)
+        and target.metadata.get(_NATIVE_EXPRESSION_REPLY) == _NATIVE_EXPRESSION_VERSION
+    )
 
 
 def _visible_page_context(page_context: object) -> dict[str, object]:
@@ -208,10 +274,11 @@ class NativeInteractionConnector:
                 raise ValueError("native workspace id is invalid")
             source_metadata["workspace_id"] = workspace_id
         channel_actor_id = actor_id
+        vision_observer = False
         if trusted_host_scope is not None:
             principal_id = trusted_host_scope.get("principal_id")
             if (
-                trusted_desktop_capture_scope(trusted_host_scope) is None
+                trusted_desktop_capture_scope(trusted_host_scope, allow_vision_observer=True) is None
                 or trusted_host_scope.get("owner_id") != actor_id
                 or not isinstance(principal_id, str)
                 or not principal_id.strip()
@@ -221,6 +288,7 @@ class NativeInteractionConnector:
             ):
                 raise ValueError("native trusted host scope is invalid")
             channel_actor_id = principal_id
+            vision_observer = trusted_host_scope.get(VISION_OBSERVER_SCOPE_KEY) is True
         visible_context = _visible_page_context(page_context)
         control_context = {
             key: value for key, value in visible_context.items()
@@ -310,14 +378,14 @@ class NativeInteractionConnector:
                 },
             ),
             payload_parts=payload_parts,
-            direct_user_interaction=True,
+            direct_user_interaction=not vision_observer,
             input_modality=(
                 InteractionInputModality(input_modality)
                 if input_modality is not None
                 else None
             ),
-            reply_policy=ReplyPolicy.SHOULD_REPLY,
-            memory_policy=MemoryPolicy.WRITE,
+            reply_policy=ReplyPolicy.DEFERRED_REPLY if vision_observer else ReplyPolicy.SHOULD_REPLY,
+            memory_policy=MemoryPolicy.IGNORE if vision_observer else MemoryPolicy.WRITE,
             routing_policy=RoutingPolicy(
                 session_id=session_id,
                 control_mode=control_mode,
@@ -392,6 +460,8 @@ class NativeInteractionConnector:
         if trusted_host_scope is not None:
             event = event.model_copy(
                 update={
+                    # The observer executes in the same runtime but has no ordinary reply.
+                    **({"reply_target": None} if trusted_host_scope.get(VISION_OBSERVER_SCOPE_KEY) is True else {}),
                     "source": event.source.model_copy(
                         update={
                             "metadata": {
@@ -429,13 +499,20 @@ class NativeInteractionConnector:
         external_event_id: str | None = None,
         trusted_host_scope: dict[str, object] | None = None,
         decision: InteractionDecision | None = None,
+        decision_feedback: str | None = None,
         input_modality: str | None = None,
         internal_hints: list[tuple[str, str]] | None = None,
         caption_focus_span: tuple[int, int] | None = None,
         event_submitter: Callable[[InboundEvent], SubmissionResult] | None = None,
     ) -> dict:
+        if trusted_host_scope is not None and VISION_OBSERVER_SCOPE_KEY in trusted_host_scope:
+            raise ValueError("native vision observer cannot submit an interaction")
+        from ..interaction_answers import native_decision_text, validate_decision_feedback
+
+        decision_feedback = validate_decision_feedback(decision_feedback, decision)
         visible_text = text.strip()
-        seed_text = visible_text or f"interaction response: {interaction_kind.value}"
+        reply_text = native_decision_text(decision, decision_feedback) if decision is not None else None
+        seed_text = reply_text or visible_text or f"interaction response: {interaction_kind.value}"
         information = self.text_information(
             text=seed_text,
             channel_id=channel_id,
@@ -482,6 +559,8 @@ class NativeInteractionConnector:
             interaction_kind=interaction_kind,
             content=content,
             decision=decision,
+            decision_feedback=decision_feedback,
+            reply_text=reply_text,
         )
         event = event.model_copy(
             update={

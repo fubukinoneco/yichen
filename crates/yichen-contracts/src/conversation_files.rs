@@ -141,6 +141,8 @@ wire! { pub struct ServerConversationFileMessageSendRequestV1 {
 wire! { pub struct PersonalConversationFilePublishArgumentsV1 {
     pub conversation_id: String,
     pub mutation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<String>,
     pub text: String,
     pub files: Vec<ConversationFileAttachmentV1>,
 } }

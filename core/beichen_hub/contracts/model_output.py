@@ -5,6 +5,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, field_validator, model_validator
 
+from .interaction import InteractionOptions
+
 from .common import (
     ContractModel,
     InvocationId,
@@ -88,6 +90,7 @@ class InputRequestItem(ContractModel):
     interaction_id: WaitId = Field(default_factory=new_wait_id)
     prompt: str = Field(min_length=1)
     expected_format: dict[str, Any] | None = None
+    options: InteractionOptions = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("expected_format", "metadata")

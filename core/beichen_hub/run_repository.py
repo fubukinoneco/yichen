@@ -7,7 +7,8 @@ from typing import Any, Callable, Protocol, runtime_checkable
 from pydantic import Field, field_validator
 
 from .capture_evidence import trusted_desktop_capture_scope
-from .confirmation_policy import ConfirmationPolicy
+from .vision_observer import vision_observer_event_scope
+from .confirmation_policy import ConfirmationPolicy, same_interaction_actor, same_interaction_session
 from .contracts import (
     ConfirmationAuthorization,
     EventType,
@@ -96,6 +97,16 @@ class RunRecord:
     admission_ack_key: AdmissionAckKey | None = None
     admission_ack_confirmed: bool = False
     admission_ack_classified: bool = False
+    wait_model_binding: str | None = None
+
+    def matches_response(self, response: HubResponse, event: InboundEvent) -> bool:
+        """Mirror the publisher: a resumed Run replies to its triggering event."""
+        return (
+            response.run_id == self.state.run_id
+            and (not isinstance(event.payload, InteractionResponsePayload) or event.payload.run_id == self.state.run_id)
+            and response.inbound_event_id == event.event_id
+            and response.reply_target == (event.reply_target or self.root_event.reply_target)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +202,9 @@ NATIVE_RESPONSE_CLOSURE_REASONS = frozenset(
 
 def is_native_default_run(record: RunRecord, *, owner_id: str | None = None) -> bool:
     event = record.root_event
+    observer = vision_observer_event_scope(event)
+    if observer is not None:
+        return owner_id is None or observer["owner_id"] == owner_id
     target = event.reply_target
     native = (
         event.source.adapter == "native_frontend"
@@ -304,6 +318,7 @@ class RunRepository(Protocol):
         *,
         expected_revision: int,
         state: HubRunState,
+        wait_model_binding: str | None = None,
         generation: int | None = None,
         lease_id: str | None = None,
     ) -> RunRecord:
@@ -575,6 +590,7 @@ class InMemoryRunRepository:
         *,
         expected_revision: int,
         state: HubRunState,
+        wait_model_binding: str | None = None,
         generation: int | None = None,
         lease_id: str | None = None,
     ) -> RunRecord:
@@ -583,6 +599,7 @@ class InMemoryRunRepository:
             expected_revision=expected_revision,
             state=state,
             terminal_response_intent=None,
+            wait_model_binding=wait_model_binding,
             generation=generation,
             lease_id=lease_id,
         )
@@ -612,6 +629,7 @@ class InMemoryRunRepository:
         *,
         expected_revision: int,
         state: HubRunState,
+        wait_model_binding: str | None = None,
         terminal_response_intent: TerminalResponseIntent | None,
         generation: int | None,
         lease_id: str | None,
@@ -646,6 +664,7 @@ class InMemoryRunRepository:
             updated = replace(
                 record,
                 state=state,
+                wait_model_binding=wait_model_binding if state.pending_interaction is not None else None,
                 terminal_response_intent=terminal_response_intent,
                 execution_lease_id=(
                     record.execution_lease_id
@@ -782,7 +801,9 @@ class InMemoryRunRepository:
             InteractionKind.CONFIRMATION: HubRunStatus.WAITING_FOR_CONFIRMATION,
         }[payload.interaction_kind]
         if (
-            event.session.session_id != record.root_event.session.session_id
+            not same_interaction_session(record.root_event, event)
+            or (payload.interaction_kind == InteractionKind.INPUT
+                and not same_interaction_actor(record.root_event, event))
             or record.state.status != expected_status
             or pending is None
             or pending.interaction_id != payload.interaction_id

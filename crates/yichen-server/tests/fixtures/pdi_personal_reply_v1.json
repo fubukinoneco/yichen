@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "base_request": {
+    "conversation_id": "11111111111111111111111111111111",
+    "mutation_id": "22222222222222222222222222222222",
+    "body": "Hello \u6c49\u5b57 \ud83d\ude00",
+    "author": {
+      "actor_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "actor_kind": "human",
+      "display_name": "Owner",
+      "source_device_id": "cccccccccccccccccccccccccccccccc",
+      "source_workspace_id": "phone-local",
+      "avatar_data_url": null
+    }
+  },
+  "reply_to_message_id": "33333333333333333333333333333333",
+  "content_v1": {
+    "version": 1,
+    "parts": [
+      {
+        "kind": "text",
+        "part_id": "body",
+        "text": "Hello "
+      },
+      {
+        "kind": "attachment",
+        "part_id": "photo",
+        "attachment": {
+          "display_name": "photo.png",
+          "metadata": {},
+          "media_ref": {
+            "version": 1,
+            "media_id": "44444444444444444444444444444444",
+            "sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+            "byte_length": 1,
+            "mime_type": "image/png",
+            "width": 1,
+            "height": 1,
+            "animated": false
+          }
+        }
+      }
+    ]
+  },
+  "content_request_body": "Hello [\u56fe\u7247\uff1aphoto.png]",
+  "files_v1": [
+    {
+      "file_ref": {
+        "version": 1,
+        "file_id": "66666666666666666666666666666666",
+        "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+        "byte_length": 0,
+        "mime_type": "application/octet-stream"
+      },
+      "display_name": "README"
+    }
+  ],
+  "file_request_body": "Hello\n[\u6587\u4ef6\uff1aREADME]",
+  "request_fingerprints": {
+    "without_reply": {
+      "text": "081c1285ee8b4d6245d19788d2dd0c218d264af3b4e84cbad5cd210a0bef1012",
+      "content": "be0d86dedc232180446b1f3997ddd9c8d954a81a07bd8211cf53f0c61dc2cb23",
+      "files": "087f52e485f3a489c83980f5c3204f2ccb717d833944a69b1868b94ab4ff6637"
+    },
+    "with_reply": {
+      "text": "e4074b6d22641915d2611e3094db68665387ec2509169b5d3075c0daa8c6b7ff",
+      "content": "4407742aae1783eaaed3e085e7f7e1cc10752bacf5afbd203c2cf778bf6e334e",
+      "files": "04de927607943f399c97a92af89b5280d349c2a160c51c6694d56dce39eb0208"
+    }
+  }
+}

@@ -5,7 +5,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -48,6 +48,7 @@ from .errors import (
 )
 from .runtime_config import HubRuntimeConfig
 from .processor import current_run_model_scope
+from .native_text_stream import NativeTextStream, NativeTextStreams
 
 if TYPE_CHECKING:
     from .xingshi_graph.recorder import XingshiRecorder
@@ -190,6 +191,8 @@ class _PendingInvocation:
     abandon_message: str | None = None
     abandoned_event_count: int = 0
     external_sink: Callable[[LLMEvent], None] | None = None
+    native_text: NativeTextStream | None = None
+    native_delta_observed: bool = False
     trace_lane: _BeichenTraceLane | None = None
     preparing_trace: bool = False
 
@@ -328,6 +331,7 @@ class LLMCoreGateway:
         self._trace_lane: _BeichenTraceLane | None = None
         self._trace_worker: threading.Thread | None = None
         self._trace_sealed = False
+        self.native_text_streams = NativeTextStreams()
         self._diagnostics = _Diagnostics(
             orphans=deque(maxlen=self._config.llm_orphan_history_limit)
         )
@@ -496,9 +500,15 @@ class LLMCoreGateway:
         invocation_id: InvocationId | None = None,
         execution: CoreExecution | None = None,
         _external_sink: Callable[[LLMEvent], None] | None = None,
+        _native_text: NativeTextStream | None = None,
     ) -> InvocationHandle:
         if (run_id is None) != (_external_sink is not None):
             raise ValueError("a model submission must have one execution owner")
+        if _native_text is not None and (
+            _native_text.run_id != run_id or execution is None or execution.private
+            or not execution.native_chat_stream or not request.stream
+        ):
+            raise ValueError("a native body preview must belong to its original chat invocation")
         run_scope = current_run_model_scope(run_id) if run_id is not None else None
         if execution is None and run_scope is not None:
             snapshot = run_scope.model_snapshot.routes
@@ -507,10 +517,10 @@ class LLMCoreGateway:
             execution = CoreExecution(snapshot, still_authorized=lambda: not run_scope.is_cancelled())
         with self._lifecycle_lock:
             self._ensure_accepting()
-            if request.stream and _external_sink is None:
+            if request.stream and _external_sink is None and _native_text is None:
                 raise HubRuntimeError(
                     HUB_LLM_STREAMING_UNSUPPORTED,
-                    "The first-stage LLM gateway supports non-streaming requests only.",
+                    "Streaming requires a separately admitted local consumer.",
                 )
             invocation_id = invocation_id or new_invocation_id()
             if run_id is None:
@@ -545,6 +555,7 @@ class LLMCoreGateway:
                 handle=handle,
                 events=deque(),
                 external_sink=_external_sink,
+                native_text=_native_text,
             )
             with self._pending_lock:
                 if invocation_id in self._pending:
@@ -647,6 +658,8 @@ class LLMCoreGateway:
         return pending.handle
 
     def _discard_pending(self, pending: _PendingInvocation) -> None:
+        if pending.native_text is not None:
+            pending.native_text.abandon(pending.invocation_id)
         with self._pending_lock:
             if self._pending.get(pending.invocation_id) is pending:
                 self._pending.pop(pending.invocation_id)
@@ -674,16 +687,36 @@ class LLMCoreGateway:
         timeout: float | None = None,
         cancellation_check: CancellationCheck | None = None,
         execution: CoreExecution | None = None,
+        _allow_native_text: bool = False,
     ) -> LLMInvocationResult:
         run_scope = current_run_model_scope(run_id)
         if cancellation_check is None and run_scope is not None:
             cancellation_check = run_scope.is_cancelled
-        handle = self.submit(
-            request,
-            run_id=run_id,
-            invocation_id=invocation_id,
-            execution=execution,
-        )
+        native_text = None
+        if _allow_native_text and run_scope is not None and isinstance(self._core, LLMCoreRuntime):
+            ingress_id = run_scope.trigger_event.source.external_event_id
+            snapshot = run_scope.model_snapshot.routes
+            if ingress_id and snapshot is not None and (execution is None or not execution.private):
+                candidate = self.native_text_streams.find(run_id, ingress_id)
+                if candidate is not None:
+                    stream_request = request.model_copy(update={"stream": True})
+                    authority = self._core.native_chat_stream_authority(snapshot, stream_request)
+                    if authority is not None:
+                        invocation_id = invocation_id or new_invocation_id()
+                        if candidate.begin(invocation_id, lambda: not run_scope.is_cancelled() and authority()):
+                            native_text, request = candidate, stream_request
+                            execution = (CoreExecution(snapshot, still_authorized=lambda: not run_scope.is_cancelled(),
+                                                       native_chat_stream=True) if execution is None else
+                                         replace(execution, native_chat_stream=True))
+        try:
+            handle = self.submit(
+                request, run_id=run_id, invocation_id=invocation_id, execution=execution,
+                **({"_native_text": native_text} if native_text is not None else {}),
+            )
+        except BaseException:
+            if native_text is not None and invocation_id is not None:
+                native_text.abandon(invocation_id)
+            raise
         configured_timeout = self._dynamic_invocation_timeout(request)
         wait_seconds = (
             configured_timeout
@@ -916,7 +949,21 @@ class LLMCoreGateway:
                 pending.handle._bind_task_id(event.task_id)
 
             external_sink = pending.external_sink
-            if external_sink is None:
+            observe_trace = True
+            if (native := pending.native_text) is not None:
+                if not pending.abandoned:
+                    try:
+                        native.receive(pending.invocation_id, event)
+                    except Exception:
+                        native.abandon(pending.invocation_id)
+                if event.event_type == LLMEventType.STREAM_DELTA:
+                    # Keep first-delta timing, never provisional provider text.
+                    observe_trace = not pending.native_delta_observed
+                    pending.native_delta_observed = True
+                if event.event_type in {LLMEventType.STREAM_DELTA, LLMEventType.STREAM_ITEM_ADDED,
+                                        LLMEventType.STREAM_RESET}:
+                    event = event.model_copy(update={"data": {}})
+            if external_sink is None and observe_trace:
                 if len(pending.events) >= self._config.llm_event_history_limit:
                     pending.events.popleft()
                     pending.dropped_event_count += 1
@@ -925,7 +972,7 @@ class LLMCoreGateway:
                 LLMEventType.TASK_COMPLETED,
                 LLMEventType.TASK_FAILED,
             }
-            if not pending.abandoned and (lane := pending.trace_lane) is not None:
+            if observe_trace and not pending.abandoned and (lane := pending.trace_lane) is not None:
                 assert pending.run_id is not None
                 if lane.offer(_TraceEvent(pending.run_id, pending.invocation_id, event, terminal)):
                     if terminal:
@@ -1052,6 +1099,8 @@ class LLMCoreGateway:
             pending.abandon_message = message
             handle = pending.handle
             task_id = pending.task_id
+            if pending.native_text is not None:
+                pending.native_text.abandon(invocation_id)
         core_cancelled = False
         cancel_error: str | None = None
         if task_id is not None:
@@ -1084,6 +1133,8 @@ class LLMCoreGateway:
             for item in pending:
                 self._release_trace_slot(item)
         for item in pending:
+            if item.native_text is not None:
+                item.native_text.abandon(item.invocation_id)
             item.handle._set_error(HubRuntimeError(code, message))
             self._observe(
                 {

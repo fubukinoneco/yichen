@@ -267,7 +267,7 @@ fn safe_directory(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_dir() && safe_file_metadata(&metadata))
 }
 
-fn safe_existing_ancestors(path: &Path) -> bool {
+pub(crate) fn safe_existing_ancestors(path: &Path) -> bool {
     path.is_absolute()
         && path.ancestors().all(|ancestor| {
             fs::symlink_metadata(ancestor).is_ok_and(|metadata| safe_file_metadata(&metadata))

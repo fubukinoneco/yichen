@@ -333,7 +333,7 @@ fn personal_media_reuses_snapshot_with_exact_publication_pins_and_receipts() {
                 .kind(),
             ServerConversationErrorKind::AccessDenied
         );
-        let mut published = vec![];
+        let mut published: Vec<yichen_server::PersonalConversationContentMessageV1> = vec![];
         for (index, (thread, mutation)) in [
             (&host_scope.public_conversation_id, "00000000000000000000000000000002"),
             (&host_scope.public_conversation_id, "00000000000000000000000000000003"),
@@ -366,7 +366,17 @@ fn personal_media_reuses_snapshot_with_exact_publication_pins_and_receipts() {
                 ServerConversationErrorKind::AccessDenied,
                 "another allowed participant cannot borrow the uploader's publication"
             );
-            let request = publication(&phone, thread, mutation, &content);
+            let mut request = publication(&phone, thread, mutation, &content);
+            if index == 2 {
+                // Both conversations are visible to this device, but their
+                // exact publication pins cannot authorize a cross-thread quote.
+                request.request.reply_to_message_id = Some(published[0].message.message_id.clone());
+                assert_eq!(store.personal_content_publish(&phone, &NativeFixture, &request, now + 1)
+                    .unwrap_err().kind(), ServerConversationErrorKind::NotFound);
+                request.request.reply_to_message_id = None;
+            } else if index % 2 == 1 {
+                request.request.reply_to_message_id = Some(published[index - 1].message.message_id.clone());
+            }
             let expected_sha = pdi_relay_canonical_sha256(&request).unwrap();
             let committed = store
                 .personal_content_publish(&phone, &NativeFixture, &request, now + 2)
@@ -400,6 +410,13 @@ fn personal_media_reuses_snapshot_with_exact_publication_pins_and_receipts() {
             assert_eq!(request_fingerprint, expected_sha);
             assert_eq!(message.content, content);
             assert_eq!(message.message.body, content.legacy_body());
+            assert_eq!(message.message.reply_to_message_id, request.request.reply_to_message_id);
+            if request.request.reply_to_message_id.is_some() {
+                let mut changed = request.clone();
+                changed.request.reply_to_message_id = None;
+                assert_eq!(store.personal_content_publish(&phone, &NativeFixture, &changed, now + 5)
+                    .unwrap_err().kind(), ServerConversationErrorKind::IdempotencyConflict);
+            }
             let download = download(thread, &message.message.message_id, &media);
             let reader = store
                 .authorize_personal_media(&host, &NativeFixture, &download, now + 5)
@@ -417,12 +434,22 @@ fn personal_media_reuses_snapshot_with_exact_publication_pins_and_receipts() {
                 .collect();
             assert_eq!(expected.len(), 2);
             assert_eq!(history.messages.len(), 2);
-            for entry in expected {
+            for entry in &expected {
+                let mut original_shape = (**entry).clone();
+                original_shape.message.reply_to_message_id = None;
                 assert!(
-                    history.messages.contains(entry),
-                    "history must retain exact text/image/text and tags"
+                    history.messages.contains(&original_shape),
+                    "legacy history must retain exact text/image/text and tags, without the extension"
                 );
             }
+            let newest = store.personal_presentation_history(&host, &NativeFixture, thread, None, 1, 300).unwrap();
+            assert_eq!(newest.messages, vec![expected[1].clone()]);
+            assert!(newest.messages[0].message.reply_to_message_id.is_some());
+            let older = store.personal_presentation_history(
+                &host, &NativeFixture, thread, newest.next_cursor.as_deref(), 1, 300,
+            ).unwrap();
+            assert_eq!(older.messages, vec![expected[0].clone()]);
+            assert!(older.next_cursor.is_none());
         }
         let missing = publication(
             &phone,
@@ -587,10 +614,25 @@ fn personal_media_reuses_snapshot_with_exact_publication_pins_and_receipts() {
         };
         let mutation = "0000000000000000000000000000000f";
         let body = yichen_contracts::conversation_file_legacy_body("Human file", std::slice::from_ref(&file)).unwrap();
-        let file_publish = PersonalConversationFilePublishV1 {
+        let mut text_reply = publish(&host, &group.conversation_id, "00000000000000000000000000000020", "Reply to the real image message");
+        text_reply.reply_to_message_id = Some(published[0].message.message_id.clone());
+        assert_eq!(store.personal_publish(&host, &NativeFixture, &text_reply, 458).unwrap_err().kind(), ServerConversationErrorKind::NotFound);
+        assert!(matches!(store.personal_receipt(&host, &NativeFixture, &text_reply.mutation_id, 458).unwrap(),
+            PersonalConversationReceipt::NotFound { .. }));
+        text_reply.reply_to_message_id = Some(published[2].message.message_id.clone());
+        let text_receipt = store.personal_publish(&host, &NativeFixture, &text_reply, 459).unwrap();
+        let PersonalConversationReceipt::Published { message: text_message, .. } = &text_receipt else { panic!("expected text receipt"); };
+        assert!(text_reply.matches_message(text_message));
+        assert_eq!(store.personal_publish(&host, &NativeFixture, &text_reply, 459).unwrap(), text_receipt);
+        assert_eq!(store.personal_receipt(&host, &NativeFixture, &text_reply.mutation_id, 459).unwrap(), text_receipt);
+        text_reply.reply_to_message_id = None;
+        assert_eq!(store.personal_publish(&host, &NativeFixture, &text_reply, 459).unwrap_err().kind(), ServerConversationErrorKind::IdempotencyConflict);
+
+        let mut file_publish = PersonalConversationFilePublishV1 {
             version: 1, request: publish(&host, &group.conversation_id, mutation, &body),
             files: vec![file.clone()],
         };
+        file_publish.request.reply_to_message_id = Some(text_message.message_id.clone());
         assert_eq!(store.personal_file_publish(&host, &NativeFixture, &file_publish, 460).unwrap_err().kind(),
             ServerConversationErrorKind::AccessDenied, "files require the original exact upload pin");
         let binding = ConversationMediaTransferBindingV1::FileUpload {
@@ -603,15 +645,26 @@ fn personal_media_reuses_snapshot_with_exact_publication_pins_and_receipts() {
         };
         let authority = store.authorize_personal_media(&host, &NativeFixture, &binding, 461).unwrap();
         store.register_media_snapshot(&authority, &synthetic_receipt(&host, &binding, mutation), 461).unwrap();
+        let mut changed = file_publish.clone();
+        changed.request.reply_to_message_id = Some(published[0].message.message_id.clone());
+        assert_eq!(store.personal_file_publish(&host, &NativeFixture, &changed, 462).unwrap_err().kind(), ServerConversationErrorKind::NotFound);
         let receipt = store.personal_file_publish(&host, &NativeFixture, &file_publish, 462).unwrap();
         let PersonalConversationFileReceiptV1::Published { message, files, .. } = &receipt else {
             panic!("expected file publication");
         };
         assert_eq!(message.body, body);
+        assert!(file_publish.request.matches_message(message));
         assert_eq!(files, &file_publish.files);
         let fingerprint = file_publish.request_fingerprint().unwrap();
         assert_eq!(store.personal_file_receipt(&host, &NativeFixture, mutation, &fingerprint, 463).unwrap(), receipt);
         assert_eq!(store.personal_file_publish(&host, &NativeFixture, &file_publish, 464).unwrap(), receipt);
+        assert_eq!(store.personal_file_publish(&host, &NativeFixture, &changed, 464).unwrap_err().kind(), ServerConversationErrorKind::IdempotencyConflict);
+        let projected = store.personal_presentation_history(&phone, &NativeFixture, &group.conversation_id, None, 1, 465).unwrap();
+        assert_eq!(&projected.messages[0].message, message);
+        assert!(serde_json::to_value(&projected).unwrap().get("message_parts").is_none());
+        let legacy = store.personal_history(&phone, &NativeFixture, &group.conversation_id, None, 1, 465).unwrap();
+        assert_eq!(legacy.messages[0].message_id, message.message_id);
+        assert!(serde_json::to_value(&legacy).unwrap()["messages"][0].get("reply_to_message_id").is_none());
         let metadata = store.personal_file_metadata(&phone, &NativeFixture, &group.conversation_id,
             std::slice::from_ref(&message.message_id), 465).unwrap();
         assert_eq!(metadata.messages[0].files, file_publish.files);

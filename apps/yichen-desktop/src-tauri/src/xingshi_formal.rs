@@ -4642,6 +4642,7 @@ fn notebook_settings_failure_code(code: &str, fallback: &'static str) -> &'stati
         "beichen.state_unavailable",
         "beichen.request_failed",
         "beichen.request_timed_out",
+        "beichen.ordinary_request_slots_exhausted",
         "beichen.runtime_not_started",
         "beichen.settings_request_invalid",
         "sidecar.handler_failed",
@@ -18207,6 +18208,16 @@ mod tests {
     }
 
     #[test]
+    fn bc01_formal_submit_timeout_does_not_reopen_the_script_attempt() {
+        let failure = FormalExecutionFailure::sidecar("beichen.request_timed_out".to_owned(), false, None)
+            .for_script_attempt();
+        assert_eq!(failure.code, "beichen.request_timed_out");
+        assert_eq!(failure.retryability, Retryability::Manual);
+        assert_eq!(failure.retry_after_ms, None);
+        assert!(failure.should_finish_formal_step());
+    }
+
+    #[test]
     fn formal_state_contract_retryable_failure_stays_nonterminal() {
         let retryable = FormalExecutionFailure::sidecar(
             "xingshi.formal.model_output_retryable".to_owned(),
@@ -19394,6 +19405,7 @@ mod tests {
             "beichen.state_unavailable",
             "beichen.request_failed",
             "beichen.request_timed_out",
+            "beichen.ordinary_request_slots_exhausted",
             "beichen.runtime_not_started",
             "beichen.settings_request_invalid",
             "sidecar.handler_failed",

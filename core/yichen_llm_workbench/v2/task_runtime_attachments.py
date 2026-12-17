@@ -17,6 +17,7 @@ from .tools.registry import UnifiedToolRegistry
 
 _ATTACHMENT_KIND = "current-task-tool-attachment.v1"
 _DIGEST = re.compile(r"[0-9a-f]{64}")
+NATIVE_TASK_DRAFT_OPERATION = "llm.workbench.task_draft.v1"
 
 
 def _scope_sha256(caller, task_port_ref, caller_idempotency_key):
@@ -57,6 +58,8 @@ class TrustedTaskToolAttachment:
     release: Callable[[], None] = field(repr=False, compare=False)
     sequence_skill: object | None = field(default=None, repr=False, compare=False)
     monitor_alerts: Callable[[str], str] | None = field(default=None, repr=False, compare=False)
+    take_image: Callable | None = field(default=None, repr=False, compare=False)
+    record_image_receipt: Callable | None = field(default=None, repr=False, compare=False)
     _loan: _ToolLoan = field(default_factory=_ToolLoan, init=False, repr=False, compare=False)
     metadata: Mapping[str, str] = field(init=False)
 
@@ -64,7 +67,7 @@ class TrustedTaskToolAttachment:
         if (type(self.caller) is not StandardTaskCallerGrant
                 or self.caller.origin.authenticated is not True
                 or self.caller.origin.origin_kind not in {
-                    TaskOriginKind.WORKBENCH_USER, TaskOriginKind.MODULE, TaskOriginKind.COMPONENT,
+                    TaskOriginKind.WORKBENCH_USER, TaskOriginKind.MODULE, TaskOriginKind.COMPONENT, TaskOriginKind.BEICHEN,
                 }
                 or self.task_port_ref not in self.caller.allowed_task_port_refs
                 or type(self.caller_idempotency_key) is not str
@@ -77,6 +80,18 @@ class TrustedTaskToolAttachment:
                 or not self.bundle.backends
                 or not callable(self.release)):
             raise ValueError("temporary tools require a trusted, materialized host loan")
+        if self.caller.origin.origin_kind is TaskOriginKind.BEICHEN and (
+            self.caller.origin.owner.owner_namespace != "desktop.beichen"
+            or self.caller.remote_provenance is not None or not self.native_task_draft_only
+        ):
+            raise ValueError("a materialized host loan can bind only Beichen's own delegated Task draft")
+        if self.take_image is not None or self.record_image_receipt is not None:
+            if (not callable(self.take_image) or not callable(self.record_image_receipt)
+                    or self.caller.remote_provenance is not None
+                    or (self.caller.origin.origin_kind, self.caller.origin.owner.owner_namespace) not in {
+                        (TaskOriginKind.MODULE, "desktop.module"), (TaskOriginKind.COMPONENT, "desktop.component"),
+                    }):
+                raise ValueError("temporary tool images require an original native owner loan")
         if self.sequence_skill is not None:
             from .sequence_skill_transport import InstalledTaskSkill
 
@@ -99,6 +114,11 @@ class TrustedTaskToolAttachment:
             "catalog_sha256": catalog_sha256,
             "scope_sha256": _scope_sha256(self.caller, self.task_port_ref, self.caller_idempotency_key),
         }))
+
+    @property
+    def native_task_draft_only(self):
+        return all(item.origin.package_host_operation == NATIVE_TASK_DRAFT_OPERATION
+                   for item in self.bundle.descriptors)
 
     @classmethod
     def create(cls, **values):

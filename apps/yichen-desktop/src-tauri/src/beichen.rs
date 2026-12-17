@@ -13,6 +13,16 @@ mod workbench_runtime;
 mod migration_gateway;
 pub(crate) use migration_gateway::{NativeMigrationAuthority, XingshiMigrationHostGateway};
 
+#[path = "beichen_resource_knowledge.rs"]
+mod resource_knowledge;
+
+#[path = "beichen_bound_owner_governance.rs"]
+mod bound_owner_governance;
+
+#[path = "beichen_autonomous_tools.rs"]
+mod autonomous_tools;
+pub(crate) use autonomous_tools::AutonomousToolInvocation;
+
 #[cfg(test)]
 #[path = "beichen_migration_fixture.rs"]
 mod migration_fixture;
@@ -68,11 +78,14 @@ use yichen_tool_registry::{YichenToolCallerPrincipal, YichenToolVisibilityContex
 use crate::agent_bridge::DesktopVisionControlState;
 use crate::agent_control_tools::{
     agent_control_tool_handlers, agent_control_tool_package, apply_framework_capture_visibility,
-    vision_control_tool_handlers, vision_control_tool_package,
+    computer_use_tool_handlers,
 };
 use crate::ai_avatar_control::AiAvatarControlState;
 use crate::beichen_conversation_queue::{
     BeichenConversationAdmission, DurableAdmission, DurableConversationRecord,
+};
+use crate::beichen_visible_text::{
+    VISIBLE_TEXT_OPT_IN, VisibleTextSnapshot, VisibleTextStream, is_visible_text_frame,
 };
 use crate::beichen_recovery::{
     BeichenCrashErrorBootstrap, BeichenCrashErrorLastExit, BeichenCrashErrorProcessDiagnostic,
@@ -121,8 +134,8 @@ use crate::xingshi_formal::{
 use yichen_instance_runtime::InstanceRuntime;
 use yichen_xingshi_runtime::{
     BusinessMutationRequest, CreateGovernanceProposalRequest, ExternalCoreAdminStatus,
-    FormalPrepareRequest, FormalPrepareResponse, GovernanceApplyCommand, GovernanceProposalKind,
-    GovernanceProposalState, GovernanceVoteDecision, HardPermission, PostgresGovernanceStore,
+    FormalMemoryRecallSourcePath, FormalPrepareRequest, FormalPrepareResponse, GovernanceApplyCommand,
+    GovernanceProposalKind, GovernanceProposalState, GovernanceVoteDecision, HardPermission, PostgresGovernanceStore,
     PostgresXingshiFormalStore, RecordGovernanceApplyReceiptRequest, RuntimeBusinessGetRequest,
     RuntimeBusinessQueryRequest, RuntimeCognitionAuditRequest, RuntimeCognitionChunkRequest,
     RuntimeIdentityLookup, RuntimeIdentityResolveRequest, RuntimeReadRequest, XingshiFormalErrorKind,
@@ -136,6 +149,8 @@ const BEICHEN_RECOVERY_CONTROL_WAIT_BUDGET: Duration = Duration::from_secs(60);
 pub(crate) const BEICHEN_DESKTOP_SHUTDOWN_BUDGET: Duration = Duration::from_secs(60);
 const BEICHEN_TERMINAL_DELIVERY_MARGIN: Duration = Duration::from_secs(5);
 const BEICHEN_READ_DIAGNOSTIC_MANAGER_WAIT_BUDGET: Duration = Duration::from_millis(250);
+const BEICHEN_PROJECT_NAVIGATION_LOCK_WAIT_BUDGET: Duration = Duration::from_millis(250);
+const BEICHEN_PROJECT_NAVIGATION_OPERATION: &str = "host.beichen.sequence.project_navigation";
 const MAX_BEICHEN_CRASH_STDERR_BYTES: usize = 16 * 1024;
 const BEICHEN_CONVERSATION_QUEUE_CAPACITY: usize = 64;
 const DESKTOP_CONVERSATION_HISTORY_WORKSPACE_ID: &str = "yichen.desktop.history.v1";
@@ -173,6 +188,10 @@ const XINGSHI_COGNITION_GET_OPERATION: &str = "xingshi.cognition.get";
 const XINGSHI_BUSINESS_QUERY_OPERATION: &str = "xingshi.business.query";
 const XINGSHI_BUSINESS_GET_OPERATION: &str = "xingshi.business.get";
 const XINGSHI_BUSINESS_MUTATE_OPERATION: &str = "xingshi.business.mutate";
+const XINGSHI_KNOWLEDGE_LIST_OPERATION: &str = "xingshi.knowledge.list";
+const XINGSHI_KNOWLEDGE_READ_OPERATION: &str = "xingshi.knowledge.read";
+const XINGSHI_KNOWLEDGE_WRITE_OPERATION: &str = "xingshi.knowledge.write";
+const XINGSHI_KNOWLEDGE_INTERNALIZE_OPERATION: &str = "xingshi.knowledge.internalize";
 const XINGSHI_COGNITION_AUDIT_OPERATION: &str = "xingshi.cognition.audit";
 const XINGSHI_FORMAL_RUN_ONCE_OPERATION: &str = "xingshi.formal.run_once";
 const XINGSHI_FORMAL_RESTORE_ROW_OPERATION: &str = "xingshi.formal.restore_row";
@@ -555,7 +574,6 @@ impl YichenToolAuditPort for BoundedToolAudit {
 struct DesktopToolGateway {
     inner: YichenToolGateway<BoundedToolAudit, SystemToolClock, EmptyTaskQueryPort>,
     avatar_control: AiAvatarControlState,
-    vision_control: DesktopVisionControlState,
     meme_snapshot_app: Option<Arc<Mutex<Option<tauri::AppHandle>>>>,
 }
 
@@ -564,18 +582,12 @@ impl DesktopToolGateway {
         Self {
             inner: YichenToolGateway::new(audit, clock, tasks),
             avatar_control: AiAvatarControlState::default(),
-            vision_control: DesktopVisionControlState::default(),
             meme_snapshot_app: None,
         }
     }
 
     fn with_avatar_control(mut self, avatar_control: AiAvatarControlState) -> Self {
         self.avatar_control = avatar_control;
-        self
-    }
-
-    fn with_vision_control(mut self, vision_control: DesktopVisionControlState) -> Self {
-        self.vision_control = vision_control;
         self
     }
 
@@ -586,7 +598,7 @@ impl DesktopToolGateway {
         let mut current = context.clone();
         apply_framework_capture_visibility(&mut current);
         self.avatar_control.apply_visibility(&mut current);
-        self.vision_control.apply_visibility(&mut current);
+        crate::beichen_computer_use::apply_visibility(&mut current);
         let document_available = native_beichen_document_available(&current);
         document_model::beichen_visibility(&mut current, document_available);
         current
@@ -1074,10 +1086,12 @@ fn bind_native_host_scope(
     mut payload: Value,
     scope: &TrustedDesktopRouteScope,
     host_command_operator: bool,
+    vision_observer: bool,
 ) -> Result<Value, &'static str> {
     let payload_object = payload
         .as_object_mut()
         .ok_or("beichen.conversation_request_invalid")?;
+    payload_object.remove(VISIBLE_TEXT_OPT_IN);
     let supplied_principal = payload_object
         .remove("native_principal_id")
         .and_then(|value| value.as_str().map(str::to_owned));
@@ -1087,6 +1101,7 @@ fn bind_native_host_scope(
         || payload_object.get("workspace_id").and_then(Value::as_str) != Some(&scope.workspace_id)
         || payload_object.get("session_id").and_then(Value::as_str) != Some(&scope.session_id)
         || scope.worker_generation == 0
+        || (host_command_operator && vision_observer)
     {
         return Err("beichen.conversation_request_invalid");
     }
@@ -1099,6 +1114,9 @@ fn bind_native_host_scope(
     });
     if host_command_operator {
         trusted["host_command_operator"] = Value::Bool(true);
+    }
+    if vision_observer {
+        trusted["vision_observer"] = Value::Bool(true);
     }
     payload_object.insert("beichen_trusted_host_scope".to_owned(), trusted);
     Ok(payload)
@@ -1400,6 +1418,7 @@ pub struct DesktopBeichenState {
     workbench_delivery_store_path: PathBuf,
     workbench_terminal_host_authorities: Mutex<HashMap<String, WorkbenchTerminalHostAuthority>>,
     xingshi_formal_host_authorities: Mutex<HashMap<String, String>>,
+    resource_knowledge_host_authorities: Mutex<HashMap<String, Arc<resource_knowledge::KnowledgeHostAuthority>>>,
     connector_ingress_host_authorities: Arc<Mutex<HashMap<String, ConnectorIngressHostAuthority>>>,
     current_desktop_outbound_scope: Arc<Mutex<Option<TrustedDesktopRouteScope>>>,
     cognition_chain_diagnostics: Arc<CognitionChainDiagnostics>,
@@ -1783,6 +1802,83 @@ impl DesktopBeichenState {
         self.sequence_host.set(app).map_err(|_| "beichen.sequence.host_unavailable")
     }
 
+    /// Authorize the signed-in human at the native control panel, never a remote
+    /// conversation participant, the workspace owner by name, or Beichen itself.
+    pub(crate) fn computer_use_native_core_authority(
+        &self, scope: &crate::auth::AuthenticatedInterconnectScope,
+    ) -> Result<u64, &'static str> {
+        const DENIED: &str = "computer_use.native_core_approval_required";
+        let (store, governance, workspace, _operation) = governance_reader_binding(
+            &self.xingshi_cognition_reader, &scope.native.owner_person_id,
+            Some(&scope.native.personal_workspace_id),
+        )?;
+        let lookup = RuntimeIdentityResolveRequest {
+            workspace_id: workspace.clone(),
+            ingress_domain: yichen_xingshi_runtime::YICHEN_NATIVE_INGRESS_DOMAIN.to_owned(),
+            stable_endpoint: yichen_xingshi_runtime::BEICHEN_NATIVE_STABLE_ENDPOINT.to_owned(),
+            channel_account_id: scope.native.native_principal_id.clone(),
+        };
+        let person = store.resolve_runtime_identity(&lookup).map_err(map_governance_storage_error)?
+            .ok_or(DENIED)?.person_id;
+        let record = governance.get_external_core_admin(&person).map_err(map_governance_storage_error)?
+            .ok_or(DENIED)?;
+        if record.status != ExternalCoreAdminStatus::Active
+            || record.credential_state != yichen_xingshi_runtime::GovernanceCredentialState::Ready {
+            return Err(DENIED);
+        }
+        let mut revision = None;
+        for permission in [HardPermission::RestrictedDataAccess, HardPermission::WorkspaceWrite, HardPermission::AutomationManage] {
+            let decision = governance.authorize_person_effect(&workspace, &person, permission)
+                .map_err(map_governance_storage_error)?;
+            if !decision.allowed || decision.group_id != yichen_xingshi_runtime::CORE_ADMIN_GROUP_ID
+                || revision.is_some_and(|previous| previous != decision.governance_revision) {
+                return Err(DENIED);
+            }
+            revision = Some(decision.governance_revision);
+        }
+        revision.ok_or(DENIED)
+    }
+
+    /// A genuine Beichen Core grant is distinct from both human Core authority
+    /// and the general tool auto-approval preference.
+    #[cfg(windows)]
+    pub(crate) fn computer_use_beichen_core_authority(
+        &self, scope: &crate::auth::AuthenticatedInterconnectScope,
+    ) -> Result<Option<u64>, &'static str> {
+        let (_, governance, _, _operation) = governance_reader_binding(
+            &self.xingshi_cognition_reader, &scope.native.owner_person_id,
+            Some(&scope.native.personal_workspace_id),
+        )?;
+        let mut revision = None;
+        let mut allowed = true;
+        for permission in [HardPermission::RestrictedDataAccess, HardPermission::WorkspaceWrite, HardPermission::AutomationManage] {
+            let decision = governance.authorize_beichen_effect(permission).map_err(map_governance_storage_error)?;
+            if decision.group_id != yichen_xingshi_runtime::CORE_ADMIN_GROUP_ID
+                || revision.is_some_and(|current| current != decision.governance_revision) {
+                return Err("computer_use.authorization_changed");
+            }
+            revision = Some(decision.governance_revision);
+            allowed &= decision.allowed;
+        }
+        let delegated = governance.tool_auto_approve().map_err(map_governance_storage_error)?;
+        Ok(revision.filter(|_| allowed && delegated))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn computer_use_beichen_capture_authority(
+        &self, scope: &crate::auth::AuthenticatedInterconnectScope,
+    ) -> Result<Option<u64>, &'static str> {
+        let (_, governance, _, _operation) = governance_reader_binding(
+            &self.xingshi_cognition_reader, &scope.native.owner_person_id,
+            Some(&scope.native.personal_workspace_id),
+        )?;
+        let decision = governance.authorize_beichen_effect(HardPermission::RestrictedDataAccess)
+            .map_err(map_governance_storage_error)?;
+        let delegated = governance.tool_auto_approve().map_err(map_governance_storage_error)?;
+        Ok((delegated && decision.allowed && decision.group_id == yichen_xingshi_runtime::CORE_ADMIN_GROUP_ID)
+            .then_some(decision.governance_revision))
+    }
+
     pub(crate) fn sequence_repository_request(&self, scope: &crate::auth::AuthenticatedInterconnectScope,
         payload: Value) -> Result<Value, &'static str> {
         self.native_sequence_owner_request(scope, payload, "host.beichen.sequence.repository_delivery", "native-sequence-archive-",
@@ -1790,36 +1886,53 @@ impl DesktopBeichenState {
     }
 
     pub(crate) fn project_navigation_request(&self, identity: &crate::auth::DesktopIdentityState, scope: &crate::auth::AuthenticatedInterconnectScope,
-        payload: Value) -> Result<Value, &'static str> {
-        let write = matches!(payload["action"].as_str(), Some("register" | "withdraw"));
-        self.native_sequence_owner_request(scope, payload, "host.beichen.sequence.project_navigation", "private-project-navigation-",
+        mut payload: Value) -> Result<Value, &'static str> {
+        let action = payload["action"].as_str();
+        let write = matches!(action, Some("register" | "withdraw" | "bound_register" | "bound_withdraw"));
+        if action.is_some_and(|action| action.starts_with("bound_")) {
+            payload["subject_id"] = json!(scope.native.native_principal_id);
+        }
+        self.native_sequence_owner_request(scope, payload, BEICHEN_PROJECT_NAVIGATION_OPERATION, "private-project-navigation-",
             "conversation.framework.project_plugin_skill_unavailable", "conversation.framework.project_plugin_skill_unavailable", write.then_some(identity))
     }
 
     fn native_sequence_owner_request(&self, scope: &crate::auth::AuthenticatedInterconnectScope,
         mut payload: Value, operation: &'static str, prefix: &'static str, unavailable: &'static str,
         unconfirmed: &'static str, commit_identity: Option<&crate::auth::DesktopIdentityState>) -> Result<Value, &'static str> {
-        let (owner, generation, manager) = {
-            let inner = self.inner.try_lock().map_err(|_| unavailable)?;
+        // Project Skill stage/receipt calls can wait briefly on the blocking
+        // worker; repository transfers retain their nonblocking admission.
+        let lock_deadline = || (operation == BEICHEN_PROJECT_NAVIGATION_OPERATION)
+            .then(|| Instant::now() + BEICHEN_PROJECT_NAVIGATION_LOCK_WAIT_BUDGET);
+        let lock_inner = |deadline| match deadline {
+            Some(deadline) => lock_beichen_mutex_until(&self.inner, deadline, unavailable).map_err(|_| unavailable),
+            None => self.inner.try_lock().map_err(|_| unavailable),
+        };
+        let prepare_deadline = lock_deadline();
+        let (owner, desktop_generation, manager) = {
+            let inner = lock_inner(prepare_deadline)?;
             let owner = inner.desired_owner.as_ref().filter(|owner| owner.person_id == scope.native.owner_person_id)
                 .ok_or(unavailable)?;
             let active = inner.active.as_ref().filter(|active| inner.lifecycle == DesktopBeichenLifecycle::NormalReady
                 && !active.repair_mode && Self::active_matches_owner(active, owner)).ok_or(unavailable)?;
             (owner.clone(), active.worker_generation, Arc::clone(&active.manager))
         };
-        let mut guard = manager.try_lock().map_err(|_| unavailable)?;
-        let still_current = || {
-            self.inner.try_lock().is_ok_and(|inner| inner.lifecycle == DesktopBeichenLifecycle::NormalReady
+        let mut guard = match prepare_deadline {
+            Some(deadline) => lock_beichen_manager_until(&manager, deadline, unavailable).map_err(|_| unavailable),
+            None => manager.try_lock().map_err(|_| unavailable),
+        }?;
+        let still_current = |deadline| {
+            lock_inner(deadline).is_ok_and(|inner| inner.lifecycle == DesktopBeichenLifecycle::NormalReady
                 && inner.desired_owner.as_ref() == Some(&owner)
-                && inner.active.as_ref().is_some_and(|active| active.worker_generation == generation
+                && inner.active.as_ref().is_some_and(|active| active.worker_generation == desktop_generation
                     && !active.repair_mode && Arc::ptr_eq(&active.manager, &manager)))
         };
-        if !still_current() || guard.readiness() != BeichenReadiness::RuntimeReady { return Err(unavailable); }
+        if !still_current(prepare_deadline) || guard.readiness() != BeichenReadiness::RuntimeReady { return Err(unavailable); }
         let object = payload.as_object_mut().ok_or("mod_store.owned_archive_invalid")?;
         object.insert("owner_person_id".to_owned(), json!(scope.native.owner_person_id));
         object.insert("workspace_id".to_owned(), json!(scope.native.personal_workspace_id));
         object.insert("identity_epoch".to_owned(), json!(scope.epoch));
-        object.insert("worker_generation".to_owned(), json!(generation));
+        // The owner validates its own bootstrap generation, not the desktop publication counter.
+        object.insert("worker_generation".to_owned(), json!(guard.worker_generation()));
         let id = format!("{prefix}{}", crate::ipc::random_hex(16)?);
         let trace = crate::ipc::fresh_trace()?;
         let result = if let Some(identity) = commit_identity {
@@ -1834,7 +1947,7 @@ impl DesktopBeichenState {
             guard.execute_request(id, operation.to_owned(), trace, payload, &AtomicBool::new(false), |_| {})
         };
         drop(guard);
-        if !still_current() { return Err(unavailable); }
+        if !still_current(lock_deadline()) { return Err(unavailable); }
         result.map_err(|_| unconfirmed)
     }
 
@@ -1900,8 +2013,7 @@ impl DesktopBeichenState {
                     SystemToolClock,
                     EmptyTaskQueryPort,
                 )
-                .with_avatar_control(ai_avatar_control.clone())
-                .with_vision_control(vision_control.clone()),
+                .with_avatar_control(ai_avatar_control.clone()),
             )),
             ai_avatar_control,
             vision_control,
@@ -1927,6 +2039,7 @@ impl DesktopBeichenState {
             workbench_delivery_store_path,
             workbench_terminal_host_authorities: Mutex::new(HashMap::new()),
             xingshi_formal_host_authorities: Mutex::new(HashMap::new()),
+            resource_knowledge_host_authorities: Mutex::new(HashMap::new()),
             connector_ingress_host_authorities: Arc::new(Mutex::new(HashMap::new())),
             current_desktop_outbound_scope: Arc::new(Mutex::new(None)),
             cognition_chain_diagnostics: Arc::new(CognitionChainDiagnostics::default()),
@@ -2248,8 +2361,7 @@ impl DesktopBeichenState {
             SystemToolClock,
             EmptyTaskQueryPort,
         )
-        .with_avatar_control(self.ai_avatar_control.clone())
-        .with_vision_control(self.vision_control.clone());
+        .with_avatar_control(self.ai_avatar_control.clone());
         next_gateway.meme_snapshot_app = Some(Arc::clone(&app));
         next_gateway
             .replace_packages(packages)
@@ -2286,14 +2398,10 @@ impl DesktopBeichenState {
                 .register_handler(tool_id, handler)
                 .map_err(|_| "yichen.agent_control_tool_handler_invalid")?;
         }
-        for (tool_id, handler) in vision_control_tool_handlers(
-            self.data_root
-                .directory(DataDirectory::System)
-                .join("agent-bridge"),
-        ) {
+        for (tool_id, handler) in computer_use_tool_handlers() {
             next_gateway
                 .register_handler(tool_id, handler)
-                .map_err(|_| "yichen.vision_control_tool_handler_invalid")?;
+                .map_err(|_| "yichen.computer_use_tool_handler_invalid")?;
         }
         for (tool_id, handler) in crate::ai_avatar_control::tool_handlers(
             Arc::clone(&app),
@@ -2434,6 +2542,8 @@ impl DesktopBeichenState {
             .personal_visible_provider_modules
             .lock()
             .map_err(|_| "yichen.tool_visibility_unavailable")?;
+        let revokes_computer_use = visible_provider_modules.as_ref()
+            .is_some_and(|modules| !modules.contains(crate::beichen_computer_use::PROVIDER));
         match visible_provider_modules {
             Some(modules) => {
                 visibility.insert(person_id.to_owned(), modules);
@@ -2442,7 +2552,29 @@ impl DesktopBeichenState {
                 visibility.remove(person_id);
             }
         }
+        drop(visibility);
+        if revokes_computer_use {
+            self.vision_control.computer_use.invalidate("computer_use.provider_hidden");
+        }
         Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn computer_use_runtime_is_current(
+        &self, person_id: &str, worker_generation: u64,
+    ) -> Result<bool, &'static str> {
+        let inner = self.inner.try_lock().map_err(|_| "beichen.state_unavailable")?;
+        let normal = inner.lifecycle == DesktopBeichenLifecycle::NormalReady
+            && inner.desired_owner.as_ref().zip(inner.active.as_ref()).is_some_and(|(owner, active)| {
+                owner.person_id == person_id && active.person_id == person_id
+                    && owner.identity_epoch == active.identity_epoch && !active.repair_mode
+                    && active.worker_generation == worker_generation
+            });
+        drop(inner);
+        if !normal { return Ok(false); }
+        self.personal_visible_provider_modules.try_lock().map(|visibility| {
+            visibility.get(person_id).is_none_or(|modules| modules.contains(crate::beichen_computer_use::PROVIDER))
+        }).map_err(|_| "yichen.tool_visibility_unavailable")
     }
 
     pub fn bind_person(&self, person_id: &str) -> Result<u64, &'static str> {
@@ -3314,6 +3446,10 @@ impl DesktopBeichenState {
             canonical_root.to_path_buf(),
         )
         .map_err(|error| map_error(&error).to_owned())?;
+        let project_catalog = self.data_root.directory(DataDirectory::LlmWorkbenchSidecar)
+            .join(&owner.person_id).join("conversation_framework");
+        let config = config.with_project_skill_catalog(&project_catalog)
+            .map_err(|error| map_error(&error).to_owned())?;
         let config = if self.channel_state.get().is_some() {
             let channels = crate::channel_catalog::paths(&self.data_root, &owner.person_id)
                 .map_err(str::to_owned)?;
@@ -4169,6 +4305,10 @@ impl DesktopBeichenState {
             .lock()
             .map_err(|_| "beichen.state_unavailable")?
             .clear();
+        self.resource_knowledge_host_authorities
+            .lock()
+            .map_err(|_| "beichen.state_unavailable")?
+            .clear();
         self.connector_ingress_host_authorities
             .lock()
             .map_err(|_| "beichen.state_unavailable")?
@@ -4682,6 +4822,7 @@ impl DesktopBeichenState {
                 .maintain()
                 .and_then(|outcome| manager.drain_background_host_requests().map(|_| outcome));
             self.reap_workbench_terminal_host_authorities(&mut manager)?;
+            self.reap_resource_knowledge_host_authorities(&mut manager)?;
             self.reap_connector_ingress_host_authorities()?;
             let current_pid = manager.snapshot().operating_system_pid;
             let invalidate_frontend_cache = if active
@@ -4694,26 +4835,6 @@ impl DesktopBeichenState {
             } else {
                 false
             };
-            let diagnostic = supervisor_failure.clone().or_else(|| {
-                result
-                    .as_ref()
-                    .err()
-                    .map(|error| map_error(error).to_owned())
-                    .or_else(|| {
-                        manager
-                            .health_snapshot()
-                            .and_then(|snapshot| snapshot.diagnostic_code.clone())
-                            .filter(|code| valid_runtime_diagnostic(code))
-                    })
-                    .or_else(|| {
-                        manager
-                            .snapshot()
-                            .last_exit
-                            .as_ref()
-                            .and_then(|exit| exit.diagnostic_code.as_deref())
-                            .map(|code| stable_diagnostic(code).to_owned())
-                    })
-            });
             let must_recover = supervisor_failure.is_some()
                 || result.as_ref().is_ok_and(|outcome| {
                     matches!(
@@ -4728,6 +4849,18 @@ impl DesktopBeichenState {
                         manager.readiness(),
                         BeichenReadiness::Stopped | BeichenReadiness::Failed
                     ));
+            let diagnostic = supervisor_failure.clone().or_else(|| {
+                let last_exit_code = must_recover
+                    .then(|| manager.snapshot().last_exit.as_ref())
+                    .flatten()
+                    .and_then(|exit| exit.diagnostic_code.as_deref());
+                runtime_supervision_diagnostic(
+                    last_exit_code,
+                    result.as_ref().err().map(map_error),
+                    manager.health_snapshot().and_then(|snapshot| snapshot.diagnostic_code.as_deref()),
+                )
+                .map(str::to_owned)
+            });
             let failure_context = if supervisor_failure.is_some() {
                 BeichenFailureContext {
                     component: Some("supervisor_failure".to_owned()),
@@ -4978,8 +5111,30 @@ impl DesktopBeichenState {
         let read_sync = Arc::clone(&self.formal_memory_read_sync);
         let read_trace = trace.clone();
         let snapshot_parent = parent_request_id.clone();
+        let governance_app = self.sequence_host.get().cloned();
+        let governance_worker = manager.worker_generation_witness();
+        let autonomous_host = governance_app.as_ref().and_then(|app| {
+            autonomous_tools::AutonomousToolHost::capture(app, &person_id, governance_worker.clone(),
+                manager.external_sequence_port()?, Arc::clone(&cognition_reader))
+        });
         manager
             .register_conversation_host_request_handler(parent_request_id.clone(), move |request| {
+                if request.operation == autonomous_tools::OPERATION {
+                    if !connector_ingress_current_owner_scope(&owner_state, &broker_owner, worker_generation)
+                        .is_ok_and(|scope| scope.is_some())
+                    {
+                        return Err(autonomous_tools::DENIED.to_owned());
+                    }
+                    return autonomous_host.as_ref().ok_or(autonomous_tools::DENIED)?
+                        .dispatch(&snapshot_parent, request).map_err(str::to_owned);
+                }
+                if request.operation == bound_owner_governance::OPERATION {
+                    let app = governance_app.as_ref().ok_or(bound_owner_governance::UNAVAILABLE)?;
+                    return bound_owner_governance::read(app, &cognition_reader, &person_id, &snapshot_parent, request,
+                        || governance_worker.is_current() && connector_ingress_current_owner_scope(
+                            &owner_state, &broker_owner, worker_generation).is_ok_and(|scope| scope.is_some()))
+                        .map_err(str::to_owned);
+                }
                 if request.operation == "beichen.conversation.live_publish" {
                     let body: yichen_contracts::ConversationLiveBody =
                         serde_json::from_value(request.payload.clone())
@@ -5057,16 +5212,29 @@ impl DesktopBeichenState {
                     },
                     &delivery_store_path,
                     request,
-                    Some(&|operation, payload| {
+                    Some(&|inner_request, authority| {
+                        use crate::browser_service::public_read;
+                        if inner_request.operation == public_read::MEDIA_POLICY_OPERATION {
+                            let is_current = || governance_worker.is_current()
+                                && connector_ingress_current_owner_scope(&owner_state, &broker_owner, worker_generation)
+                                    .is_ok_and(|scope| scope.is_some());
+                            if request.parent_request_id != snapshot_parent || !is_current() {
+                                return Err(public_read::SCOPE_DENIED);
+                            }
+                            let app = governance_app.as_ref().ok_or(public_read::SCOPE_DENIED)?;
+                            let result = connector_public_media_policy(app, &person_id, authority, inner_request)?;
+                            return is_current().then_some(Some(result)).ok_or(public_read::SCOPE_DENIED);
+                        }
                         synchronize_formal_memory_read(
                             &read_sync,
                             &person_id,
                             &request.parent_request_id,
                             &read_trace,
-                            operation,
-                            payload,
+                            &inner_request.operation,
+                            &inner_request.payload,
                         )
-                        .map_err(|_| "xingshi.business.unavailable")
+                        .map_err(|_| "xingshi.business.unavailable")?;
+                        Ok(None)
                     }),
                 )
                 .map_err(str::to_owned)
@@ -5225,8 +5393,30 @@ impl DesktopBeichenState {
         person_id: &str,
         repair_mode: bool,
     ) -> Result<Arc<AtomicBool>, &'static str> {
+        self.enqueue_conversation(request_id, person_id, repair_mode, None)
+    }
+
+    pub(crate) fn begin_vision_poll_conversation(
+        &self,
+        request_id: &str,
+        person_id: &str,
+        expected_generation: u64,
+    ) -> Result<Arc<AtomicBool>, &'static str> {
+        self.enqueue_conversation(request_id, person_id, false, Some(expected_generation))
+    }
+
+    fn enqueue_conversation(
+        &self,
+        request_id: &str,
+        person_id: &str,
+        repair_mode: bool,
+        expected_generation: Option<u64>,
+    ) -> Result<Arc<AtomicBool>, &'static str> {
         let (mut cancellations, lease) =
             self.prepare_conversation_lease(request_id, person_id, repair_mode)?;
+        if expected_generation.is_some_and(|generation| lease.worker_generation != generation) {
+            return Err("vision_control.session_ended");
+        }
         let cancellation = lease.cancellation.clone();
         self.conversation_admission.enqueue(request_id)?;
         if cancellations.insert(request_id.to_owned(), lease).is_some() {
@@ -5743,17 +5933,21 @@ impl DesktopBeichenState {
         on_event: impl FnMut(BeichenStreamEvent),
         on_terminal: impl FnOnce(&Result<serde_json::Value, String>) -> Result<(), &'static str>,
     ) -> Result<serde_json::Value, String> {
-        self.run_conversation_with_local_attachments(input, None, None, false, on_admitted, on_event, on_terminal)
+        self.run_conversation_with_local_attachments(input, None, None, false, None,
+            on_admitted, on_event, |_| {}, on_terminal)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "Share the managed conversation lifecycle without sharing IPC authority")]
     pub(crate) fn run_conversation_with_local_attachments(
         &self,
         input: BeichenConversationRunInput,
         local_attachments: Option<BeichenLocalAttachmentGateway>,
         native_browser_identity: Option<(tauri::AppHandle, crate::auth::AuthenticatedInterconnectScope)>,
         host_command_operator: bool,
+        vision_poll: Option<(tauri::AppHandle, crate::vision_poll::VisionPollRunBinding)>,
         on_admitted: impl FnOnce(),
         mut on_event: impl FnMut(BeichenStreamEvent),
+        mut on_visible_text: impl FnMut(VisibleTextSnapshot),
         on_terminal: impl FnOnce(&Result<serde_json::Value, String>) -> Result<(), &'static str>,
     ) -> Result<serde_json::Value, String> {
         let BeichenConversationRunInput {
@@ -5769,13 +5963,12 @@ impl DesktopBeichenState {
             cancellation: &cancellation,
             committed: false,
         };
-        let _avatar_run = self
-            .ai_avatar_control
-            .bind_run(&trace.trace_id, &cancellation)
-            .map_err(str::to_owned)?;
+        let _avatar_run = vision_poll.is_none()
+            .then(|| self.ai_avatar_control.bind_run(&trace.trace_id, &cancellation))
+            .transpose().map_err(str::to_owned)?;
         let mut next_event_sequence = 0;
-        let mut emit_current_event = |event| {
-            if !cancellation.load(Ordering::Acquire) {
+        let mut emit_current_event = |event: BeichenStreamEvent| {
+            if !cancellation.load(Ordering::Acquire) && !is_visible_text_frame(&event.payload) {
                 on_event(logical_conversation_stream_event(
                     event,
                     &mut next_event_sequence,
@@ -5787,6 +5980,14 @@ impl DesktopBeichenState {
                 return Err("beichen.request_cancelled".to_owned());
             }
             let lease = self.operation_lease(&request_id, &cancellation)?;
+            if let Some((app, observer)) = &vision_poll {
+                if host_command_operator || native_browser_identity.is_some() || local_attachments.is_some()
+                    || lease.repair_mode || observer.generation() != lease.worker_generation
+                {
+                    return Err("vision_control.poll_scope_invalid".to_owned());
+                }
+                observer.check_current(app)?;
+            }
             let mut on_admitted = Some(on_admitted);
             let actor_external_id = payload
                 .get("actor_id")
@@ -5862,6 +6063,11 @@ impl DesktopBeichenState {
                         .filter(|value| valid_native_principal_id(value))
                         .ok_or("beichen.conversation_request_invalid".to_owned())?
                         .to_owned();
+                    let computer_use_origin = crate::beichen_computer_use::NativeRunOrigin::from_local_conversation(
+                        &payload,
+                        host_command_operator && vision_poll.is_none()
+                            && crate::beichen_computer_use::available_to_native_conversation(visibility),
+                    );
                     let trusted_cognition_context = TrustedCognitionContext::new(
                         "native.interaction.main".to_owned(),
                         "native-default".to_owned(),
@@ -5879,8 +6085,17 @@ impl DesktopBeichenState {
                         session_id: trusted_cognition_context.session_id.clone(),
                         worker_generation: lease.worker_generation,
                     };
-                    let mut payload =
-                        bind_native_host_scope(payload, &desktop_scope, host_command_operator).map_err(str::to_owned)?;
+                    let mut payload = bind_native_host_scope(
+                        payload, &desktop_scope, host_command_operator, vision_poll.is_some(),
+                    ).map_err(str::to_owned)?;
+                    // Only the authenticated main-renderer send opts in. This
+                    // flag is not part of IPC requests or persisted ingress.
+                    let stream_visible_text = host_command_operator && native_browser_identity.is_some()
+                        && vision_poll.is_none()
+                        && payload.pointer("/interaction_response/decision").and_then(Value::as_str) != Some("cancelled");
+                    if stream_visible_text {
+                        payload[VISIBLE_TEXT_OPT_IN] = Value::Bool(true);
+                    }
                     payload
                         .as_object_mut()
                         .ok_or("beichen.conversation_request_invalid".to_owned())?
@@ -5888,11 +6103,15 @@ impl DesktopBeichenState {
                             "history_workspace_id".to_owned(),
                             Value::String(DESKTOP_CONVERSATION_HISTORY_WORKSPACE_ID.to_owned()),
                         );
-                    *self
-                        .current_desktop_outbound_scope
-                        .lock()
-                        .map_err(|_| "beichen.state_unavailable".to_owned())? =
-                        Some(desktop_scope.clone());
+                    // Connector ingress uses this fallback for the ordinary desktop conversation.
+                    // An observer's alert has its own per-request scope below.
+                    if vision_poll.is_none() {
+                        *self
+                            .current_desktop_outbound_scope
+                            .lock()
+                            .map_err(|_| "beichen.state_unavailable".to_owned())? =
+                            Some(desktop_scope.clone());
+                    }
                     let trace_id = trace.trace_id.clone();
                     let gateway = Arc::clone(&self.tool_gateway);
                     let reader = Arc::clone(&self.xingshi_cognition_reader);
@@ -5913,11 +6132,15 @@ impl DesktopBeichenState {
                             .check_interconnect_scope(identity).map_err(str::to_owned)?;
                     }
                     let retire_browser_run;
+                    let mut retire_computer_use: Option<crate::beichen_computer_use::RunRetirement>;
                     let submitted = {
                         let mut manager = lease
                             .manager
                             .lock()
                             .map_err(|_| "beichen.state_unavailable")?;
+                        if let Some((app, observer)) = &vision_poll {
+                            observer.check_current(app)?;
+                        }
                         let (native_browser, retirement) = native_browser_identity.as_ref().map(|(app, identity)| {
                             if identity.native.owner_person_id != desktop_scope.owner_id
                                 || identity.native.native_principal_id != desktop_scope.principal_id
@@ -5935,12 +6158,48 @@ impl DesktopBeichenState {
                         let control_witness = manager.worker_generation_witness();
                         let control_cancelled = Arc::clone(&cancellation);
                         let control_session = desktop_scope.session_id.clone();
+                        let outbound_observer = vision_poll.clone();
+                        let observer_outbound_scope = outbound_observer.as_ref().map(|_| TrustedCognitionContext::new(
+                            "native.interaction.main".to_owned(), "native-default".to_owned(),
+                            desktop_scope.owner_id.clone(), desktop_scope.session_id.clone(),
+                        ));
+                        let (computer_use, retirement) = control_identity.as_ref()
+                            .zip(computer_use_origin)
+                            .and_then(|((app, identity), origin)| crate::beichen_computer_use::NativeRun::bind(
+                                app.clone(), identity.clone(), &control_session, desktop_scope.worker_generation,
+                                &request_id, manager.worker_generation_witness(), Arc::clone(&cancellation), origin,
+                            )).unzip();
+                        retire_computer_use = retirement;
                         manager
                             .register_conversation_host_request_handler(
                                 request_id.clone(),
                                 move |host_request| {
                                     if host_request.parent_request_id != authority_id {
                                         return Err("beichen.host_request_scope_mismatch".to_owned());
+                                    }
+                                    if let Some((app, observer)) = &outbound_observer {
+                                        let current_worker = || control_witness.is_current()
+                                            && !control_cancelled.load(Ordering::Acquire);
+                                        match host_request.operation.as_str() {
+                                            DESKTOP_OUTBOUND_PUBLISH_OPERATION => {
+                                                return observer.with_current(app, || {
+                                                    if !current_worker() {
+                                                        return Err("vision_control.session_ended");
+                                                    }
+                                                    publish_desktop_outbound(&outbound, &visibility,
+                                                        observer_outbound_scope.as_ref(), &trace_id, &host_request.payload)
+                                                }).map_err(str::to_owned);
+                                            }
+                                            // Prompt identity and permission projection are read-only
+                                            // and still validated below against the exact parent scope.
+                                            XINGSHI_IDENTITY_RESOLVE_OPERATION | BEICHEN_GOVERNANCE_PROJECT_OPERATION => {
+                                                if !current_worker() {
+                                                    return Err("vision_control.session_ended".to_owned());
+                                                }
+                                                observer.check_current(app).map_err(str::to_owned)?;
+                                            }
+                                            _ => return Err("vision_control.poll_host_operation_denied".to_owned()),
+                                        }
                                     }
                                     if host_request.operation == "beichen.engineering.host_command_operator" {
                                         use tauri::Manager;
@@ -5970,7 +6229,8 @@ impl DesktopBeichenState {
                                         let core_workspace = identity.native.personal_workspace_id.clone();
                                         return app.state::<crate::llm_workbench::DesktopLlmWorkbenchState>()
                                             .beichen_conversation_control(app, identity, &control_witness,
-                                                Arc::clone(&control_cancelled), &control_session, &delivery_path, host_request.payload.clone(),
+                                                Arc::clone(&control_cancelled), &control_session, host_command_operator,
+                                                &delivery_path, host_request.payload.clone(),
                                                 move |proof, reload| host_command_operator && workbench_core_approval_is_current(
                                                     &core_reader, &core_person, &core_workspace, &core_context, proof, reload))
                                             .map_err(str::to_owned);
@@ -5979,6 +6239,29 @@ impl DesktopBeichenState {
                                         | "beichen.browser.document.stage" | "beichen.browser.document.commit") {
                                         return native_browser.as_ref().ok_or("browser.document_scope_denied".to_owned())?
                                             .local_document_offer(host_request).map_err(str::to_owned);
+                                    }
+                                    if host_request.operation == crate::browser_service::public_read::OPERATION {
+                                        return native_browser.as_ref().ok_or(crate::browser_service::public_read::SCOPE_DENIED)?
+                                            .local_public_read(host_request, host_command_operator).map_err(str::to_owned);
+                                    }
+                                    if host_request.operation == crate::browser_service::public_read::POLICY_OPERATION {
+                                        return native_browser.as_ref().ok_or(crate::browser_service::public_read::SCOPE_DENIED)?
+                                            .local_public_read_policy(host_request, host_command_operator).map_err(str::to_owned);
+                                    }
+                                    if host_request.operation == crate::browser_service::public_read::MEDIA_POLICY_OPERATION {
+                                        return native_browser.as_ref().ok_or(crate::browser_service::public_read::SCOPE_DENIED)?
+                                            .local_public_media_policy(host_request, host_command_operator).map_err(str::to_owned);
+                                    }
+                                    if host_request.operation == "beichen.local_attachment.read_note_range" {
+                                        if control_cancelled.load(Ordering::Acquire) || !control_witness.is_current() {
+                                            return Err("beichen.attachment_unavailable".to_owned());
+                                        }
+                                        let read = local_attachments.as_ref().ok_or("beichen.attachment_unavailable")?;
+                                        let result = read(host_request).map_err(str::to_owned)?;
+                                        if control_cancelled.load(Ordering::Acquire) || !control_witness.is_current() {
+                                            return Err("beichen.attachment_unavailable".to_owned());
+                                        }
+                                        return Ok(result);
                                     }
                                     if matches!(host_request.operation.as_str(),
                                         "beichen.local_attachment.describe" | "beichen.local_attachment.read_text") {
@@ -5993,7 +6276,8 @@ impl DesktopBeichenState {
                                         &host_request.operation,
                                         &host_request.payload,
                                     )?;
-                                    with_native_beichen_browser(native_browser.as_ref(), || dispatch_host_gateway(
+                                    crate::beichen_computer_use::with_native_run(computer_use.as_ref(), ||
+                                        with_native_beichen_browser(native_browser.as_ref(), || dispatch_host_gateway(
                                         &gateway,
                                         &reader,
                                         diagnostics.as_ref(),
@@ -6006,7 +6290,7 @@ impl DesktopBeichenState {
                                         &trace_id,
                                         &delivery_path,
                                         host_request,
-                                    ))
+                                    )))
                                     .map_err(str::to_owned)
                                 },
                             )
@@ -6022,6 +6306,9 @@ impl DesktopBeichenState {
                             )
                             .map_err(|error| stable_request_error_code(&error))
                     };
+                    let mut visible_text = stream_visible_text.then(|| VisibleTextStream::new(&request_id));
+                    let mut pending_native_input = None;
+                    let mut duplicate_run = false;
                     let result = (|| {
                         let submitted = submitted?;
                         if submitted.get("run_id").and_then(Value::as_str).is_none()
@@ -6029,10 +6316,17 @@ impl DesktopBeichenState {
                         {
                             return Ok(submitted);
                         }
+                        if submitted["duplicate"] == true { visible_text = None; duplicate_run = true; }
+                        if let Some(stream) = &mut visible_text { stream.bind_run(&submitted); }
                         let mut sequence = 0_u64;
                         loop {
                             // Cancellation belongs to this Run, not the shared transport.
                             self.operation_identity_is_current(&lease)?;
+                            if let Some((app, observer)) = &vision_poll
+                                && observer.check_current(app).is_err()
+                            {
+                                cancellation.store(true, Ordering::Release);
+                            }
                             sequence += 1;
                             let mut events = Vec::new();
                             let result = {
@@ -6053,6 +6347,8 @@ impl DesktopBeichenState {
                                 || result.get("status").and_then(Value::as_str) == Some("pending");
                             let queued = result.get("current_status").and_then(Value::as_str)
                                 == Some("queued");
+                            if result["duplicate"] == true { visible_text = None; duplicate_run = true; }
+                            if let Some(stream) = &mut visible_text { stream.bind_run(&result); }
                             if !preparing
                                 && !queued
                                 && result.get("run_id").and_then(Value::as_str).is_some()
@@ -6061,8 +6357,37 @@ impl DesktopBeichenState {
                                     admitted();
                                 }
                             }
+                            let project_visible = pending && !preparing && !queued && !cancellation.load(Ordering::Acquire);
                             for event in events {
+                                if is_visible_text_frame(&event.payload) {
+                                    if project_visible && event.event == yichen_contracts::SidecarStreamEventKind::Delta
+                                        && let Some(stream) = &mut visible_text
+                                    {
+                                        stream.accept(event.payload);
+                                    }
+                                    continue;
+                                }
+                                if event.event == yichen_contracts::SidecarStreamEventKind::Delta
+                                    && event.payload["kind"] == "text"
+                                    && let Some(text) = event.payload["text"].as_str()
+                                    && let Some(stream) = &mut visible_text
+                                {
+                                    stream.confirmed_text(text);
+                                }
+                                if retire_computer_use.is_some() && !duplicate_run
+                                    && event.event == yichen_contracts::SidecarStreamEventKind::Status
+                                    && event.payload["kind"] == "input_request"
+                                {
+                                    pending_native_input = crate::sidecar_conversation_interaction(&event.payload).ok();
+                                }
                                 emit_current_event(event);
+                            }
+                            if project_visible && !cancellation.load(Ordering::Acquire)
+                                && let Some(stream) = &mut visible_text
+                            {
+                                if let Some(snapshot) = stream.take_snapshot() {
+                                    on_visible_text(snapshot);
+                                }
                             }
                             if !pending {
                                 return Ok(result);
@@ -6070,7 +6395,30 @@ impl DesktopBeichenState {
                             std::thread::sleep(std::time::Duration::from_millis(50));
                         }
                     })();
+                    // A cancelled or broken transport can prevent the sidecar
+                    // reset frame from arriving. Remove its draft independently
+                    // of the terminal inbox while the local authority is current.
+                    if (cancellation.load(Ordering::Acquire) || !result.as_ref().is_ok_and(|value|
+                        value["status"] == "completed" && value["completion_reason"] != "later_same_path_input"))
+                        && let Some(stream) = &mut visible_text
+                    {
+                        stream.invalidate();
+                        if let Some(snapshot) = stream.take_snapshot() { on_visible_text(snapshot); }
+                    }
                     // A managed callback may still hold a clone after route removal.
+                    if let (Ok(value), Some(retirement)) = (&result, retire_computer_use.as_mut()) {
+                        if value["status"] == "completed" {
+                            retirement.complete();
+                        } else if !duplicate_run && value["status"] == "waiting_for_interaction"
+                            && let Some(interaction) = pending_native_input
+                            && value["run_id"].as_str() == Some(interaction.run_id.as_str())
+                        {
+                            // Native outbox delivery supplies the original wait. The sidecar
+                            // still checks the pending interaction before accepting any answer.
+                            retirement.park_for_input(interaction);
+                        }
+                    }
+                    drop(retire_computer_use);
                     drop(retire_browser_run);
                     if let Ok(mut manager) = lease.manager.lock() {
                         manager.unregister_background_host_request_handler(&request_id);
@@ -9354,7 +9702,12 @@ impl DesktopBeichenState {
             let current_pid = manager.snapshot().operating_system_pid;
             drop(manager);
             let value = result.map_err(|error| {
-                beichen_internal_error(trace, &stable_request_error_code(&error))
+                let retryability = if background {
+                    Retryability::Automatic
+                } else {
+                    ordinary_beichen_request_retryability(error.kind(), error.failure_retryable())
+                };
+                beichen_dependency_error(trace, &stable_request_error_code(&error), retryability)
             })?;
             self.operation_owner_is_current(&lease)
                 .map_err(|code| beichen_internal_error(trace, code))?;
@@ -9435,7 +9788,6 @@ impl DesktopBeichenState {
         &self,
         projection: CapabilityRegistryPromptProjection,
     ) -> Result<(), &'static str> {
-        let projection = projection.with_vision_control(self.vision_control.clone());
         let service = self
             .workbench_tools
             .lock()
@@ -9511,10 +9863,22 @@ impl DesktopBeichenState {
 }
 
 fn retained_manager_diagnostic(manager: &BeichenSidecarManager, fallback: &'static str) -> String {
-    manager
+    let health_code = manager
         .health_snapshot()
         .and_then(|snapshot| snapshot.diagnostic_code.as_deref())
-        .filter(|code| valid_runtime_diagnostic(code))
+        .filter(|code| valid_runtime_diagnostic(code));
+    health_code
+        .filter(|code| *code != "beichen.health_failed")
+        .or_else(|| {
+            manager
+                .snapshot()
+                .last_exit
+                .as_ref()
+                .and_then(|exit| exit.diagnostic_code.as_deref())
+                .map(stable_diagnostic)
+                .filter(|code| *code != "beichen.health_failed")
+        })
+        .or(health_code)
         .unwrap_or(fallback)
         .to_owned()
 }
@@ -9781,11 +10145,16 @@ impl XingshiNodeRuntimePort for DesktopBeichenState {
                         },
                     ),
                 )
-                .map_err(|_| {
-                    xingshi_port_error(
+                .map_err(|error| {
+                    let code = match error.failure_code() {
+                        Some("beichen.ordinary_request_slots_exhausted") => "beichen.ordinary_request_slots_exhausted",
+                        _ if error.kind() == BeichenSidecarErrorKind::RequestTimedOut => "beichen.request_timed_out",
+                        _ => "xingshi.node_execution_unavailable",
+                    };
+                    beichen_dependency_error(
                         trace,
-                        "xingshi.node_execution_unavailable",
-                        Retryability::Automatic,
+                        code,
+                        ordinary_beichen_request_retryability(error.kind(), error.failure_retryable()),
                     )
                 })?;
             drop(manager);
@@ -9811,12 +10180,32 @@ impl XingshiNodeRuntimePort for DesktopBeichenState {
 }
 
 fn beichen_internal_error(trace: &TraceContext, code: &str) -> Box<ErrorEnvelope> {
+    beichen_dependency_error(trace, code, Retryability::Automatic)
+}
+
+fn ordinary_beichen_request_retryability(
+    kind: BeichenSidecarErrorKind,
+    reported_retryable: Option<bool>,
+) -> Retryability {
+    // A reply deadline does not establish that the request had no effect.
+    if kind == BeichenSidecarErrorKind::RequestTimedOut || reported_retryable == Some(false) {
+        Retryability::Never
+    } else {
+        Retryability::Automatic
+    }
+}
+
+fn beichen_dependency_error(
+    trace: &TraceContext,
+    code: &str,
+    retryability: Retryability,
+) -> Box<ErrorEnvelope> {
     Box::new(
         ErrorEnvelope::new(
             code,
             ErrorCategory::DependencyUnavailable,
             format!("error.{code}"),
-            Retryability::Automatic,
+            retryability,
             ErrorSeverity::Error,
             trace.trace_id.clone(),
         )
@@ -9904,7 +10293,7 @@ pub(crate) fn desktop_base_tool_packages()
 -> Result<Vec<yichen_contracts::YichenToolPackage>, &'static str> {
     let mut packages = vec![yichen_resource::resource_tool_package()];
     packages.push(agent_control_tool_package());
-    packages.push(vision_control_tool_package());
+    packages.push(crate::agent_control_tools::computer_use_tool_package());
     packages.push(crate::ai_avatar_control::tool_package());
     packages.push(workbench_tool_package());
     packages.push(system_file_picker_asset_ingress_package(
@@ -10011,6 +10400,77 @@ fn canonical_cognition_query_context(trusted: &TrustedCognitionContext) -> Trust
         );
     }
     trusted.clone()
+}
+
+fn framework_cognition_path(workspace: &str, activity_scope: String) -> CognitionChannelPath {
+    CognitionChannelPath {
+        ingress_domain: "external_channel".to_owned(),
+        stable_endpoint: format!("yichen_framework:{workspace}"),
+        activity_scope,
+    }
+}
+
+fn framework_transport_cognition_path(
+    trusted: &TrustedCognitionContext,
+) -> Result<CognitionChannelPath, &'static str> {
+    let invalid = "beichen.connector_ingress_authority_scope_mismatch";
+    let (workspace, activity) = trusted.session_id.strip_prefix("framework:")
+        .and_then(|session| session.split_once(':')).ok_or(invalid)?;
+    let (kind, conversation) = activity.split_once(':').ok_or(invalid)?;
+    let is_hex = |value: &str| value.bytes().all(|byte|
+        byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase());
+    if trusted.source_adapter != "yichen_framework"
+        || workspace != trusted.source_instance_id || workspace.len() != 32 || !is_hex(workspace)
+        || !matches!(trusted.actor_external_id.len(), 32 | 64) || !is_hex(&trusted.actor_external_id)
+        || !matches!(kind, "direct" | "group") || !is_hex(conversation)
+        || !(conversation.len() == 32 || (kind == "direct" && conversation == trusted.actor_external_id))
+    {
+        return Err(invalid);
+    }
+    Ok(framework_cognition_path(workspace, activity.to_owned()))
+}
+
+// The admission session is not the formal information activity. Derive the
+// latter only from the native capture after its event proof has been checked.
+fn verified_framework_cognition_path(
+    trusted: &TrustedCognitionContext,
+    message: &Value,
+    event: &Value,
+) -> Result<CognitionChannelPath, &'static str> {
+    let invalid = "beichen.connector_ingress_authority_scope_mismatch";
+    let standard = &event["metadata"]["standard_information"];
+    let workspace = message["workspace_id"].as_str().ok_or(invalid)?;
+    let conversation = message["conversation_id"].as_str().ok_or(invalid)?;
+    let kind = match message["conversation_kind"].as_str() {
+        Some("direct") => "direct",
+        Some("group") => "group",
+        _ => return Err(invalid),
+    };
+    let target_kind = if kind == "group" { "group_session" } else { "direct_session" };
+    if trusted.source_adapter != "yichen_framework" || trusted.source_instance_id != workspace
+        || message["account_id"].as_str() != Some(trusted.actor_external_id.as_str())
+        || standard["source"]["platform"] != "yichen_framework"
+        || standard["actor"]["external_id"] != message["account_id"]
+        || standard["target"]["kind"] != target_kind || standard["target"]["target_id"] != conversation
+    {
+        return Err(invalid);
+    }
+    let activity = format!("{kind}:{conversation}");
+    let activity = match message.get("route_version") {
+        Some(version) if version == "pdi.desktop.v1" => format!("pdi.desktop.v1:{}:{activity}",
+            message["host_device_id"].as_str().ok_or(invalid)?),
+        Some(version) if version == "pdi.desktop.v2" => {
+            let delivery = &message["delivery"];
+            let namespace = pdi_canonical_digest(&json!([
+                message["host_source_ref"], delivery["scope"],
+                delivery["recipient_actor_ref"], delivery["target_source_ref"],
+            ]))?;
+            format!("pdi.desktop.v2:{namespace}:{activity}")
+        }
+        None if message["transport"] == "server" && event.pointer("/metadata/pdi_route").is_none() => activity,
+        _ => return Err(invalid),
+    };
+    Ok(framework_cognition_path(workspace, activity))
 }
 
 fn bind_qq_cognition_channel_path(
@@ -10333,7 +10793,7 @@ mod native_server_creator_basis_tests {
                 "metadata":{"standard_information":{"connector_id":"yichen.framework.main",
                     "actor":{"kind":"user","external_id":account},
                     "source":{"platform":"yichen_framework","channel":"server","external_event_id":external},
-                    "target":{"target_id":conversation,"address":address},"routing_policy":{"session_id":session},
+                    "target":{"kind":"direct_session","target_id":conversation,"address":address},"routing_policy":{"session_id":session},
                     "metadata":{"authenticated_server_origin":message["origin"]}}}});
             let authorities = Arc::new(Mutex::new(HashMap::new()));
             let live = Arc::new(AtomicBool::new(true));
@@ -10387,6 +10847,26 @@ mod native_server_creator_basis_tests {
         fn context(&self) -> TrustedCognitionContext {
             self.authorities.lock().unwrap().get(&self.reference).unwrap().trusted_context.clone()
         }
+    }
+
+    #[test]
+    fn native_server_cognition_projects_only_the_proven_conversation_activity() {
+        let fixture = Fixture::new();
+        let raw = fixture.context();
+        assert!(raw.cognition_channel_path.is_none());
+        let mut forged = fixture.issue_payload();
+        forged["native_server_admission"]["event"]["metadata"]["standard_information"]["target"]["kind"] = json!("group_session");
+        assert!(issue_native_server_ingress_authority(
+            &fixture.authorities, &"1".repeat(64), forged.as_object().unwrap(),
+        ).is_err());
+        fixture.issue().unwrap();
+        fixture.bind().unwrap();
+        let trusted = fixture.context();
+        assert_eq!(trusted.source_adapter, raw.source_adapter);
+        assert_eq!(trusted.source_instance_id, raw.source_instance_id);
+        assert_eq!(trusted.actor_external_id, raw.actor_external_id);
+        assert_eq!(trusted.session_id, raw.session_id);
+        assert_framework_cognition_query(&trusted, &format!("direct:{}", "7".repeat(32)));
     }
 
     #[test]
@@ -10654,7 +11134,72 @@ fn validate_trusted_cognition_context(
     Ok(())
 }
 
-type ConnectorIngressBeforeRead<'a> = dyn Fn(&str, &Value) -> Result<(), &'static str> + 'a;
+#[cfg(test)]
+fn assert_framework_cognition_query(trusted: &TrustedCognitionContext, activity: &str) {
+    let canonical = canonical_cognition_query_context(trusted);
+    let endpoint = format!("yichen_framework:{}", trusted.source_instance_id);
+    let query = |adapter: &str, source: &str, actor: &str, session: &str| XingshiCognitionContextRequest {
+        query_text: "conversation context".to_owned(),
+        source_adapter: adapter.to_owned(), source_instance_id: source.to_owned(),
+        actor_kind: "human".to_owned(), actor_external_id: actor.to_owned(),
+        session_id: session.to_owned(), session_scope: "direct_session".to_owned(),
+        fast_map_limit: 4, relationship_limit: 0, max_output_bytes: 8_192,
+    };
+    let actor = trusted.actor_external_id.as_str();
+    assert_eq!(validate_trusted_cognition_context(
+        &query("external_channel", &endpoint, actor, activity), Some(&canonical),
+    ), Ok(()));
+    for forged in [
+        query(&trusted.source_adapter, &trusted.source_instance_id, actor, &trusted.session_id),
+        query("external_channel", &endpoint, actor, &trusted.session_id),
+        query("external_channel", "yichen_framework:other", actor, activity),
+        query("external_channel", &endpoint, "other-actor", activity),
+        query("external_channel", &endpoint, actor, "group:other"),
+    ] {
+        assert_eq!(validate_trusted_cognition_context(&forged, Some(&canonical)),
+            Err("xingshi.cognition.context_scope_mismatch"));
+    }
+}
+
+type ConnectorIngressBeforeRead<'a> = dyn Fn(&yichen_contracts::SidecarHostRequest, &ConnectorIngressHostAuthority)
+    -> Result<Option<Value>, &'static str> + 'a;
+
+fn connector_public_media_policy(
+    app: &tauri::AppHandle,
+    person_id: &str,
+    authority: &ConnectorIngressHostAuthority,
+    request: &yichen_contracts::SidecarHostRequest,
+) -> Result<Value, &'static str> {
+    use crate::browser_service::public_read;
+    use tauri::Manager;
+
+    let scope = app.state::<crate::auth::DesktopIdentityState>().authenticated_interconnect_scope()?
+        .ok_or(public_read::SCOPE_DENIED)?;
+    if scope.native.owner_person_id != person_id || !connector_allows_public_media_policy(
+        authority, &scope.native.personal_workspace_id, request.payload.get("purpose").and_then(Value::as_str),
+    ) {
+        return Err(public_read::SCOPE_DENIED);
+    }
+    public_read::public_media_policy(app, &scope, request.payload.clone())
+}
+
+fn connector_allows_public_media_policy(
+    authority: &ConnectorIngressHostAuthority,
+    personal_workspace_id: &str,
+    purpose: Option<&str>,
+) -> bool {
+    let context = &authority.trusted_context;
+    if context.source_adapter == "napcat.qq.main" {
+        return authority.workspace_id == personal_workspace_id
+            && (context.session_id.starts_with("qq:private:") || context.session_id.starts_with("qq:group:"))
+            && context.cognition_channel_path.as_ref().is_some_and(|path| path.ingress_domain == "external_channel")
+            && matches!(purpose, Some("discover" | "download"));
+    }
+    // Interconnected conversations permit a bound source lookup, not a client
+    // download approval or a new attachment transfer contract.
+    context.source_adapter == "yichen_framework" && purpose == Some("discover")
+        && (context.native_server_basis.is_some() || context.native_pdi_basis.is_some())
+}
 
 fn is_xingshi_notice_ingress_context(context: &TrustedCognitionContext) -> bool {
     context.source_adapter == "beichen_internal"
@@ -10745,6 +11290,8 @@ fn dispatch_connector_ingress_host_gateway(
                 bind_qq_cognition_channel_path(&mut trusted_context, path)?;
             } else if trusted_context.source_adapter == "napcat.qq.main" {
                 return Err("beichen.connector_ingress_authority_scope_unavailable");
+            } else if trusted_context.source_adapter == "yichen_framework" {
+                trusted_context.cognition_channel_path = Some(framework_transport_cognition_path(&trusted_context)?);
             }
             let is_notice = trusted_context.source_instance_id == "beichen.xingshi.notice"
                 || trusted_context.actor_external_id == "beichen.xingshi.notice"
@@ -10862,6 +11409,8 @@ fn dispatch_connector_ingress_host_gateway(
             if retained.len() >= MAX_CONNECTOR_INGRESS_HOST_AUTHORITIES {
                 return Err("beichen.connector_ingress_authority_limit");
             }
+            let history_owner_scope = (trusted_context.source_adapter == "napcat.qq.main")
+                .then(|| json!({"owner_id": person_id, "workspace_id": workspace_id}));
             retained.insert(
                 authority_token.clone(),
                 ConnectorIngressHostAuthority {
@@ -10880,6 +11429,7 @@ fn dispatch_connector_ingress_host_gateway(
                 "authority_token": authority_token,
                 "expires_in_seconds": CONNECTOR_INGRESS_HOST_AUTHORITY_TTL.as_secs(),
                 "host_scope": host_scope,
+                "history_owner_scope": history_owner_scope,
             }))
         }
         CONNECTOR_INGRESS_AUTHORITY_BIND_OPERATION => {
@@ -11051,7 +11601,9 @@ fn dispatch_connector_ingress_host_gateway(
                 return Err("beichen.connector_ingress_authority_scope_mismatch");
             }
             if let Some(before_read) = before_read {
-                before_read(&inner_request.operation, &inner_request.payload)?;
+                if let Some(result) = before_read(&inner_request, &authority)? {
+                    return Ok(result);
+                }
             }
             dispatch_host_gateway(
                 gateway,
@@ -11100,7 +11652,8 @@ fn validate_native_conversation_content(message: &Value, bundle: Option<&Value>)
     let sources = bundle["attachments"].as_array().ok_or(invalid)?;
     if descriptors.is_empty() || sources.len() != descriptors.len() { return Err(invalid); }
     for (source, descriptor) in sources.iter().zip(descriptors) {
-        if source["media_kind"] != "image" || source["temporary"] != false
+        // Only the receiver's managed cache may supply these inbound images.
+        if source["media_kind"] != "image" || source["temporary"] != true
             || source["display_name"] != descriptor.display_name || source["mime_type"] != descriptor.media_ref.mime_type
             || source["size_bytes"] != descriptor.media_ref.byte_length
             || source.get("metadata").cloned().unwrap_or_else(|| json!({})) != serde_json::to_value(&descriptor.metadata).map_err(|_| invalid)?
@@ -11134,7 +11687,7 @@ fn native_conversation_text_event(message: &Value, event: &Value, bundle: Option
         let attachment = json!({"schema_version":"1.0","attachment_id":source["attachment_id"],
             "media_type":"image","filename":source["display_name"],"mime_type":source["mime_type"],"size_bytes":source["size_bytes"],
             "locators":[{"schema_version":"1.0","kind":"local_path","value":source["local_path"],"provider":null,
-                "temporary":false,"metadata":{"transfer_id":source["transfer_id"]}}],"metadata":metadata});
+                "temporary":source["temporary"],"metadata":{"transfer_id":source["transfer_id"]}}],"metadata":metadata});
         if payload[index + 1] != json!({"schema_version":"1.0","kind":"attachment","attachment":attachment})
             || parts[index + 1] != json!({"schema_version":"1.0","part_id":part["part_id"],"part_type":"image",
                 "content":null,"asset_ref":null,"attachment":attachment,"mime_type":null,"duration_seconds":null,
@@ -11346,7 +11899,7 @@ fn issue_native_pdi_ingress_authority(
         || (!control && (!matches!(capture.control_operation.as_str(),"framework.pdi.message.submit"|"framework.pdi.run.rebind")
             || capture.workbench_feedback.is_some()))
         || basis.event_sha256.is_some() || snapshot.run_id.is_some() { return Err(invalid); }
-    let event_sha = if control { None } else {
+    let event_binding = if control { None } else {
         let message = capture.message.as_ref().ok_or(invalid)?;
         let event = request.get("event").ok_or(invalid)?;
         if request.get("message") != Some(message)
@@ -11355,16 +11908,19 @@ fn issue_native_pdi_ingress_authority(
             || payload.get("source_instance_id") != Some(&json!(snapshot.trusted_context.source_instance_id))
             || payload.get("actor_external_id") != Some(&json!(snapshot.trusted_context.actor_external_id))
             || payload.get("session_id") != Some(&json!(snapshot.trusted_context.session_id)) { return Err(invalid); }
-        Some(native_pdi_media_event_sha256(message, &capture.receiver, event, false, capture.native_content.as_ref())?)
+        let event_sha = native_pdi_media_event_sha256(message, &capture.receiver, event, false, capture.native_content.as_ref())?;
+        let path = verified_framework_cognition_path(&snapshot.trusted_context, message, event)?;
+        Some((event_sha, path))
     };
     (capture.read_current)()?;
     (capture.commit_current)(&mut || {
         let mut retained = authorities.lock().map_err(|_| "beichen.state_unavailable")?;
         let current = retained.get_mut(&reference).filter(|value| value.expires_at > Instant::now()).ok_or(invalid)?;
         if current.trusted_context.native_pdi_basis.as_ref() != Some(basis) || current.run_id.is_some() { return Err(invalid); }
-        if !control {
+        if let Some((event_sha, path)) = &event_binding {
             current.event_id = connector_ingress_text(payload, "event_id", 128)?;
-            current.trusted_context.native_pdi_basis = Some(NativePdiIdentityBasis { capture:capture.clone(), event_sha256:event_sha.clone(), activation_ready:false });
+            current.trusted_context.cognition_channel_path = Some(path.clone());
+            current.trusted_context.native_pdi_basis = Some(NativePdiIdentityBasis { capture:capture.clone(), event_sha256:Some(event_sha.clone()), activation_ready:false });
         }
         Ok(())
     })?;
@@ -11503,10 +12059,10 @@ mod native_pdi_receiver_basis_tests {
                     "conversation_id":message["conversation_id"],"transport":"personal","scope":"direct",
                     "session_id":format!("framework:{}:direct:{}","a".repeat(32),"c".repeat(32))},"metadata":{"pdi_route":route}},
                 "metadata":{"pdi_route":route,"inbound_handling_candidate":{"should_reply":true,"reason":"private_always"},
-                    "standard_information":{"source":{"external_event_id":external},
+                     "standard_information":{"source":{"platform":"yichen_framework","external_event_id":external},
                     "actor":{"kind":"user","external_id":message["account_id"]},"direct_user_interaction":true,
                     "reply_policy":"should_reply","memory_policy":"write","reply_decision":{"should_reply":true,"reason":"private_always"},
-                    "routing_policy":{"session_id":session},"target":{"kind":"direct_session","target_id":message["conversation_id"],
+                     "routing_policy":{"session_id":session},"target":{"kind":"direct_session","target_id":message["conversation_id"],
                         "address":{"workspace_id":message["workspace_id"],"account_id":message["account_id"],
                             "conversation_id":message["conversation_id"],"transport":"personal","scope":"direct",
                             "session_id":format!("framework:{}:direct:{}","a".repeat(32),"c".repeat(32))}}}}});
@@ -11536,19 +12092,20 @@ mod native_pdi_receiver_basis_tests {
             let bundle:Value=serde_json::from_str(include_str!("../../../../tests/beichen_hub/fixtures/framework_pdi_v3_native_event.json")).unwrap();
             let mut fixture=Self::new();
             fixture.message=bundle["message"].clone();fixture.receiver=bundle["receiver"].clone();fixture.event=bundle["event"].clone();
-            {
-                let mut retained=fixture.authorities.lock().unwrap();
-                let authority=retained.get_mut(&"5".repeat(32)).unwrap();
-                let old=authority.trusted_context.native_pdi_basis.as_ref().unwrap().capture.clone();
-                let capture=Arc::new(CapturedNativePdi {reference:old.reference.clone(),receiver:fixture.receiver.clone(),message:Some(fixture.message.clone()),native_content:None,
-                    read_current:old.read_current.clone(),commit_current:old.commit_current.clone(),check_owner_current:old.check_owner_current.clone(),
-                    control_operation:old.control_operation.clone(),authorities:old.authorities.clone(),check_source_selection:old.check_source_selection.clone(),workbench_feedback:None});
-                let mut trusted=TrustedCognitionContext::new("yichen_framework".into(),fixture.message["workspace_id"].as_str().unwrap().into(),
-                    fixture.message["account_id"].as_str().unwrap().into(),fixture.event["session"]["session_id"].as_str().unwrap().into());
-                trusted.native_pdi_basis=Some(NativePdiIdentityBasis {capture,event_sha256:None,activation_ready:false});
-                authority.trusted_context=trusted;
-            }
+            fixture.refresh_relay_capture();
             fixture
+        }
+        fn refresh_relay_capture(&self) {
+            let mut retained= self.authorities.lock().unwrap();
+            let authority=retained.get_mut(&"5".repeat(32)).unwrap();
+            let old=authority.trusted_context.native_pdi_basis.as_ref().unwrap().capture.clone();
+            let capture=Arc::new(CapturedNativePdi {reference:old.reference.clone(),receiver:self.receiver.clone(),message:Some(self.message.clone()),native_content:None,
+                read_current:old.read_current.clone(),commit_current:old.commit_current.clone(),check_owner_current:old.check_owner_current.clone(),
+                control_operation:old.control_operation.clone(),authorities:old.authorities.clone(),check_source_selection:old.check_source_selection.clone(),workbench_feedback:None});
+            let mut trusted=TrustedCognitionContext::new("yichen_framework".into(),self.message["workspace_id"].as_str().unwrap().into(),
+                self.message["account_id"].as_str().unwrap().into(),self.event["session"]["session_id"].as_str().unwrap().into());
+            trusted.native_pdi_basis=Some(NativePdiIdentityBasis {capture,event_sha256:None,activation_ready:false});
+            authority.trusted_context=trusted;
         }
         fn silent(relay: bool) -> Self {
             let mut fixture = if relay { Self::relay() } else { Self::new() };
@@ -11630,12 +12187,12 @@ mod native_pdi_receiver_basis_tests {
             fixture.event["metadata"]["pdi_content_v1"] = content.clone();
             fixture.event["payload"]["content"][0]["text"] = json!(body);
             fixture.event["metadata"]["standard_information"]["payload_parts"][0]["content"] = json!(body);
-            let source = json!({"attachment_id":format!("att_{}","9".repeat(32)),"transfer_id":"4".repeat(32),
+            let source = json!({"attachment_id":format!("att_{}","9".repeat(32)),"transfer_id":format!("transfer-{}","9".repeat(32)),
                 "display_name":"sticker.gif","media_kind":"image","mime_type":"image/gif","size_bytes":1024,
-                "temporary":false,"local_path":"I:\\owned\\sticker.gif","metadata":content["parts"][0]["attachment"]["metadata"]});
+                "temporary":true,"local_path":"I:\\owned\\sticker.gif","metadata":content["parts"][0]["attachment"]["metadata"]});
             let attachment = json!({"schema_version":"1.0","attachment_id":source["attachment_id"],"media_type":"image",
                 "filename":"sticker.gif","mime_type":"image/gif","size_bytes":1024,"locators":[{"schema_version":"1.0",
-                    "kind":"local_path","value":source["local_path"],"provider":null,"temporary":false,
+                    "kind":"local_path","value":source["local_path"],"provider":null,"temporary":true,
                     "metadata":{"transfer_id":source["transfer_id"]}}],
                 "metadata":{"transfer_id":source["transfer_id"],"sticker":source["metadata"]["sticker"]}});
             fixture.event["payload"]["content"].as_array_mut().unwrap().push(json!({"schema_version":"1.0","kind":"attachment","attachment":attachment}));
@@ -11775,6 +12332,7 @@ mod native_pdi_receiver_basis_tests {
         let mut bind=json!({"authority_token":"5".repeat(32),"event_id":event["event_id"],"run_id":format!("run_{}","f".repeat(32)),"native_pdi_event":event});
         bind_native_pdi_ingress_authority(&fixture.authorities,fixture.receiver["person_id"].as_str().unwrap(),bind.as_object().unwrap()).unwrap();
         let trusted=fixture.authorities.lock().unwrap().get(&"5".repeat(32)).unwrap().trusted_context.clone();
+        assert!(trusted.cognition_channel_path.is_none());
         trusted.native_pdi_basis.as_ref().unwrap().check_bound_current().unwrap();
         for operation in [YICHEN_TOOL_GATEWAY_INVOKE_OPERATION,YICHEN_TOOL_GATEWAY_TASK_OPERATION,XINGSHI_BUSINESS_MUTATE_OPERATION,"yichen.workbench.task_bind"] {
             assert_eq!(require_native_server_read_only_boundary(Some(&trusted),operation),Err("beichen.governance.forbidden"));
@@ -11805,6 +12363,10 @@ mod native_pdi_receiver_basis_tests {
         assert_eq!(result["pdi_native_receiver"],fixture.receiver);
         bind_native_pdi_ingress_authority(&fixture.authorities,&"8".repeat(64),fixture.bind_payload().as_object().unwrap()).unwrap();
         bind_native_pdi_ingress_authority(&fixture.authorities,&"8".repeat(64),fixture.bind_payload().as_object().unwrap()).unwrap();
+        let trusted = fixture.authorities.lock().unwrap()[&"5".repeat(32)].trusted_context.clone();
+        assert_eq!(trusted.session_id, fixture.event["session"]["session_id"].as_str().unwrap());
+        assert_eq!(trusted.actor_external_id, "b".repeat(64));
+        assert_framework_cognition_query(&trusted, &format!("pdi.desktop.v1:{}:direct:{}", "1".repeat(32), "c".repeat(32)));
         let mut changed=fixture.bind_payload();changed["run_id"]=json!("run_other");
         assert!(bind_native_pdi_ingress_authority(&fixture.authorities,&"8".repeat(64),changed.as_object().unwrap()).is_err());
         fixture.live.store(false,Ordering::Release);
@@ -11814,6 +12376,9 @@ mod native_pdi_receiver_basis_tests {
     fn native_sticker_capture_binds_image_and_tags_without_changing_original_ack_route() {
         let fixture = Fixture::sticker();
         let person = fixture.receiver["person_id"].as_str().unwrap();
+        let mut forged = fixture.issue_payload();
+        forged["native_pdi_admission"]["event"]["payload"]["content"][1]["attachment"]["locators"][0]["temporary"] = json!(false);
+        assert!(issue_native_pdi_ingress_authority(&fixture.authorities,person,forged.as_object().unwrap()).is_err());
         for path in ["/native_pdi_admission/event/payload/content/1/attachment/locators/0/value",
             "/native_pdi_admission/event/metadata/pdi_content_v1/parts/0/attachment/metadata/sticker/tags/0",
             "/native_pdi_admission/event/metadata/standard_information/payload_parts/1/attachment/filename"] {
@@ -11860,8 +12425,78 @@ mod native_pdi_receiver_basis_tests {
         }
         issue_native_pdi_ingress_authority(&fixture.authorities,&"8".repeat(64),fixture.issue_payload().as_object().unwrap()).unwrap();
         bind_native_pdi_ingress_authority(&fixture.authorities,&"8".repeat(64),fixture.bind_payload().as_object().unwrap()).unwrap();
+        let trusted = fixture.authorities.lock().unwrap()[&"5".repeat(32)].trusted_context.clone();
+        assert_eq!(trusted.session_id, fixture.event["session"]["session_id"].as_str().unwrap());
+        let message = &fixture.message;
+        let namespace = pdi_canonical_digest(&json!([message["host_source_ref"], message["delivery"]["scope"],
+            "f".repeat(32), message["delivery"]["target_source_ref"]])).unwrap();
+        let activity = format!("pdi.desktop.v2:{namespace}:direct:{}", "c".repeat(32));
+        assert_framework_cognition_query(&trusted, &activity);
+        assert_ne!(trusted.session_id.strip_prefix("framework:"), Some(activity.as_str()));
         let mut changed=fixture.bind_payload();changed["native_pdi_event"]["source"]["metadata"]["pdi_native_receiver"]["data_binding"]=json!("0".repeat(64));
         assert!(bind_native_pdi_ingress_authority(&fixture.authorities,&"8".repeat(64),changed.as_object().unwrap()).is_err());
+    }
+    #[test]
+    fn relay_server_cognition_keeps_member_and_destination_distinct_from_host() {
+        let mut fixture = Fixture::relay();
+        let workspace = "0".repeat(32);
+        let account = "b".repeat(32);
+        let conversation = "c".repeat(32);
+        let server = "e".repeat(32);
+        let origin = json!({"version":1,"kind":"server","server_id":server,"workspace_id":workspace,
+            "actor_ref":account,"verified_native_owner":null,"source_ref":null});
+        let scope = json!({"kind":"server","server_id":server,"workspace_id":workspace});
+        let message = &mut fixture.message;
+        message["workspace_id"] = json!(workspace);
+        message["account_id"] = json!(account);
+        message["origin"] = origin.clone();
+        message["delivery"]["scope"] = scope.clone();
+        message["delivery"]["origin_sha256"] = json!(pdi_canonical_digest(&origin).unwrap());
+        message["delivery"]["event_sha256"] = json!(pdi_canonical_digest(&json!({
+            "event_id":message["event_id"],"actor":{"kind":"user","account_id":account,"display_name":message["account_name"]},
+            "conversation":{"id":conversation,"kind":"direct"},"text":message["text"],"timestamp_ms":message["timestamp_ms"],"origin":origin,
+        })).unwrap());
+        let host = &message["host_source_ref"];
+        let target = &message["delivery"]["target_source_ref"];
+        let recipient = &message["delivery"]["recipient_actor_ref"];
+        let source_event = format!("pdi-desktop-v2:{}", pdi_canonical_digest(&json!([
+            "pdi.desktop.v2", host, scope, recipient, target, message["event_id"],
+        ])).unwrap());
+        let session = format!("framework:pdi.desktop.v2:{}:direct:{conversation}",
+            pdi_canonical_digest(&json!([host, scope, target])).unwrap());
+        let activity = format!("pdi.desktop.v2:{}:direct:{conversation}",
+            pdi_canonical_digest(&json!([host, scope, recipient, target])).unwrap());
+        let address = json!({"workspace_id":workspace,"account_id":account,"transport":"server",
+            "conversation_id":conversation,"session_id":format!("framework:{workspace}:direct:{conversation}"),"scope":"direct"});
+        let route = native_pdi_route_v2(message, &fixture.receiver).unwrap();
+        let event = &mut fixture.event;
+        event["deduplication_key"] = json!(format!("yichen.framework.main:{source_event}"));
+        event["source"]["instance_id"] = json!(workspace);
+        event["source"]["external_event_id"] = json!(source_event);
+        event["actor"]["external_id"] = json!(account);
+        event["session"]["session_id"] = json!(session);
+        event["reply_target"]["instance_id"] = json!(workspace);
+        event["reply_target"]["address"] = address.clone();
+        event["reply_target"]["metadata"]["pdi_route"] = route.clone();
+        event["metadata"]["pdi_route"] = route;
+        let standard = &mut event["metadata"]["standard_information"];
+        standard["source"]["channel"] = json!("server");
+        standard["source"]["external_event_id"] = json!(source_event);
+        standard["source"]["metadata"] = json!({"instance_id":workspace,"workspace_id":workspace});
+        standard["actor"]["external_id"] = json!(account);
+        standard["target"]["address"] = address;
+        standard["routing_policy"]["session_id"] = json!(session);
+        standard["metadata"]["authenticated_pdi_origin"] = origin;
+
+        fixture.refresh_relay_capture();
+        let person = fixture.receiver["person_id"].as_str().unwrap();
+        issue_native_pdi_ingress_authority(&fixture.authorities, person, fixture.issue_payload().as_object().unwrap()).unwrap();
+        bind_native_pdi_ingress_authority(&fixture.authorities, person, fixture.bind_payload().as_object().unwrap()).unwrap();
+        let trusted = fixture.authorities.lock().unwrap()[&"5".repeat(32)].trusted_context.clone();
+        assert_eq!(trusted.source_instance_id, workspace);
+        assert_eq!(trusted.actor_external_id, account);
+        assert!(trusted.native_pdi_basis.as_ref().unwrap().same_person().is_none());
+        assert_framework_cognition_query(&trusted, &activity);
     }
     #[test]
     fn relay_same_person_root_read_uses_receiver_native_principal_not_third_author_or_active_parent() {
@@ -11913,6 +12548,7 @@ fn issue_native_server_ingress_authority(
     let event = admission.get("event").ok_or(invalid)?;
     if event.get("event_id").and_then(Value::as_str) != Some(event_id.as_str()) { return Err(invalid); }
     let event_sha256 = native_server_media_event_sha256(&capture.message, event, capture.native_content.as_ref())?;
+    let path = verified_framework_cognition_path(trusted, &capture.message, event)?;
     (capture.read_current)()?;
     (capture.commit_current)(&mut || {
         let mut retained = authorities.lock().map_err(|_| "beichen.state_unavailable")?;
@@ -11921,6 +12557,7 @@ fn issue_native_server_ingress_authority(
         if current.expires_at != snapshot.expires_at || !current.event_id.is_empty() || current.run_id.is_some()
             || current.trusted_context.native_server_basis != snapshot.trusted_context.native_server_basis { return Err(invalid); }
         current.event_id = event_id.clone();
+        current.trusted_context.cognition_channel_path = Some(path.clone());
         current.trusted_context.native_server_basis = Some(NativeServerIdentityBasis::Issued {
             capture: capture.clone(), event_id: event_id.clone(), event_sha256: event_sha256.clone(),
         });
@@ -12686,12 +13323,18 @@ fn dispatch_host_gateway_inner(
         }
         XINGSHI_BUSINESS_QUERY_OPERATION => {
             let mut query_payload = request.payload.clone();
-            let cursor = query_payload
+            let query_fields = query_payload
                 .as_object_mut()
-                .ok_or("xingshi.business.invalid_request")?
+                .ok_or("xingshi.business.invalid_request")?;
+            let cursor = query_fields
                 .remove("cursor")
                 .filter(|value| !value.is_null())
                 .map(serde_json::from_value::<String>)
+                .transpose()
+                .map_err(|_| "xingshi.business.invalid_request")?;
+            let source_path = query_fields
+                .remove("source_path")
+                .map(serde_json::from_value::<FormalMemoryRecallSourcePath>)
                 .transpose()
                 .map_err(|_| "xingshi.business.invalid_request")?;
             let payload: XingshiBusinessQueryRequest = serde_json::from_value(query_payload)
@@ -12704,7 +13347,7 @@ fn dispatch_host_gateway_inner(
                 "xingshi.business.context_scope_mismatch",
             )?;
             let result = reader
-                .query_business_for_model_with_cursor(
+                .query_business_for_model_with_source_path(
                     &RuntimeBusinessQueryRequest {
                         workspace_id: database_workspace_id,
                         dataset: payload.dataset,
@@ -12716,6 +13359,7 @@ fn dispatch_host_gateway_inner(
                         max_output_bytes: payload.max_output_bytes,
                     },
                     cursor.as_deref(),
+                    source_path.as_ref(),
                 )
                 .map_err(map_xingshi_business_query_error)?;
             Ok(result)
@@ -12753,6 +13397,62 @@ fn dispatch_host_gateway_inner(
                 .map_err(map_xingshi_business_get_error)?;
             expose_xingshi_chunk_modified_at(&mut result, &payload.modified_at)?;
             Ok(result)
+        }
+        XINGSHI_KNOWLEDGE_LIST_OPERATION | XINGSHI_KNOWLEDGE_READ_OPERATION => {
+            let (store, database_workspace_id, _operation) = xingshi_reader_binding(
+                cognition_reader,
+                &visibility.actor_id,
+                &visibility.workspace_id,
+                "xingshi.knowledge.unavailable",
+                "xingshi.knowledge.forbidden",
+            )?;
+            if request.operation == XINGSHI_KNOWLEDGE_LIST_OPERATION {
+                let payload = serde_json::from_value(request.payload.clone())
+                    .map_err(|_| "xingshi.knowledge.invalid_request")?;
+                let page = store.list_knowledge(&database_workspace_id, &payload, false)
+                    .map_err(|error| error.diagnostic_code())?;
+                serde_json::to_value(page).map_err(|_| "xingshi.knowledge.unavailable")
+            } else {
+                let payload = serde_json::from_value(request.payload.clone())
+                    .map_err(|_| "xingshi.knowledge.invalid_request")?;
+                let record = store.read_knowledge(&database_workspace_id, &payload)
+                    .map_err(|error| error.diagnostic_code())?;
+                serde_json::to_value(record).map_err(|_| "xingshi.knowledge.unavailable")
+            }
+        }
+        XINGSHI_KNOWLEDGE_WRITE_OPERATION | XINGSHI_KNOWLEDGE_INTERNALIZE_OPERATION => {
+            let (store, governance, database_workspace_id, _operation) = governance_reader_binding(
+                cognition_reader, &visibility.actor_id, Some(&visibility.workspace_id),
+            )?;
+            let current_person_id = resolve_current_governance_person_id(
+                trusted_cognition_context,
+                &database_workspace_id,
+                |lookup| {
+                    store.resolve_runtime_identity(lookup)
+                        .map(|current| current.map(|identity| identity.person_id))
+                        .map_err(map_governance_storage_error)
+                },
+            )?;
+            let decision = governance.authorize_person_effect(
+                &database_workspace_id, &current_person_id, HardPermission::WorkspaceWrite,
+            ).map_err(map_governance_storage_error)?;
+            if !decision.allowed {
+                return Err("xingshi.knowledge.forbidden");
+            }
+            let now = ipc::unix_time_ms().map_err(|_| "xingshi.knowledge.unavailable")?;
+            let mutation_id = &request.gateway_request_id;
+            let result = if request.operation == XINGSHI_KNOWLEDGE_WRITE_OPERATION {
+                store.write_knowledge(
+                    &database_workspace_id, mutation_id, now,
+                    serde_json::from_value(request.payload.clone()).map_err(|_| "xingshi.knowledge.invalid_request")?,
+                )
+            } else {
+                store.internalize_knowledge(
+                    &database_workspace_id, mutation_id, now,
+                    serde_json::from_value(request.payload.clone()).map_err(|_| "xingshi.knowledge.invalid_request")?,
+                )
+            }.map_err(|error| error.diagnostic_code())?;
+            serde_json::to_value(result).map_err(|_| "xingshi.knowledge.unavailable")
         }
         XINGSHI_BUSINESS_MUTATE_OPERATION => {
             let payload: XingshiBusinessMutationGatewayRequest =
@@ -13546,15 +14246,19 @@ fn workbench_core_approval_is_current(reader: &Mutex<Option<XingshiCognitionRead
     match proof {
         BeichenControlApproval::HumanCore => native_tool_approval_authority(reader, person, workspace, Some(trusted))
             .is_ok_and(|facts| facts["local_core_approver"] == true && facts["write_allowed"] == true),
-        BeichenControlApproval::BeichenCore => {
-            let Ok((_, governance, _, _operation)) = governance_reader_binding(reader, person, Some(workspace)) else {
-                return false;
-            };
-            let permission = if reload { HardPermission::SystemMaintenance } else { HardPermission::WorkspaceWrite };
-            governance.authorize_beichen_effect(permission).is_ok_and(|decision|
-                decision.allowed && decision.group_id == yichen_xingshi_runtime::CORE_ADMIN_GROUP_ID)
-        }
+        BeichenControlApproval::BeichenCore => workbench_software_core_is_current(reader, person, workspace, reload),
     }
+}
+
+fn workbench_software_core_is_current(reader: &Mutex<Option<XingshiCognitionReaderBinding>>,
+    person: &str, workspace: &str, reload: bool,
+) -> bool {
+    let Ok((_, governance, _, _operation)) = governance_reader_binding(reader, person, Some(workspace)) else {
+        return false;
+    };
+    let permission = if reload { HardPermission::SystemMaintenance } else { HardPermission::WorkspaceWrite };
+    governance.authorize_beichen_effect(permission).is_ok_and(|decision|
+        decision.allowed && decision.group_id == yichen_xingshi_runtime::CORE_ADMIN_GROUP_ID)
 }
 
 fn governance_reader_binding(
@@ -13616,7 +14320,8 @@ fn require_native_server_read_only_boundary(
         || trusted.native_pdi_basis.as_ref().is_some_and(|basis|basis.same_person().is_some() || basis.capture.workbench_feedback.is_some()))
         && matches!(operation, YICHEN_TOOL_GATEWAY_INVOKE_OPERATION | YICHEN_TOOL_GATEWAY_TASK_OPERATION
             | BEICHEN_GOVERNANCE_PROPOSAL_DESIGN_OPERATION | BEICHEN_GOVERNANCE_PROPOSAL_VOTE_OPERATION
-            | BEICHEN_GOVERNANCE_CONTENT_APPLY_RECEIPT_OPERATION | XINGSHI_BUSINESS_MUTATE_OPERATION) {
+            | BEICHEN_GOVERNANCE_CONTENT_APPLY_RECEIPT_OPERATION | XINGSHI_BUSINESS_MUTATE_OPERATION
+            | XINGSHI_KNOWLEDGE_WRITE_OPERATION | XINGSHI_KNOWLEDGE_INTERNALIZE_OPERATION) {
         return Err("beichen.governance.forbidden");
     }
     Ok(())
@@ -14091,7 +14796,12 @@ fn dispatch_tool_gateway(
                 serde_json::from_value(request.payload.clone())
                     .map_err(|_| "yichen.tool_gateway_request_invalid")?;
             let document = document_model::is_beichen_document_tool(&payload.tool_id);
-            let native_visibility = if document || payload.tool_id.starts_with(BEICHEN_BROWSER_TOOL_PREFIX) {
+            let native_visibility = if payload.tool_id.starts_with(crate::beichen_computer_use::PREFIX) {
+                let principal = crate::beichen_computer_use::preparation_principal(visibility)?
+                    .ok_or("computer_use.native_conversation_required")?;
+                crate::beichen_computer_use::check_preparation(&payload.tool_id, &payload.arguments)?;
+                Some(YichenToolVisibilityContext { caller_principal: principal, ..visibility.clone() })
+            } else if document || payload.tool_id.starts_with(BEICHEN_BROWSER_TOOL_PREFIX) {
                 match native_beichen_browser_principal(visibility)? {
                     Some(principal) => Some(YichenToolVisibilityContext {
                         caller_principal: principal, ..visibility.clone()
@@ -14116,8 +14826,11 @@ fn dispatch_tool_gateway(
             let payload: YichenToolGatewayInvokeRequest =
                 serde_json::from_value(request.payload.clone())
                     .map_err(|_| "yichen.tool_gateway_request_invalid")?;
-            let native_visibility = browser_preparation_visibility(&gateway, visibility, &payload,
-                || native_beichen_browser_principal(visibility))?;
+            let native_visibility = match computer_use_preparation_visibility(&gateway, visibility, &payload)? {
+                Some(scoped) => Some(scoped),
+                None => browser_preparation_visibility(&gateway, visibility, &payload,
+                    || native_beichen_browser_principal(visibility))?,
+            };
             let visibility = native_visibility.as_ref().unwrap_or(visibility);
             serde_json::to_value(
                 gateway
@@ -14138,6 +14851,27 @@ fn dispatch_tool_gateway(
         _ => return Err("yichen.tool_gateway_operation_unsupported"),
     };
     result.map_err(|_| "yichen.tool_gateway_response_invalid")
+}
+
+fn computer_use_preparation_visibility(
+    gateway: &DesktopToolGateway,
+    visibility: &YichenToolVisibilityContext,
+    request: &YichenToolGatewayInvokeRequest,
+) -> Result<Option<YichenToolVisibilityContext>, &'static str> {
+    const PREFIX: &str = crate::beichen_computer_use::PREFIX;
+    match gateway.prepared_tool_id(visibility, request) {
+        Ok(tool_id) if tool_id.starts_with(PREFIX) => Err("computer_use.native_conversation_required"),
+        Err(error) if error.kind() == ToolGatewayErrorKind::PreparationScopeMismatch => {
+            let Some(principal) = crate::beichen_computer_use::preparation_principal(visibility)? else { return Ok(None); };
+            let scoped = YichenToolVisibilityContext { caller_principal: principal, ..visibility.clone() };
+            match gateway.prepared_tool_id(&scoped, request) {
+                Ok(tool_id) if tool_id.starts_with(PREFIX) => Ok(Some(scoped)),
+                Ok(_) => Err("yichen.tool_gateway_scope_mismatch"),
+                Err(_) => Ok(None),
+            }
+        }
+        _ => Ok(None),
+    }
 }
 
 fn browser_preparation_visibility(
@@ -14213,9 +14947,17 @@ fn lock_beichen_manager_until<'a>(
     deadline: Instant,
     timeout_code: &'static str,
 ) -> Result<std::sync::MutexGuard<'a, BeichenSidecarManager>, &'static str> {
+    lock_beichen_mutex_until(manager, deadline, timeout_code)
+}
+
+fn lock_beichen_mutex_until<'a, T>(
+    mutex: &'a Mutex<T>,
+    deadline: Instant,
+    timeout_code: &'static str,
+) -> Result<std::sync::MutexGuard<'a, T>, &'static str> {
     loop {
-        match manager.try_lock() {
-            Ok(manager) => return Ok(manager),
+        match mutex.try_lock() {
+            Ok(guard) => return Ok(guard),
             Err(TryLockError::Poisoned(_)) => return Err("beichen.state_unavailable"),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
@@ -14249,15 +14991,42 @@ fn valid_person_id(value: &str) -> bool {
 fn stable_diagnostic(value: &str) -> &'static str {
     match value {
         "beichen.authentication_failed" => "beichen.authentication_failed",
+        "beichen.protocol_failed" => "beichen.protocol_failed",
         "beichen.protocol_timed_out" => "beichen.protocol_timed_out",
         "beichen.protocol_disconnected" => "beichen.protocol_disconnected",
         "beichen.protocol_frame_too_large" => "beichen.protocol_frame_too_large",
+        "beichen.request_timed_out" => "beichen.request_timed_out",
+        "beichen.ordinary_slots_stalled" => "beichen.ordinary_slots_stalled",
+        "beichen.cancel_response_timed_out" => "beichen.cancel_response_timed_out",
+        "beichen.process_containment_failed" => "beichen.process_containment_failed",
         "beichen.process_exited" => "beichen.process_exited",
+        "beichen.bootstrap_protocol_mismatch" => "beichen.bootstrap_protocol_mismatch",
+        "beichen.bootstrap_state_invalid" => "beichen.bootstrap_state_invalid",
+        "beichen.bootstrap_control_protocol_invalid" => "beichen.bootstrap_control_protocol_invalid",
+        "beichen.bootstrap_stalled" => "beichen.bootstrap_stalled",
+        "beichen.initialization_timed_out" => "beichen.initialization_timed_out",
         "beichen.restart_failed" => "beichen.restart_failed",
         "beichen.restart_state_invalid" => "beichen.restart_state_invalid",
         "beichen.spawn_failed" => "beichen.spawn_failed",
         _ => "beichen.health_failed",
     }
+}
+
+fn runtime_supervision_diagnostic<'a>(
+    last_exit_code: Option<&str>,
+    maintenance_code: Option<&'static str>,
+    health_code: Option<&'a str>,
+) -> Option<&'a str> {
+    const GENERIC: &str = "beichen.health_failed";
+    let exit_code = last_exit_code.map(stable_diagnostic);
+    // A recorded isolation cause is newer than the last accepted health reply.
+    // A generic health failure, however, must not hide a specific diagnostic.
+    exit_code
+        .filter(|code| *code != GENERIC)
+        .or_else(|| maintenance_code.filter(|code| *code != GENERIC))
+        .or_else(|| health_code.filter(|code| valid_runtime_diagnostic(code)))
+        .or(maintenance_code)
+        .or(exit_code)
 }
 
 fn recovery_retry_delay(attempt: u32) -> Duration {
@@ -14270,6 +15039,7 @@ fn recovery_retry_delay(attempt: u32) -> Duration {
 fn map_xingshi_formal_error(error: &yichen_beichen_sidecar::BeichenSidecarError) -> &'static str {
     match error.failure_code() {
         Some("beichen.background_request_busy") => "beichen.background_request_busy",
+        Some("beichen.ordinary_request_slots_exhausted") => "beichen.ordinary_request_slots_exhausted",
         Some("xingshi.formal.default_binding_unavailable") => {
             "xingshi.formal.default_binding_unavailable"
         }
@@ -15088,6 +15858,60 @@ mod tests {
     use crate::component_host::{COMPONENT_INSTANCE_CREATE_COMMAND, DesktopComponentState};
 
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn bc01_runtime_incident_preserves_real_revalidation_and_legacy_request_timeout_causes() {
+        for code in [
+            "beichen.request_timed_out",
+            "beichen.ordinary_slots_stalled",
+            "beichen.protocol_failed",
+            "beichen.protocol_timed_out",
+            "beichen.protocol_disconnected",
+            "beichen.process_exited",
+        ] {
+            assert_eq!(
+                runtime_supervision_diagnostic(
+                    Some(code),
+                    Some("beichen.health_failed"),
+                    Some("beichen.previous_health_snapshot"),
+                ),
+                Some(code)
+            );
+        }
+        assert_eq!(
+            runtime_supervision_diagnostic(
+                Some("beichen.health_failed"),
+                Some("beichen.health_failed"),
+                Some("beichen.bootstrap_database_unavailable"),
+            ),
+            Some("beichen.bootstrap_database_unavailable"),
+        );
+        assert_eq!(
+            runtime_supervision_diagnostic(Some("untrusted.exit_text"), None, Some("private path")),
+            Some("beichen.health_failed"),
+        );
+    }
+
+    #[test]
+    fn bc01_dispatched_beichen_timeout_cannot_be_replayed_via_retry_metadata() {
+        let trace = TraceContext::root("0123456789abcdef0123456789abcdef", "0123456789abcdef")
+            .expect("trace");
+        for retryable in [None, Some(false)] {
+            let failure = beichen_dependency_error(
+                &trace,
+                "beichen.request_timed_out",
+                ordinary_beichen_request_retryability(BeichenSidecarErrorKind::RequestTimedOut, retryable),
+            );
+            assert_eq!(failure.code, "beichen.request_timed_out");
+            assert_eq!(failure.category, ErrorCategory::DependencyUnavailable);
+            assert_eq!(failure.retryability, Retryability::Never);
+            assert!(failure.validate().is_ok());
+        }
+        assert_eq!(ordinary_beichen_request_retryability(
+            BeichenSidecarErrorKind::RequestFailed, Some(false)), Retryability::Never);
+        assert_eq!(ordinary_beichen_request_retryability(
+            BeichenSidecarErrorKind::RequestFailed, Some(true)), Retryability::Automatic);
+    }
 
     #[test]
     fn long_agent_request_timeout_uses_sidecar_reported_active_budget() {
@@ -15981,6 +16805,104 @@ mod tests {
         result.expect("packaged normal activation");
     }
 
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires managed scratch and a sealed Beichen runtime"]
+    fn packaged_project_navigation_receipt_uses_managed_generation_when_contended() {
+        use crate::auth::{AuthenticatedInterconnectScope, AuthenticatedNativeIdentityContext};
+        use std::sync::mpsc::sync_channel;
+        use yichen_identity::{IdentityProfileService, PersonId};
+
+        fn under_short_contention<T>(lock: &Mutex<T>, request: impl FnOnce() -> Result<Value, &'static str>)
+            -> Result<Value, &'static str>
+        where
+            T: Send,
+        {
+            std::thread::scope(|threads| {
+                let (locked, ready) = sync_channel(0);
+                threads.spawn(move || {
+                    let _held = lock.lock().expect("contention fixture");
+                    locked.send(()).expect("signal acquired lock");
+                    std::thread::sleep(Duration::from_millis(75));
+                });
+                ready.recv().expect("fixture acquired lock before the call");
+                request()
+            })
+        }
+
+        let scratch = PathBuf::from(std::env::var_os("YICHEN_ARTIFACT_OUTPUT").expect("managed scratch"));
+        assert_eq!(std::env::temp_dir().canonicalize().unwrap(), scratch.canonicalize().unwrap());
+        let runtime_root = PathBuf::from(std::env::var_os("YICHEN_PACKAGED_BEICHEN_RUNTIME").expect("sealed runtime"));
+        let root = TestRoot::new();
+        let executable = std::env::current_exe().expect("test executable");
+        let layout = DataRootLayout::initialize(&executable, Some(&root.0.join("data"))).expect("layout");
+        // Open a disposable profile shape without enrolling a device or creating a hard link.
+        let person = PersonId::parse("a".repeat(64)).expect("fixture person");
+        let identities = layout.directory(DataDirectory::Identities);
+        let identity_dir = identities.join(person.as_str());
+        fs::create_dir(&identity_dir).expect("fixture identity directory");
+        let shape = json!({"schema_version": 1, "person_id": person.as_str(),
+            "personal_workspace_id": "2".repeat(32), "workspace_database_key": "3".repeat(32)});
+        fs::write(identity_dir.join("profile.json"), serde_json::to_vec(&shape).unwrap()).expect("fixture profile shape");
+        let profile = IdentityProfileService::new().open_or_create(
+            &identities, &layout.directory(DataDirectory::Workspaces), &person,
+        ).expect("fixture profile");
+        let scope = AuthenticatedInterconnectScope {
+            epoch: "project-navigation-test-epoch".into(),
+            native: AuthenticatedNativeIdentityContext {
+                owner_person_id: person.as_str().into(),
+                native_principal_id: "project-navigation-test-principal".into(),
+                device_id: "project-navigation-test-device".into(),
+                account_name: "project-navigation-test-account".into(),
+                display_name: "Project navigation test".into(),
+                personal_workspace_id: profile.personal_workspace_id().into(),
+            },
+            profile,
+            identity_public_key: String::new(),
+            device_public_key: String::new(),
+        };
+        let state = DesktopBeichenState::with_runtime_override(layout, Some(runtime_root));
+        state.inner.lock().unwrap().next_worker_generation = 41;
+        let result = (|| -> Result<_, &'static str> {
+            state.activate_person(person.as_str()).inspect_err(|code| {
+                if let Ok(status) = state.runtime_status_for_person(person.as_str()) {
+                    eprintln!("sealed fixture startup: {code}; phase={}, stage={:?}, diagnostic={:?}",
+                        status.phase, status.bootstrap_stage, status.diagnostic_code);
+                }
+            })?;
+            let (desktop_generation, manager) = {
+                let inner = state.inner.lock().unwrap();
+                let active = inner.active.as_ref().ok_or("missing active fixture worker")?;
+                (active.worker_generation, Arc::clone(&active.manager))
+            };
+            let managed_generation = manager.lock().unwrap().worker_generation();
+            let receipt = |origin: &str| state.native_sequence_owner_request(
+                &scope, json!({
+                    "action": "bound_receipt", "subject_id": scope.native.native_principal_id,
+                    "plugin_id": "b".repeat(32), "project_id": "c".repeat(32),
+                    "origin_ref": origin.repeat(64), "sources": [{"slot": "skill-1", "sha256": "1".repeat(64)}],
+                }), BEICHEN_PROJECT_NAVIGATION_OPERATION, "private-project-navigation-",
+                "project_navigation_fixture_unavailable", "project_navigation_fixture_unconfirmed", None,
+            );
+            Ok((desktop_generation, managed_generation,
+                receipt("d"),
+                under_short_contention(&state.inner, || receipt("e")),
+                under_short_contention(manager.as_ref(), || receipt("f")),
+            ))
+        })();
+        state.shutdown();
+
+        let (desktop_generation, managed_generation, uncontended, desktop_busy, manager_busy) =
+            result.expect("activate sealed Beichen fixture");
+        assert_eq!(desktop_generation, 41);
+        assert_ne!(desktop_generation, managed_generation);
+        let unknown = Ok(json!({"state": "unknown"}));
+        assert_eq!(uncontended, unknown, "owner must accept the managed generation");
+        assert_eq!(desktop_busy, unknown, "brief desktop publication contention");
+        assert_eq!(manager_busy, unknown, "brief manager contention");
+        eprintln!("project navigation receipt: desktop={desktop_generation}, managed={managed_generation}, accepted=3");
+    }
+
     #[test]
     fn packaged_repair_retry_resolves_connector_start_incident() {
         let Some(runtime_root) = std::env::var_os("YICHEN_PACKAGED_BEICHEN_RUNTIME") else {
@@ -16530,6 +17452,23 @@ mod tests {
             (Some(record.request_id.clone()), Vec::new())
         );
         state.finish_operation(&record.request_id, &replacement);
+    }
+
+    #[test]
+    fn vision_poll_generation_mismatch_does_not_enqueue_or_reuse_the_old_worker() {
+        let root = TestRoot::new();
+        let (state, fixture, manager) = conversation_context_fixture(&root, false);
+        state.finish_operation(&fixture.request_id, &fixture.cancellation);
+        let owner = state.desired_owner().expect("fixture owner");
+        let id = "vision-poll-0123456789abcdef";
+        // Keep the inert synthetic manager busy; admission need not do sidecar I/O.
+        let _busy = manager.lock().unwrap();
+        assert!(matches!(state.begin_vision_poll_conversation(id, &owner.person_id, 6),
+            Err("vision_control.session_ended")));
+        assert_eq!(state.conversation_admission.snapshot(), (None, Vec::new()));
+        let admitted = state.begin_vision_poll_conversation(id, &owner.person_id, 7).unwrap();
+        assert_eq!(state.operation_lease(id, &admitted).unwrap().worker_generation, 7);
+        state.finish_operation(id, &admitted);
     }
 
     #[test]
@@ -18085,9 +19024,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn connector_ingress_host_authority_is_event_run_and_ttl_exact() {
-        let root = TestRoot::new();
+    fn connector_ingress_host_authority_fixture(root: &TestRoot) -> (DesktopBeichenState, String) {
         let executable = std::env::current_exe().expect("test executable");
         let layout = DataRootLayout::initialize(&executable, Some(&root.0.join("data")))
             .expect("data layout");
@@ -18106,6 +19043,163 @@ mod tests {
             session_id: "session-desktop".to_owned(),
             worker_generation: 7,
         });
+        (state, person_id)
+    }
+
+    #[test]
+    fn connector_ingress_framework_transport_pins_only_normalized_cognition_scope() {
+        let root = TestRoot::new();
+        let (state, person) = connector_ingress_host_authority_fixture(&root);
+        let issue = |payload| dispatch_connector_ingress_host_gateway(
+            &state.tool_gateway,
+            &state.personal_tool_permissions,
+            &state.personal_visible_provider_modules,
+            &state.connector_ingress_host_authorities,
+            &state.current_desktop_outbound_scope,
+            &state.xingshi_cognition_reader,
+            state.cognition_chain_diagnostics.as_ref(),
+            &state.xingshi_formal_gateway,
+            &state.desktop_outbound_sink,
+            &person,
+            None,
+            || None,
+            &state.workbench_delivery_store_path,
+            &SidecarHostRequest {
+                protocol_version: 2,
+                parent_request_id: "connector-broker".to_owned(),
+                gateway_request_id: "gateway-issue".to_owned(),
+                operation: CONNECTOR_INGRESS_AUTHORITY_ISSUE_OPERATION.to_owned(),
+                payload,
+            },
+            None,
+        );
+        let workspace = "a".repeat(32);
+        let actor = "b".repeat(32);
+        let conversation = "c".repeat(32);
+        for kind in ["direct", "group"] {
+            let session = format!("framework:{workspace}:{kind}:{conversation}");
+            let payload = json!({
+                "event_id": "evt_framework_message",
+                "source_adapter": "yichen_framework",
+                "source_instance_id": workspace,
+                "actor_external_id": actor,
+                "session_id": session,
+            });
+            let issued = issue(payload.clone()).unwrap();
+            let map = state.connector_ingress_host_authorities.lock().unwrap();
+            let trusted = &map[issued["authority_token"].as_str().unwrap()].trusted_context;
+            assert_eq!(trusted.source_instance_id, workspace);
+            assert_eq!(trusted.actor_external_id, actor);
+            assert_eq!(trusted.session_id, session);
+            assert!(trusted.native_server_basis.is_none() && trusted.native_pdi_basis.is_none());
+            assert_framework_cognition_query(trusted, &format!("{kind}:{conversation}"));
+            drop(map);
+
+            for (key, value) in [
+                ("actor_external_id", json!("not-a-framework-account")),
+                ("source_instance_id", json!("d".repeat(32))),
+                ("session_id", json!("framework:pdi.control")),
+                ("session_id", json!(format!("framework:{workspace}:group:{conversation}:other"))),
+                ("cognition_channel_path", json!({"ingress_domain":"external_channel",
+                    "stable_endpoint":format!("yichen_framework:{workspace}"),"activity_scope":format!("{kind}:{conversation}")})),
+            ] {
+                let mut forged = payload.clone();
+                forged[key] = value;
+                assert_eq!(issue(forged), Err("beichen.connector_ingress_authority_scope_mismatch"));
+            }
+        }
+    }
+
+    #[test]
+    fn connector_ingress_host_authority_projects_only_napcat_qq_owner_history() {
+        let root = TestRoot::new();
+        let (state, person_id) = connector_ingress_host_authority_fixture(&root);
+        let issue = |owner: &str, payload: Value| {
+            dispatch_connector_ingress_host_gateway(
+                &state.tool_gateway,
+                &state.personal_tool_permissions,
+                &state.personal_visible_provider_modules,
+                &state.connector_ingress_host_authorities,
+                &state.current_desktop_outbound_scope,
+                &state.xingshi_cognition_reader,
+                state.cognition_chain_diagnostics.as_ref(),
+                &state.xingshi_formal_gateway,
+                &state.desktop_outbound_sink,
+                owner,
+                None,
+                || None,
+                &state.workbench_delivery_store_path,
+                &SidecarHostRequest {
+                    protocol_version: 2,
+                    parent_request_id: "connector-broker".to_owned(),
+                    gateway_request_id: "gateway-issue".to_owned(),
+                    operation: CONNECTOR_INGRESS_AUTHORITY_ISSUE_OPERATION.to_owned(),
+                    payload,
+                },
+                None,
+            )
+        };
+        let payload = json!({
+            "event_id": "evt_11111111111111111111111111111111",
+            "source_adapter": "napcat.qq.main",
+            "source_instance_id": "napcat-main",
+            "actor_external_id": "20002",
+            "session_id": "qq:private:20002",
+            "cognition_channel_path": {
+                "ingress_domain": "external_channel",
+                "stable_endpoint": "qq:30003",
+                "activity_scope": "direct:20002",
+            },
+        });
+        let issued = issue(&person_id, payload.clone()).expect("issue verified QQ authority");
+        assert_eq!(
+            issued["history_owner_scope"],
+            json!({"owner_id": person_id, "workspace_id": "workspace-personal"})
+        );
+        assert_eq!(issued["host_scope"]["principal_id"], json!("a".repeat(64)));
+
+        let mut spoofed_adapter = payload.clone();
+        spoofed_adapter["source_adapter"] = json!("qq");
+        assert_eq!(
+            issue(&person_id, spoofed_adapter),
+            Err("beichen.connector_ingress_authority_scope_mismatch")
+        );
+        let mut missing_path = payload.clone();
+        missing_path
+            .as_object_mut()
+            .expect("issue payload")
+            .remove("cognition_channel_path");
+        assert_eq!(
+            issue(&person_id, missing_path.clone()),
+            Err("beichen.connector_ingress_authority_scope_unavailable")
+        );
+        let mut alias = missing_path.clone();
+        alias["source_adapter"] = json!("qq");
+        let alias_issued = issue(&person_id, alias).expect("issue ordinary connector authority");
+        assert_eq!(alias_issued["history_owner_scope"], Value::Null);
+        assert_eq!(alias_issued["host_scope"], issued["host_scope"]);
+
+        missing_path["history_owner_scope"] = issued["history_owner_scope"].clone();
+        assert_eq!(
+            issue(&person_id, missing_path),
+            Err("beichen.connector_ingress_authority_invalid")
+        );
+        assert_eq!(
+            issue(&"2".repeat(64), payload.clone()),
+            Err("beichen.connector_ingress_authority_scope_mismatch")
+        );
+        let mut forged = payload;
+        forged["cognition_channel_path"]["activity_scope"] = json!("direct:40004");
+        assert_eq!(
+            issue(&person_id, forged),
+            Err("beichen.connector_ingress_authority_scope_mismatch")
+        );
+    }
+
+    #[test]
+    fn connector_ingress_host_authority_is_event_run_and_ttl_exact() {
+        let root = TestRoot::new();
+        let (state, person_id) = connector_ingress_host_authority_fixture(&root);
         let desktop_calls = Arc::new(Mutex::new(Vec::new()));
         state
             .attach_desktop_outbound_sink({
@@ -18439,7 +19533,7 @@ mod tests {
     }
 
     #[test]
-    fn native_host_scope_is_bound_by_the_current_desktop_worker() {
+    fn vision_poll_and_normal_host_scope_are_bound_by_the_current_desktop_worker() {
         let scope = TrustedDesktopRouteScope {
             owner_id: "person-1".to_owned(),
             principal_id: "a".repeat(64),
@@ -18453,16 +19547,19 @@ mod tests {
                 "native_principal_id": "a".repeat(64),
                 "workspace_id": "workspace-1",
                 "session_id": "session-1",
+                "native_visible_text_stream": true,
                 "beichen_trusted_host_scope": {
                     "owner_id": "forged-owner",
                     "desktop_worker_generation": 999,
-                    "host_command_operator": true
+                    "host_command_operator": true,
+                    "vision_observer": true
                 }
             }),
             &scope,
-            false,
+            false, false,
         )
         .expect("trusted native scope");
+        assert!(payload.get("native_visible_text_stream").is_none());
         assert_eq!(
             payload["beichen_trusted_host_scope"],
             json!({
@@ -18476,9 +19573,17 @@ mod tests {
         let fresh_operator = bind_native_host_scope(
             json!({"actor_id": "person-1", "native_principal_id": "a".repeat(64),
                 "workspace_id": "workspace-1", "session_id": "session-1"}),
-            &scope, true,
+            &scope, true, false,
         ).expect("fresh native operator scope");
         assert_eq!(fresh_operator["beichen_trusted_host_scope"]["host_command_operator"], true);
+        let candidate = json!({"actor_id": "person-1", "native_principal_id": "a".repeat(64),
+            "workspace_id": "workspace-1", "session_id": "session-1"});
+        let poll = bind_native_host_scope(candidate.clone(), &scope, false, true).expect("vision poll scope");
+        let trusted = &poll["beichen_trusted_host_scope"];
+        assert_eq!(trusted["vision_observer"], true);
+        assert_eq!(trusted["desktop_worker_generation"], 19);
+        assert!(trusted.get("host_command_operator").is_none());
+        assert!(bind_native_host_scope(candidate, &scope, true, true).is_err());
     }
 
     #[test]
@@ -19863,92 +20968,43 @@ mod tests {
     }
 
     #[test]
-    fn vision_discovery_and_disclosures_follow_live_mode_and_session_binding() {
+    fn computer_use_discovery_does_not_expose_manual_vision_or_ambient_grants() {
         let state = DesktopVisionControlState::default();
         let mut gateway = DesktopToolGateway::new(
             BoundedToolAudit::default(),
             SystemToolClock,
             EmptyTaskQueryPort,
-        )
-        .with_vision_control(state.clone());
+        );
+        let packages = desktop_base_tool_packages().expect("packages");
+        assert!(!packages.iter().any(|package| package.package_id == "yichen.vision_control"));
+        assert!(packages.iter().any(|package| package.package_id == "yichen.computer_use"));
         gateway
-            .replace_packages(desktop_base_tool_packages().expect("packages"))
+            .replace_packages(packages)
             .expect("registry");
         let person_id = "1".repeat(64);
         let visibility = personal_tool_visibility_with_permissions(
             &person_id,
             Some("personal"),
-            BTreeSet::new(),
-            Some(BTreeSet::from(["module.vision_control".to_owned()])),
+            BTreeSet::from([
+                "vision_control.session.capture".to_owned(),
+                crate::beichen_computer_use::SESSION_PERMISSION.to_owned(),
+                crate::agent_bridge::VISION_INPUT_PERMISSION.to_owned(),
+            ]),
+            Some(BTreeSet::from(["module.vision_control".to_owned(), crate::beichen_computer_use::PROVIDER.to_owned()])),
         );
-        let search = YichenToolGatewaySearchRequest {
-            query: None,
-            package_id: Some("yichen.vision_control".to_owned()),
-            limit: 20,
-            cursor: None,
-        };
-        assert!(
-            gateway
-                .search(&visibility, &search)
-                .expect("off search")
-                .tools
-                .is_empty()
-        );
-        state.test_activate(&person_id, "personal", "vision_only", &"1".repeat(32));
-        let visual = gateway.search(&visibility, &search).expect("visual search");
-        assert_eq!(visual.tools.len(), 1);
-        assert_eq!(visual.tools[0].tool_id, "yichen.vision_control.capture");
-        let disclosure = gateway
-            .describe(
-                &visibility,
-                &YichenToolGatewayDescribeRequest {
-                    catalog: visual.catalog.clone(),
-                    tool_id: "yichen.vision_control.capture".to_owned(),
-                },
-            )
-            .expect("capture disclosure");
-        let prepare = YichenToolGatewayPrepareRequest {
-            invocation_id: "capture-1".to_owned(),
-            tool_id: "yichen.vision_control.capture".to_owned(),
-            catalog: visual.catalog,
-            disclosure: disclosure.receipt,
-            arguments: json!({}),
-            idempotency: None,
-        };
-        let prepared = gateway
-            .prepare(&visibility, &prepare, &"a".repeat(32))
-            .expect("capture preparation");
-        state.test_activate(&person_id, "personal", "full_control", &"2".repeat(32));
-        let full = gateway.search(&visibility, &search).expect("full search");
-        assert_eq!(full.tools.len(), 6);
-        assert!(
-            gateway
-                .prepare(&visibility, &prepare, &"a".repeat(32))
-                .is_err()
-        );
-        let stale = gateway
-            .invoke(
-                &visibility,
-                &YichenToolGatewayInvokeRequest {
-                    preparation_id: prepared.preparation_id,
-                    user_confirmed: false,
-                },
-                &"a".repeat(32),
-            )
-            .expect("stale invocation result");
-        assert_eq!(stale.status, yichen_contracts::YichenToolCallStatus::Denied);
-        assert_eq!(
-            stale.error.as_ref().map(|error| error.code.as_str()),
-            Some("tool.catalog_stale")
-        );
-        state.clear().expect("disable vision");
-        assert!(
-            gateway
-                .search(&visibility, &search)
-                .expect("disabled search")
-                .tools
-                .is_empty()
-        );
+        for mode in ["vision_only", "full_control"] {
+            state.test_activate(&person_id, "personal", mode, &"1".repeat(32));
+            for package_id in ["yichen.vision_control", "yichen.computer_use"] {
+                let search = YichenToolGatewaySearchRequest {
+                    query: None, package_id: Some(package_id.to_owned()), limit: 20, cursor: None,
+                };
+                let result = gateway.search(&visibility, &search).expect("scoped search");
+                assert!(result.tools.is_empty(), "{mode} exposed {package_id}");
+                assert!(gateway.describe(&visibility, &YichenToolGatewayDescribeRequest {
+                    catalog: result.catalog, tool_id: format!("{package_id}.capture"),
+                }).is_err());
+            }
+        }
     }
 
     #[test]

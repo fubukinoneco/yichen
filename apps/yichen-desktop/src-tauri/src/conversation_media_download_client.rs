@@ -953,5 +953,6 @@ fn receive_operation(app:&AppHandle,scope:&AuthenticatedInterconnectScope,contex
             &scope.native.personal_workspace_id,
         )
         .map_err(core_error)?;
+    crate::interconnect_debug::record_server_receiver_confirmation(&binding, &receipt);
     Ok(received)
 }

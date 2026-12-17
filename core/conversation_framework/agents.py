@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from core.shared.official_cli_wire import cli_model_id
 from core.yichen_llm_workbench.v2.agent_runtime.contracts import (
     InteractiveAgentMail, InteractiveAgentTurn, InteractiveBinding, InteractiveChildExecution, InteractiveError,
     ModelRef, ObjectId, SendTurnRequest, check_text, valid_object_id,
@@ -41,6 +42,7 @@ _KNOWN_LAUNCH_REJECTIONS = frozenset({
     "llm.interactive.queue_full", "llm.interactive.child_capacity", "llm.interactive.child_budget_unavailable",
     "llm.interactive.attachment_unavailable", "llm.interactive.attachment_media_unsupported",
     "llm.interactive.attachment_model_unsupported", "llm.interactive.attachment_too_large",
+    "llm.interactive.cli_child_inputs_unsupported",
 })
 
 
@@ -392,6 +394,8 @@ class PersistentAgentEffects:
             preview["skill"] = {"name": skill_offer.name, **skill_offer.pin.model_dump(mode="json")}
         if isinstance(command, (_Launch, _Send)):
             preview["text_excerpt"] = command.text[:256]
+        if isinstance(command, _Launch) and cli_model_id(command.model_option_ref) is not None:
+            preview["model_option_ref"] = command.model_option_ref
         if isinstance(command, _Launch) and command.tool_refs is not None:
             preview["tool_refs"] = command.tool_refs
         return ToolCapability("approvable", preview=preview, custom=custom, effect_revision=revision,
@@ -459,6 +463,9 @@ class PersistentAgentEffects:
         # No owner/directory lock across the same runtime's admission path.
         try:
             try:
+                if cli_model_id(request.model_option_ref) is not None and (
+                        command.tool_refs or getattr(command, "skill_ref", None) is not None):
+                    raise InteractiveError("llm.interactive.cli_child_inputs_unsupported")
                 receipt = launch(child, request)
             except InteractiveError as error:
                 if error.code not in _KNOWN_LAUNCH_REJECTIONS:
@@ -483,10 +490,7 @@ class PersistentAgentEffects:
                     self._launching.pop(target.uid, None)
 
     def _prepare_launch(self, context, source, target, command, effect_id, *, skill_offer=None):
-        from core.yichen_llm_workbench.v2.browser_service_transport import is_conversation_browser_ref
         from core.yichen_llm_workbench.v2.local_document_transport import local_document_operation
-        from core.yichen_llm_workbench.v2.sequence_external_transport import is_sequence_tool_ref
-        from .engineering_tools import is_engineering_tool_ref
 
         owner = self._owner
         if target.last_turn_id is None:
@@ -502,10 +506,10 @@ class PersistentAgentEffects:
         execution = InteractiveChildExecution((*ancestors, _turn(source)), target.role)
         admission = ChildAdmission(execution, effect_id, target.last_turn_id,
                                    attachment_ids=tuple(command.attachment_ids), skill_offer=skill_offer)
-        ceiling = (tuple(ref for ref in context.tool_refs
-                         if not is_conversation_browser_ref(ref) and not is_sequence_tool_ref(ref)
-                         and not is_engineering_tool_ref(ref))
-                   if command.tool_refs is None else tuple(command.tool_refs))
+        # Inherit the sponsor's ceiling, not its approvals or focused desktop view.
+        ceiling = context.tool_refs if command.tool_refs is None else command.tool_refs
+        if cli_model_id(command.model_option_ref) is not None:
+            ceiling = ()
         ceiling = tuple(ref for ref in ceiling if local_document_operation(ref) is None)
         child_context = replace(context, agent_uid=target.uid, agent_owner_epoch=target.owner_epoch, child=admission,
                                 tool_refs=ceiling)

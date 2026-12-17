@@ -8,6 +8,7 @@
     "conversation-media-content.test.tsx",
     "conversation-history-window.test.ts",
     "ai-floating-view.test.tsx",
+    "ai-native-conversation-expression.test.tsx",
     "ai-conversation-timeline.test.ts",
     "ai-conversation-request-scope.test.ts",
     "ai-conversation-subagent.test.ts",

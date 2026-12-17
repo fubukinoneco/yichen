@@ -1,6 +1,5 @@
 import {
   Bot,
-  ArrowDown,
   ChevronLeft,
   Circle,
   LoaderCircle,
@@ -82,9 +81,15 @@ import {
   conversationThreadAuthority,
   useConversationComposer,
 } from "./conversation-authority.js";
-import { CONVERSATION_MOBILE_MAX_WIDTH, useConversationContactsResize } from "./conversation-contacts-resize.js";
+import { ConversationMarkdownTools, useConversationMarkdownInput } from "./conversation-markdown-input.js";
+import { ConversationReplyContext, ConversationReplyDraft } from "./conversation-reply.js";
+import { ConversationMessageAuthor } from "./conversation-message-author.js";
+import { ConversationMessageViewport, useConversationMessageScroll } from "./conversation-message-viewport.js";
+import { useConversationContactsResize } from "./conversation-contacts-resize.js";
+import { ConversationContactAction, ConversationContactActions } from "./conversation-contact-actions.js";
+import { ConversationSidebarHeader, ConversationSidebarLink, type ConversationSidebarParent } from "./conversation-sidebar.js";
 export { clampConversationContactsWidth, conversationContactsWidthBounds, conversationContactsWidthForKey } from "./conversation-contacts-resize.js";
-import { ConversationMessageContent, ConversationFileDrafts, ConversationImageDrafts } from "./conversation-message-content.js";
+import { ConversationMessageContent, ConversationMessageCopy, ConversationFileDrafts, ConversationImageDrafts } from "./conversation-message-content.js";
 import { preparePastedConversationImage, selectConversationFiles, selectConversationImages } from "../../platform/conversation-media-runtime.js";
 import { clipboardImageFromPaste } from "../../platform/conversation-attachment-ingress.js";
 import { ConversationStickerPicker } from "./conversation-sticker-picker.js";
@@ -97,6 +102,7 @@ import {
   canManageConversationGroups,
 } from "./conversation-group-controls.js";
 import {
+  frameworkOutputKey,
   needsEarlierFrameworkOutput,
   presentFrameworkOutputs,
   frameworkQuestionVisible,
@@ -125,8 +131,10 @@ type BeichenAvailability =
 export type ConversationSurfaceProps = Readonly<{
   active?: boolean;
   presentation?: "split" | "contacts";
-  beichenConversation: ReactNode | ((active: boolean) => ReactNode);
+  beichenConversation: ReactNode | ((active: boolean, parent?: ConversationSidebarParent) => ReactNode);
   beichenEnabled: boolean;
+  beichenHasSidebar?: boolean | undefined;
+  sidebarParent?: ConversationSidebarParent | undefined;
   assistantName: string;
   assistantAvatar: string | null;
   onRefreshAiAppearance?: (() => Promise<void> | void) | undefined;
@@ -146,12 +154,6 @@ export {
   type CompletionDrivenPollScheduler,
   createCompletionDrivenPoller,
 } from "../../platform/completion-driven-poller.js";
-
-const conversationTime = new Intl.DateTimeFormat("zh-CN", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
 
 export function conversationRefreshErrorMessage(cause: unknown): string {
   if (typeof cause === "string" && cause.trim() !== "") return cause;
@@ -181,25 +183,28 @@ export function ConversationSurface(props: ConversationSurfaceProps) {
                 label: props.assistantName,
                 avatar: props.assistantAvatar,
                 onRefreshAiAppearance: props.onRefreshAiAppearance,
+                hasSidebar: props.beichenHasSidebar,
                 projection: props.renderBeichenSessions ? undefined : {
                   kind: "native",
                   workspaceId: props.workspacePage.workspace_id,
                   conversationId: DESKTOP_CONVERSATION_SESSION_ID,
                 },
-                render: (bodyActive) =>
+                render: (bodyActive, parent) =>
                   typeof props.beichenConversation === "function"
-                    ? props.beichenConversation(bodyActive)
+                    ? props.beichenConversation(bodyActive, parent)
                     : props.beichenConversation,
               }
             : undefined
         }
         presentation={props.presentation}
+        sidebarParent={props.sidebarParent}
         onVisibleMessages={props.onVisibleMessages}
         onProjectionTarget={props.onProjectionTarget}
         hideAiContacts={props.hideAiContacts}
         renderBeichenSessions={props.renderBeichenSessions}
-        privateConversation={(bodyActive) => (
-          <ConversationSurfaceRuntime {...props} active={bodyActive} />
+        privateConversation={(bodyActive, parent) => (
+          <ConversationSurfaceRuntime {...props} active={bodyActive} sidebarParent={parent}
+            beichenEnabled={props.workspacePage.kind === "local_personal" ? false : props.beichenEnabled} />
         )}
       />
     );
@@ -338,6 +343,8 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
     hideAiContacts = false,
     managedSession,
     renderBeichenSessions,
+    beichenHasSidebar,
+    sidebarParent,
   } = props;
   const workspaceId = serverPage?.workspace_id ?? workspacePage.workspace_id;
   const serverEnabled =
@@ -358,13 +365,19 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
   const [frameworkProfile, setFrameworkProfile] =
     useState<FrameworkProfile | null>(null);
   const frameworkProfileRef = useRef<FrameworkProfile | null>(null);
-  const [members, setMembers] = useState<
+  const [serverMembers, setServerMembers] = useState<
     ReadonlyArray<ServerConversationMember>
   >([]);
+  // A host hides the duplicate local contact, not the server's group participant.
+  const members = useMemo(
+    () => conversationDirectoryMembers(serverMembers, workspacePage.kind === "local_personal"),
+    [serverMembers, workspacePage.kind],
+  );
   const [currentIdentity, setCurrentIdentity] = useState<Readonly<{
     runtime: ServerConversationRuntimePort;
     workspaceId: string;
     businessAccountId: string | undefined;
+    frameworkMemberId: string | undefined;
   }> | null>(null);
   const [threads, setThreads] = useState<
     ReadonlyArray<ServerConversationThreadSummary>
@@ -375,8 +388,9 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
       ? "server:public"
       : "beichen"),
   );
-  const [mobilePane, setMobilePane] = useState<"contacts" | "chat">("contacts");
-  const bodyActive = active && (presentation !== "contacts" || mobilePane === "chat");
+  const contacts = useConversationContactsResize(active && managedId === undefined, presentation);
+  const { mobilePane, showPane, surfaceRef } = contacts;
+  const bodyActive = active && (managedId !== undefined || !contacts.singlePane || mobilePane === "chat");
   const [messageWindow, setMessageWindow] = useState<ServerMessageWindow>({ messages: [], olderCursor: null });
   const { messages, olderCursor } = messageWindow;
   const [frameworkRuns, setFrameworkRuns] = useState<
@@ -405,6 +419,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
   );
   const [contactQuery, setContactQuery] = useState("");
   const [showMembers, setShowMembers] = useState(false);
+  const [showSessionSidebar, setShowSessionSidebar] = useState(false);
   const [loading, setLoading] = useState(serverEnabled);
   const [guestActors, setGuestActors] = useState<GuestConversationActor[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -416,9 +431,6 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
   const [browsingEarlier, setBrowsingEarlier] = useState(false);
   const browsingEarlierRef = useRef(false);
   const [serverAccessInvalidated, setServerAccessInvalidated] = useState(false);
-  const contacts = useConversationContactsResize(active && presentation === "split" && managedId === undefined);
-  const { surfaceRef } = contacts;
-  const messagesElementRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const directoryLoadRef = useRef(0);
   const directoryInFlightRef = useRef<Promise<void> | null>(null);
@@ -476,11 +488,16 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
 
   const refreshDirectory = useCallback(
     (quiet = false): Promise<void> => {
-      if (!serverEnabled) return Promise.resolve();
+      if (!serverEnabled || !mountedRef.current || serverRuntimeRef.current !== serverRuntime)
+        return Promise.resolve();
       if (directoryInFlightRef.current !== null) {
         return directoryInFlightRef.current;
       }
       const request = ++directoryLoadRef.current;
+      const stale = () =>
+        !mountedRef.current ||
+        request !== directoryLoadRef.current ||
+        serverRuntimeRef.current !== serverRuntime;
       if (!quiet) setLoading(true);
       let tracked: Promise<void>;
       tracked = Promise.all([
@@ -488,19 +505,14 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
         listAllConversationThreads(workspaceId, serverRuntime),
       ])
         .then(async ([directoryPage, threadPage]) => {
+          if (stale()) return;
           const rawDirectory = directoryPage.members;
           const guests = rawDirectory.some(
             (member) => member.role_id === "guest_framework",
           )
             ? ((await serverRuntime.guestActors?.(workspaceId)) ?? [])
             : [];
-          if (
-            !mountedRef.current ||
-            request !== directoryLoadRef.current ||
-            serverRuntimeRef.current !== serverRuntime
-          ) {
-            return;
-          }
+          if (stale()) return;
           const directory = conversationDirectoryMembers(
             rawDirectory,
             workspacePage.kind === "local_personal",
@@ -535,11 +547,12 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
             frameworkRunsRef.current = undefined;
             setFrameworkStateError(null);
           }
-          setMembers(directory);
+          setServerMembers(rawDirectory);
           setCurrentIdentity({
             runtime: serverRuntime,
             workspaceId,
             businessAccountId: directoryPage.current_business_account_id,
+            frameworkMemberId: rawDirectory.find((member) => member.role_id === "framework")?.member_id,
           });
           setGuestActors(guests);
           setThreads((current) =>
@@ -557,11 +570,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
           setError(null);
         })
         .catch((cause) => {
-          if (
-            mountedRef.current &&
-            request === directoryLoadRef.current &&
-            serverRuntimeRef.current === serverRuntime
-          ) {
+          if (!stale()) {
             setCurrentIdentity(null);
             if (conversationAccessInvalidated(cause)) {
               conversationThreadAuthority(
@@ -577,7 +586,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
               messageLoadRef.current += 1;
               selectedContactRef.current = nextContact;
               selectedThreadIdRef.current = null;
-              setMembers([]);
+              setServerMembers([]);
               setGuestActors([]);
               setThreads([]);
               setMessageWindow({ messages: [], olderCursor: null });
@@ -599,24 +608,13 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
           if (directoryInFlightRef.current === tracked) {
             directoryInFlightRef.current = null;
           }
-          if (
-            mountedRef.current &&
-            request === directoryLoadRef.current &&
-            !quiet
-          ) {
-            setLoading(false);
-          }
+          if (!stale() && !quiet) setLoading(false);
         });
       directoryInFlightRef.current = tracked;
       return tracked;
     },
     [serverEnabled, serverRuntime, workspaceId, workspacePage.kind, managedContact],
   );
-
-  useEffect(() => {
-    if (directoryCommitRevision > 0 && active && serverEnabled)
-      void refreshDirectory(true);
-  }, [directoryCommitRevision, active, serverEnabled, refreshDirectory]);
 
   const refreshFrameworkProfile = useCallback(async () => {
     if (!serverEnabled) return;
@@ -645,44 +643,59 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
 
   async function handleRefresh() {
     if (refreshing) return;
+    const current = () => mountedRef.current && serverRuntimeRef.current === serverRuntime;
     setRefreshing(true);
     setError(null);
     try {
       if (serverEnabled) {
         await refreshDirectory();
+        if (!current()) return;
         await refreshFrameworkProfile();
+        if (!current()) return;
         const contact = selectedContactRef.current;
         const threadId = selectedThreadIdRef.current;
         if (
-          mountedRef.current &&
           contact.startsWith("server:") &&
           threadId !== null
         )
           await loadMessages(contact, threadId, null, "refresh");
       }
-      if (mountedRef.current) await onRefreshAiAppearance?.();
+      if (current()) await onRefreshAiAppearance?.();
     } catch (cause) {
-      if (mountedRef.current && !frameworkConversationReadDeferred(cause))
+      if (current() && !frameworkConversationReadDeferred(cause))
         setError(conversationRefreshErrorMessage(cause));
     } finally {
-      if (mountedRef.current) setRefreshing(false);
+      if (current()) setRefreshing(false);
     }
   }
 
   useEffect(() => {
-    mountedRef.current = true;
+    setShowSessionSidebar(false);
     setSelectedContact(
       managedContact ?? (serverEnabled && !(presentation === "contacts" && showBeichen)
         ? "server:public"
         : "beichen"),
     );
-    setMobilePane("contacts");
+    showPane("contacts");
+  }, [serverEnabled, serverRuntime, presentation, showBeichen, managedContact, showPane]);
+
+  // Only a source change retires the shared read. Layout changes keep it in flight.
+  useEffect(() => {
+    mountedRef.current = true;
+    setRefreshing(false);
     void refreshDirectory();
     return () => {
       mountedRef.current = false;
       directoryLoadRef.current += 1;
+      directoryInFlightRef.current = null;
+      messageSourceFlightsRef.current.clear();
     };
-  }, [refreshDirectory, serverEnabled, presentation, showBeichen, managedContact]);
+  }, [refreshDirectory]);
+
+  useEffect(() => {
+    if (directoryCommitRevision > 0 && active && serverEnabled)
+      void refreshDirectory(true);
+  }, [directoryCommitRevision, active, serverEnabled, refreshDirectory]);
 
   useEffect(() => {
     if (!serverEnabled || !active) return;
@@ -715,6 +728,11 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
     (selectedMember?.role_id === "framework" || selectedMember?.role_id === "guest_framework") ? selectedMember.member_id : null;
   const sessionTarget = useMemo(() => managedMemberId === null ? null : { kind: "member" as const, member_id: managedMemberId }, [managedMemberId]);
   const sessionPort = useMemo(() => remoteConversationDirectory(frameworkRuntime, workspaceId, "server"), [frameworkRuntime, workspaceId]);
+  const beichenSidebar = selectedContact === "beichen" && beichenHasSidebar === true &&
+    showBeichen && beichenAvailability === "available";
+  const usingSessionSidebar = showSessionSidebar &&
+    (beichenSidebar || (!serverAccessInvalidated && sessionTarget !== null && selectedMember !== null));
+  const listingMembers = showMembers && serverEnabled && !serverAccessInvalidated;
   const selectedThread = useMemo(
     () => managedMemberId !== null ? null : managedId === undefined ? threadForContact(threads, selectedContact) : threads.find((thread) => thread.thread_id === managedId) ?? null,
     [managedMemberId, managedId, selectedContact, threads],
@@ -723,10 +741,23 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
     ? cachedConversations.find((entry) => selectedContact === `server:cached:${entry.conversation_id}`)
     : undefined;
   const selectedThreadId = managedId ?? selectedThread?.thread_id ?? selectedCached?.conversation_id ?? null;
+  const messageScroll = useConversationMessageScroll(
+    bodyActive && !serverAccessInvalidated && sessionTarget === null && selectedThreadId !== null && selectedContact.startsWith("server:")
+      ? JSON.stringify([workspaceId, currentBusinessAccountId, selectedContact, selectedThreadId]) : null,
+    messages,
+    browsingEarlier,
+  );
+  const { anchorPrepend, followLatest, viewport: messagesElementRef } = messageScroll;
   const sourceReady = workspacePage.kind === "local_personal" ||
     (currentIdentity?.runtime === serverRuntime && currentIdentity.workspaceId === workspaceId);
+  const markdownInput = useConversationMarkdownInput({
+    scopeKey: JSON.stringify([workspaceId, currentBusinessAccountId ?? null, selectedContact, selectedThreadId]),
+    draft,
+    setDraft,
+    disabled: !bodyActive || readOnly || sending || !sourceReady || selectedCached !== undefined,
+  });
   useEffect(() => {
-    if (managedMemberId !== null || (selectedContact === "beichen" && embeddedSessionsEnabled)) return;
+    if (!bodyActive || managedMemberId !== null || (selectedContact === "beichen" && embeddedSessionsEnabled)) return;
     if (selectedContact === "beichen" && showBeichen && beichenAvailability === "available") {
       onProjectionTarget?.(
         workspacePage.kind === "trusted_device"
@@ -756,6 +787,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
     } else onProjectionTarget?.(null);
     return () => onProjectionTarget?.(null);
   }, [
+    bodyActive,
     managedMemberId,
     embeddedSessionsEnabled,
     showBeichen,
@@ -774,6 +806,13 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
   selectedThreadIdRef.current = selectedThreadId;
   const selfMemberId =
     members.find((member) => member.is_self)?.member_id ?? null;
+  const authorDirectory = !serverAccessInvalidated && currentIdentity?.runtime === serverRuntime &&
+    currentIdentity.workspaceId === workspaceId ? currentIdentity : null;
+  const guestAuthorAvatars = useMemo(() => {
+    const guestMemberIds = new Set(members.filter((member) => member.role_id === "guest_framework").map((member) => member.member_id));
+    return new Map(guestActors.filter((actor) => actor.enabled && guestMemberIds.has(actor.actor_id))
+      .map((actor) => [actor.actor_id, actor.avatar_data_url] as const));
+  }, [members, guestActors]);
   const selectedFrameworkContact = selectedThread?.peer_role_id === "framework";
   const frameworkStateRelevant =
     selectedFrameworkContact ||
@@ -784,7 +823,8 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
       presentFrameworkOutputs(
         messages,
         (message) => message.body_text,
-        (message) => message.author_role_id === "framework",
+        (message) => isServerAssistantRole(message.author_role_id),
+        serverOutputSourceKey,
       ),
     [messages],
   );
@@ -815,7 +855,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
       onVisibleMessages === undefined || selectedContact === "beichen" || selectedCached !== undefined || managedMemberId !== null
         ? undefined
         : projectVisibleServerConversation({
-            active: active && serverEnabled && !serverAccessInvalidated,
+            active: bodyActive && serverEnabled && !serverAccessInvalidated,
             workspaceId,
             selfMemberId,
             ...(frameworkProfile === null || frameworkProfile.member_id === null
@@ -823,13 +863,11 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
               : { assistantAuthorId: frameworkProfile.member_id }),
             thread: selectedThread,
             messages: presentedMessages.filter(({ segments }) => workspacePage.kind === "local_personal" ||
-              segments.every((segment) => durableMessageKeysRef.current.has(segment.message_id))).map(({ message, text }) => ({
-              ...message,
-              body_text: text,
-            })),
+              segments.every((segment) => durableMessageKeysRef.current.has(segment.message_id)))
+              .flatMap(({ message, text, segments, contentComplete }) => contentComplete ? [{ ...message, body_text: text }] : segments),
           }),
     [
-      active,
+      bodyActive,
       frameworkProfile,
       presentedMessages,
       onVisibleMessages,
@@ -853,6 +891,8 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
       before: number | null,
       mode: "replace" | "prepend" | "refresh",
     ): Promise<void> => {
+      if (!mountedRef.current || serverRuntimeRef.current !== serverRuntime)
+        return Promise.resolve();
       const token = ++messageLoadRef.current;
       const isCurrent = () =>
         mountedRef.current &&
@@ -931,8 +971,9 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
               isCurrent,
               (items) =>
                 needsEarlierFrameworkOutput(
-                  items,
+                  items.filter((message) => isServerAssistantRole(message.author_role_id)),
                   durableOutputPrefixesRef.current,
+                  serverOutputSourceKey,
                 ),
             );
       })();
@@ -959,13 +1000,13 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
             return;
           for (const message of history.messages) {
             durableMessageKeysRef.current.add(message.message_id);
-            if (
-              message.response_id !== undefined &&
-              message.response_ordinal === 0
-            )
-              durableOutputPrefixesRef.current.add(message.response_id);
+            if (message.response_ordinal === 0 && isServerAssistantRole(message.author_role_id)) {
+              const key = frameworkOutputKey(message, serverOutputSourceKey);
+              if (key !== undefined) durableOutputPrefixesRef.current.add(key);
+            }
           }
           if (mode === "prepend") {
+            anchorPrepend();
             browsingEarlierRef.current = true;
             setBrowsingEarlier(true);
           }
@@ -1017,7 +1058,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
           }
         });
     },
-    [serverRuntime, workspaceId, workspacePage.kind],
+    [anchorPrepend, serverRuntime, workspaceId, workspacePage.kind],
   );
 
   useEffect(() => {
@@ -1045,7 +1086,10 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
     for (const key of durableMessageKeysRef.current) {
       if (!visibleIds.has(key)) durableMessageKeysRef.current.delete(key);
     }
-    const visibleResponses = new Set(messages.flatMap((message) => message.response_id === undefined ? [] : [message.response_id]));
+    const visibleResponses = new Set(messages.flatMap((message) => {
+      const key = frameworkOutputKey(message, serverOutputSourceKey);
+      return key === undefined ? [] : [key];
+    }));
     for (const key of durableOutputPrefixesRef.current) {
       if (!visibleResponses.has(key)) durableOutputPrefixesRef.current.delete(key);
     }
@@ -1053,13 +1097,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
 
   useEffect(() => {
     if (
-      mobilePane === "contacts" &&
-      (surfaceRef.current?.getBoundingClientRect().width ?? 0) <=
-        CONVERSATION_MOBILE_MAX_WIDTH
-    )
-      return;
-    if (
-      !active ||
+      !bodyActive ||
       !serverEnabled ||
       serverAccessInvalidated ||
       selectedThreadId === null ||
@@ -1113,9 +1151,8 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
           readInFlightRef.current.delete(threadId);
       });
   }, [
-    active,
+    bodyActive,
     messages,
-    mobilePane,
     selectedContact,
     selectedThreadId,
     serverAccessInvalidated,
@@ -1217,6 +1254,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
           setBrowsingEarlier(false);
           historyAnchorRef.current = null;
         }
+        if (selectedThreadIdRef.current === result.message.thread_id) followLatest();
         setDraft((current) => (current.trim() === body ? "" : current));
         setReplyingTo((current) =>
           current?.message_id === replyToMessageId ? null : current,
@@ -1269,6 +1307,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
           setBrowsingEarlier(false);
           historyAnchorRef.current = null;
         }
+        if (selectedThreadIdRef.current === result.message.thread_id) followLatest();
         setMessageWindow((current) => mergeServerMessageWindow(wasBrowsingEarlier
           ? { messages: [], olderCursor: null } : current, [result.message]));
         setError(null);
@@ -1385,8 +1424,10 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
   };
 
   function selectContact(contact: ContactId): void {
+    setShowSessionSidebar(true);
+    setShowMembers(false);
     if (selectedContactRef.current === contact) {
-      setMobilePane("chat");
+      showPane("chat");
       return;
     }
     messageLoadRef.current += 1;
@@ -1404,11 +1445,12 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
     frameworkRunsRef.current = undefined;
     setFrameworkStateError(null);
     setError(null);
-    setMobilePane("chat");
+    showPane("chat");
   }
 
   async function returnToLatest() {
     if (selectedThreadId === null) return;
+    followLatest();
     browsingEarlierRef.current = false;
     setBrowsingEarlier(false);
     historyAnchorRef.current = null;
@@ -1442,6 +1484,11 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
           ? "服务器主人已停用"
           : "安全身份映射尚未启用";
 
+  const sessionParent: ConversationSidebarParent = {
+    label: "返回工作区会话列表",
+    onBack: () => { setShowSessionSidebar(false); showPane("contacts"); },
+  };
+
   return (
     <section
       ref={surfaceRef}
@@ -1450,33 +1497,39 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
       data-mobile-pane={mobilePane}
       data-presentation={presentation}
       data-managed={managedId !== undefined}
+      data-single-pane={managedId === undefined && contacts.singlePane ? "true" : undefined}
       data-contacts-compact={contacts.compact ? "true" : undefined}
       data-resizing-contacts={contacts.resizing ? "true" : undefined}
       style={contacts.style}
     >
-      <aside
+      {usingSessionSidebar ? <div className="conversation-sidebar__scope">
+        {beichenSidebar && typeof beichenConversation === "function" ? beichenConversation(active, sessionParent)
+          : renderBeichenSessions && selectedMember && sessionTarget ? renderBeichenSessions({
+            active, authority: "server", workspaceId, target: sessionTarget, port: sessionPort, parent: sessionParent,
+            name: selectedMember.display_name,
+            renderSession: (summary, detailActive) => <ConversationSurfaceSession {...props} key={summary.session.conversation_id}
+              active={detailActive} presentation="split" managedSession={summary} hideAiContacts renderBeichenSessions={undefined} />,
+          }) : <>
+            <ConversationSidebarHeader title="北辰会话" parent={sessionParent} />
+            <p className="conversation-module__state" role="status">会话来源暂不可用</p>
+          </>}
+      </div> : <>
+      {managedId === undefined && <aside
         id={contacts.contactsId}
         className="conversation-module__contacts"
-        aria-label="对话联系人"
+        aria-label="工作区会话列表"
       >
-        <header>
-          <span className="conversation-module__brand" aria-hidden="true">
-            <MessageSquareText size={20} />
-          </span>
-          <span>
-            <strong>对话</strong>
-            <small>
-              {serverPage?.display_name ?? workspacePage.display_name}
-            </small>
-          </span>
-          <div className="conversation-module__contact-actions">
+        <ConversationSidebarHeader title={listingMembers ? "成员名单" : "对话"}
+          subtitle={serverPage?.display_name ?? workspacePage.display_name}
+          parent={listingMembers ? { label: "返回会话列表", onBack: () => setShowMembers(false) } : sidebarParent}>
+          <ConversationContactActions>{(close) => <>
             {serverEnabled &&
             !serverAccessInvalidated &&
             presentation === "split" ? (
               <ConversationGroupToolbar
                 runtime={serverRuntime}
                 workspaceId={workspaceId}
-                members={members}
+                members={authorDirectory ? serverMembers : []}
                 allowManagement={canManageConversationGroups(
                   serverRuntime,
                   serverRuntimes.localServerConversation,
@@ -1490,16 +1543,6 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
             ) : null}
             {serverEnabled && !serverAccessInvalidated ? (
               <>
-                <button
-                  type="button"
-                  aria-label="工作区用户列表"
-                  title="工作区用户列表"
-                  aria-pressed={showMembers}
-                  onClick={() => setShowMembers((value) => !value)}
-                  {...effectAttributes("press_feedback")}
-                >
-                  <Users size={16} aria-hidden="true" />
-                </button>
                 {selectedThread !== null && selectedThread.kind !== "direct" ? (
                   <ConversationMembersMenu
                     key={selectedThread.thread_id}
@@ -1512,14 +1555,10 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
                 ) : null}
               </>
             ) : null}
-            <button
-              type="button"
-              aria-label={
-                serverEnabled ? "刷新服务器对话" : "刷新 AI 形象与名称"
-              }
-              title={serverEnabled ? "刷新服务器对话" : "刷新 AI 形象与名称"}
+            <ConversationContactAction
+              label={serverEnabled ? "刷新服务器对话" : "刷新 AI 形象与名称"}
               disabled={refreshing || (serverEnabled && loading)}
-              onClick={() => void handleRefresh()}
+              onClick={() => { void handleRefresh(); close(); }}
               {...effectAttributes("press_feedback")}
             >
               {refreshing ? (
@@ -1527,16 +1566,16 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
               ) : (
                 <RefreshCw size={16} aria-hidden="true" />
               )}
-            </button>
-          </div>
-          {currentBusinessAccountId === undefined ? null : (
-            <ServerConversationIdentity
-              key={`${workspaceId}:${currentBusinessAccountId}`}
-              businessAccountId={currentBusinessAccountId}
-            />
-          )}
-        </header>
-        {serverEnabled && !serverAccessInvalidated ? (
+            </ConversationContactAction>
+            {currentBusinessAccountId === undefined ? null : (
+              <ServerConversationIdentity
+                key={`${workspaceId}:${currentBusinessAccountId}`}
+                businessAccountId={currentBusinessAccountId}
+              />
+            )}
+          </>}</ConversationContactActions>
+        </ConversationSidebarHeader>
+        {!listingMembers && serverEnabled && !serverAccessInvalidated ? (
           <label className="conversation-module__search">
             <Search size={15} aria-hidden="true" />
             <span className="visually-hidden">搜索联系人</span>
@@ -1560,7 +1599,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
           </label>
         ) : null}
         <div className="conversation-module__contact-list">
-          {showMembers && serverEnabled && !serverAccessInvalidated ? (
+          {listingMembers ? (
             <WorkspaceMemberList
               runtime={serverRuntimes.roster}
               active={active}
@@ -1573,6 +1612,10 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
             />
           ) : (
             <>
+              {serverEnabled && !serverAccessInvalidated && <div className="conversation-sidebar__links">
+                <ConversationSidebarLink label="工作区用户列表" icon={<Users size={16} aria-hidden="true" />}
+                  onClick={() => setShowMembers(true)} />
+              </div>}
               {showBeichen ? (
                 <ContactButton
                   active={selectedContact === "beichen"}
@@ -1699,26 +1742,30 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
             </>
           )}
         </div>
-      </aside>
+      </aside>}
 
-      <hr className="conversation-module__splitter" {...contacts.separator} />
+      {managedId === undefined && <hr className="conversation-module__splitter" {...contacts.separator} />}
 
       <div className="conversation-module__chat conversation-module__chat--unified">
         <button
+          ref={contacts.backRef}
           className="conversation-module__mobile-back"
           type="button"
-          aria-label="返回联系人"
-          title="返回联系人"
-          onClick={() => setMobilePane("contacts")}
+          aria-controls={contacts.contactsId}
+          title="返回服务器联系人"
+          onClick={() => showPane("contacts")}
           {...effectAttributes("press_feedback")}
         >
           <ChevronLeft size={18} aria-hidden="true" />
+          <span>返回服务器联系人</span>
         </button>
         {serverAccessInvalidated && selectedContact.startsWith("server:") ? (
           <div className="conversation-module__unavailable" role="status">
             <Users size={22} aria-hidden="true" />
             <p>当前身份已不能使用该工作区对话。</p>
           </div>
+        ) : beichenSidebar || sessionTarget !== null ? (
+          <p className="unified-conversation__empty">选择一个会话</p>
         ) : selectedContact === "beichen" ? (
           showBeichen && beichenAvailability === "available" ? (
             <div className="conversation-module__beichen">
@@ -1731,24 +1778,14 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
           ) : (
             <ConversationUnavailable availability={beichenAvailability} />
           )
-        ) : renderBeichenSessions && selectedMember && sessionTarget ? (
-          renderBeichenSessions({
-            active: bodyActive, authority: "server", workspaceId, target: sessionTarget, port: sessionPort,
-            name: selectedMember.display_name,
-            renderSession: (summary, detailActive) => <ConversationSurfaceSession {...props} key={summary.session.conversation_id}
-              active={detailActive} presentation="split" managedSession={summary} hideAiContacts renderBeichenSessions={undefined} />,
-          })
         ) : (
           <>
-            <div
-              className="conversation-module__messages"
-              aria-label={headerTitle}
-              aria-live="polite"
-              ref={messagesElementRef}
+            <ConversationMessageViewport
+              scroll={messageScroll}
+              label={headerTitle}
+              onLoadLatest={browsingEarlier ? () => void returnToLatest() : undefined}
             >
               {!sourceReady && messages.length > 0 ? <p className="conversation-module__state" role="status">缓存会话</p> : null}
-              {browsingEarlier ? <button type="button" className="conversation-module__latest" title="回到最新消息" aria-label="回到最新消息"
-                onClick={() => void returnToLatest()}><ArrowDown size={16} /></button> : null}
               {frameworkStateError === null ||
               !frameworkStateRelevant ? null : (
                 <p className="conversation-module__state" role="status">
@@ -1796,12 +1833,23 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
               ) : (
                 presentedMessages.map(
                   ({ message, text, responseId, segments, ...delivery }) => {
+                    const assistant = isServerAssistantRole(message.author_role_id);
+                    const avatar = authorDirectory === null ? null
+                      : message.author_role_id === "guest_framework" ? guestAuthorAvatars.get(message.author_member_id)
+                      : message.author_role_id === "framework" && message.author_member_id === authorDirectory.frameworkMemberId &&
+                        frameworkProfile?.enabled === true && frameworkProfile.member_id === message.author_member_id
+                        ? frameworkProfile.avatar_data_url
+                        : null;
+                    const hasMessageSource = (segment: ServerConversationHistoryMessage) =>
+                      bodyActive && sourceReady && selectedCached === undefined && !serverAccessInvalidated &&
+                      selectedThreadId === segment.thread_id && (workspacePage.kind === "local_personal" ||
+                        durableMessageKeysRef.current.has(segment.message_id));
                     const referenced =
                       message.reply_to_message_id === null
                         ? null
                         : (messages.find(
                             (candidate) =>
-                              candidate.message_id ===
+                              candidate.thread_id === message.thread_id && candidate.message_id ===
                               message.reply_to_message_id,
                           ) ?? null);
                     return (
@@ -1809,57 +1857,38 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
                         key={
                           responseId === null
                             ? message.message_id
-                            : `response:${responseId}`
+                            : frameworkOutputKey(message, serverOutputSourceKey)
                         }
                         className="conversation-module__message"
                         data-self={message.author_member_id === selfMemberId}
-                        data-assistant={message.author_role_id === "framework"}
+                        data-assistant={assistant}
                       >
-                        <header>
-                          <strong>{message.author_display_name}</strong>
-                          {message.author_role_id === "framework" ? null : (
-                            <span>{message.author_role_label}</span>
-                          )}
-                          <time
-                            dateTime={new Date(
-                              message.created_at_unix_ms,
-                            ).toISOString()}
-                          >
-                            {conversationTime.format(
-                              message.created_at_unix_ms,
-                            )}
-                          </time>
-                        </header>
-                        {message.reply_to_message_id === null ? null : (
-                          <div className="conversation-module__reply-context">
-                            <Quote size={12} aria-hidden="true" />
-                            <span>
-                              {referenced === null
-                                ? "回复较早消息"
-                                : `回复 ${referenced.author_display_name}：${messagePreview(referenced.body_text)}`}
-                            </span>
-                          </div>
-                        )}
-                        {segments.some((segment) => segment.content !== undefined || segment.files !== undefined)
-                          ? segments.map((segment) => <ConversationMessageContent
-                              key={segment.message_id}
-                              {...(segment.content === undefined ? {} : { content: segment.content })}
-                              legacyText={segment.body_text}
-                              workspaceId={workspaceId}
-                              scope="server"
-                              conversationId={segment.thread_id}
-                              messageId={segment.message_id}
-                              remote={workspacePage.kind !== "local_personal"}
-                              {...(segment.files === undefined ? {} : { files: segment.files })}
-                            />)
-                          : <p>{text}</p>}
+                        <ConversationMessageAuthor
+                          identityKey={JSON.stringify(["server", workspaceId, message.author_member_id])}
+                          displayName={message.author_display_name}
+                          detail={message.author_role_id === "framework" ? undefined : message.author_role_label}
+                          avatarDataUrl={avatar}
+                          createdAtMs={message.created_at_unix_ms}
+                        />
+                        {message.reply_to_message_id === null ? null : <ConversationReplyContext target={referenced} />}
+                        <ConversationMessageContent workspaceId={workspaceId} scope="server" assistant={assistant}
+                          contentComplete={delivery.contentComplete} segments={segments.map((segment) => ({
+                            content: segment.content,
+                            legacyText: segment.body_text,
+                            conversationId: segment.thread_id,
+                            messageId: segment.message_id,
+                            files: segment.files,
+                            sourceReady: hasMessageSource(segment),
+                          }))} />
                         <FrameworkOutputDeliveryNotice {...delivery} />
                         <footer>
+                          <ConversationMessageCopy partial={!delivery.contentComplete}
+                            text={delivery.contentComplete ? text : segments.map((segment) => segment.body_text).join("\n")} />
                           <button
                             type="button"
                             aria-label={`回复${message.author_display_name}`}
                             title="回复此消息"
-                            disabled={readOnly || sending}
+                            disabled={readOnly || sending || !hasMessageSource(message) || (responseId !== null && message.response_ordinal !== 0)}
                             onClick={() => setReplyingTo(message)}
                             {...effectAttributes("press_feedback")}
                           >
@@ -1893,7 +1922,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
                   {...frameworkRunHandlers}
                 />
               ))}
-            </div>
+            </ConversationMessageViewport>
             {!readOnly && <form
               className="conversation-module__composer"
               onSubmit={sendMessage}
@@ -1902,28 +1931,11 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
                 <div className="conversation-module__composer-drafts">
                   <ConversationImageDrafts attachments={selectedAttachments} disabled={sending || pickingImages} onRemove={composerAuthority.removeAttachment}/>
                   <ConversationFileDrafts files={selectedFiles} disabled={sending || pickingFiles} onRemove={removeFile} />
-                  {replyingTo === null ? null : (
-                    <div className="conversation-module__reply-draft">
-                      <Quote size={14} aria-hidden="true" />
-                      <span>
-                        回复 {replyingTo.author_display_name}：
-                        {messagePreview(replyingTo.body_text)}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="取消回复"
-                        title="取消回复"
-                        disabled={sending}
-                        onClick={() => setReplyingTo(null)}
-                        {...effectAttributes("press_feedback")}
-                      >
-                        <X size={14} aria-hidden="true" />
-                      </button>
-                    </div>
-                  )}
+                  {replyingTo === null ? null : <ConversationReplyDraft target={replyingTo} disabled={sending} onCancel={() => setReplyingTo(null)} />}
                 </div>
               )}
               <div className="conversation-module__composer-toolbar" role="toolbar" aria-label="消息工具">
+                <ConversationMarkdownTools key={markdownInput.scopeKey} {...markdownInput.tools} />
                 <button type="button" className="conversation-module__composer-button" aria-label="添加图片"
                   title={mediaSupport === "supported" ? "添加图片" : mediaSupport === "unknown" ? "正在确认图片能力" : "对方尚不支持图片消息"}
                   disabled={sending || pickingImages || pickingFiles || !sourceReady || selectedCached !== undefined || mediaSupport !== "supported" ||
@@ -1950,6 +1962,8 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
               </div>
               <div className="conversation-module__composer-input">
                 <textarea
+                  key={markdownInput.scopeKey}
+                  {...markdownInput.textarea}
                   value={draft}
                   maxLength={4_000}
                   rows={2}
@@ -1960,7 +1974,6 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
                       : `回复 ${replyingTo.author_display_name}`
                   }
                   disabled={sending}
-                  onChange={(event) => setDraft(event.currentTarget.value)}
                   onPaste={(event) => {
                     const image = clipboardImageFromPaste(event.nativeEvent);
                     if (image === null) return;
@@ -1968,11 +1981,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
                     void pickImages(image);
                   }}
                   onKeyDown={(event) => {
-                    if (
-                      event.key === "Enter" &&
-                      !event.shiftKey &&
-                      !event.nativeEvent.isComposing
-                    ) {
+                    if (!markdownInput.handleKeyDown(event) && event.key === "Enter" && !event.shiftKey) {
                       event.preventDefault();
                       event.currentTarget.form?.requestSubmit();
                     }
@@ -2012,6 +2021,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
           </p>
         )}
       </div>
+      </>}
     </section>
   );
 }
@@ -2341,7 +2351,10 @@ export function conversationComposeRequest(
   return { target, bodyText, replyToMessageId } as const;
 }
 
-function messagePreview(value: string): string {
-  const singleLine = value.replace(/\s+/gu, " ").trim();
-  return Array.from(singleLine).slice(0, 72).join("");
+function isServerAssistantRole(roleId: string): boolean {
+  return roleId === "framework" || roleId === "guest_framework";
+}
+
+function serverOutputSourceKey(message: ServerConversationHistoryMessage): string {
+  return JSON.stringify([message.thread_id, message.author_role_id, message.author_member_id]);
 }

@@ -24,6 +24,7 @@ from core.yichen_llm_workbench.v2.store.store import _PinnedDirectoryAuthority, 
 
 
 ATTACHMENT_COPY_LIMIT = 10 * 1024 * 1024
+PUBLIC_VIDEO_COPY_LIMIT = 16 * 1024 * 1024
 MAX_READ_BYTES = 1024 * 1024
 
 
@@ -192,7 +193,8 @@ class ConversationAttachments:
                 for uid, origin in state.generated.get((project_id, conversation_id, owner_epoch, *turn), {}).items():
                     record = state.records[uid]
                     dimensions = {key: record[key] for key in ("width", "height") if key in record}
-                    rows.append((self._public(record) | dimensions, origin))
+                    # Presentation anchor only. Reads still require this exact live attachment and scope.
+                    rows.append((self._public(record) | dimensions | {"media_ref": "artifact:" + record["sha256"]}, origin))
                 if rows:
                     result[turn] = rows
             return result
@@ -266,10 +268,49 @@ class ConversationAttachments:
             if origin.conversation_id != conversation_id:
                 raise AttachmentError("conversation.generated_attachment_invalid")
             record["generated_origin"] = asdict(origin)
-            if len(content) >= 24 and content[8:16] == b"\0\0\0\rIHDR":
-                width, height = int.from_bytes(content[16:20], "big"), int.from_bytes(content[20:24], "big")
-                if 0 < width < 2**31 and 0 < height < 2**31:
-                    record.update(width=width, height=height)
+            self._png_dimensions(record, content)
+        return self._publish_owned_copy(conversation_id, request_id, content, record, commit_guard)
+
+    @staticmethod
+    def _png_dimensions(record, content):
+        if len(content) >= 24 and content[8:16] == b"\0\0\0\rIHDR":
+            width, height = int.from_bytes(content[16:20], "big"), int.from_bytes(content[20:24], "big")
+            if 0 < width < 2**31 and 0 < height < 2**31:
+                record.update(width=width, height=height)
+
+    def publish_public_media(
+        self, conversation_id: str, *, request_id: str, name: str, content: bytes, mime_type: str,
+        source_url: str, sha256: str, receipt_ref: str, commit_guard: Callable[[], AbstractContextManager],
+        origin: GeneratedAttachmentOrigin,
+    ) -> dict:
+        """Own a proven public import without authorizing any local selection or file path."""
+        from core.web_search.public_media import PublicMediaError, canonical_media_url, has_mp4_signature
+
+        require_id(request_id)
+        try:
+            canonical = canonical_media_url(source_url)
+        except PublicMediaError as error:
+            raise AttachmentError("conversation.generated_attachment_invalid") from error
+        image = mime_type == "image/png"
+        video = mime_type == "video/mp4"
+        extension = "png" if image else "mp4"
+        if (not (image or video) or canonical != source_url
+                or type(origin) is not GeneratedAttachmentOrigin or origin.conversation_id != conversation_id
+                or not isinstance(name, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\." + extension, name) is None
+                or type(content) is not bytes or not 0 < len(content) <= (8 * 1024 * 1024 if image else PUBLIC_VIDEO_COPY_LIMIT)
+                or (image and not content.startswith(b"\x89PNG\r\n\x1a\n"))
+                or (video and not has_mp4_signature(content))
+                or hashlib.sha256(content).hexdigest() != sha256
+                or not isinstance(receipt_ref, str) or not 1 <= len(receipt_ref) <= 192):
+            raise AttachmentError("conversation.generated_attachment_invalid")
+        record = {"id": request_id, "name": name, "size": len(content), "kind": "copy", "sha256": sha256,
+                  "generated_receipt_ref": receipt_ref, "generated_origin": asdict(origin),
+                  "public_media_mime": mime_type, "source_url": source_url}
+        if image:
+            self._png_dimensions(record, content)
+        return self._publish_owned_copy(conversation_id, request_id, content, record, commit_guard)
+
+    def _publish_owned_copy(self, conversation_id, request_id, content, record, commit_guard):
         with self._lock:
             self._allowed(conversation_id, "attach")
             with commit_guard():
@@ -285,6 +326,7 @@ class ConversationAttachments:
                     return self._public(record)
             destination = self.root / "copies" / conversation_id
             destination.mkdir(exist_ok=True)
+            remove_on_denial = False
             with _PinnedDirectoryAuthority((destination,), create=False):
                 target = destination / request_id
                 if target.exists():
@@ -293,11 +335,24 @@ class ConversationAttachments:
                             raise AttachmentError("conversation.generated_attachment_conflict")
                 else:
                     _write_pinned_regular_file(target, content, create_only=True)
-            self._allowed(conversation_id, "attach")
-            with commit_guard():
-                self._append(conversation_id, state, request_id, "attachment.added", record)
-                state.add(record)
+                    remove_on_denial = "public_media_mime" in record
+            try:
+                self._allowed(conversation_id, "attach")
+                with commit_guard():
+                    # Once append starts, the original outcome may be unknown.
+                    remove_on_denial = False
+                    self._append(conversation_id, state, request_id, "attachment.added", record)
+                    state.add(record)
+            finally:
+                if remove_on_denial:
+                    self._delete_copy(conversation_id, request_id)
             return self._public(record)
+
+    @staticmethod
+    def _copy_limit(record):
+        if record.get("public_media_mime") == "video/mp4" and "generated_origin" in record:
+            return PUBLIC_VIDEO_COPY_LIMIT
+        return ATTACHMENT_COPY_LIMIT
 
     def _delete_copy(self, conversation_id: str, attachment_id: str) -> None:
         directory = self.root / "copies" / require_id(conversation_id)
@@ -370,7 +425,7 @@ class ConversationAttachments:
                 if _signature(info) != signature or info.st_size != record["size"]:
                     raise AttachmentError("conversation.selected_file_changed")
                 if record["kind"] == "copy":
-                    if info.st_size > ATTACHMENT_COPY_LIMIT:
+                    if info.st_size > self._copy_limit(record):
                         raise AttachmentError("conversation.selected_file_changed")
                     data = stream.read(info.st_size + 1)
                     if len(data) != info.st_size or hashlib.sha256(data).hexdigest() != record["sha256"]:
@@ -393,7 +448,7 @@ class ConversationAttachments:
         with self._lock:
             self._allowed(conversation_id, "read")
             record = self._state(conversation_id).records.get(attachment_id)
-            if (record is None or record["kind"] != "copy" or not 0 < record["size"] <= ATTACHMENT_COPY_LIMIT
+            if (record is None or record["kind"] != "copy" or not 0 < record["size"] <= self._copy_limit(record)
                     or offset < 0 or offset >= record["size"] or offset % MAX_READ_BYTES != 0):
                 raise AttachmentError("conversation.attachment_unavailable")
             sha256, total = record["sha256"], record["size"]
@@ -437,7 +492,7 @@ class ConversationAttachments:
             with _open_events(path) as stream:
                 info = os.fstat(stream.fileno())
                 if copied:
-                    if info.st_size != record["size"] or info.st_size > ATTACHMENT_COPY_LIMIT:
+                    if info.st_size != record["size"] or info.st_size > self._copy_limit(record):
                         raise AttachmentError("conversation.selected_file_changed")
                     if hashlib.sha256(stream.read(info.st_size + 1)).hexdigest() != record["sha256"]:
                         raise AttachmentError("conversation.selected_file_changed")

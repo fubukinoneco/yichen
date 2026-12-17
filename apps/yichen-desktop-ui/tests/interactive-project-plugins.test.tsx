@@ -138,11 +138,12 @@ test("native root plugin conversion confirms original request and keeps its proj
     directory_access: Record<string, "read" | "read_write"> } | null = null;
   const writes: Record<string, unknown>[] = [];
   const receiptReads: Record<string, unknown>[] = [];
+  let deleteReceipt: Record<string, unknown> | undefined;
   const native = createInteractiveConversationRuntime(async (nativeName, operation, body) => {
     const request = body as Record<string, unknown>;
     assert.equal(nativeName, operation.replaceAll(".", "_"));
     const date = { created_at_unix_ms: 1, updated_at_unix_ms: 1 };
-    const capabilities = { create_session: true, create_project: true, rename: true, delete: true, set_directories: true, manage_project_plugin: true };
+    const capabilities = { create_session: true, create_project: true, rename: true, delete: binding === null, set_directories: true, manage_project_plugin: true };
     const project = { project_id: projectId, title: "样例根项目", parent_project_id: null, has_directory: hasDirectory,
       directory_display_path: hasDirectory ? path : null, directories: hasDirectory ? [{ grant_ref: grant, display_path: path }] : [],
       revision, capabilities, project_plugin: binding, ...date };
@@ -194,7 +195,12 @@ test("native root plugin conversion confirms original request and keeps its proj
     }
     if (operation.endsWith(".view")) return { project_id: projectId, revision,
       binding: binding && skillUseDisabled ? { ...binding, state: "prepared", skill_current: false, skill_current_reason: "workbench_use_disabled" } : binding };
-    if (operation.endsWith(".receipt")) { receiptReads.push(request); return { status: "pending" }; }
+    if (operation === "conversation.framework.project.plugin.pages.list") return { project_id: projectId, plugin_id: pluginId,
+      project_revision: revision, pages_revision: "0".repeat(64), pages: [] };
+    if (operation.endsWith(".receipt")) {
+      receiptReads.push(request);
+      return request.operation === "delete" ? deleteReceipt : { status: "pending" };
+    }
     writes.push(request);
     if (operation.endsWith(".convert")) {
       if (writes.length === 1) throw new DesktopRuntimeError("conversation.framework.project_plugin_management_denied", "");
@@ -222,7 +228,12 @@ test("native root plugin conversion confirms original request and keeps its proj
     }
     else assert.fail(operation);
     revision += 1;
-    return { status: "committed", mutation_id: request.mutation_id, project_id: projectId, plugin_id: pluginId, committed_revision: revision };
+    const receipt = { status: "committed", mutation_id: request.mutation_id, project_id: projectId, plugin_id: pluginId, committed_revision: revision };
+    if (operation.endsWith(".delete")) {
+      deleteReceipt = { ...receipt, private_material_cleanup: { removed: 1, absent: 0, retained: 1 } };
+      throw new DesktopRuntimeError("conversation.framework.project_plugin_result_unknown", "");
+    }
+    return operation.endsWith(".release") ? { ...receipt, private_material_cleanup: { removed: 0, absent: 1, retained: 1 } } : receipt;
   }, { nativeProjectPlugins: true });
 
   const menu = async (label: string) => {
@@ -285,7 +296,7 @@ test("native root plugin conversion confirms original request and keeps its proj
     assert.equal(doc.querySelector("dialog"), null);
     assert.equal(doc.querySelector('[aria-label="项目插件首页"]'), null);
     assert.deepEqual(writes[2]?.directory_access, { [grant]: "read_write" });
-    await click("核对项目插件操作");
+    await click("核对原操作");
     assert.equal(writes.length, 3);
     assert.deepEqual(receiptReads, [{ operation: "convert", request: writes[2] }]);
     await click("继续原操作");
@@ -293,7 +304,7 @@ test("native root plugin conversion confirms original request and keeps its proj
     assert.equal(doc.querySelector('[aria-label="项目插件首页"]'), null);
     await click("继续原操作");
     const page = doc.querySelector('[aria-label="项目插件首页"]'); assert.ok(page);
-    assert.match(page.textContent ?? "", /样例插件.*按模板整理资料.*已就绪.*读写/su);
+    assert.match(page.textContent ?? "", /样例插件.*按模板整理资料.*旧导航 Skill：读写.*导航 Skill 已就绪/su);
     assert.equal(observed.has(originalLayout), false);
     const pluginTree = doc.querySelector('ul[aria-label="易辰项目插件"]'); assert.ok(pluginTree);
     assert.ok(button("样例插件", pluginTree));
@@ -343,17 +354,19 @@ test("native root plugin conversion confirms original request and keeps its proj
     skillUseDisabled = true;
     await click("样例插件");
     assert.match(doc.querySelector('[aria-label="项目插件首页"]')?.textContent ?? "", /导航 Skill 已登记，尚未允许工作台使用/u);
-    await click("编辑项目插件", await menu("样例插件"));
+    await click("编辑插件资料", await menu("样例插件"));
     const edit = doc.querySelector("dialog"); assert.ok(edit);
     await input(edit.querySelector("input")!, "更名后的插件");
     await click("保存", edit);
     assert.equal(writes.at(-1)?.mode, undefined, "a registered but not current Skill uses the normal update");
     assert.deepEqual(writes.at(-1)?.directory_access, { [grant]: "read_write" });
     assert.ok(button("更名后的插件"));
-    await click("释放为普通项目", await menu("更名后的插件"));
+    await click("还原为普通项目", await menu("更名后的插件"));
     const release = doc.querySelector("dialog"); assert.ok(release);
-    assert.match(release.textContent ?? "", /保留原项目、子项目、会话和本机文件/u);
-    await click("解除", release);
+    assert.match(release.textContent ?? "", /保留原项目、子项目和会话，以及所有外部目录和源文件/u);
+    await click("还原为普通项目", release);
+    const statuses = () => [...doc.querySelectorAll('[role="status"]')].map((row) => row.textContent).join("\n");
+    assert.match(statuses(), /已还原为普通项目，项目、会话和外部原件均保留。项目私有副本：1 项在原位置无副本，保留或未确认清理 1 项。请勿重复提交原操作。/u);
     assert.equal(doc.querySelector('[aria-label="项目插件首页"]'), null);
     assert.ok(button("样例根项目"));
     assert.ok(button("样例子项目"));
@@ -364,10 +377,20 @@ test("native root plugin conversion confirms original request and keeps its proj
     const read = again.querySelector("select"); assert.ok(read);
     await act(async () => { read.value = "read"; read.dispatchEvent(new dom.window.Event("change", { bubbles: true })); });
     await click("创建", again);
-    await click("删除项目插件", await menu("样例根项目"));
+    await click("删除项目及对话", await menu("样例根项目"));
     const removal = doc.querySelector("dialog"); assert.ok(removal);
-    assert.match(removal.textContent ?? "", /不删除本机文件夹及文件/u);
-    await click("删除", removal);
+    assert.match(removal.textContent ?? "", /保留已绑定的外部目录、原画、模型、外部 Skill 和作者页源文件/u);
+    assert.equal(button("删除项目及对话", removal)?.disabled, true);
+    await act(async () => removal.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());
+    await click("删除项目及对话", removal);
+    const writeCount = writes.length;
+    assert.doesNotMatch(statuses(), /易辰内部的项目、子项目和会话已删除/u);
+    await click("核对原操作");
+    assert.deepEqual(receiptReads.at(-1), { operation: "delete", request: writes.at(-1) });
+    assert.equal(writes.length, writeCount, "delete reconciliation never resubmits the deletion");
+    assert.equal(button("核对原操作"), undefined);
+    assert.equal(button("继续原操作"), undefined);
+    assert.match(statuses(), /易辰内部的项目、子项目和会话已删除，外部原件保留。项目私有副本：已移除 1 项，保留或未确认清理 1 项。请勿重复提交原操作。/u);
     assert.equal(button("样例根项目"), undefined);
     assert.equal(button("样例子项目"), undefined);
     assert.equal(button("原会话"), undefined);
@@ -403,6 +426,8 @@ test("an imported prepared plugin saves metadata and reconciles the receipt with
       revision, capabilities, project_plugin: binding, ...date }], next_cursor: null };
     if (operation === "conversation.framework.session.list") return { sessions: [], next_cursor: null };
     if (operation.endsWith(".view")) return { project_id: projectId, revision, binding };
+    if (operation === "conversation.framework.project.plugin.pages.list") return { project_id: projectId, plugin_id: pluginId,
+      project_revision: revision, pages_revision: "0".repeat(64), pages: [] };
     if (operation.endsWith(".receipt")) { reads.push(request); return committed; }
     assert.equal(operation, "conversation.framework.project.plugin.update");
     assert.equal(request.expected_revision, revision);
@@ -420,7 +445,7 @@ test("an imported prepared plugin saves metadata and reconciles the receipt with
     return element;
   };
   const edit = async () => {
-    await click("编辑项目插件", page());
+    await click("编辑插件资料", page());
     const dialog = doc.querySelector("dialog"); assert.ok(dialog?.open);
     return dialog;
   };
@@ -449,10 +474,10 @@ test("an imported prepared plugin saves metadata and reconciles the receipt with
     assert.deepEqual(writes[0], { mutation_id: writes[0]!.mutation_id, project_id: projectId, plugin_id: pluginId,
       expected_revision: 1, name: "导入插件", purpose: "修改后的用途", mode: "metadata_only" });
     assert.equal(doc.querySelector("dialog"), null);
-    await click("核对项目插件操作");
+    await click("核对原操作");
     assert.deepEqual(reads, [{ operation: "update", request: writes[0] }]);
     assert.equal(writes.length, 1, "an uncertain acknowledgement reads the original receipt instead of retrying");
-    assert.match(page().textContent ?? "", /修改后的用途.*未绑定.*未绑定/su);
+    assert.match(page().textContent ?? "", /修改后的用途.*主目录.*附加目录.*尚未绑定完整 Skill/su);
 
     const publish = await edit();
     await act(async () => publish.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click());

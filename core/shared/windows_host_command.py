@@ -9,6 +9,7 @@ from ctypes import wintypes
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import time
 from types import SimpleNamespace
 from typing import Callable, Literal, Mapping, Sequence
@@ -21,6 +22,7 @@ from .windows_mxc_installation import windows_system_directory
 WINDOWS_HOST_COMMAND_BACKEND = "windows_host_current_user"
 _CREATE_SUSPENDED = 0x00000004
 _MAX_OUTPUT_BYTES = 512 * 1024
+_MAX_INPUT_BYTES = 512 * 1024
 _POLL_MS = 20
 _STOP_SECONDS = 2.0
 
@@ -185,14 +187,20 @@ def _finish_output(output: _Output, deadline: float) -> None:
             time.sleep(min(_POLL_MS / 1000, remaining))
 
 
-def _redirected_startup(winapi, msvcrt, handles: ExitStack, child: ExitStack):
+def _redirected_startup(winapi, msvcrt, handles: ExitStack, child: ExitStack, *, cwd, input_bytes):
     stdout, stdout_write = winapi.CreatePipe(None, 0)
     handles.callback(winapi.CloseHandle, stdout)
     child.callback(winapi.CloseHandle, stdout_write)
     stderr, stderr_write = winapi.CreatePipe(None, 0)
     handles.callback(winapi.CloseHandle, stderr)
     child.callback(winapi.CloseHandle, stderr_write)
-    stdin = child.enter_context(open(os.devnull, "rb"))
+    if input_bytes is None:
+        stdin = child.enter_context(open(os.devnull, "rb"))
+    else:
+        # A finite private input lets the child see EOF without a blocked pipe writer.
+        stdin = child.enter_context(tempfile.TemporaryFile(dir=cwd))
+        stdin.write(input_bytes)
+        stdin.seek(0)
     parent = winapi.GetCurrentProcess()
     inherit = []
     for source in (msvcrt.get_osfhandle(stdin.fileno()), stdout_write, stderr_write):
@@ -211,6 +219,7 @@ def run_windows_host_command(
     argv: Sequence[str], *, cwd: Path, timeout_ms: int, output_limit: int,
     is_cancelled: Callable[[], bool], assert_current: Callable[[], None],
     environment: Mapping[str, str] | None = None,
+    input_bytes: bytes | None = None,
 ) -> MxcResult:
     """Run pinned argv and cwd; the caller owns exact approval, pins and trusted environment overrides.
 
@@ -232,7 +241,8 @@ def run_windows_host_command(
                 or not _local_absolute(Path(command[0])) or Path(command[0]).suffix.casefold() != ".exe"
                 or not _local_absolute(cwd)
                 or type(timeout_ms) is not int or not 1 <= timeout_ms <= 600_000
-                or type(output_limit) is not int or not 1 <= output_limit <= _MAX_OUTPUT_BYTES):
+                or type(output_limit) is not int or not 1 <= output_limit <= _MAX_OUTPUT_BYTES
+                or input_bytes is not None and (type(input_bytes) is not bytes or len(input_bytes) > _MAX_INPUT_BYTES)):
             raise MxcNotStarted("host_command_request_invalid")
         command_line = subprocess.list2cmdline(command)
         if len(command_line.encode("utf-16-le")) > 2 * 32766:
@@ -247,7 +257,9 @@ def run_windows_host_command(
             assigned = False
             try:
                 with ExitStack() as child:
-                    startup, stdout, stderr = _redirected_startup(_winapi, msvcrt, handles, child)
+                    startup, stdout, stderr = _redirected_startup(
+                        _winapi, msvcrt, handles, child, cwd=cwd, input_bytes=input_bytes,
+                    )
                     process, thread, _, _ = _winapi.CreateProcess(
                         command[0], command_line, None, None, True,
                         subprocess.CREATE_NO_WINDOW | _CREATE_SUSPENDED, env, str(cwd), startup,

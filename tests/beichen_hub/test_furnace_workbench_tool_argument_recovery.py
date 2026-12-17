@@ -312,6 +312,12 @@ def test_interactive_tool_argument_repair_is_a_new_bounded_sample(tmp_path, monk
 
     events = [event for event in conversation.events if event["payload"].get("turn_id") == turn["turn_id"]]
     turn_states = [event["payload"] for event in events if event["kind"] == "turn.state"]
+    if scenario in {"schema_corrected", "repeated_schema", "schema_denied"}:
+        checks = turn_states[-1]["argument_checks"]
+        repeated = scenario == "repeated_schema"
+        assert list(checks["counts"].values()) == [[0, 1, int(not repeated), int(repeated)]]
+        assert sum(item[3] for item in checks["issues"]) == 1 + int(repeated)
+        assert _PRIVATE_SCHEMA_FIELD not in json.dumps(checks)
     truncated_code = "llm.interactive.reply_repairing.tool_arguments_truncated"
     size_code = "llm.interactive.reply_repairing.tool_arguments_too_large"
     repair_codes = {"llm.interactive.tool_arguments_repairing", "llm.interactive.reply_repairing.multiple_calls", truncated_code, size_code}

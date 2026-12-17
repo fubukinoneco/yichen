@@ -651,6 +651,7 @@ class HostFormalMemoryContextProvider:
         result_limit: int = 50,
         byte_limit: int = FORMAL_MEMORY_CONTEXT_MAX_BYTES,
         recovery_active: Callable[[], bool] | None = None,
+        local_dialogue_context: bool = False,
     ) -> None:
         if not 1 <= result_limit <= 50:
             raise ValueError("formal memory result limit is invalid")
@@ -660,12 +661,22 @@ class HostFormalMemoryContextProvider:
         self._result_limit = result_limit
         self._byte_limit = byte_limit
         self._recovery_active = recovery_active
+        self._local_dialogue_context = local_dialogue_context
         self._state_lock = threading.Lock()
         self._last_error_code: str | None = None
 
     def query(self, query: ContextQuery) -> list[ContextFragment]:
         """Surface read/render failures to the composite's fail-open boundary."""
 
+        if (
+            self._local_dialogue_context
+            and query.source_adapter in {"yichen_native", "external_channel"}
+            and query.session_scope in {"direct_session", "group_session", "channel", "thread"}
+            and query.event_type in {"human_message", "interaction_response"}
+        ):
+            # The legacy host read matches only activity scope and renders raw memory as system text.
+            # Ordinary chats already have a bounded, exact-scope user/assistant projection.
+            return []
         if _recovery_cache_is_active(self._recovery_active):
             with self._state_lock:
                 self._last_error_code = None

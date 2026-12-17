@@ -15,7 +15,7 @@ use yichen_contracts::{
     ServerForumControlMergeBoardRequest, ServerForumControlSetBoardRolesRequest,
     ServerForumControlSnapshot, ServerForumControlSnapshotRequest,
     ServerForumSettingsChangeRequest, ServerForumTagCreateRequest,
-    ServerJoinPasswordDisableRequest, ServerJoinPasswordSetRequest,
+    ServerJoinPasswordDisableRequest, ServerJoinPasswordSetRequest, ServerLicense,
     ServerListenerCapacitySetRequest, ServerListenerEnabledSetRequest, ServerListenerRecoveryState,
     ServerListenerStatus, ServerMemberDeviceRevokeRequest, ServerMemberDeviceSummary,
     ServerMemberReviewRequest, ServerMemberRoleSetRequest, ServerMemberStatus,
@@ -168,6 +168,7 @@ pub struct ServerControlContext<'a> {
     pub components: &'a DesktopComponentState,
     pub postgres: &'a DesktopPostgresState,
     pub health: &'a DesktopServerHealthState,
+    pub network: &'a DesktopInterconnectNetworkState,
 }
 
 pub fn workspace_snapshot(
@@ -508,7 +509,7 @@ fn workspace_join_inner(
     request
         .payload
         .validate()
-        .map_err(|_| "workspace.join_request_invalid")?;
+        .map_err(|error| connection_validation_code(error.field(), "workspace.join_request_invalid"))?;
     ensure_workspace_client(mode)?;
     let scope = identity
         .authenticated_interconnect_scope()?
@@ -818,7 +819,7 @@ fn workspace_server_join_prepare_inner(
     request
         .payload
         .validate()
-        .map_err(|_| "workspace.join_request_invalid")?;
+        .map_err(|error| connection_validation_code(error.field(), "workspace.join_request_invalid"))?;
     ensure_workspace_client(mode)?;
     let scope = identity
         .authenticated_interconnect_scope()?
@@ -943,7 +944,10 @@ fn workspace_reconnect_inner(
     request: CommandEnvelope<WorkspaceReconnectRequest>,
 ) -> Result<CommandResponseEnvelope<WorkspaceInterconnectSnapshot>, &'static str> {
     let trace = validate_request(&request, WORKSPACE_INTERCONNECT_RECONNECT_COMMAND)?;
-    request.payload.validate().map_err(|_| "workspace.reconnect_request_invalid")?;
+    request
+        .payload
+        .validate()
+        .map_err(|error| connection_validation_code(error.field(), "workspace.reconnect_request_invalid"))?;
     ensure_workspace_client(mode)?;
     let scope = identity
         .authenticated_interconnect_scope()?
@@ -2313,6 +2317,7 @@ fn read_only_server_snapshot_data(
     )?;
     if inspection.condition == DesktopServerRootCondition::Missing {
         return Ok(partial_server_snapshot(
+            context.network,
             server_supported,
             false,
             None,
@@ -2328,6 +2333,7 @@ fn read_only_server_snapshot_data(
     };
     let Some(public) = inspection.public_material.as_ref() else {
         return Ok(partial_server_snapshot(
+            context.network,
             server_supported,
             true,
             None,
@@ -2355,11 +2361,7 @@ fn read_only_server_snapshot_data(
         .try_connect_primary_server_database_if_running(context.identity);
     let failure = match database {
         Ok(Some(client)) => match server_snapshot_data_with_warnings_using_client(
-            context.identity,
-            context.mode,
-            context.runtime,
-            context.components,
-            context.postgres,
+            context,
             Some(client),
         ) {
             Ok(mut result) => {
@@ -2398,14 +2400,7 @@ fn read_only_server_health_refresh_data(
         Err(error) => return Err(error),
     };
     context.health.select_scope(scope, generation)?;
-    match collect_server_snapshot_health_read_only(
-        context.identity,
-        context.mode,
-        context.runtime,
-        context.components,
-        context.postgres,
-        &workspace_id,
-    ) {
+    match collect_server_snapshot_health_read_only(context, &workspace_id) {
         Ok((mut result, observation)) => {
             result.snapshot.health = Some(context.health.record_observation(
                 observation,
@@ -2497,27 +2492,30 @@ fn explicit_server_repair_data(
         context.components,
         context.postgres,
     )?;
-    let durable_server_port = network.with_ports(|ports| Ok(ports.circle_server_port))?;
     // Journal convergence may itself have reissued the selected generation.
     // Reload the exact signed bytes after that convergence instead of trying to
     // commit a stale pre-recovery candidate a second time.
-    let repaired_candidate =
-        DesktopServerRuntimeMaterial::load_explicit_repair_candidates_read_only(
-            &context.postgres.primary_server_root(),
-            now,
-        )?
-        .into_iter()
-        .find(|candidate| authorization.verify_license(&candidate.license).is_ok())
-        .ok_or("server.runtime_binding_invalid")?;
-    let repaired_license =
+    network.with_stable_listen_settings(|settings| {
+        let server_port = settings.ports.circle_server_port;
+        let repaired_candidate =
+            DesktopServerRuntimeMaterial::load_explicit_repair_candidates_read_only(
+                &context.postgres.primary_server_root(),
+                now,
+            )?
+            .into_iter()
+            .find(|candidate| authorization.verify_license(&candidate.license).is_ok())
+            .ok_or("server.runtime_binding_invalid")?;
         DesktopServerRuntimeMaterial::repair_selected_candidate_for_port_authorized(
             &context.postgres.primary_server_root(),
-            durable_server_port,
+            server_port,
             now,
             &authorization,
             &repaired_candidate,
-        )?;
-    drop(repaired_license);
+            (!settings.scope.is_all_interfaces()).then(|| {
+                vec![crate::network_addresses::loopback_https_candidate(server_port)]
+            }),
+        ).map(drop)
+    })?;
 
     let listener_expected = ServerListenerPreferenceStore::load(
         &context.postgres.primary_server_root(),
@@ -2536,14 +2534,7 @@ fn explicit_server_repair_data(
         )?;
     }
 
-    let (mut result, observation) = collect_server_snapshot_health_read_only(
-        context.identity,
-        context.mode,
-        context.runtime,
-        context.components,
-        context.postgres,
-        &workspace_id,
-    )?;
+    let (mut result, observation) = collect_server_snapshot_health_read_only(context, &workspace_id)?;
     result.snapshot.health = Some(context.health.record_observation(
         observation,
         ipc::unix_time_ms()?.max(1),
@@ -2558,13 +2549,10 @@ fn explicit_server_repair_data(
 }
 
 fn collect_server_snapshot_health_read_only(
-    identity: &DesktopIdentityState,
-    mode: &DesktopModeState,
-    runtime: &DesktopInterconnectState,
-    components: &DesktopComponentState,
-    postgres: &DesktopPostgresState,
+    context: ServerControlContext<'_>,
     workspace_id: &str,
 ) -> Result<(ServerSnapshotData, ServerHealthObservation), &'static str> {
+    let ServerControlContext { identity, runtime, postgres, .. } = context;
     let listener = runtime.server_snapshot()?;
     let listener_expected =
         ServerListenerPreferenceStore::load(&postgres.primary_server_root(), workspace_id)?;
@@ -2578,14 +2566,7 @@ fn collect_server_snapshot_health_read_only(
     let client = self_check_store
         .into_client()
         .map_err(|_| "server.self_check_unavailable")?;
-    let result = server_snapshot_data_with_warnings_using_client(
-        identity,
-        mode,
-        runtime,
-        components,
-        postgres,
-        Some(client),
-    )?;
+    let result = server_snapshot_data_with_warnings_using_client(context, Some(client))?;
     let listener_healthy = listener.enabled
         && listener.state == 1
         && runtime.probe_server_data_plane(workspace_id).is_ok();
@@ -2602,6 +2583,9 @@ fn health_failure_snapshot(
     generation: u64,
     error: &'static str,
 ) -> Result<ServerControlSnapshot, &'static str> {
+    // A repair candidate or a snapshot taken before the failure may no longer
+    // describe the effective listener policy.
+    baseline.invitation_code = None;
     let observation =
         snapshot_failure_observation(error, context.runtime, context.postgres, workspace_id)?
             .ok_or(error)?;
@@ -2631,9 +2615,11 @@ fn snapshot_or_cached_partial(
         cached.server_supported = context.mode.circle_service_available()?;
         cached.listener = listener;
         cached.pdi_server_exposed = None;
+        cached.invitation_code = None;
         return Ok(cached);
     }
     let mut snapshot = partial_server_snapshot(
+        context.network,
         context.mode.circle_service_available()?,
         true,
         Some(public),
@@ -2659,6 +2645,7 @@ fn attach_cached_health(
 }
 
 fn partial_server_snapshot(
+    network: &DesktopInterconnectNetworkState,
     server_supported: bool,
     initialized: bool,
     public: Option<&DesktopServerPublicMaterial>,
@@ -2666,12 +2653,9 @@ fn partial_server_snapshot(
     now: u64,
     stale_reason: Option<&'static str>,
 ) -> ServerControlSnapshot {
-    let invitation_code = public.filter(|_| server_supported).and_then(|public| {
-        encode_invitation_code(&WorkspaceInvitation::Server {
-            server_license: public.license.clone(),
-        })
-        .ok()
-    });
+    let invitation_code = public
+        .filter(|_| server_supported)
+        .and_then(|public| publish_server_invitation(network, &public.license));
     ServerControlSnapshot {
         schema_version: DESKTOP_INTERCONNECT_SCHEMA_VERSION,
         server_supported,
@@ -2857,14 +2841,8 @@ fn post_server_mutation_snapshot_with_diagnostic(
     let generation = context.health.invalidation_generation()?;
     let scope = server_health_cache_scope(context.identity, workspace_id)?;
     context.health.select_scope(scope.clone(), generation)?;
-    match server_snapshot_data(
-        context.identity,
-        context.mode,
-        context.runtime,
-        context.components,
-        context.postgres,
-    ) {
-        Ok(mut snapshot) => {
+    match server_snapshot_data_with_warnings_using_client(context, None) {
+        Ok(ServerSnapshotData { mut snapshot, .. }) => {
             let _ = context.health.accept_mutation_snapshot(
                 &scope,
                 generation,
@@ -2876,6 +2854,10 @@ fn post_server_mutation_snapshot_with_diagnostic(
         Err(error) => context
             .health
             .stale_snapshot(&scope, generation, error)?
+            .map(|mut snapshot| {
+                snapshot.invitation_code = None;
+                snapshot
+            })
             .ok_or(error),
     }
 }
@@ -2900,37 +2882,32 @@ struct ServerSnapshotData {
     monitor_warnings: Vec<ServerMonitorWarning>,
 }
 
-fn server_snapshot_data(
-    identity: &DesktopIdentityState,
-    mode: &DesktopModeState,
-    runtime: &DesktopInterconnectState,
-    components: &DesktopComponentState,
-    postgres: &DesktopPostgresState,
-) -> Result<ServerControlSnapshot, &'static str> {
-    server_snapshot_data_with_warnings(identity, mode, runtime, components, postgres)
-        .map(|result| result.snapshot)
-}
-
-fn server_snapshot_data_with_warnings(
-    identity: &DesktopIdentityState,
-    mode: &DesktopModeState,
-    runtime: &DesktopInterconnectState,
-    components: &DesktopComponentState,
-    postgres: &DesktopPostgresState,
-) -> Result<ServerSnapshotData, &'static str> {
-    server_snapshot_data_with_warnings_using_client(
-        identity, mode, runtime, components, postgres, None,
-    )
+fn publish_server_invitation(
+    network: &DesktopInterconnectNetworkState,
+    license: &ServerLicense,
+) -> Option<String> {
+    network
+        .with_stable_listen_settings(|settings| {
+            if !crate::network_addresses::https_candidates_match_scope(
+                &license.claims.candidate_addresses,
+                settings.ports.circle_server_port,
+                settings.scope,
+            ) {
+                return Err("server.invitation_scope_mismatch");
+            }
+            encode_invitation_code(&WorkspaceInvitation::Server {
+                server_license: license.clone(),
+            })
+            .map_err(|_| "server.invitation_invalid")
+        })
+        .ok()
 }
 
 fn server_snapshot_data_with_warnings_using_client(
-    identity: &DesktopIdentityState,
-    mode: &DesktopModeState,
-    runtime: &DesktopInterconnectState,
-    components: &DesktopComponentState,
-    postgres: &DesktopPostgresState,
+    context: ServerControlContext<'_>,
     reusable_client: Option<Client>,
 ) -> Result<ServerSnapshotData, &'static str> {
+    let ServerControlContext { identity, mode, runtime, components, postgres, network, .. } = context;
     if !identity.is_authenticated()? {
         return Err("identity.authentication_required");
     }
@@ -3052,10 +3029,6 @@ fn server_snapshot_data_with_warnings_using_client(
     let client = registration_store
         .into_client()
         .map_err(|_| "server.registration_policy_unavailable")?;
-    let invitation_code = encode_invitation_code(&WorkspaceInvitation::Server {
-        server_license: material.license.clone(),
-    })
-    .map_err(|_| "server.invitation_invalid")?;
     let catalog = current_server_content_catalog(identity, components, runtime)?;
     let workspace_page_store = PostgresServerWorkspacePageStore::with_catalog(client, catalog);
     let mut content = workspace_page_store
@@ -3140,7 +3113,7 @@ fn server_snapshot_data_with_warnings_using_client(
             workspace_id: Some(monitor.workspace.workspace_id),
             display_name: Some(monitor.workspace.display_name),
             public_description,
-            invitation_code: Some(invitation_code),
+            invitation_code: publish_server_invitation(network, &material.license),
             join_password_configured,
             registration_policy: Some(registration_policy),
             policy_generation: policy.policy_generation,
@@ -3393,12 +3366,19 @@ fn validate_request<T>(
         .map_err(|_| "desktop.trace_unavailable")
 }
 
+fn connection_validation_code(field: &str, fallback: &'static str) -> &'static str {
+    match field {
+        "target_locator" => "workspace.target_locator_invalid",
+        "invitation_code" => "workspace.invitation_invalid",
+        _ => fallback,
+    }
+}
+
 fn account_request_validation_code(field: &str) -> &'static str {
     match field {
         "account_name" => "server.account.name_invalid",
         "password" => "server.account.password_invalid",
-        "invitation_code" => "workspace.invitation_invalid",
-        _ => "server.account.request_invalid",
+        _ => connection_validation_code(field, "server.account.request_invalid"),
     }
 }
 
@@ -3451,6 +3431,23 @@ mod tests {
                 assert_eq!(map_legacy_member_management_error(kind, fallback), fallback);
             }
         }
+    }
+
+    #[test]
+    fn join_rejects_a_manual_loopback_override_without_blurring_the_field() {
+        let mut request = WorkspaceServerJoinPrepareRequest {
+            invitation_code: "test-invitation".to_owned(),
+            target_locator: Some("https://127.0.0.1:28451".to_owned()),
+        };
+        let error = request.validate().expect_err("manual loopback remains forbidden");
+        let expected = "workspace.target_locator_invalid";
+        for fallback in ["workspace.join_request_invalid", "workspace.reconnect_request_invalid"] {
+            assert_eq!(connection_validation_code(error.field(), fallback), expected);
+            assert_eq!(connection_validation_code("workspace_id", fallback), fallback);
+        }
+        assert_eq!(account_request_validation_code(error.field()), expected);
+        request.target_locator = None;
+        request.validate().expect("use the signed invitation for routing");
     }
 
     #[test]

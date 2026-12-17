@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -45,18 +46,40 @@ def test_desktop_launch_smoke_uses_an_isolated_background_process() -> None:
     assert "Remove-Item -LiteralPath $resolvedSmokeRoot -Recurse -Force" in source
 
 
-@pytest.mark.parametrize("receipt_state", ["matching", "manifest_mismatch", "already_exists"])
-def test_sealed_smoke_selects_only_a_matching_native_projection(tmp_path, receipt_state) -> None:
+@pytest.mark.parametrize(("layout", "state"), [
+    ("legacy", "matching"),
+    ("legacy", "manifest_mismatch"),
+    ("legacy", "already_exists"),
+    ("archive", "matching"),
+    ("archive", "foreign_descriptor"),
+    ("archive", "native_refused"),
+    ("archive", "manifest_mismatch"),
+    ("missing_archive", "missing_archive"),
+])
+def test_sealed_smoke_selects_only_a_matching_native_projection(tmp_path, layout, state) -> None:
     pwsh = shutil.which("pwsh")
     if pwsh is None:
         pytest.skip("PowerShell 7 is required for the isolated smoke fixture")
     candidate = tmp_path / "candidate"
     candidate.mkdir()
     (candidate / "yichen.exe").write_bytes(b"inert fixture, never started")
-    (candidate / "yichen-release-manifest.json").write_text(json.dumps({
+    manifest = {
         "schema_version": 2, "temporary_auth_bypass_capable": False,
         "executable": "yichen.exe", "build_id": "a" * 64, "version": "0.1.2",
-    }), encoding="ascii")
+    }
+    if layout != "legacy":
+        manifest["activation"] = {"startup_protocol": 2}
+        manifest["program_files"] = [{"path": "runtime/maintenance/builtin-model-assets.json"}]
+    manifest_bytes = json.dumps(manifest).encode("ascii")
+    (candidate / "yichen-release-manifest.json").write_bytes(manifest_bytes)
+    if layout == "archive":
+        archive = tmp_path / "prepared volumes"
+        archive.mkdir()
+        (archive / "installer-program.json").write_text(json.dumps({
+            "schema_version": 1, "kind": "installer_whole_program_archive", "build_id": "a" * 64,
+            "version": "0.1.2", "manifest_sha256": ("c" * 64 if state == "foreign_descriptor"
+                else hashlib.sha256(manifest_bytes).hexdigest()),
+        }), encoding="ascii")
     script = r"""
 $ErrorActionPreference = 'Stop'
 $projectRoot = $env:YICHEN_SMOKE_PROJECT
@@ -64,32 +87,56 @@ $executableRoot = $env:YICHEN_SMOKE_CANDIDATE
 $executable = Microsoft.PowerShell.Management\Join-Path $executableRoot 'yichen.exe'
 $original = $executable
 $IsolateSealedProgram = $true
-$mismatch = $env:YICHEN_SMOKE_RECEIPT_STATE -eq 'manifest_mismatch'
-$alreadyExists = $env:YICHEN_SMOKE_RECEIPT_STATE -eq 'already_exists'
+$ProgramArchiveRoot = if ($env:YICHEN_SMOKE_LAYOUT -eq 'archive') { 'prepared volumes' } else { '' }
+$expectedAssetRoot = Join-Path $projectRoot 'prepared volumes'
+$state = $env:YICHEN_SMOKE_STATE
 $smokeRoot = Join-Path $projectRoot 'runtime_state\fixture-smoke'
 [void][IO.Directory]::CreateDirectory($smokeRoot)
 $expectedReceiptPath = Join-Path $smokeRoot 'sealed-program-install.json'
-if ($alreadyExists) { [IO.File]::WriteAllText($expectedReceiptPath, 'existing evidence') }
+if ($state -eq 'already_exists') { [IO.File]::WriteAllText($expectedReceiptPath, 'existing evidence') }
 $script:projectionCalls = 0
 function Join-Path($Path, $ChildPath) {
     if ($ChildPath -eq 'runtime\maintenance\yichen-updater.exe') { return 'Invoke-NativeInstallFixture' }
     Microsoft.PowerShell.Management\Join-Path $Path $ChildPath
 }
 function Invoke-NativeInstallFixture {
-    if ($args.Count -ne 5 -or $args[0] -cne 'install-fresh' -or $args[1] -cne '--source-root' -or
-        $args[2] -cne $env:YICHEN_SMOKE_CANDIDATE -or $args[3] -cne '--target-root') {
-        throw 'Wrong native install-fresh invocation'
-    }
-    $target = $args[4]
     $expectedParent = Microsoft.PowerShell.Management\Join-Path $projectRoot '.validation'
+    if ($ProgramArchiveRoot) {
+        if ($args.Count -ne 9 -or $args[0] -cne 'install-fresh' -or $args[1] -cne '--staging-root' -or
+            $args[3] -cne '--asset-root' -or $args[4] -cne $expectedAssetRoot -or
+            $args[5] -cne '--descriptor-sha256' -or $args[7] -cne '--target-root') {
+            throw 'Wrong native archive install-fresh invocation'
+        }
+        $stage = $args[2]
+        $target = $args[8]
+        $originalDescriptor = Join-Path $expectedAssetRoot 'installer-program.json'
+        $snapshot = Join-Path $stage 'installer-program.json'
+        $script:descriptorSha = (Get-FileHash -LiteralPath $originalDescriptor).Hash.ToLowerInvariant()
+        if ($stage -ceq $target -or (Split-Path -Parent $stage) -cne $expectedParent -or
+            $args[6] -cne $script:descriptorSha -or
+            (Get-FileHash -LiteralPath $snapshot).Hash.ToLowerInvariant() -cne $script:descriptorSha) {
+            throw 'Projection did not stage the exact archive descriptor separately'
+        }
+        $script:archiveStage = $stage
+    } else {
+        if ($args.Count -ne 5 -or $args[0] -cne 'install-fresh' -or $args[1] -cne '--source-root' -or
+            $args[2] -cne $env:YICHEN_SMOKE_CANDIDATE -or $args[3] -cne '--target-root') {
+            throw 'Wrong native legacy install-fresh invocation'
+        }
+        $target = $args[4]
+    }
     if ((Split-Path -Parent $target) -cne $expectedParent -or (Test-Path -LiteralPath $target)) {
         throw 'Projection did not request a new, separate project target'
     }
     $script:projectionCalls++
+    if ($state -eq 'native_refused') {
+        $global:LASTEXITCODE = 2
+        return
+    }
     [void][IO.Directory]::CreateDirectory($target)
     [IO.File]::Copy($original, (Join-Path $target 'yichen.exe'), $false)
     $manifestPath = Join-Path $env:YICHEN_SMOKE_CANDIDATE 'yichen-release-manifest.json'
-    $sha = if ($mismatch) { 'b' * 64 } else { (Get-FileHash -LiteralPath $manifestPath).Hash.ToLowerInvariant() }
+    $sha = if ($state -eq 'manifest_mismatch') { 'b' * 64 } else { (Get-FileHash -LiteralPath $manifestPath).Hash.ToLowerInvariant() }
     $global:LASTEXITCODE = 0
     $script:nativeStdout = (@{schema_version=1; status='installed'; version='0.1.2'; build_id=('a' * 64); manifest_sha256=$sha;
         target_root=('\\?\' + $target); data_created=$false; application_started=$false; overwrote_existing=$false} |
@@ -105,13 +152,20 @@ $launchSelection = $ast.Find({param($node) $node -is [Management.Automation.Lang
 . ([scriptblock]::Create($projection.Extent.Text))
 $rejected = $false
 try { . ([scriptblock]::Create($launchSelection.Extent.Text)) } catch {
-    if (-not (($mismatch -and $_.Exception.Message -eq 'Desktop smoke sealed projection receipt does not bind the requested program.') -or
-        ($alreadyExists -and $_.Exception.InnerException -is [IO.IOException]))) { throw }
+    $expectedError = @{
+        manifest_mismatch = 'Desktop smoke sealed projection receipt does not bind the requested program.'
+        foreign_descriptor = 'Desktop smoke installer archive descriptor does not bind the sealed candidate.'
+        missing_archive = 'Desktop smoke with detached built-in models requires ProgramArchiveRoot from prepare-signed-update.py.'
+        native_refused = 'Desktop smoke sealed projection failed with exit code 2'
+    }
+    if (-not (($expectedError.ContainsKey($state) -and $_.Exception.Message -ceq $expectedError[$state]) -or
+        ($state -eq 'already_exists' -and $_.Exception.InnerException -is [IO.IOException]))) { throw }
     $rejected = $true
 }
-if ($rejected -ne ($mismatch -or $alreadyExists) -or $script:projectionCalls -ne 1) { throw 'Wrong projection acceptance' }
-if ($mismatch -and (Test-Path -LiteralPath $expectedReceiptPath)) { throw 'Unbound receipt was accepted as evidence' }
-if ($alreadyExists -and [IO.File]::ReadAllText($expectedReceiptPath) -cne 'existing evidence') { throw 'Evidence was overwritten' }
+$expectedCalls = if ($state -in @('foreign_descriptor', 'missing_archive')) { 0 } else { 1 }
+if ($rejected -ne ($state -ne 'matching') -or $script:projectionCalls -ne $expectedCalls) { throw 'Wrong projection acceptance' }
+if ($rejected -and $state -ne 'already_exists' -and (Test-Path -LiteralPath $expectedReceiptPath)) { throw 'Unbound receipt was accepted as evidence' }
+if ($state -eq 'already_exists' -and [IO.File]::ReadAllText($expectedReceiptPath) -cne 'existing evidence') { throw 'Evidence was overwritten' }
 if (-not $rejected) {
     if ($executable -eq $original -or $executable -cne (Join-Path $executableRoot 'yichen.exe')) {
         throw 'Smoke selected the original sealed executable instead of the verified copy'
@@ -122,12 +176,17 @@ if (-not $rejected) {
         @(Get-ChildItem -LiteralPath $executableRoot -Force).Count -ne 1) {
         throw 'Native stdout and both roots must be preserved outside the program trees'
     }
+    if ($ProgramArchiveRoot -and ($evidence.archive_root -cne $expectedAssetRoot -or
+        $evidence.archive_descriptor_sha256 -cne $script:descriptorSha -or
+        $evidence.archive_staging_root -cne $script:archiveStage)) {
+        throw 'Native archive evidence did not identify the actual verified input'
+    }
 }
 if (@(Get-ChildItem -LiteralPath $env:YICHEN_SMOKE_CANDIDATE -Force).Count -ne 2) { throw 'Sealed source changed' }
 """
     result = subprocess.run([pwsh, "-NoProfile", "-NonInteractive", "-Command", script],
         env={**os.environ, "YICHEN_SMOKE_PROJECT": str(tmp_path), "YICHEN_SMOKE_CANDIDATE": str(candidate),
-             "YICHEN_SMOKE_RECEIPT_STATE": receipt_state,
+             "YICHEN_SMOKE_LAYOUT": layout, "YICHEN_SMOKE_STATE": state,
              "YICHEN_SMOKE_SCRIPT": str(ROOT / "tools/verify/smoke-desktop-launch.ps1")},
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -138,6 +197,7 @@ def test_candidate_verification_requires_isolated_launch_and_finishes_with_state
     smoke = verifier.index('"tools\\verify\\smoke-desktop-launch.ps1"')
     exit_check = verifier.index("$desktopSmokeExitCode", smoke)
     assert "-IsolateSealedProgram:($manifest.schema_version -eq 2)" in verifier[smoke:exit_check]
+    assert "-ProgramArchiveRoot $ProgramArchiveRoot" in verifier[smoke:exit_check]
     server = verifier.index("& cargo test `", exit_check)
     server_exit = verifier.index("if ($LASTEXITCODE -ne 0) {", server)
     server_cleanup = verifier.index("} finally {", server_exit)

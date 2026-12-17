@@ -337,6 +337,379 @@ async function prepare() {
   });
 }
 
+test("Notebook deterministic import shows verified formats, preserves defaults and only saves with native confirmation", { timeout: 90_000 }, async () => {
+  await prepare();
+  const evidence = resolve(root, process.env.YICHEN_NOTEBOOK_IMPORT_EVIDENCE || process.env.YICHEN_ARTIFACT_EVIDENCE || ".validation/notebook-import-ui-20261207");
+  await mkdir(evidence, { recursive: true });
+  const automation = process.env.YICHEN_PLAYWRIGHT_PACKAGE_ROOT;
+  const { chromium } = await import(automation ? pathToFileURL(resolve(automation, "index.mjs")).href : "playwright");
+  const fixtureRoot = resolve(root, "tools/design/notebook-import-20261207");
+  const originals = await Promise.all(["source-01.jpg", "source-02.png", "source-03.jpg"].map((name) => readFile(resolve(fixtureRoot, name))));
+  // Source 3's file pixels are landscape; adding EXIF orientation 6 makes ordinary browser display portrait.
+  const orientationTag = Buffer.from("ffe100224578696600004d4d002a00000008000101120003000000010006000000000000", "hex");
+  originals[2] = Buffer.concat([originals[2].subarray(0, 2), orientationTag, originals[2].subarray(2)]);
+  const server = createServer(async (request, response) => {
+    try {
+      const path = new URL(request.url, "http://fixture.invalid").pathname;
+      if (path === "/") {
+        response.setHeader("content-type", "text/html;charset=utf-8");
+        response.setHeader("content-security-policy", "img-src 'self' blob: data:");
+        response.end('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><link rel="stylesheet" href="/harness.css"><style>html,body,#root{width:100%;height:100%;margin:0}</style></head><body><div id="root"></div><script type="module" src="/harness.js"></script></body></html>');
+      } else if (["/harness.js", "/harness.css"].includes(path)) {
+        response.setHeader("content-type", path.endsWith(".css") ? "text/css" : "text/javascript");
+        response.end(await readFile(resolve(output, path.slice(1))));
+      } else response.writeHead(404).end();
+    } catch (error) { response.writeHead(500).end(String(error)); }
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  let browser, page;
+  const errors = [];
+  try {
+    browser = await chromium.launch({ headless: true, ...(process.env.YICHEN_BROWSER_EXECUTABLE_PATH ? { executablePath: process.env.YICHEN_BROWSER_EXECUTABLE_PATH } : {}) });
+    page = await browser.newPage({ viewport: { width: 1260, height: 800 } });
+    const unintendedThumbnailRequests = [];
+    page.on("request", (request) => { if (request.url().endsWith("/must-not-request-thumbnail.jpg")) unintendedThumbnailRequests.push(request.url()); });
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript((fixtures) => {
+      const batch = ["第一页.jpg", "第二页.png", "第三页-20261207-会议记录-同类照片识别与合订顺序验证.jpg"];
+      const bytes = fixtures.map((fixture) => Uint8Array.from(fixture).buffer);
+      const mock = window.notebookImportFixture = { kind: "image", outcome: "cancel", calls: [], pickGate: null, saveGate: null,
+        cancelGate: null, photoGate: null, bytes, activePhotoReads: 0, maxPhotoReads: 0, blobUrls: [], revokedUrls: [] };
+      const createUrl = URL.createObjectURL.bind(URL);
+      const revokeUrl = URL.revokeObjectURL.bind(URL);
+      URL.createObjectURL = (blob) => {
+        const url = createUrl(blob);
+        if (blob.type.startsWith("image/")) mock.blobUrls.push(url);
+        return url;
+      };
+      URL.revokeObjectURL = (url) => {
+        if (mock.blobUrls.includes(url)) mock.revokedUrls.push(url);
+        revokeUrl(url);
+      };
+      window.__TAURI_INTERNALS__ = { invoke: async (name, { request }) => {
+        if (request.command !== name.replace("notebook_", "notebook.") || request.protocol_version.major !== 0 || request.protocol_version.minor !== 1 || !request.trace.trace_id) {
+          throw new Error("Invalid notebook import command envelope");
+        }
+        mock.calls.push({ name, payload: request.payload });
+        let data;
+        if (name === "notebook_import_pick") {
+          if (mock.pickGate) await mock.pickGate;
+          if (mock.kind === "cancel") data = { cancelled: true };
+          else {
+            const kind = ["single", "unpreviewable", "crowd"].includes(mock.kind) ? "image" : mock.kind;
+            const names = kind !== "image" ? ["课程笔记.sdocx"] : mock.kind === "single" ? [batch[0]] : mock.kind === "crowd"
+              ? Array.from({ length: 14 }, (_, index) => `照片-${index + 1}.jpg`) : batch;
+            const supported = kind !== "unsupported";
+            data = { cancelled: false, selection_id: `fixture-${mock.kind}`, names,
+              inspection: {
+                kind, supported, output_formats: supported ? ["docx"] : [],
+                photo_modes: kind === "image" ? ["image", "auto", "photo"] : [],
+                trace_modes: ["off", "pixel", "color"],
+                inputs: names.map((name) => ({ name, kind, supported, ...(supported
+                  ? kind === "image" ? { page_count: 1, width: 640, height: 480 } : { page_count: 8 }
+                  : { reason: "unsupported_format" }) })),
+              },
+            };
+          }
+        } else if (name === "notebook_import_photo") {
+          const { selection_id, index } = request.payload;
+          if (selection_id !== `fixture-${mock.kind}` || !Number.isInteger(index)) throw new Error("Wrong photo selection or source index");
+          mock.activePhotoReads += 1;
+          mock.maxPhotoReads = Math.max(mock.maxPhotoReads, mock.activePhotoReads);
+          try {
+            if (mock.photoGate) await mock.photoGate;
+            if (mock.kind === "unpreviewable") {
+              if (index === 0) return Uint8Array.of(0xff, 0xd8, 0xff, 0x00).buffer;
+              if (index === 1) return "/must-not-request-thumbnail.jpg";
+              return new ArrayBuffer(16 * 1024 * 1024 + 1);
+            }
+            return bytes[index % bytes.length].slice(0);
+          } finally {
+            mock.activePhotoReads -= 1;
+          }
+        } else if (name === "notebook_import_save") {
+          if (mock.saveGate) await mock.saveGate;
+          if (mock.outcome === "existing") throw "notebook.import_target_exists";
+          if (mock.outcome === "missing") throw "notebook.import_worker_unavailable";
+          data = mock.outcome === "cancel" ? { cancelled: true }
+            : mock.outcome === "unknown" ? { cancelled: false, display_name: null }
+              : { cancelled: false, display_name: "合订成果.docx", ...(mock.saveWarnings !== undefined && { warnings: mock.saveWarnings }) };
+        } else if (name === "notebook_import_cancel") {
+          if (mock.cancelGate) await mock.cancelGate;
+          data = {};
+        }
+        else throw new Error(`Unexpected IPC command: ${name}`);
+        return { protocol_version: request.protocol_version, command_id: request.command_id, trace: request.trace, outcome: { status: "succeeded", data } };
+      } };
+    }, originals.map((bytes) => [...bytes]));
+    const origin = `http://127.0.0.1:${server.address().port}/`;
+    await page.goto(`${origin}?file-import-fixture`);
+    await page.waitForFunction(() => window.notebookUi?.snapshot().doc);
+    const documentBefore = await page.evaluate(() => JSON.stringify(window.notebookUi.snapshot().doc));
+    await page.getByRole("button", { name: "文档库", exact: true }).click();
+    const entry = page.getByRole("button", { name: "导入文件", exact: true });
+    assert.equal(await page.getByRole("button", { name: "打开原文件", exact: true }).isVisible(), true);
+    assert.equal(await page.getByRole("button", { name: "导入原生文档副本", exact: true }).isVisible(), true);
+    await page.evaluate(() => {
+      const mock = window.notebookImportFixture;
+      mock.photoGate = new Promise((resolve) => { mock.releasePhoto = resolve; });
+    });
+    await entry.click();
+    const photos = page.getByRole("dialog", { name: "导入照片" });
+    const save = page.getByRole("button", { name: "选择位置并保存", exact: true });
+    await photos.waitFor();
+    const persistedCalls = (command) => page.evaluate((command) => window.notebookImportFixture.calls.filter((call) => call.name === command).map((call) => call.payload), command);
+    const saveCalls = () => persistedCalls("notebook_import_save");
+    const photoCalls = () => persistedCalls("notebook_import_photo");
+    const chooseAgain = () => page.getByRole("button", { name: "重新选择", exact: true });
+    assert.equal(await photos.getByRole("radio", { name: "保留原样", exact: true }).isChecked(), true);
+    assert.equal(await photos.getByRole("combobox").count(), 0);
+    assert.equal(await photos.getByText("如果需要转写为标准文本，请使用对话工作台或北辰中枢完成", { exact: true }).isVisible(), true);
+    const photoPreviews = photos.locator(".notebook-import-thumbnail img");
+    await page.waitForFunction(() => window.notebookImportFixture.activePhotoReads >= 2);
+    assert.deepEqual((await photoCalls()).map(({ index }) => index).sort(), [0, 1], "Only two visible originals may be read concurrently.");
+    assert.equal(await photoPreviews.count(), 0, "Picking does not supply or prepare preview images.");
+    await page.evaluate(() => { window.notebookImportFixture.photoGate = null; window.notebookImportFixture.releasePhoto(); });
+    await page.waitForFunction(() => {
+      const previews = [...document.querySelectorAll(".notebook-import-thumbnail img")];
+      return previews.length === 3 && previews.every((img) => img.complete && img.naturalWidth > 0);
+    });
+    const originalThumbs = await photoPreviews.evaluateAll((images) => images.map((img) => img.src));
+    assert.equal(new Set(originalThumbs).size, 3);
+    assert.equal(originalThumbs.every((url) => url.startsWith("blob:")), true);
+    assert.deepEqual(await photoPreviews.evaluateAll((images) => Promise.all(images.map(async (image, index) => {
+      const response = await fetch(image.src);
+      const original = new Uint8Array(window.notebookImportFixture.bytes[index]);
+      const displayed = new Uint8Array(await response.arrayBuffer());
+      return [response.headers.get("content-type"), original.length === displayed.length && original.every((byte, offset) => byte === displayed[offset])];
+    }))), [["image/jpeg", true], ["image/png", true], ["image/jpeg", true]]);
+    assert.deepEqual(await photoPreviews.last().evaluate(async (image) => {
+      const probe = image.cloneNode();
+      probe.style.cssText = `position:absolute; top:-2000px; width:auto; height:100px; image-orientation:${getComputedStyle(image).imageOrientation}`;
+      document.body.append(probe);
+      await probe.decode();
+      const rawWidth = probe.offsetWidth;
+      probe.style.imageOrientation = "from-image";
+      const correctedWidth = probe.offsetWidth;
+      probe.remove();
+      return [rawWidth, correctedWidth];
+    }), [131, 77], "The visible original uses its encoded landscape orientation, not the EXIF portrait orientation.");
+    await page.screenshot({ path: resolve(evidence, "import-photos-desktop.png") });
+    await photos.getByRole("button", { name: "下移 第一页.jpg", exact: true }).click();
+    assert.match(await photos.getByRole("listitem").first().innerText(), /第二页\.png/u);
+    assert.deepEqual(await photoPreviews.evaluateAll((images) => images.map((img) => img.src)), [originalThumbs[1], originalThumbs[0], originalThumbs[2]]);
+    assert.deepEqual((await photoCalls()).map(({ index }) => index).sort(), [0, 1, 2], "Reordering retains original URLs and does not re-read them.");
+    await save.click();
+    await save.waitFor();
+    assert.deepEqual(await saveCalls(), [{ selection_id: "fixture-image", order: [1, 0, 2], options: { format: "docx", process_photos: false } }]);
+    assert.equal(await photos.getByRole("radio", { name: "保留原样", exact: true }).isChecked(), true);
+    await photos.getByRole("radio", { name: "自动处理", exact: true }).check();
+    await photos.getByLabel("处理方式").selectOption("photo");
+    await photos.getByLabel("图像质量").selectOption("high");
+    await photos.getByLabel("图像描摹").selectOption("pixel");
+    await photos.getByLabel("取景范围").selectOption("full");
+    assert.equal(await photos.getByRole("option", { name: "手动输入四角" }).count(), 0);
+    await page.setViewportSize({ width: 390, height: 740 });
+    assert.equal(await photos.evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);
+    assert.equal(await photos.evaluate((element) => {
+      const { x, y, right, bottom } = element.querySelector("footer").getBoundingClientRect();
+      return x >= 0 && y >= 0 && right <= innerWidth && bottom <= innerHeight;
+    }), true);
+    assert.equal(await photoPreviews.evaluateAll((images) => images.every((img) => {
+      const slot = img.parentElement;
+      const name = slot.nextElementSibling;
+      return getComputedStyle(img).objectFit === "contain" && getComputedStyle(img).imageOrientation === "none" && img.offsetHeight <= slot.clientHeight &&
+        img.offsetWidth <= slot.clientWidth && slot.getBoundingClientRect().right <= name.getBoundingClientRect().left;
+    })), true);
+    assert.equal(await photos.locator(".notebook-import-order").evaluate((list) => list.scrollHeight <= list.clientHeight + 1), true);
+    await page.screenshot({ path: resolve(evidence, "import-photos-narrow.png") });
+    await page.evaluate(() => {
+      const mock = window.notebookImportFixture;
+      mock.outcome = "existing";
+      mock.saveGate = new Promise((resolve) => { mock.releaseSave = resolve; });
+    });
+    await save.click();
+    const pending = photos.getByRole("button", { name: "等待保存完成…", exact: true });
+    assert.equal(await pending.isDisabled(), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await photos.isVisible(), true);
+    assert.equal((await saveCalls()).length, 2);
+    await page.evaluate(() => { window.notebookImportFixture.saveGate = null; window.notebookImportFixture.releaseSave(); });
+    await photos.getByRole("alert").getByText(/已有同名文件/u).waitFor();
+    assert.deepEqual((await saveCalls())[1], { selection_id: "fixture-image", order: [1, 0, 2], options: { format: "docx", process_photos: true, mode: "photo", quality: "high", trace: "pixel", full_page: true } });
+    assert.equal(await photos.getByLabel("取景范围").inputValue(), "full");
+    await page.evaluate(() => { window.notebookImportFixture.outcome = "saved"; });
+    await save.click();
+    const saved = page.getByRole("dialog", { name: "导入完成" });
+    const savedNotices = saved.getByRole("list", { name: "转换提示" });
+    await saved.getByText("合订成果.docx", { exact: true }).waitFor();
+    assert.equal(await savedNotices.count(), 0, "An older save receipt without warnings still shows ordinary success.");
+    await page.waitForFunction((urls) => urls.every((url) => window.notebookImportFixture.revokedUrls.includes(url)), originalThumbs);
+    await saved.getByRole("button", { name: "完成", exact: true }).click();
+    assert.equal(await page.evaluate(() => JSON.stringify(window.notebookUi.snapshot().doc)), documentBefore);
+    assert.deepEqual(await persistedCalls("notebook_import_cancel"), [], "Successful selections are consumed by the native owner.");
+
+    await page.setViewportSize({ width: 1260, height: 800 });
+    await page.evaluate(() => { window.notebookImportFixture.kind = "samsung"; window.notebookImportFixture.outcome = "unknown"; });
+    await fileAction(page, "导入文件");
+    const samsung = page.getByRole("dialog", { name: "导入三星笔记" });
+    await samsung.waitFor();
+    assert.equal(await samsung.getByRole("radio").count(), 0);
+    await samsung.getByLabel("导入页码").fill("9");
+    assert.equal(await save.isDisabled(), true);
+    await samsung.getByLabel("导入页码").fill("1,3-5");
+    await samsung.getByLabel("图层顺序").selectOption("source");
+    await save.click();
+    const unknown = page.getByRole("dialog", { name: "导入未完成" });
+    await unknown.getByText(/无法确认文件是否已保存/u).waitFor();
+    assert.deepEqual((await saveCalls())[3], { selection_id: "fixture-samsung", options: { format: "docx", pages: "1,3-5", samsung_order: "source" } });
+    assert.equal(await save.count(), 0);
+    assert.equal(await chooseAgain().count(), 0);
+    await unknown.getByRole("button", { name: "关闭", exact: true }).last().click();
+
+    await page.evaluate(() => {
+      const mock = window.notebookImportFixture;
+      mock.kind = "unsupported";
+      mock.cancelGate = new Promise((resolve) => { mock.releaseCancel = resolve; });
+    });
+    await entry.click();
+    const blocked = page.getByRole("dialog", { name: "无法导入" });
+    await blocked.getByText(/无法识别此文件格式/u).waitFor();
+    assert.equal(await save.count(), 0, "A similar file extension cannot activate a conversion panel.");
+    assert.deepEqual(await persistedCalls("notebook_import_cancel"), [{ selection_id: "fixture-samsung" }, { selection_id: "fixture-unsupported" }]);
+    await page.evaluate(() => { window.notebookImportFixture.kind = "single"; window.notebookImportFixture.outcome = "cancel"; });
+    await chooseAgain().click();
+    await page.getByRole("dialog", { name: "导入文件" }).waitFor();
+    assert.equal((await persistedCalls("notebook_import_pick")).length, 3, "A new picker must not race the previous native cancellation.");
+    await page.evaluate(() => { window.notebookImportFixture.cancelGate = null; window.notebookImportFixture.releaseCancel(); });
+    await photos.getByRole("radio", { name: "自动处理" }).check();
+    await photos.getByLabel("处理方式").selectOption("photo");
+    await photos.getByLabel("取景范围").selectOption("manual");
+    assert.equal(await save.isDisabled(), true);
+    for (const [corner, x, y] of [["左上", "0", "0"], ["右上", "639", "0"], ["右下", "639", "479"], ["左下", "0", "479"]]) {
+      await photos.getByRole("spinbutton", { name: `${corner} X`, exact: true }).fill(x);
+      await photos.getByRole("spinbutton", { name: `${corner} Y`, exact: true }).fill(y);
+    }
+    await save.click();
+    await save.waitFor();
+    assert.deepEqual((await saveCalls())[4].options.corners, [[0, 0], [639, 0], [639, 479], [0, 479]]);
+    await page.evaluate(() => { window.notebookImportFixture.outcome = "missing"; });
+    await save.click();
+    await photos.getByRole("alert").getByText(/请修复易辰安装/u).waitFor();
+    await photos.getByRole("button", { name: "取消", exact: true }).click();
+
+    const beforeUnavailable = await page.evaluate(() => {
+      window.notebookImportFixture.kind = "unpreviewable";
+      return window.notebookImportFixture.blobUrls.length;
+    });
+    await entry.click();
+    await photos.waitFor();
+    await page.waitForFunction((initial) => {
+      const mock = window.notebookImportFixture;
+      return mock.calls.filter((call) => call.name === "notebook_import_photo" && call.payload.selection_id === "fixture-unpreviewable").length === 3 &&
+        mock.activePhotoReads === 0 && mock.blobUrls.slice(initial).some((url) => mock.revokedUrls.includes(url));
+    }, beforeUnavailable);
+    assert.equal(await page.evaluate((initial) => window.notebookImportFixture.blobUrls.length - initial, beforeUnavailable), 1,
+      "Wrong-type or oversized binary responses never get URL objects; bad image decodes revoke the URL.");
+    assert.equal(await photos.locator(".notebook-import-thumbnail svg").count(), 3);
+    assert.equal(await photoPreviews.count(), 0);
+    assert.equal(await photos.getByText("第一页.jpg", { exact: true }).isVisible(), true);
+    assert.equal(await photos.getByText("第二页.png", { exact: true }).isVisible(), true);
+    assert.equal(await save.isEnabled(), true, "Thumbnail decoding is not a prerequisite for importing supported source files.");
+    await photos.getByRole("button", { name: "取消", exact: true }).click();
+
+    await page.evaluate(() => { window.notebookImportFixture.kind = "crowd"; });
+    await entry.click();
+    await photos.waitFor();
+    const orderList = photos.locator(".notebook-import-order");
+    await orderList.locator("li").first().locator("img").waitFor();
+    const crowdCalls = () => photoCalls().then((calls) => calls.filter(({ selection_id }) => selection_id === "fixture-crowd"));
+    assert.equal((await crowdCalls()).every(({ index }) => index < 5), true, "Picking a long list must not read offscreen rows.");
+    await orderList.evaluate((list) => { list.scrollTop = (list.scrollHeight - list.clientHeight) / 2; });
+    await orderList.locator("li").nth(7).locator("img").waitFor();
+    await page.waitForFunction(() => window.notebookImportFixture.activePhotoReads === 0);
+    const beforeLate = await page.evaluate(() => {
+      const mock = window.notebookImportFixture;
+      mock.photoGate = new Promise((resolve) => { mock.releasePhoto = resolve; });
+      return mock.blobUrls.slice();
+    });
+    await orderList.evaluate((list) => { list.scrollTop = list.scrollHeight; });
+    await page.waitForFunction(() => window.notebookImportFixture.activePhotoReads === 2);
+    assert.equal((await crowdCalls()).some(({ index }) => index >= 10), true, "Scrolling an original row into view starts the read.");
+    await photos.getByRole("button", { name: "取消", exact: true }).click();
+    await photos.waitFor({ state: "detached" });
+    await page.evaluate(() => { window.notebookImportFixture.photoGate = null; window.notebookImportFixture.releasePhoto(); });
+    await page.waitForFunction((urls) => {
+      const mock = window.notebookImportFixture;
+      return mock.activePhotoReads === 0 && urls.every((url) => mock.revokedUrls.includes(url));
+    }, beforeLate);
+    assert.deepEqual(await page.evaluate(() => window.notebookImportFixture.blobUrls), beforeLate, "A response after closing cannot create or leak an object URL.");
+    assert.equal(await page.evaluate(() => window.notebookImportFixture.maxPhotoReads), 2);
+
+    await page.evaluate(() => {
+      const mock = window.notebookImportFixture;
+      mock.pickGate = new Promise((resolve) => { mock.releasePick = resolve; });
+    });
+    await entry.click();
+    await page.getByRole("dialog", { name: "导入文件" }).getByRole("status").waitFor();
+    await page.waitForFunction(() => window.notebookImportFixture.calls.filter((call) => call.name === "notebook_import_pick").length === 7);
+    await page.evaluate(() => window.notebookUi.setPresentation("read"));
+    assert.equal(await entry.count(), 0);
+    await page.evaluate(() => { window.notebookImportFixture.pickGate = null; window.notebookImportFixture.releasePick(); });
+    await page.waitForFunction(() => window.notebookImportFixture.calls.filter((call) => call.name === "notebook_import_cancel").length === 6);
+    await page.evaluate(() => window.notebookUi.setPresentation("full"));
+    assert.equal(await page.locator("dialog[open]").count(), 0, "A late picker response cannot reopen a replaced projection.");
+    assert.equal((await saveCalls()).length, 6);
+
+    await page.setViewportSize({ width: 390, height: 740 });
+    await page.evaluate(() => {
+      const mock = window.notebookImportFixture;
+      mock.kind = "onenote";
+      mock.outcome = "saved";
+      mock.saveWarnings = ["image_reencoded_for_docx", "native_approximation", "native_approximation", "onenote_layout_approximate",
+        "UNRECOGNIZED_WORKER_DIAGNOSTIC", "__proto__", { message: "PRIVATE_DETAILS" }, null];
+    });
+    await fileAction(page, "导入文件");
+    await save.click();
+    await saved.getByRole("status").getByText("合订成果.docx", { exact: true }).waitFor();
+    const notices = await savedNotices.getByRole("listitem").allTextContents();
+    assert.equal(notices.length, 3, "Only the three supported warning codes render, once each.");
+    assert.match(notices[0], /汉字字形、表情符号、链接文字.*原应用导出 PDF/u);
+    assert.match(notices[1], /OneNote.*页面布局、模板和文字为近似还原/u);
+    assert.match(notices[2], /转换为 PNG 以兼容 Word，原文件未改动/u);
+    assert.doesNotMatch(await saved.innerText(), /UNRECOGNIZED_WORKER_DIAGNOSTIC|PRIVATE_DETAILS|__proto__/u);
+    assert.equal(await saved.getByRole("alert").count(), 0, "Conversion notices are not failures.");
+    assert.equal(await saved.evaluate((element) => element.scrollWidth <= element.clientWidth + 1), true);
+    await page.screenshot({ path: resolve(evidence, "import-save-notices-narrow.png") });
+    await saved.getByRole("button", { name: "完成", exact: true }).click();
+
+    await page.setViewportSize({ width: 1260, height: 800 });
+    await page.evaluate(() => { window.notebookImportFixture.saveWarnings = "native_approximation"; });
+    await fileAction(page, "导入文件");
+    await save.click();
+    await saved.getByRole("status").waitFor();
+    assert.equal(await savedNotices.count(), 0, "Malformed warnings do not invalidate a successful save.");
+    await saved.getByRole("button", { name: "完成", exact: true }).click();
+    assert.equal((await saveCalls()).length, 8, "Success warnings never retry conversion.");
+    assert.equal((await persistedCalls("notebook_import_cancel")).length, 6, "Warned successes are consumed as usual.");
+    assert.equal(await page.evaluate(() => JSON.stringify(window.notebookUi.snapshot().doc)), documentBefore);
+    assert.deepEqual(unintendedThumbnailRequests, []);
+    assert.deepEqual(errors, []);
+    await writeFile(resolve(evidence, "import-browser-result.json"), JSON.stringify({ status: "passed", mockedIpc: true,
+      originalDefault: true, reorderedPhotos: true, cancelledSaveRetained: true, blockedUnknown: true, noSuccessOnUnknown: true,
+      staleSelectionReleased: true, desktopAndNarrow: true, currentNotebookUnchanged: true,
+      byteExactOriginals: true, noAutomaticOrientation: true, visibilityAndConcurrency: true, noReloadOnReorder: true,
+      revokedOnCloseAndDecodeFailure: true, thumbnailFallbackAndNoExternalRequests: true,
+      successWarningCodesLocalizedAndDeduplicated: true, unknownOrMalformedWarningsStayNonFatal: true, errors }, null, 2));
+  } catch (error) {
+    await page?.screenshot({ path: resolve(evidence, "import-browser-failure.png") }).catch(() => {});
+    throw error;
+  } finally {
+    await browser?.close();
+    await new Promise((done) => server.close(done));
+  }
+});
+
 test("Notebook ordinary original-file buttons share selection, show pending state, and preserve cancelled drafts", { timeout: 90_000 }, async () => {
   await prepare();
   const evidence = resolve(root, process.env.YICHEN_NOTEBOOK_PICKER_EVIDENCE_ROOT || ".validation/notebook-original-picker-frontend-20261031-a02/browser");

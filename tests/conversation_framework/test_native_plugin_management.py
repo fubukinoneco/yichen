@@ -3,6 +3,7 @@ from uuid import uuid4
 import pytest
 
 from core.conversation_framework import FrameworkError
+from core.shared.official_cli_wire import OFFICIAL_CLI_PLUGIN_ID
 from core.conversation_framework.wire import FRAMEWORK_OPERATIONS, PLUGIN_GENERIC_CREATE
 from tests.yichen_llm_workbench.test_conversation_engineering import native
 
@@ -11,6 +12,19 @@ def envelope(operation, payload):
     return {"owner_person_id": "local-person", "subject_id": "native-engineering-test",
             "workspace_id": "workspace", "identity_epoch": "fixture",
             "operation": operation, "payload": payload}
+
+
+def test_external_cli_is_a_default_native_ordinary_launcher_not_a_project_or_import(native):
+    host, _, invoke, _ = native
+    catalog = invoke("conversation.framework.plugin.list")
+    [plugin] = [row for row in catalog["plugins"] if row["plugin_id"] == OFFICIAL_CLI_PLUGIN_ID]
+    assert plugin["install_source"] == "built_in" and plugin["enabled"]
+    assert not plugin["has_page"] and not plugin["has_interactive_page"]
+    assert OFFICIAL_CLI_PLUGIN_ID not in host._plugins._catalog.state.entries
+    with pytest.raises(FrameworkError, match="plugin_not_found"):
+        invoke("conversation.framework.plugin.remove", plugin_id=plugin["plugin_id"],
+               expected_revision=catalog["revision"], mutation_id=uuid4().hex, confirm_internal_only=True)
+    assert invoke("conversation.framework.plugin.list") == catalog
 
 
 def test_generic_creation_claims_only_its_data_directory_and_opens_blank_page(native):

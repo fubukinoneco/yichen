@@ -1,10 +1,10 @@
-import { ArrowLeft, FileText, FolderOpen, Plug, Plus, Puzzle, RefreshCw, Shield, Trash2 } from "lucide-react";
+import { ArrowLeft, FileText, FolderOpen, PackageCheck, Plug, Plus, Puzzle, RefreshCw, Settings2, Shield, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { conversationSessionMutationId } from "../../platform/conversation-session-runtime.js";
 import type { InteractiveConversationRef } from "../../platform/interactive-conversation-runtime.js";
 import { importModDistribution } from "../../platform/mod-store-distribution.js";
 import {
-  INSPIRATION_PLUGIN_ID, INTERACTIVE_PLUGIN_SELECTION_LIMIT, type InteractivePlugin, type InteractivePluginCatalog, type InteractivePluginMutation,
+  INSPIRATION_PLUGIN_ID, INTERACTIVE_PLUGIN_SELECTION_LIMIT, isOfficialCliPlugin, type InteractivePlugin, type InteractivePluginCatalog, type InteractivePluginMutation,
   type InteractivePluginPageContribution, type InteractivePluginPreview, type InteractivePluginRuntime, type InteractivePluginSelection,
 } from "../../platform/interactive-plugin-runtime.js";
 import { LocalConfirmationForm } from "../../ui/confirmation-layer.js";
@@ -32,7 +32,7 @@ const knownPluginErrors = new Set([
   "plugin_interactive_data_unavailable", "plugin_interactive_data_capacity",
 ].map((code) => `conversation.framework.${code}`));
 const available = (plugin: InteractivePlugin) => plugin.enabled && (plugin.effective_state === undefined || plugin.effective_state === "available");
-const selectable = (plugin: InteractivePlugin) => available(plugin) && (
+const selectable = (plugin: InteractivePlugin) => !isOfficialCliPlugin(plugin) && available(plugin) && (
   (plugin.pages === undefined ? plugin.has_interactive_page : plugin.pages.some((page) =>
     page.slot === "workbench_plugin" && page.presentation_kind === "declarative" && page.effective_state === "available")) ||
   plugin.skill_count > 0 || plugin.conversation_contribution_count > 0 || plugin.mcp_state === "approved" ||
@@ -44,6 +44,7 @@ const canEnable = (plugin: InteractivePlugin) => plugin.extension_api_version ==
 function effectiveLabel(state: InteractivePlugin["effective_state"], reason: string | null | undefined) {
   const label = state === "available" ? "可用" : state === "disabled" ? "已停用" : state === "blocked" ? "已阻止" : state === "failed" ? "失败" : "状态未提供";
   if (reason === "plugin_dependency_mcp_owner_unavailable") return `${label}（序轨 MCP 依赖不可用）`;
+  if (reason === "plugin_compatibility_incompatible") return `${label}（与当前易辰版本不兼容）`;
   return reason ? `${label}（${reason}）` : label;
 }
 
@@ -151,6 +152,11 @@ export function useInteractivePlugins(runtime: InteractivePluginRuntime | undefi
     if (!loading && (catalog === null || next.kind === "page")) void refresh();
   }
 
+  function clearFeedback() {
+    setError(null);
+    setNotice(null);
+  }
+
   async function preview(builtin = false) {
     if (!active || runtime === undefined || writeActive.current || unknown !== null || !catalog?.can_manage) return null;
     const read = builtin ? runtime.previewBuiltinInspiration : runtime.preview;
@@ -158,8 +164,7 @@ export function useInteractivePlugins(runtime: InteractivePluginRuntime | undefi
     const requestEpoch = epoch.current;
     writeActive.current = true;
     setBusy(true);
-    setError(null);
-    setNotice(null);
+    clearFeedback();
     try {
       const result = await read(conversationSessionMutationId());
       return live.current && epoch.current === requestEpoch && result.status === "selected" ? result : null;
@@ -226,7 +231,7 @@ export function useInteractivePlugins(runtime: InteractivePluginRuntime | undefi
   return {
     runtime, catalog, view, loading, busy, error, notice, unknown: unknown !== null, version, open, servicePending, setServicePending,
     close: () => { if (!busy && unknown === null && !servicePending) setRoute(null); }, refresh,
-    preview, mutate,
+    preview, mutate, clearFeedback,
     reconcile: () => void reconcile(),
   };
 }
@@ -327,21 +332,25 @@ export type LocalProjectPluginManagement = Readonly<{
   entries: readonly Readonly<{ id: string; title: string; open: () => void }>[];
 }>;
 
-export function InteractivePluginPanel({ controller, scope, scopeIdentity, conversationTitle, projectManagement, embedded = false }: Readonly<{
+type PluginTypePrompt =
+  | { kind: "create"; choice: "generic" | "project" }
+  | { kind: "import"; choice: "directory" | "project" | "distribution" | "builtin" };
+
+export function InteractivePluginPanel({ controller, scope, scopeIdentity, conversationTitle, projectManagement, onOpenExternalCliSettings, embedded = false }: Readonly<{
   controller: InteractivePluginController;
   scope: InteractiveConversationRef | null;
   scopeIdentity?: string;
   conversationTitle: string | null;
   projectManagement?: LocalProjectPluginManagement;
+  onOpenExternalCliSettings?: (() => void) | undefined;
   embedded?: boolean;
 }>) {
   const { view, runtime, catalog } = controller;
   const [preview, setPreview] = useState<Extract<InteractivePluginPreview, { status: "selected" }> | null>(null);
   const [remove, setRemove] = useState<InteractivePlugin | null>(null);
   const [createName, setCreateName] = useState<string | null>(null);
-  const [typePrompt, setTypePrompt] = useState<"create" | "import" | null>(null);
-  const [pluginType, setPluginType] = useState<"generic" | "project" | "distribution">("generic");
-  const [distributionResult, setDistributionResult] = useState<Readonly<{ text: string; error: boolean }> | null>(null);
+  const [typePrompt, setTypePrompt] = useState<PluginTypePrompt | null>(null);
+  const [distributionResult, setDistributionResult] = useState<"candidate" | "invalid" | "unknown" | null>(null);
   const [selection, setSelection] = useState<Readonly<{ key: string; value: InteractivePluginSelection }> | null>(null);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const scopeKey = scope === null ? "" : `${scope.project_id}/${scope.conversation_id}`;
@@ -365,11 +374,29 @@ export function InteractivePluginPanel({ controller, scope, scopeIdentity, conve
     : catalog?.plugins.find((row) => row.plugin_id === preview.plugin.plugin_id);
   const mutation = () => ({ mutation_id: conversationSessionMutationId() });
   const canCreateGeneric = catalog?.can_manage === true && catalog.can_create_generic;
-  const projectAction = typePrompt === "create" ? projectManagement?.create : projectManagement?.importArchive;
+  const canImportBuiltin = catalog?.can_manage === true && runtime.previewBuiltinInspiration !== undefined &&
+    !catalog.plugins.some((plugin) => plugin.plugin_id === INSPIRATION_PLUGIN_ID);
+  const createProject = projectManagement?.create;
+  const importProject = catalog?.can_manage ? projectManagement?.importArchive : undefined;
 
-  function startTypePrompt(prompt: "create" | "import") {
-    setPluginType(prompt === "create" && !canCreateGeneric ? "project" : "generic");
-    setTypePrompt(prompt);
+  function startImport() {
+    setDistributionResult(null);
+    if (importProject === undefined && !canImportBuiltin) void controller.preview().then(setPreview);
+    else {
+      controller.clearFeedback();
+      setTypePrompt({ kind: "import", choice: "directory" });
+    }
+  }
+
+  function dismissImport() {
+    setTypePrompt(null);
+    setDistributionResult(null);
+  }
+
+  function openProjectArchive() {
+    if (locked || importProject === undefined) return;
+    dismissImport();
+    importProject();
   }
 
   async function importDistribution() {
@@ -377,10 +404,14 @@ export function InteractivePluginPanel({ controller, scope, scopeIdentity, conve
     setDistributionResult(null);
     try {
       const result = await importModDistribution();
-      if (result.status === "candidate") setDistributionResult({ text: "已加入模组仓库待审，未安装或启用。", error: false });
+      setTypePrompt(null);
+      if (result.status === "candidate") setDistributionResult("candidate");
     } catch (cause) {
-      const invalid = interactiveErrorCode(cause) === "mod_store.distribution_invalid";
-      setDistributionResult({ text: invalid ? "无法识别此 ZIP。请选择易辰导出的通用分发包。" : "未确认导入结果，请核对模组仓库。", error: true });
+      if (interactiveErrorCode(cause) === "mod_store.distribution_invalid") setDistributionResult("invalid");
+      else {
+        setTypePrompt(null);
+        setDistributionResult("unknown");
+      }
     } finally {
       controller.setServicePending(false);
     }
@@ -401,7 +432,8 @@ export function InteractivePluginPanel({ controller, scope, scopeIdentity, conve
     </div> : null}
     {controller.error !== null ? <p role="alert">{controller.error}</p> : null}
     {controller.notice !== null ? <p role="status">{controller.notice}</p> : null}
-    {distributionResult !== null ? <p role={distributionResult.error ? "alert" : "status"}>{distributionResult.text}</p> : null}
+    {distributionResult === "candidate" ? <p role="status">已加入模组仓库待审，未安装或启用。</p> : null}
+    {distributionResult === "unknown" ? <p role="alert">未确认导入结果，请核对模组仓库。</p> : null}
     {controller.unknown ? <button type="button" disabled={controller.busy} onClick={controller.reconcile}>核对原操作</button> : null}
     {view.kind === "environment" ? viewing && runtime.environment && catalog?.can_manage ?
       <PluginEnvironmentPanel key={`${viewing.plugin_id}/${viewing.package_digest}`} plugin={viewing} runtime={runtime.environment}
@@ -419,25 +451,27 @@ export function InteractivePluginPanel({ controller, scope, scopeIdentity, conve
           <h2>本机插件</h2>
           <button type="button" className={embedded ? "settings-icon-button" : "interactive-session__control"} title="刷新插件目录" aria-label="刷新插件目录"
             disabled={controller.loading || controller.busy} onClick={() => void controller.refresh()}><RefreshCw size={16} aria-hidden="true" /></button>
-          {canCreateGeneric || projectManagement?.create !== undefined ? <button type="button" className={embedded ? "settings-button" : undefined}
-            disabled={locked} onClick={() => projectManagement?.create ? startTypePrompt("create") : setCreateName("")}>
-            <Plus size={16} aria-hidden="true" />{projectManagement?.create ? "创建插件" : "创建通用插件"}</button> : null}
+          {canCreateGeneric || createProject !== undefined ? <button type="button" className={embedded ? "settings-button" : undefined}
+            disabled={locked} onClick={() => createProject === undefined ? setCreateName("")
+              : setTypePrompt({ kind: "create", choice: canCreateGeneric ? "generic" : "project" })}>
+            <Plus size={16} aria-hidden="true" />{createProject === undefined ? "创建通用插件" : "创建插件"}</button> : null}
           {catalog?.can_manage ? <button type="button" className={embedded ? "settings-button" : undefined} disabled={locked}
-            onClick={() => {
-              if (projectManagement?.importArchive) startTypePrompt("import");
-              else void controller.preview().then(setPreview);
-            }}><FolderOpen size={16} aria-hidden="true" />导入插件</button> : null}
-          {catalog?.can_manage && runtime.previewBuiltinInspiration &&
-              !catalog.plugins.some((plugin) => plugin.plugin_id === INSPIRATION_PLUGIN_ID) ? (
-            <button type="button" className={embedded ? "settings-button" : undefined} disabled={locked}
-              onClick={() => void controller.preview(true).then(setPreview)}><Puzzle size={16} aria-hidden="true" />添加灵感组件页</button>
-          ) : null}
+            onClick={startImport}><FolderOpen size={16} aria-hidden="true" />导入插件</button> : null}
         </header>
         {controller.loading && catalog === null ? <p role="status">正在读取插件目录</p> : null}
         {catalog?.cleanup_pending ? <p role="status">有已卸载副本待清理。</p> : null}
         {catalog?.plugins.length === 0 ? <p>暂无已安装的通用插件</p> : null}
         <ul className="interactive-plugins__list">
-          {catalog?.plugins.map((plugin) => <li key={plugin.plugin_id}>
+          {catalog?.plugins.map((plugin) => isOfficialCliPlugin(plugin) ? <li key={plugin.plugin_id}>
+            <div><strong>{plugin.display_name}</strong> <small>官方内置</small><p>{plugin.description}</p></div>
+            <div className="interactive-plugins__actions">
+              <button type="button" className={embedded ? "settings-icon-button" : "interactive-session__control"}
+                title="星核熔炉：外部cli介入" aria-label="打开星核熔炉外部cli介入设置"
+                disabled={locked || onOpenExternalCliSettings === undefined} onClick={onOpenExternalCliSettings}>
+                <Settings2 size={16} aria-hidden="true" />
+              </button>
+            </div>
+          </li> : <li key={plugin.plugin_id}>
             <div>
               <strong>{plugin.display_name}</strong> <small>{plugin.version}</small>
               <PluginPackageDetails plugin={plugin} runtime={runtime}
@@ -449,6 +483,14 @@ export function InteractivePluginPanel({ controller, scope, scopeIdentity, conve
                 disabled={!available(plugin) || (plugin.has_interactive_page && runtime.interactive === undefined)}
                 onClick={() => controller.open({ kind: "page", pluginId: plugin.plugin_id })}><FileText size={16} aria-hidden="true" /></button> : null}
               {catalog.can_manage ? <>
+                {plugin.plugin_id === INSPIRATION_PLUGIN_ID && plugin.install_source === "built_in" &&
+                  runtime.canUpgrade && runtime.previewBuiltinInspiration ? (
+                  <button type="button" className={embedded ? "settings-icon-button" : "interactive-session__control"}
+                    title="检查内置版本" aria-label={`检查 ${plugin.display_name} 的内置版本`} disabled={locked}
+                    onClick={() => void controller.preview(true).then(setPreview)}>
+                    <PackageCheck size={16} aria-hidden="true" />
+                  </button>
+                ) : null}
                 {runtime.environment ? <button type="button" className={embedded ? "settings-icon-button" : "interactive-session__control"}
                   title="运行环境" aria-label={`管理 ${plugin.display_name} 的运行环境`} disabled={locked}
                   onClick={() => controller.open({ kind: "environment", pluginId: plugin.plugin_id })}><Shield size={16} aria-hidden="true" /></button> : null}
@@ -491,24 +533,52 @@ export function InteractivePluginPanel({ controller, scope, scopeIdentity, conve
             })}</ul> : <p>没有可用于当前对话的已启用插件</p>) : null}
         </div> : null}
       </div>}
-    {typePrompt !== null && projectAction !== undefined ? <LocalConfirmationForm
-      title={typePrompt === "create" ? "创建插件" : "导入插件"} icon={typePrompt === "create" ? Plus : FolderOpen}
-      confirmLabel="继续" busy={locked} disabled={false} error={null} onCancel={() => setTypePrompt(null)}
+    {typePrompt?.kind === "create" && createProject !== undefined ? <LocalConfirmationForm title="创建插件" icon={Plus}
+      confirmLabel="继续" busy={locked} disabled={typePrompt.choice === "generic" && !canCreateGeneric} error={null} onCancel={() => setTypePrompt(null)}
       onConfirm={() => {
         setTypePrompt(null);
-        if (pluginType === "project") projectAction();
-        else if (typePrompt === "import" && pluginType === "distribution") void importDistribution();
-        else if (typePrompt === "create" && canCreateGeneric) setCreateName("");
-        else if (typePrompt === "import") void controller.preview().then(setPreview);
+        if (typePrompt.choice === "project") createProject();
+        else setCreateName("");
       }}>
-      <label className="interactive-dialog-field">插件类型<select value={pluginType} onChange={(event) => {
+      <label className="interactive-dialog-field">插件类型<select value={typePrompt.choice} disabled={locked} onChange={(event) => {
         const choice = event.currentTarget.value;
-        if (choice === "generic" || choice === "project" || choice === "distribution") setPluginType(choice);
+        if (choice === "generic" || choice === "project") setTypePrompt({ kind: "create", choice });
       }}>
-        {typePrompt === "import" || canCreateGeneric ? <option value="generic">{typePrompt === "import" ? "通用插件安装目录" : "通用插件"}</option> : null}
+        {canCreateGeneric ? <option value="generic">通用插件</option> : null}
         <option value="project">易辰项目插件</option>
-        {typePrompt === "import" ? <option value="distribution">易辰通用分发 ZIP</option> : null}
       </select></label>
+    </LocalConfirmationForm> : null}
+    {typePrompt?.kind === "import" && catalog?.can_manage === true ? <LocalConfirmationForm title="导入插件" icon={FolderOpen}
+      confirmLabel="继续" busy={locked} disabled={typePrompt.choice === "builtin" ? !canImportBuiltin
+        : typePrompt.choice !== "directory" && importProject === undefined} error={null} onCancel={dismissImport}
+      onConfirm={() => {
+        if (typePrompt.choice === "project") openProjectArchive();
+        else if (typePrompt.choice === "distribution") void importDistribution();
+        else {
+          dismissImport();
+          void controller.preview(typePrompt.choice === "builtin").then(setPreview);
+        }
+      }}>
+      <label className="interactive-dialog-field">导入来源<select value={typePrompt.choice} disabled={locked} onChange={(event) => {
+        const choice = event.currentTarget.value;
+        if (choice === "directory" || choice === "project" || choice === "distribution" || choice === "builtin") {
+          setTypePrompt({ kind: "import", choice });
+          setDistributionResult(null);
+        }
+      }}>
+        <option value="directory">通用插件安装目录</option>
+        {importProject !== undefined ? <>
+          <option value="project">项目插件 ZIP</option>
+          <option value="distribution">通用分发 ZIP（模组仓库）</option>
+        </> : null}
+        {canImportBuiltin ? <option value="builtin">内置 · 灵感组件页</option> : null}
+      </select></label>
+      {distributionResult === "invalid" ? <>
+        <p className="confirmation-error" role="alert">所选文件未通过通用分发 ZIP 校验，未加入模组仓库。若来自工作台「打包插件」，请改选项目插件 ZIP。</p>
+        {importProject === undefined ? null : <button type="button" className="interactive-session__control" disabled={locked} onClick={openProjectArchive}>
+          <FolderOpen size={16} aria-hidden="true" />改选项目插件 ZIP
+        </button>}
+      </> : null}
     </LocalConfirmationForm> : null}
     {createName !== null ? <LocalConfirmationForm title="创建通用插件" icon={Plus} busy={controller.busy}
       confirmLabel="创建" disabled={locked || !createName.trim() || revision === undefined} error={controller.error}

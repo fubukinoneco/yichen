@@ -54,8 +54,18 @@ fn is_read(request: &SidecarHostRequest) -> bool {
         (BROWSER, "llm.workbench.tool_packages.call") => kind == Some("sequence_visibility")
             && interactive_scope(fields.get("conversation_scope")) && (fields.len() == 2
                 || (fields.len() == 3 && fields.get("kind_group").and_then(Value::as_str) == Some("engineering"))),
-        (SKILL, "llm.workbench.sequence.skill") => kind == Some("offer") && fields.len() == 2
-            && interactive_scope(fields.get("scope")),
+        // The parent rechecks its offers; the child rechecks the selected pin.
+        // The original Skill owner still validates that pin and its live revision.
+        (SKILL, "llm.workbench.sequence.skill") => interactive_scope(fields.get("scope")) && match kind {
+            Some("offer") => fields.len() == 2,
+            Some("check") => fields.len() == 3 && fields.get("pin").and_then(Value::as_object)
+                .is_some_and(|pin| pin.len() == 3
+                    && ["package_id", "version"].iter().all(|key| pin.get(*key).and_then(Value::as_str)
+                        .is_some_and(|v| !v.is_empty() && v.chars().count() <= 128))
+                    && pin.get("content_pin").and_then(Value::as_str).is_some_and(|v|
+                        v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))),
+            _ => false,
+        },
         (MCP, "llm.workbench.sequence.mcp") => kind == Some("offer") && fields.len() == 3
             && fields.get("package_id") == Some(&Value::Null) && interactive_scope(fields.get("scope")),
         _ => false,
@@ -174,6 +184,27 @@ impl PriorityInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_recheck_only_schedules_the_existing_interactive_pin_lookup() {
+        let scope = json!({"owner_person_id":"p","subject_id":"u","workspace_id":"w","identity_epoch":"e",
+            "project_id":"project","conversation_id":"target","owner_epoch":0});
+        let pin = json!({"package_id":"beichen.notes.organize","version":"1.1.0","content_pin":"a".repeat(64)});
+        let read = |payload| is_read(&SidecarHostRequest {
+            protocol_version: SIDECAR_PROTOCOL_VERSION, parent_request_id: SKILL.into(),
+            gateway_request_id: "original-callback".into(), operation: "llm.workbench.sequence.skill".into(), payload,
+        });
+        assert!(read(json!({"kind":"check","scope":scope,"pin":pin})));
+        for kind in ["activate", "read", "terminal", "offer"] {
+            assert!(!read(json!({"kind":kind,"scope":scope,"pin":pin})));
+        }
+        assert!(!read(json!({"kind":"check","scope":scope})));
+        assert!(!read(json!({"kind":"check","scope":{"call_id":"task"},"pin":pin})));
+        assert!(!read(json!({"kind":"check","scope":scope,"pin":pin,"revision":17})));
+        let mut invalid = pin.clone();
+        invalid["content_pin"] = json!("not-a-digest");
+        assert!(!read(json!({"kind":"check","scope":scope,"pin":invalid})));
+    }
 
     #[test]
     fn furnace_check_lane_never_accepts_tools_admission_mutations_or_task_scope() {

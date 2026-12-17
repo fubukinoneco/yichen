@@ -583,8 +583,7 @@ def test_model_uses_the_current_tool_gateway_for_its_conversation_browser(tmp_pa
                                  credential_value="test-loopback-only")
         setup["mutation"]["channel"].update(adapter="openai", base_url=f"http://127.0.0.1:{provider.server_port}/v1",
             auth_kind="bearer", options={"api_variant": "openai_chat_completions"})
-        if capture:
-            setup["mutation"]["channel"]["models"][0]["capabilities"].append("vision_input")
+        assert "vision_input" not in setup["mutation"]["channel"]["models"][0]["capabilities"]
         apply_fixture_channel(runtime, setup)
         model = provider_model_option_ref("backup_chat", "backup_model")
         assert call("llm.control.apply", {"schema_version": "2.0", "operation": "llm.control.apply",
@@ -644,6 +643,179 @@ def test_model_uses_the_current_tool_gateway_for_its_conversation_browser(tmp_pa
             provider.server_close()
             worker.join(5)
     assert runtime.terminal_zero_active
+
+
+@pytest.mark.parametrize(("mode", "receipt"), [("workbench", "terminal"), ("design", "late"), ("workbench", "known")])
+def test_private_sidebar_click_reads_one_original_attempt_then_requires_explicit_continue(tmp_path, monkeypatch, mode, receipt):
+    import httpx
+
+    from core.conversation_framework.native_host import NATIVE_INVOKE
+    from core.yichen_llm_workbench.v2.agent_runtime.browser_click import BROWSER_CLICK_OUTCOME_UNKNOWN
+    from core.yichen_llm_workbench.v2.agent_runtime.context import _EXCHANGE_PREFIX
+    from core.yichen_llm_workbench.v2.task_runtime_state import RuntimeAttemptStatus
+    from tests.yichen_llm_workbench.current_runtime.current_kernel_fixture import current_kernel_fixture
+    from .test_interactive_codex_ledger import _until_terminal
+
+    click_ref = _conversation_descriptor("browser_service.act").descriptor_ref
+    page = {"page_ref": "test-page", "generation": 1}
+    arguments = {"lease": {"lease_ref": "test-lease", "generation": 1}, "page": page, "action": {
+        "kind": "click", "element": {"element_ref": "target-button", "page": page, "document_generation": 1,
+                                     "expires_at_unix_ms": 2_000_000_000_000}}}
+    model_inputs, attempts = [], []
+    progress = {"outcome": {"status": "failed", "error": {
+        "code": "browser_service.operation_in_progress", "retryability": "after_condition"}}}
+    completed_unknown = _browser_response(disposition="outcome_unknown")
+    original_text, successor_text, queued_text = "Click fixture button once.", "Continue without the old click.", "Queued follow-up."
+
+    def provider(request):
+        wire = json.loads(request.content)
+        model_inputs.append(wire["messages"])
+        last = wire["messages"][-1]
+        message, reason = {"content": "Done."}, "stop"
+        if last == {"role": "user", "content": original_text}:
+            name = "wb_" + sha256(click_ref.encode()).hexdigest()[:32]
+            assert any(tool["function"]["name"] == name for tool in wire["tools"])
+            message, reason = {"content": "", "tool_calls": [{"type": "function", "id": "one-exact-click",
+                "function": {"name": name, "arguments": json.dumps(arguments)}}]}, "tool_calls"
+        return httpx.Response(200, json={"choices": [{"message": message, "finish_reason": reason}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120}})
+
+    def gateway(*, parent_request_id, operation, payload, timeout_seconds):
+        if parent_request_id != CONVERSATION_BROWSER_HOST_ROUTE:
+            return {"state": "unavailable"}
+        assert operation == BROWSER_SERVICE_HOST_OPERATION
+        if payload["kind"] == "sequence_visibility":
+            if payload.get("kind_group") != "engineering":
+                return {"state": "current", "availability_revision": 2}
+            return {"state": "unavailable"}
+        if payload["kind"] == "release_execution":
+            return {"state": "released"}
+        assert payload["kind"] == "attempt"
+        assert all(payload["conversation_scope"][key] == value for key, value in scope.items())
+        attempt = payload["request"]
+        attempts.append(attempt)
+        assert attempt["handler_ref"] == "browser_service.act"
+        if attempt["operation"] == "execute":
+            assert attempt["arguments"] == arguments and len(attempts) == 1
+            response = completed_unknown if receipt == "terminal" else progress
+        else:
+            assert attempt["operation"] == "reconcile" and not attempt["arguments"]
+            for key in ("execution_id", "current_owner_epoch", "attempt_ref", "idempotency_key", "controller_request_sha256"):
+                assert attempt[key] == attempts[0][key]
+            if receipt == "late" and len(attempts) == 2:
+                response = progress
+            elif receipt == "late" and len(attempts) == 3:
+                return {"state": "absent"}
+            else:
+                response = _browser_response() if receipt == "known" else completed_unknown
+        return {"state": "completed", "response": response, "attachments": []}
+
+    with current_kernel_fixture(tmp_path, monkeypatch, provider, sidecar_facade=True) as host:
+        monkeypatch.setattr(host.sidecar._host_gateway, "request", gateway)
+        identity = {"owner_person_id": "local-person", "subject_id": "click-fixture", "workspace_id": "fixture",
+                    "identity_epoch": "fixture-session"}
+
+        def call(operation, body):
+            response = _call(host.sidecar, operation, body)
+            assert response.failure is None, (operation, response.failure)
+            return response.completed
+
+        setup = _put_provider_payload(key="click-fixture-model")
+        setup["expected_revision"] = call("llm.management.providers.snapshot", {"schema_version": "2.0",
+            "operation": "llm.management.providers.snapshot"})["catalog_revision"]
+        setup["mutation"].update(credential_action="set", expected_credential_generation=0, credential_value="click-fixture-only")
+        setup["mutation"]["channel"].update(adapter="openai", base_url="https://example.invalid/v1", auth_kind="bearer",
+            options={"api_variant": "openai_chat_completions", "context_window_tokens": 32_768})
+        apply_fixture_channel(host.sidecar, setup)
+        controls = call("llm.control.snapshot", {"schema_version": "2.0", "operation": "llm.control.snapshot"})
+        assert call("llm.control.apply", {"schema_version": "2.0", "operation": "llm.control.apply",
+            "expected_settings_revision": controls["settings"]["settings_revision"],
+            "caller_idempotency_key": "click-fixture-model",
+            "patch": {"default_main_model_ref": provider_model_option_ref("backup_chat", "backup_model")}})["disposition"] == "applied"
+
+        def native(operation, body, *, failure=None):
+            response = _call(host.sidecar, NATIVE_INVOKE, {**identity, "operation": operation, "payload": body})
+            if failure is not None:
+                assert response.failure == (failure, False)
+            else:
+                assert response.failure is None, (operation, response.failure)
+                return response.completed
+
+        if mode == "design":
+            row = native("conversation.framework.design.create", {"mutation_id": uuid4().hex,
+                "title": "Private design click fixture"})["entry"]["session"]
+        else:
+            row = native("conversation.framework.session.create", {"mutation_id": uuid4().hex, "project_id": None,
+                "permission_mode": "user_approval", "title": "Private workbench click fixture"})["session"]
+        scope = {"project_id": row["project_id"], "conversation_id": row["session"]["conversation_id"]}
+
+        def interactive(operation, *, failure=None, **body):
+            return native("llm.interactive." + operation, {**scope, **body}, failure=failure)
+
+        def submit(operation, content):
+            return interactive(operation, request_id=uuid4().hex, text=content)
+
+        request_id = uuid4().hex
+        started = interactive("turn.start", text=original_text, request_id=request_id)
+        history = _until_terminal(native, scope, started["turn_id"], "waiting_approval")
+        approval, = [event["payload"] for event in history if event["kind"] == "approval.requested"]
+        parked, = host.kernel._interactive_runtime._agents.values()
+        assert not attempts
+        queued = None if receipt == "known" else submit("turn.queue", queued_text)
+        native("conversation.framework.approval.resolve", {**scope, "decision": "approve", **{
+            key: approval[key] for key in ("approval_id", "action_sha256", "permission_revision")}})
+        state = "completed" if receipt == "known" else "unknown"
+        history = _until_terminal(native, scope, started["turn_id"], state)
+        parked.future.result(timeout=5)
+        assert [attempt["operation"] for attempt in attempts] == ["execute", "reconcile"]
+        if receipt == "known":
+            assert len(model_inputs) == 2 and json.loads(model_inputs[-1][-1]["content"])["outcome_known"] is True
+            assert parked.retired
+            return
+
+        terminal, = [e["payload"] for e in history if e["kind"] == "turn.state" and e["payload"]["state"] == "unknown"]
+        assert terminal["code"] == (BROWSER_CLICK_OUTCOME_UNKNOWN if receipt == "terminal" else "llm.interactive.outcome_unknown")
+        paused = interactive("queue.list")
+        assert paused["paused"] and [entry["entry_id"] for entry in paused["entries"]] == [queued["entry_id"]]
+        assert interactive("turn.start", text=original_text, request_id=request_id) == started
+        assert len(attempts) == 2 and len(model_inputs) == 1
+        original_attempt = parked.owner.attempt(parked.browser_click.token)
+        assert original_attempt.status is RuntimeAttemptStatus.UNKNOWN and not parked.retired
+        before = parked.owner.snapshot().budget
+
+        if receipt == "late":
+            interactive("turn.start", text="An unsent draft", request_id=uuid4().hex,
+                        failure="llm.interactive.outcome_unknown")
+            assert len(attempts) == 3 and len(model_inputs) == 1 and interactive("queue.list") == paused
+        else:
+            new = submit("turn.start", successor_text)
+            _until_terminal(native, scope, new["turn_id"], "completed")
+            assert interactive("queue.list") == paused
+            assert model_inputs[-1][-1]["content"] == successor_text
+
+        interactive("queue.start", request_id=uuid4().hex, expected_revision=paused["revision"], entry_id=queued["entry_id"])
+        history = _until_terminal(native, scope, queued["turn_id"], "completed")
+        assert model_inputs[-1][-1]["content"] == queued_text
+        assert len(model_inputs) == (2 if receipt == "late" else 3)
+        assert all("An unsent draft" not in json.dumps(messages) for messages in model_inputs)
+        prior_outputs = [json.loads(m["content"].removeprefix(_EXCHANGE_PREFIX))["result"]
+                         for m in model_inputs[-1] if m["content"].startswith(_EXCHANGE_PREFIX)]
+        old, = prior_outputs
+        assert old["outcome_known"] is False and old["status"] == "outcome_unknown"
+        assert parked.owner.snapshot().budget == before and parked.owner.attempt(parked.browser_click.token) == original_attempt
+        assert parked.browser_click.delivery_closed and interactive("queue.list")["entries"] == []
+        assert [attempt["operation"] for attempt in attempts] == ["execute"] + ["reconcile"] * (3 if receipt == "late" else 1)
+        assert sum(e["kind"] == "turn.state" and e["payload"]["turn_id"] == started["turn_id"]
+                   and e["payload"]["state"] == "unknown" for e in history) == 1
+
+
+def test_sidebar_recovery_does_not_match_other_browser_actions():
+    from core.yichen_llm_workbench.v2.agent_runtime.browser_click import is_sidebar_click
+
+    act = _conversation_descriptor("browser_service.act").descriptor_ref
+    assert is_sidebar_click(act, {"action": {"kind": "click"}})
+    assert not is_sidebar_click(act, {"action": {"kind": "click_point"}})
+    assert not is_sidebar_click(_conversation_descriptor("browser_service.open").descriptor_ref, {"action": {"kind": "click"}})
 
 
 def test_sidecar_browser_transport_uses_the_single_authenticated_host_route():

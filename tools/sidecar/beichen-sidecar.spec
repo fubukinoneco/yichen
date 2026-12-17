@@ -52,6 +52,8 @@ trusted_script_manifest = json.loads(
     )
 )
 trusted_script_datas = []
+note_runtime = run_path(str(entry.with_name("pyinstaller_note_conversion.py")))
+note_datas, note_binaries, note_imports = note_runtime["collect_note_runtime"](project_root)
 for source_path in sorted(
     {
         record["source_path"]
@@ -72,13 +74,14 @@ for source_path in sorted(
 analysis = Analysis(
     [str(entry)],
     pathex=[str(project_root)],
-    binaries=[*speech_binaries, *mcp_binaries],
+    binaries=[*speech_binaries, *mcp_binaries, *note_binaries],
     datas=[
+        *note_datas,
         *collect_data_files("core.beichen_hub", excludes=["data_chart_toolkit/assets/vendor"]),
         *chart_vendor_datas,
         *collect_data_files("core.llm_core"),
         *collect_data_files("core.browser_security", excludes=["financial_policy_cases.json"]),
-        *collect_data_files("core.shared"),
+        *collect_data_files("core.shared", excludes=["note_conversion"]),
         (str(project_root / "tool_packages/browser.service/manifest.json"), "tool_packages/browser.service"),
         *local_llm_datas,
         *trusted_script_datas,
@@ -90,6 +93,8 @@ analysis = Analysis(
         *mcp_datas,
     ],
     hiddenimports=[
+        "core.shared.note_conversion_cli",
+        *note_imports,
         *collect_submodules("core.web_search"),
         "core.conversation_image_codec",
         "core.conversation_image_codec_cli",
@@ -114,6 +119,7 @@ analysis = Analysis(
     hooksconfig={},
     runtime_hooks=[*release_hooks, ocr_worker_hook],
     excludes=[
+        *note_runtime["NOTE_RUNTIME_EXCLUDES"],
         "core.llm_core.local_deploy.sovits_worker",
         "core.beichen_hub.sovits_importer_worker",
         "core.yichen_llm_workbench",

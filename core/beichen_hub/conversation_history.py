@@ -11,6 +11,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from .conversation_citations import (
+    MAX_CITATION_RECORD_BYTES, citation_rows, confirmed_native_text,
+    native_final_text_block, native_text_sha256,
+)
+
 
 HISTORY_PAGE_SIZE = 30
 DESKTOP_CONVERSATION_HISTORY_WORKSPACE_ID = "yichen.desktop.history.v1"
@@ -301,6 +306,13 @@ class ConversationHistoryStore:
                             "ADD COLUMN blocks_json TEXT NOT NULL DEFAULT '[]'"
                         )
                     self._migrate_system_message_role(connection)
+                    if not self._framework_targets:
+                        connection.execute("""CREATE TABLE IF NOT EXISTS conversation_native_public_citations (
+                            message_sequence INTEGER PRIMARY KEY REFERENCES conversation_messages(sequence) ON DELETE CASCADE,
+                            source_workspace_id TEXT NOT NULL,
+                            text_sha256 TEXT NOT NULL,
+                            citations_json TEXT NOT NULL
+                        )""")
                     quarantine_columns = {
                         str(row["name"])
                         for row in connection.execute(
@@ -668,6 +680,13 @@ class ConversationHistoryStore:
                         (canonical.get("title", row["title"]),
                          "closed" if operation == "close" else "open", now_ms, *owner, session_id),
                     )
+                    if operation == "close":
+                        connection.execute(
+                            """DELETE FROM conversation_native_public_citations WHERE source_workspace_id = ?
+                               AND message_sequence IN (SELECT sequence FROM conversation_messages
+                                   WHERE workspace_id = ? AND actor_id = ? AND session_id = ?)""",
+                            (source_workspace_id, DESKTOP_CONVERSATION_HISTORY_WORKSPACE_ID, actor_id, session_id),
+                        )
                 row = connection.execute(
                     """SELECT * FROM conversation_native_sessions
                        WHERE source_workspace_id = ? AND actor_id = ? AND session_id = ?""",
@@ -694,10 +713,140 @@ class ConversationHistoryStore:
         except (sqlite3.Error, UnicodeError) as exc:
             raise _sqlite_store_error(exc, operation="session_admission") from exc
 
-    def require_native_message_attachment(
+    @staticmethod
+    def _native_citable_message(connection, *, actor_id: str, session_id: str, request_id: str):
+        return connection.execute(
+            """SELECT message.sequence, message.blocks_json FROM conversation_messages AS message
+               WHERE message.message_id = ? AND message.request_id = ? AND message.role = 'assistant'
+                 AND message.workspace_id = ? AND message.actor_id = ? AND message.session_id = ?
+                 AND length(CAST(message.blocks_json AS BLOB)) <= 524288
+                 AND NOT EXISTS (SELECT 1 FROM conversation_history_quarantine AS quarantine
+                     WHERE quarantine.workspace_id = message.workspace_id AND quarantine.actor_id = message.actor_id
+                       AND quarantine.session_id = message.session_id AND quarantine.sequence = message.sequence
+                       AND quarantine.resolved_at_unix_ms IS NULL)""",
+            (f"{request_id}:assistant", request_id, DESKTOP_CONVERSATION_HISTORY_WORKSPACE_ID, actor_id, session_id),
+        ).fetchone()
+
+    def record_native_public_citations(
+        self, *, source_workspace_id: str, actor_id: str, session_id: str, request_id: str,
+        delivered_text: str, citations: list[dict[str, str]],
+    ) -> None:
+        self._validate_native_session_scope(source_workspace_id, actor_id)
+        if not all(map(_valid_native_session_identifier, (session_id, request_id))):
+            raise ValueError(_SESSION_INVALID)
+        text, rows = confirmed_native_text(delivered_text), citation_rows(citations)
+        if text is None or not rows:
+            return
+        encoded = json.dumps(rows, separators=(",", ":"))
+        if len(encoded) > MAX_CITATION_RECORD_BYTES:
+            return
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                self._require_open_native_session(connection, source_workspace_id, actor_id, session_id)
+                message = self._native_citable_message(connection, actor_id=actor_id, session_id=session_id, request_id=request_id)
+                if message is not None and native_final_text_block(json.loads(message["blocks_json"])) == text:
+                    connection.execute(
+                        """INSERT OR IGNORE INTO conversation_native_public_citations
+                           (message_sequence, source_workspace_id, text_sha256, citations_json) VALUES (?, ?, ?, ?)""",
+                        (message["sequence"], source_workspace_id, native_text_sha256(text), encoded),
+                    )
+        except (sqlite3.Error, UnicodeError) as exc:
+            raise _sqlite_store_error(exc, operation="native_citations_write") from exc
+
+    def native_public_citations(
+        self, *, source_workspace_id: str, actor_id: str, session_id: str, request_id: str, text_sha256: str,
+    ) -> list[dict[str, str]]:
+        self._validate_native_session_scope(source_workspace_id, actor_id)
+        if (not all(map(_valid_native_session_identifier, (session_id, request_id)))
+                or not isinstance(text_sha256, str) or re.fullmatch(r"[a-f0-9]{64}", text_sha256) is None):
+            raise ValueError(_SESSION_INVALID)
+        try:
+            with self._connect() as connection:
+                connection.execute("BEGIN")
+                self._require_open_native_session(connection, source_workspace_id, actor_id, session_id)
+                message = self._native_citable_message(connection, actor_id=actor_id, session_id=session_id, request_id=request_id)
+                if message is None or (text := native_final_text_block(json.loads(message["blocks_json"]))) is None:
+                    return []
+                if native_text_sha256(text) != text_sha256:
+                    return []
+                row = connection.execute(
+                    """SELECT citations_json FROM conversation_native_public_citations WHERE message_sequence = ?
+                       AND source_workspace_id = ? AND text_sha256 = ? AND length(citations_json) <= ?""",
+                    (message["sequence"], source_workspace_id, text_sha256, MAX_CITATION_RECORD_BYTES),
+                ).fetchone()
+                return citation_rows(json.loads(row["citations_json"])) if row is not None else []
+        except (ValueError, RecursionError):
+            return []
+        except sqlite3.Error as exc:
+            raise _sqlite_store_error(exc, operation="native_citations_read") from exc
+
+    def native_dialogue_before(
+        self, *, source_workspace_id: str, actor_id: str, session_id: str,
+        request_id: str, limit: int,
+    ) -> list[dict[str, Any]]:
+        """Read the exact open chat, before its already-persisted current input."""
+        if (
+            self._framework_targets
+            or not all(map(_valid_native_session_identifier, (source_workspace_id, actor_id, session_id)))
+            or not _valid_history_identifier(request_id)
+            or not 1 <= limit <= 50
+        ):
+            return []
+        rows = self._read_all(
+            """SELECT message.message_id, message.request_id, message.role, message.text,
+                      message.created_at_unix_ms,
+                      CASE WHEN length(CAST(message.attachments_json AS BLOB)) <= 65536
+                        THEN message.attachments_json ELSE '[]' END AS attachments_json
+               FROM conversation_messages AS message
+               JOIN conversation_native_sessions AS session
+                 ON session.actor_id = message.actor_id AND session.session_id = message.session_id
+               WHERE message.workspace_id = ? AND message.actor_id = ? AND message.session_id = ?
+                 AND session.source_workspace_id = ? AND session.state = 'open'
+                 AND message.role IN ('user', 'assistant')
+                 AND length(CAST(message.text AS BLOB)) <= ?
+                 AND message.sequence < (
+                   SELECT current.sequence FROM conversation_messages AS current
+                   WHERE current.workspace_id = message.workspace_id AND current.actor_id = message.actor_id
+                     AND current.session_id = message.session_id AND current.role = 'user'
+                     AND current.message_id = ? AND current.request_id = ?)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM conversation_history_quarantine AS quarantine
+                   WHERE quarantine.workspace_id = message.workspace_id AND quarantine.actor_id = message.actor_id
+                     AND quarantine.session_id = message.session_id AND quarantine.sequence = message.sequence
+                     AND quarantine.resolved_at_unix_ms IS NULL)
+               ORDER BY message.sequence DESC LIMIT ?""",
+            (DESKTOP_CONVERSATION_HISTORY_WORKSPACE_ID, actor_id, session_id, source_workspace_id,
+             _MAX_MESSAGE_BYTES, f"{request_id}:user", request_id, limit),
+        )
+        messages = []
+        for row in rows:
+            if (
+                not _valid_history_identifier(row["message_id"])
+                or not _valid_history_identifier(row["request_id"])
+                or not isinstance(row["text"], str)
+                or not isinstance(row["created_at_unix_ms"], int)
+                or row["created_at_unix_ms"] < 0
+            ):
+                continue
+            try:
+                headers = json.loads(row["attachments_json"])
+            except (TypeError, ValueError):
+                headers = []
+            messages.append({
+                "role": row["role"], "request_id": row["request_id"], "text": row["text"],
+                "attachment_ids": {
+                    entry["attachment_id"] for entry in headers[:_MAX_ATTACHMENTS]
+                    if isinstance(entry, dict) and _valid_history_attachment(entry)
+                } if isinstance(headers, list) else set(),
+            })
+        return messages
+
+    def native_user_attachment_requests_before(
         self, *, source_workspace_id: str, actor_id: str, session_id: str,
         request_id: str, attachment_id: str,
-    ) -> None:
+    ) -> list[str]:
+        """Resolve an exact previous user attachment, never another chat or a name match."""
         self._validate_native_session_scope(source_workspace_id, actor_id)
         if not _valid_native_session_identifier(session_id) or not all(
             map(_valid_history_identifier, (request_id, attachment_id))
@@ -707,9 +856,57 @@ class ConversationHistoryStore:
             with self._connect() as connection:
                 self._require_open_native_session(connection, source_workspace_id, actor_id, session_id)
                 rows = connection.execute(
+                    """SELECT message.request_id FROM conversation_messages AS message
+                       WHERE message.workspace_id = ? AND message.actor_id = ? AND message.session_id = ?
+                         AND message.role = 'user' AND message.sequence < (
+                           SELECT current.sequence FROM conversation_messages AS current
+                           WHERE current.workspace_id = message.workspace_id AND current.actor_id = message.actor_id
+                             AND current.session_id = message.session_id AND current.role = 'user'
+                             AND current.message_id = ? AND current.request_id = ?)
+                         AND NOT EXISTS (
+                           SELECT 1 FROM conversation_history_quarantine AS quarantine
+                           WHERE quarantine.workspace_id = message.workspace_id AND quarantine.actor_id = message.actor_id
+                             AND quarantine.session_id = message.session_id AND quarantine.sequence = message.sequence
+                             AND quarantine.resolved_at_unix_ms IS NULL)
+                         AND EXISTS (
+                           SELECT 1 FROM json_each(CASE
+                             WHEN length(CAST(message.attachments_json AS BLOB)) <= 65536
+                               AND json_valid(message.attachments_json) THEN message.attachments_json ELSE '[]' END
+                           ) AS attachment
+                           WHERE CASE WHEN attachment.type = 'object'
+                             THEN json_extract(attachment.value, '$.attachment_id') END = ?)
+                       ORDER BY message.sequence DESC LIMIT 2""",
+                    (DESKTOP_CONVERSATION_HISTORY_WORKSPACE_ID, actor_id, session_id,
+                     f"{request_id}:user", request_id, attachment_id),
+                ).fetchall()
+            return [row["request_id"] for row in rows if _valid_history_identifier(row["request_id"])]
+        except (sqlite3.Error, UnicodeError) as exc:
+            raise _sqlite_store_error(exc, operation="session_admission") from exc
+
+    def require_native_message_attachment(
+        self, *, source_workspace_id: str, actor_id: str, session_id: str,
+        request_id: str, attachment_id: str, original_role: str | None = None,
+    ) -> None:
+        self._validate_native_session_scope(source_workspace_id, actor_id)
+        if not _valid_native_session_identifier(session_id) or not all(
+            map(_valid_history_identifier, (request_id, attachment_id))
+        ):
+            raise ValueError(_SESSION_INVALID)
+        try:
+            with self._connect() as connection:
+                # Model history also proves the originally admitted workspace and
+                # request. Only that internal caller can read pre-directory rows.
+                registered = connection.execute(
+                    "SELECT 1 FROM conversation_native_sessions WHERE actor_id = ? AND session_id = ?",
+                    (actor_id, session_id),
+                ).fetchone() if original_role in {"user", "assistant"} else True
+                if registered:
+                    self._require_open_native_session(connection, source_workspace_id, actor_id, session_id)
+                rows = connection.execute(
                     """SELECT message.attachments_json FROM conversation_messages AS message
                        WHERE message.workspace_id = ? AND message.actor_id = ?
                          AND message.session_id = ? AND message.request_id = ?
+                         AND (? IS NULL OR message.role = ?)
                          AND NOT EXISTS (
                            SELECT 1 FROM conversation_history_quarantine AS quarantine
                            WHERE quarantine.workspace_id = message.workspace_id
@@ -718,7 +915,8 @@ class ConversationHistoryStore:
                              AND quarantine.sequence = message.sequence
                              AND quarantine.resolved_at_unix_ms IS NULL)
                     """,
-                    (DESKTOP_CONVERSATION_HISTORY_WORKSPACE_ID, actor_id, session_id, request_id),
+                    (DESKTOP_CONVERSATION_HISTORY_WORKSPACE_ID, actor_id, session_id, request_id,
+                     original_role, original_role),
                 )
                 for row in rows:
                     attachments = json.loads(row["attachments_json"])

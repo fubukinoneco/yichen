@@ -57,6 +57,39 @@ fn owned_cleanup_diagnostic_preserves_os_error_without_removing_readonly_file() 
 }
 
 #[test]
+fn owned_cleanup_recovery_only_removes_the_current_empty_readonly_directory() {
+    let (path, root) = fixture();
+    let name = OsStr::new("snapshot");
+    let dir = path.join(name);
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("keep.bin"), b"preserve").unwrap();
+    let mut permissions = std::fs::metadata(&dir).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&dir, permissions).unwrap();
+    let current = || root.open_directory(name).unwrap().snapshot().unwrap();
+    let nonempty = current();
+    let child = root.open_directory(name).unwrap().open_file(OsStr::new("keep.bin"), false).unwrap()
+        .snapshot().unwrap();
+    assert_eq!(root.remove_owned_recovery_directory(name, child), Err(NativeError::UnsafeObject));
+    assert!(root.remove_owned_recovery_directory(name, nonempty).is_err());
+    assert!(std::fs::metadata(&dir).unwrap().permissions().readonly());
+    assert_eq!(std::fs::read(dir.join("keep.bin")).unwrap(), b"preserve");
+    std::fs::remove_file(dir.join("keep.bin")).unwrap();
+    let empty = current();
+    let wrong = root.create_directory("other").unwrap().snapshot().unwrap();
+    assert_eq!(root.remove_owned_recovery_directory(name, ObjectSnapshot { identity: wrong.identity, ..empty }),
+        Err(NativeError::VersionConflict));
+    assert_eq!(root.remove_owned_child_diagnostic(name, empty),
+        Err((NativeError::AccessDenied, Some(ERROR_ACCESS_DENIED as i32))));
+    assert_eq!(current(), empty);
+    root.remove_owned_recovery_directory(name, empty).unwrap();
+    assert!(!dir.exists());
+    root.remove_owned_child(OsStr::new("other"), wrong).unwrap();
+    drop(root);
+    std::fs::remove_dir(path).unwrap();
+}
+
+#[test]
 fn file_read_final_version_check_discards_body_for_every_changed_snapshot_field() {
     let expected = ObjectSnapshot {
         identity: ObjectIdentity::WindowsFileIndex64 { volume: 7, file_index: 8 },

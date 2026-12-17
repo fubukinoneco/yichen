@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from core.conversation_framework import FRAMEWORK_OPERATIONS, FrameworkError
 from core.conversation_framework.native_host import NativeConversationHost, NATIVE_CALLBACK, NATIVE_ROUTE
+from core.shared.official_cli_wire import OFFICIAL_CLI_PLUGIN_ID
 from core.conversation_framework.plugin_delivery import PLUGIN_REPOSITORY_COMMIT, PLUGIN_REPOSITORY_PREVIEW, PLUGIN_REPOSITORY_RECEIPT
 from core.yichen_llm_workbench.tool_package import ToolPackageManifest
 from core.yichen_llm_workbench.v2.tools.descriptors import canonical_tool_sha256
@@ -57,6 +58,17 @@ def host(tmp_path):
 def dispatch(host, wire):
     with host.invocation(wire) as incoming:
         return host.dispatch(incoming.operation, incoming.payload)
+
+
+def installed_plugin_rows(host):
+    catalog = dispatch(host, request("plugin.list"))
+    assert catalog["can_manage"] is True
+    rows = {row["plugin_id"]: row for row in catalog["plugins"]}
+    assert len(rows) == len(catalog["plugins"])
+    launcher = rows.pop(OFFICIAL_CLI_PLUGIN_ID)
+    assert launcher["install_source"] == "built_in"
+    assert launcher["enabled"] and not launcher["has_page"]
+    return list(rows.values())
 
 
 def test_only_private_native_scope_can_call_and_identity_cannot_switch(host):
@@ -193,7 +205,7 @@ def test_plugin_picker_captures_original_bytes_and_only_confirmed_local_scope_ch
 
     owner = open_owner()
     try:
-        assert dispatch(owner, request("plugin.list"))["plugins"] == []
+        assert installed_plugin_rows(owner) == []
         with pytest.raises(FrameworkError, match="request_invalid"):
             dispatch(owner, request("plugin.import.preview", {"request_id": uid(), "path": str(selected)}))
         preview = dispatch(owner, request("plugin.import.preview", {"request_id": uid()}))
@@ -201,7 +213,7 @@ def test_plugin_picker_captures_original_bytes_and_only_confirmed_local_scope_ch
         assert str(selected) not in json.dumps(preview)
         assert len(gateway.calls) == 1 and gateway.calls[0]["payload"]["action"] == "plugin.select-directory"
         assert gateway.calls[0]["payload"]["payload"] == {}
-        assert dispatch(owner, request("plugin.list"))["plugins"] == []
+        assert installed_plugin_rows(owner) == []
         package_page.write_text("<h1>Source changed after preview</h1>", encoding="utf-8")
 
         commit = {"mutation_id": uid(), "preview_id": preview["preview_id"], "expected_revision": preview["revision"]}
@@ -226,7 +238,7 @@ def test_plugin_picker_captures_original_bytes_and_only_confirmed_local_scope_ch
                           "expected_revision": installed["revision"]}
         enable_lookup = {"operation": "enable", "request": enable_request}
         assert dispatch(owner, request("plugin.mutation.receipt", enable_lookup)) == {"status": "unknown"}
-        assert not dispatch(owner, request("plugin.list"))["plugins"][0]["enabled"]
+        assert installed_plugin_rows(owner) == [installed["plugin"]]
         enabled = dispatch(owner, request("plugin.enable", enable_request))
         assert dispatch(owner, request("plugin.mutation.receipt", enable_lookup)) == {"status": "committed"}
         session = dispatch(owner, request("session.create", {"mutation_id": uid(), "project_id": None,
@@ -246,7 +258,8 @@ def test_plugin_picker_captures_original_bytes_and_only_confirmed_local_scope_ch
         owner = open_owner()
         assert dispatch(owner, request("plugin.mutation.receipt", lookup)) == {"status": "committed"}
         assert dispatch(owner, request("plugin.selection.read", scope))["plugin_ids"] == ["example.plugin"]
-        assert dispatch(owner, request("plugin.list"))["plugins"][0]["enabled"]
+        assert enabled["plugin"]["enabled"]
+        assert installed_plugin_rows(owner) == [enabled["plugin"]]
         remove_request = {"mutation_id": uid(), "plugin_id": "example.plugin", "expected_revision": enabled["revision"],
                           "confirm_internal_only": True}
         remove_lookup = {"operation": "remove", "request": remove_request}
@@ -259,6 +272,7 @@ def test_plugin_picker_captures_original_bytes_and_only_confirmed_local_scope_ch
         assert removed["status"] == "removed"
         assert dispatch(owner, request("plugin.mutation.receipt", remove_lookup)) == {"status": "committed"}
         assert dispatch(owner, request("plugin.selection.read", scope))["plugin_ids"] == []
+        assert installed_plugin_rows(owner) == []
         assert not list((roots.data_root / "conversation_plugins" / "objects").glob("*.json"))
         assert package_page.read_text(encoding="utf-8") == "<h1>Source changed after preview</h1>"
     finally:
@@ -285,7 +299,7 @@ def test_plugin_tool_package_does_not_adopt_an_existing_module_handler(host):
     with pytest.raises(FrameworkError, match="plugin_owner_admission_required"):
         dispatch(owner, request("plugin.enable", {"mutation_id": uid(), "plugin_id": "tool-only.plugin",
             "enabled": True, "expected_revision": installed["revision"]}))
-    assert dispatch(owner, request("plugin.list"))["plugins"] == [installed["plugin"]]
+    assert installed_plugin_rows(owner) == [installed["plugin"]]
 
     session = dispatch(owner, request("session.create", {"mutation_id": uid(), "project_id": None,
         "title": "No tool owner", "permission_mode": "full"}))["session"]
@@ -348,7 +362,7 @@ def test_repository_plugin_transport_captures_exact_bytes_but_cannot_supply_revi
         dispatch(owner, request("plugin.import.commit", commit))
     with pytest.raises(FrameworkError, match="request_invalid"):
         dispatch(owner, request("plugin.import.commit", {**commit, "review_proof": True}))
-    assert dispatch(owner, request("plugin.list"))["plugins"] == []
+    assert installed_plugin_rows(owner) == []
     assert not list(owner._plugins._catalog._objects.glob("*.json")) and gateway.calls == []
 
     replacement = uid()
@@ -356,7 +370,7 @@ def test_repository_plugin_transport_captures_exact_bytes_but_cannot_supply_revi
     send({"phase": "append", "transfer_id": replacement, "offset": 0, "content_base64": "AAAAAAAAAAA="})
     with pytest.raises(FrameworkError, match="repository_integrity_mismatch"):
         send({"phase": "finish", "transfer_id": replacement})
-    assert dispatch(owner, request("plugin.list"))["plugins"] == []
+    assert installed_plugin_rows(owner) == []
 
 
 def test_repository_plugin_owner_commit_and_receipt_are_private_exact_and_durable(tmp_path):
@@ -402,7 +416,11 @@ def test_repository_plugin_owner_commit_and_receipt_are_private_exact_and_durabl
     host = NativeConversationHost(roots=roots, model_options=lambda: (), tool_options=lambda: (), gateway=gateway)
     try:
         assert send(PLUGIN_REPOSITORY_RECEIPT, {"delivery_id": proof["delivery_id"]}) == {"receipt": receipt}
-        assert not dispatch(host, request("plugin.list"))["plugins"][0]["enabled"]
+        [reviewed] = installed_plugin_rows(host)
+        assert reviewed["plugin_id"] == receipt["owner_record_ref"]
+        assert reviewed["package_digest"] == candidate["plugin"]["package_digest"]
+        assert reviewed["install_source"] == "reviewed_archive"
+        assert not reviewed["enabled"]
     finally:
         host.close()
 

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; connect-src 'none'; img-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>资源字段表</title>
+  <link rel="stylesheet" href="table.css">
+  <script defer src="model.js"></script>
+  <script defer src="editor.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <div class="document">
+        <h1>资源字段表</h1>
+        <p><span id="filename">未打开文件</span><span id="state" class="state" hidden></span></p>
+      </div>
+      <div class="file-actions">
+        <button id="open" type="button">打开 JSON</button>
+        <button id="download" type="button" disabled>下载副本</button>
+        <button id="save" class="primary" type="button" disabled>保存原文件</button>
+        <input id="file" type="file" accept=".json,application/json" hidden>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <div id="empty" class="empty-start">
+      <p>尚未打开字段表</p>
+      <code>crates/yichen-resource/content/字段表.json</code>
+    </div>
+    <div id="workspace" hidden>
+      <nav id="sections" aria-label="字段表分区"></nav>
+      <section id="listing" aria-labelledby="section-heading">
+        <div class="table-head">
+          <div class="heading"><h2 id="section-heading"></h2><span id="row-count"></span></div>
+          <div class="list-actions" id="list-actions">
+            <input id="search" type="search" aria-label="筛选本表" placeholder="筛选本表">
+            <button id="add" class="primary" type="button">新增</button>
+          </div>
+        </div>
+        <div id="grid" class="table-scroll" tabindex="0" aria-label="字段表数据">
+          <table>
+            <thead id="columns"></thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <p id="no-rows" class="no-rows" hidden>没有匹配的行</p>
+        <form id="workflow" class="workflow" hidden>
+          <label>填写流程 <textarea name="workflow" rows="10"></textarea></label>
+          <label>返回说明 <textarea name="delivery" rows="5"></textarea></label>
+          <label>通用检索站 ID <textarea name="commonSites" rows="5"></textarea><small>每行一个；对应「检索站」的 ID。</small></label>
+        </form>
+      </section>
+    </div>
+  </main>
+  <dialog id="detail" aria-labelledby="edit-title">
+    <form id="edit">
+      <header class="dialog-head"><h2 id="edit-title"></h2><button id="close-detail" type="button" aria-label="关闭编辑" title="关闭编辑">×</button></header>
+      <div class="dialog-body">
+        <div id="edit-fields" class="edit-fields"></div>
+        <p id="edit-error" class="error-text" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-foot">
+        <button id="remove" class="danger" type="button">删除此行</button>
+        <div>
+          <button id="cancel" type="button">取消</button>
+          <button class="primary" type="submit">应用改动</button>
+        </div>
+      </footer>
+    </form>
+  </dialog>
+</body>
+</html>

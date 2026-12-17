@@ -4,8 +4,9 @@ import { test } from "node:test";
 import { act, lazy, StrictMode } from "react";
 import { createPortal } from "react-dom";
 import type { Root } from "react-dom/client";
+import type { CommandEnvelope } from "../../../.tmp/yichen-contracts/index.js";
 import { InteractivePluginPage } from "../src/modules/conversation/interactive-plugin-page.js";
-import { InteractivePluginPanel, useInteractivePlugins } from "../src/modules/conversation/interactive-plugins.js";
+import { InteractivePluginPanel, useInteractivePlugins, type LocalProjectPluginManagement } from "../src/modules/conversation/interactive-plugins.js";
 import { PluginComponentSurface } from "../src/modules/conversation/plugin-component-surface.js";
 import { ComponentWorkbenchDockProvider, useComponentWorkbenchDock } from "../src/components/component-workbench-dock.js";
 import type { ComponentRendererProps, ComponentRendererModule } from "../src/components/component-authoring-api.js";
@@ -65,8 +66,8 @@ function makeRuntime(read: () => readonly InteractivePlugin[], interactive: Inte
     selection: async () => ({ revision: 1, plugin_ids: [] }), interactive,
   };
 }
-function Surface({ runtime, pluginId = extension.plugin_id, embedded = false }: {
-  runtime: InteractivePluginRuntime; pluginId?: string; embedded?: boolean;
+function Surface({ runtime, pluginId = extension.plugin_id, embedded = false, projectManagement }: {
+  runtime: InteractivePluginRuntime; pluginId?: string; embedded?: boolean; projectManagement?: LocalProjectPluginManagement;
 }) {
   const controller = useInteractivePlugins(runtime, true, "workspace");
   return <>
@@ -78,12 +79,13 @@ function Surface({ runtime, pluginId = extension.plugin_id, embedded = false }: 
     <button onClick={() => controller.open({ kind: "page", pluginId: component.plugin_id, pageId: "component" })}>尝试组件页面</button>
     <button onClick={() => void controller.refresh()}>更新目录</button>
     <InteractivePluginPanel controller={controller} scope={embedded ? null : { project_id: "a".repeat(32), conversation_id: "b".repeat(32) }}
-      conversationTitle="测试对话" embedded={embedded} />
+      conversationTitle="测试对话" embedded={embedded} {...(projectManagement === undefined ? {} : { projectManagement })} />
   </>;
 }
 type DomFixture = {
   doc: Document; react: Root; button: (label: string, region?: ParentNode) => HTMLButtonElement;
   click: (label: string, region?: ParentNode) => Promise<void>; setInput: (label: string, value: string) => Promise<void>;
+  select: (value: string, region: ParentNode) => Promise<void>;
 };
 async function withDom(run: (fixture: DomFixture) => Promise<void>) {
   const { JSDOM } = createRequire(import.meta.url)("jsdom");
@@ -115,7 +117,15 @@ async function withDom(run: (fixture: DomFixture) => Promise<void>) {
       element.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     });
   };
-  try { await run({ doc, react, button, click, setInput }); }
+  const select = async (value: string, region: ParentNode) => {
+    const element = region.querySelector("select");
+    assert.ok(element && [...element.options].some((option) => option.value === value), value);
+    await act(async () => {
+      element.value = value;
+      element.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+    });
+  };
+  try { await run({ doc, react, button, click, setInput, select }); }
   finally {
     await act(async () => react.unmount());
     dom.window.close();
@@ -274,30 +284,167 @@ test("returning to a window rechecks lifecycle selection and withdraws a disable
   });
 });
 
-test("builtin offer opens the regular installation confirmation without automatically installing", async () => {
+test("builtin import uses the regular confirmation and is absent when installed or read-only", async () => {
   const candidate = { ...component, plugin_id: INSPIRATION_PLUGIN_ID, install_source: "built_in" as const,
     display_name: "灵感组件页", enabled: false };
   let offered = 0;
+  let directoryPreviews = 0;
+  let installed = false;
+  let canManage = true;
   const mutations: InteractivePluginMutation[] = [];
-  const base = makeRuntime(() => [], {
+  const base = makeRuntime(() => installed ? [candidate] : [], {
     open: async () => { throw new Error("unexpected open"); }, update: async () => { throw new Error("unexpected write"); },
     session: async () => { throw new Error("unexpected selection"); }, close: async () => {},
-  }, async (mutation) => { mutations.push(mutation); });
-  const runtime: InteractivePluginRuntime = { ...base, async previewBuiltinInspiration(request_id) {
-    offered += 1;
-    return { request_id, status: "selected", preview_id: "a".repeat(32), revision: 1, plugin: candidate };
-  } };
-  await withDom(async ({ react, doc, click }) => {
-    await act(async () => react.render(<Surface runtime={runtime} />));
+  }, async (mutation) => { mutations.push(mutation); installed = true; });
+  const runtime: InteractivePluginRuntime = {
+    ...base,
+    catalog: async () => ({ ...await base.catalog(), can_manage: canManage }),
+    preview: async (requestId) => { directoryPreviews += 1; return base.preview(requestId); },
+    async previewBuiltinInspiration(request_id) {
+      offered += 1;
+      return { request_id, status: "selected", preview_id: "a".repeat(32), revision: 1, plugin: candidate };
+    },
+  };
+  await withDom(async ({ react, doc, click, select }) => {
+    await act(async () => react.render(<Surface runtime={runtime} embedded />));
     await click("管理夹具");
-    await click("添加灵感组件页");
+    const hasButton = (label: string) => [...doc.querySelectorAll("button")].some((item) => item.textContent?.trim() === label);
+    assert.equal(hasButton("添加灵感组件页"), false);
+    await click("导入插件");
+    const chooser = doc.querySelector<HTMLDialogElement>('dialog[aria-label="导入插件"]');
+    assert.ok(chooser?.open);
+    assert.deepEqual([...chooser.querySelectorAll("option")].map((item) => item.textContent), ["通用插件安装目录", "内置 · 灵感组件页"]);
+    await select("builtin", chooser);
+    assert.equal(offered, 0, "choosing a source alone does not open or install it");
+    await click("继续", chooser);
     assert.equal(offered, 1);
+    assert.equal(directoryPreviews, 0);
     assert.equal(mutations.length, 0);
     const confirmation = doc.querySelector<HTMLDialogElement>('dialog[aria-label="确认安装插件"]');
     assert.ok(confirmation?.open);
     assert.match(confirmation.textContent ?? "", /安装来源：内置.*默认停用/us);
-    await click("确认");
+    await click("确认", confirmation);
     assert.equal(mutations[0]?.action, "import.commit");
+    await click("导入插件");
+    assert.equal(doc.querySelector('dialog[aria-label="导入插件"]'), null, "only the directory action remains");
+    assert.equal(directoryPreviews, 1);
+    assert.equal(offered, 1);
+    installed = false;
+    canManage = false;
+    await click("更新目录");
+    assert.equal(hasButton("导入插件"), false);
+    assert.equal(hasButton("添加灵感组件页"), false);
+  });
+});
+
+test("only a managed built-in installation can preview its bundled replacement without uninstalling", async () => {
+  const old: InteractivePlugin = { ...component, plugin_id: INSPIRATION_PLUGIN_ID, display_name: "灵感组件页",
+    install_source: "built_in", effective_reason: "plugin_compatibility_incompatible" };
+  const replacement: InteractivePlugin = { ...old, version: "2.4", package_digest: "e".repeat(64), enabled: false,
+    effective_state: "disabled", effective_reason: null };
+  let row = old;
+  let canManage = true;
+  const writes: InteractivePluginMutation[] = [];
+  const base = makeRuntime(() => [row], {
+    open: async () => { throw new Error("unexpected open"); }, update: async () => { throw new Error("unexpected write"); },
+    session: async () => { throw new Error("unexpected selection"); }, close: async () => {},
+  }, async (mutation) => { writes.push(mutation); row = { ...replacement, enabled: true, effective_state: "available" }; });
+  const runtime: InteractivePluginRuntime = {
+    ...base, canUpgrade: true,
+    catalog: async () => ({ ...await base.catalog(), can_manage: canManage }),
+    preview: async () => { throw new Error("should not request a directory"); },
+    previewBuiltinInspiration: async (request_id) => ({
+      request_id, status: "selected", preview_id: "a".repeat(32), revision: 1, plugin: replacement,
+    }),
+  };
+  await withDom(async ({ react, doc, button, click }) => {
+    await act(async () => react.render(<Surface runtime={runtime} embedded />));
+    await click("管理夹具");
+    const check = "检查 灵感组件页 的内置版本";
+    assert.match(doc.body.textContent ?? "", /与当前易辰版本不兼容/u);
+    await click(check);
+    assert.equal(writes.length, 0);
+    const dialog = doc.querySelector<HTMLDialogElement>('dialog[aria-label="升级插件"]');
+    assert.ok(dialog?.open);
+    await click("确认", dialog);
+    const [change] = writes;
+    assert.equal(change?.action, "upgrade.commit");
+    assert.equal(change.request.expected_digest, old.package_digest);
+    assert.equal(change.packageDigest, replacement.package_digest);
+    await click(check);
+    const same = doc.querySelector<HTMLDialogElement>('dialog[aria-label="升级插件"]');
+    assert.ok(same?.open);
+    assert.equal(button("确认", same).disabled, true);
+    await click("取消", same);
+    assert.equal(writes.length, 1);
+    row = { ...old, install_source: "local_directory" };
+    await click("更新目录");
+    assert.equal(doc.querySelector(`[aria-label="${check}"]`), null);
+    row = old;
+    canManage = false;
+    await click("更新目录");
+    assert.equal(doc.querySelector(`[aria-label="${check}"]`), null);
+  });
+});
+
+test("wrong distribution ZIP reports the refusal and opens project preview only on explicit switch", async () => {
+  const calls: string[] = [];
+  const base = makeRuntime(() => [], {
+    open: async () => { throw new Error("unexpected open"); }, close: async () => {},
+    update: async () => { throw new Error("unexpected write"); }, session: async () => { throw new Error("unexpected selection"); },
+  }, async () => { calls.push("unexpected install"); });
+  const runtime: InteractivePluginRuntime = {
+    ...base,
+    catalog: async () => ({ ...await base.catalog(), can_create_generic: true }),
+    preview: async (requestId) => { calls.push("directory"); return base.preview(requestId); },
+  };
+  const projectManagement: LocalProjectPluginManagement = {
+    busy: false, entries: [], create: () => { calls.push("create"); },
+    importArchive: (...args: unknown[]) => {
+      assert.deepEqual(args, [], "the old ZIP or an approval must not be carried across");
+      calls.push("project preview");
+    },
+  };
+  await withDom(async ({ react, doc, click, select }) => {
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {
+      invoke: async (command: string, { request }: { request: CommandEnvelope<unknown> }) => {
+        assert.equal(command, "mod_store_distribution_import");
+        assert.equal(request.command, "mod_store.distribution.import");
+        assert.deepEqual(request.payload, { contract_version: 1 });
+        calls.push("distribution");
+        throw "mod_store.distribution_invalid";
+      },
+    } });
+    const dialog = (title: string) => {
+      const element = doc.querySelector<HTMLDialogElement>(`dialog[aria-label="${title}"]`);
+      assert.ok(element?.open, title);
+      return element;
+    };
+    const options = (region: ParentNode) => [...region.querySelectorAll("option")].map((item) => item.textContent);
+    await act(async () => react.render(<Surface runtime={runtime} projectManagement={projectManagement} />));
+    await click("管理夹具");
+    await click("创建插件");
+    assert.deepEqual(options(dialog("创建插件")), ["通用插件", "易辰项目插件"]);
+    await click("取消", dialog("创建插件"));
+    await click("导入插件");
+    const chooser = dialog("导入插件");
+    assert.deepEqual(options(chooser), ["通用插件安装目录", "项目插件 ZIP", "通用分发 ZIP（模组仓库）"]);
+    await select("distribution", chooser);
+    assert.deepEqual(calls, []);
+    await click("继续", chooser);
+    assert.deepEqual(calls, ["distribution"], "refusal does not retry or open a different native picker");
+    assert.ok(chooser.open);
+    assert.match(chooser.querySelector('.confirmation-error[role="alert"]')?.textContent ?? "",
+      /未通过通用分发 ZIP 校验.*未加入模组仓库.*请改选项目插件 ZIP/u);
+    await click("改选项目插件 ZIP", chooser);
+    assert.deepEqual(calls, ["distribution", "project preview"]);
+    assert.equal(doc.querySelector('dialog[aria-label="导入插件"]'), null);
+    assert.equal(doc.querySelector('[role="alert"]'), null);
+    await click("导入插件");
+    assert.equal(dialog("导入插件").querySelector("select")?.value, "directory");
+    assert.equal(dialog("导入插件").querySelector('[role="alert"]'), null);
+    await click("继续", dialog("导入插件"));
+    assert.deepEqual(calls, ["distribution", "project preview", "directory"]);
   });
 });
 

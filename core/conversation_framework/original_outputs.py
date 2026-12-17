@@ -18,21 +18,27 @@ from core.yichen_llm_workbench.v2.agent_runtime.contracts import ConversationReq
 from core.yichen_llm_workbench.v2.conversations.history import ConversationHistory, _regular, _signature, require_id
 
 from .attachment_port import Preview, VisualPreview
+from .attachments import ATTACHMENT_COPY_LIMIT, MAX_READ_BYTES
 from .contracts import FrameworkError
-from .engineering_files import MAX_EDIT_BYTES, ProjectFiles, comparison_path, safe_parts
+from .engineering_files import ProjectFiles, comparison_path, safe_parts
+from .engineering_tools import NOTE_ENGINEERING_OPERATIONS
 from .owner import _BindingContext
 from .storage import STORAGE_FAILURES, digest
 
 
 LIST_OUTPUTS = "conversation.framework.engineering.originals.list"
 REVEAL_OUTPUT = "conversation.framework.engineering.original.reveal"
-OPERATIONS = frozenset({LIST_OUTPUTS, REVEAL_OUTPUT})
+OPEN_OUTPUT = "conversation.framework.engineering.original.open"
+OPERATIONS = frozenset({LIST_OUTPUTS, REVEAL_OUTPUT, OPEN_OUTPUT})
 ORIGINAL_ATTACHMENT_OPERATIONS = {
     "conversation.framework.attachment.preview": Preview,
     "conversation.framework.attachment.visual_preview": VisualPreview,
 }
 _MAX_LINKS = 16
 _MAX_TEXT = 256 * 1024
+# Older readers dispatch on kind before decoding their strict project-only payload.
+_ADDITIONAL_NOTE = "original.additional-note.created"
+_CREATED = frozenset({"original.created", _ADDITIONAL_NOTE})
 _MARKDOWN = MarkdownIt("commonmark")
 _UNSAFE_LABEL = re.compile(r"[/\\:\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
@@ -53,6 +59,11 @@ class _Reveal(ConversationRequest):
     output_ref: ObjectId
 
 
+class _Open(_Reveal):
+    # Supplied by the authenticated desktop ingress, not the renderer.
+    admission_ref: ObjectId
+
+
 class _Output(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     subject: str
@@ -69,6 +80,7 @@ class _Output(BaseModel):
     relative: Path
     proof: tuple[int, int, int, int]
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    additional_note_operation: Literal["convert", "export"] | None = None
 
     @property
     def scope(self):
@@ -117,12 +129,14 @@ def _linked(text, sources):
 class _Pending:
     turn: tuple[str, str]
     sources: dict[str, _Output] = field(default_factory=dict)
+    notes: dict[str, str] = field(default_factory=dict)
+    completed_notes: dict[str, str] = field(default_factory=dict)
     sequence: int = 0
     item: str | None = None
     channel: str | None = None
     parts: list[str] = field(default_factory=list)
     length: int = 0
-    final: str | None = None
+    final: tuple[str, bool] | None = None
 
     def clear_item(self):
         self.item, self.parts, self.length = None, [], 0
@@ -162,7 +176,24 @@ class OriginalOutputs:
             return {}
         return {event["event_id"]: event for event in self._store().events_by_id(conversation, tuple(refs))}
 
-    def record_created(self, context, turn_id, attempt, root, relative, proof, sha256):
+    @staticmethod
+    def _project_grants(context, project):
+        # Logical conversations already own an internal project grant. This
+        # never promotes additional, borrowed, or command-only directories.
+        return set(context.scope.directory_grant_refs).intersection(grant.grant_ref for grant in project.directory_grants())
+
+    def _original_grants(self, context, project, session, *, include_additional=True):
+        grants = dict.fromkeys(self._project_grants(context, project), "project")
+        if not include_additional or not session.additional_directories:
+            return grants
+        try:
+            additional = self.host._additional_directory_refs(context, access="write")
+        except (FrameworkError, *STORAGE_FAILURES):
+            # An unavailable extra grant cannot authorize a reference or affect project proofs.
+            return grants
+        return dict.fromkeys(additional, "additional") | grants
+
+    def record_created(self, context, turn_id, attempt, root, relative, proof, sha256, *, note_operation=None):
         if os.name != "nt" or not self.host._local_host_command_context(context):
             return
         if _UNSAFE_LABEL.search(relative.name):
@@ -171,8 +202,12 @@ class OriginalOutputs:
             try:
                 project, session = self.engineering._assert_current(context, turn_id)
                 actor = context.actor
-                if (project.logical or project.workspace_id != actor.workspace_id or project.owner_id != actor.subject_id
-                        or session.owner_id != actor.subject_id or root.ref not in {g.grant_ref for g in project.directory_grants()}):
+                if (project.workspace_id != actor.workspace_id or project.owner_id != actor.subject_id
+                        or session.owner_id != actor.subject_id):
+                    return
+                grants = self._original_grants(context, project, session, include_additional=note_operation in {"convert", "export"})
+                grant = grants.get(root.ref)
+                if grant is None or (grant == "additional" and root.scope_version is not None):
                     return
                 spans = [span for span in self.host._history.open_timing(context.history_id) if span["kind"] == "tool"
                          and "lane_agent_uid" not in span and span["turn_id"] == turn_id and "attempt-" + span["tool_attempt_id"] == attempt]
@@ -182,15 +217,19 @@ class OriginalOutputs:
                 output = _Output(subject=actor.subject_id, workspace=actor.workspace_id, project=project.project_id,
                     conversation=session.conversation_id, owner_epoch=session.owner_epoch, turn_id=turn_id,
                     turn_epoch=span["turn_epoch"], tool_id=span["tool_effect_id"], grant_ref=root.ref, root_path=root.path,
-                    root_identity=root.identity, relative=relative, proof=proof, sha256=sha256)
+                    root_identity=root.identity, relative=relative, proof=proof, sha256=sha256,
+                    additional_note_operation=note_operation if grant == "additional" else None)
                 ref = _key("tool", turn_id, output.turn_epoch, output.tool_id)
-                if not self._put(output.conversation, ref, "original.created", output.model_dump(mode="json")):
+                kind = _ADDITIONAL_NOTE if grant == "additional" else "original.created"
+                if not self._put(output.conversation, ref, kind, output.model_dump(mode="json", exclude_none=True)):
                     return
                 turn = (turn_id, output.turn_epoch)
                 pending = self._pending.get(output.conversation)
                 if pending is None or pending.turn != turn:
                     self._pending[output.conversation] = pending = _Pending(turn)
                 pending.sources[ref] = output
+                if note_operation in {"convert", "export"}:
+                    pending.notes[ref] = note_operation
             except (FrameworkError, ValueError, *STORAGE_FAILURES):
                 # The file effect has committed. A missing optional proof must not trigger a retry.
                 return
@@ -211,6 +250,13 @@ class OriginalOutputs:
         if kind == "turn.state" and state in {"completed", "failed", "interrupted", "unknown"}:
             self._pending.pop(context.history_id, None)
             return
+        if kind == "tool.state" and state == "completed" and pending.notes:
+            effect_id, descriptor = payload.get("effect_id"), payload.get("descriptor_ref")
+            if isinstance(effect_id, str) and isinstance(descriptor, str):
+                ref = _key("tool", *pending.turn, effect_id)
+                operation = pending.notes.get(ref)
+                if operation is not None and NOTE_ENGINEERING_OPERATIONS.get(descriptor) == operation:
+                    pending.completed_notes[ref] = operation
         if (kind == "turn.state" and state in {"waiting_tool", "waiting_model", "cancelling"}
                 or kind in {"tool.state", "rollout.exchange"}
                 or kind in {"item.started", "item.completed"} and payload.get("item_type") in {"user_message", "tool_call", "tool_result"}):
@@ -234,9 +280,10 @@ class OriginalOutputs:
         if payload.get("complete", True):
             try:
                 refs = _linked("".join(pending.parts), pending.sources)
-                if refs and self._put(context.history_id, _key("message", *pending.turn, uid), "original.links", {"refs": refs}):
-                    if channel in (None, "final_answer"):
-                        pending.final = uid
+                has_links = bool(refs and self._put(context.history_id, _key("message", *pending.turn, uid),
+                                                    "original.links", {"refs": refs}))
+                if channel in (None, "final_answer"):
+                    pending.final = uid, has_links
             except (FrameworkError, RecursionError, ValueError, *STORAGE_FAILURES):
                 pass
             finally:
@@ -244,13 +291,21 @@ class OriginalOutputs:
 
     def prepare_final(self, context, event_id, payload):
         pending = self._turn(context, payload)
-        if (pending is not None and pending.final is not None and not payload.get("code")
-                and payload.get("final_item_id", pending.final) == pending.final):
+        if pending is not None and pending.final is not None and not payload.get("code"):
+            item_id, has_links = pending.final
+            if payload.get("final_item_id", item_id) != item_id:
+                return
+            # A conversion feeding a successful export is intermediate, not a
+            # second final deliverable unless the reply explicitly links it.
+            edition = "export" if "export" in pending.completed_notes.values() else "convert"
+            note_refs = [ref for ref, operation in pending.completed_notes.items() if operation == edition][:_MAX_LINKS]
+            if not has_links and not note_refs:
+                return
             # Write before terminal publication. Reads also verify this precise terminal event,
             # so a crash on either side can never promote an interrupted or unrelated reply.
             try:
                 self._put(context.history_id, _key("final", *pending.turn), "original.final",
-                          {"item_id": pending.final, "terminal": event_id})
+                          {"item_id": item_id, "terminal": event_id, **({"note_refs": note_refs} if note_refs else {})})
             except (ValueError, *STORAGE_FAILURES):
                 pass
 
@@ -284,21 +339,21 @@ class OriginalOutputs:
 
     def dispatch(self, operation, payload):
         try:
-            request = (_List if operation == LIST_OUTPUTS else _Reveal).model_validate(payload)
+            request = {LIST_OUTPUTS: _List, REVEAL_OUTPUT: _Reveal, OPEN_OUTPUT: _Open}[operation].model_validate(payload)
         except ValidationError as error:
             raise FrameworkError("engineering_original_request_invalid") from error
         actor = self.host._actor()
         with self.host._guard:
             project, session, context = self._context(actor, request)
             scope = _scope(actor, project, session)
-            grants = {grant.grant_ref for grant in project.directory_grants()} if not project.logical else set()
+            grants = self._original_grants(context, project, session)
             try:
                 if operation == LIST_OUTPUTS:
-                    return {"outputs": self._list(session.conversation_id, request.anchors, scope, grants)}
+                    return {"outputs": self._list(session.conversation_id, request.anchors, scope, grants, context)}
                 entry = self._require_source(session.conversation_id, request.output_ref, scope, grants)
             except (ValueError, *STORAGE_FAILURES) as error:
                 raise FrameworkError("engineering_original_unavailable") from error
-            return self._reveal(entry, context)
+            return self._desktop_action(entry, context, request)
 
     def _require_source(self, conversation, ref, scope, grants):
         entry = self._source(self._get(conversation, [ref]).get(ref), scope, grants)
@@ -313,48 +368,70 @@ class OriginalOutputs:
             })
         except ValidationError as error:
             raise FrameworkError("engineering_original_request_invalid") from error
-        if isinstance(request, VisualPreview) and (request.offset != 0 or request.expected_sha256 is not None):
-            raise FrameworkError("engineering_original_request_invalid")
         actor = self.host._actor()
         with self.host._guard:
             project, session, context = self._context(actor, request)
-            grants = {grant.grant_ref for grant in project.directory_grants()} if not project.logical else set()
+            grants = self._original_grants(context, project, session)
             try:
                 entry = self._require_source(session.conversation_id, request.attachment_id, _scope(actor, project, session), grants)
             except (ValueError, *STORAGE_FAILURES) as error:
                 raise FrameworkError("engineering_original_unavailable") from error
+            size = entry.proof[2]
+            if isinstance(request, VisualPreview):
+                offset, limit = request.offset, MAX_READ_BYTES
+                if (offset >= size or offset % MAX_READ_BYTES != 0
+                        or request.expected_sha256 != (entry.sha256 if offset else None)):
+                    raise FrameworkError("engineering_original_request_invalid")
+            else:
+                offset, limit = 0, request.max_bytes
             try:
                 files = self._files(entry, context)
-                content = files._read(files.path, lambda handle, size: self._capture(entry, handle, size))
+                content = files._read(files.path, lambda handle, size: self._capture(entry, handle, size, offset, limit))
             except (FrameworkError, *STORAGE_FAILURES) as error:
                 raise FrameworkError("engineering_original_unavailable") from error
         if isinstance(request, Preview):
-            return {"attachment_id": request.attachment_id, "bytes_base64": b64encode(content[:request.max_bytes]).decode(),
-                    "truncated": len(content) > request.max_bytes}
-        return {"attachment_id": request.attachment_id, "offset": 0, "size_bytes": len(content),
+            return {"attachment_id": request.attachment_id, "bytes_base64": b64encode(content).decode(),
+                    "truncated": size > len(content)}
+        return {"attachment_id": request.attachment_id, "offset": offset, "size_bytes": size,
                 "sha256": entry.sha256, "bytes_base64": b64encode(content).decode()}
 
     @staticmethod
-    def _capture(entry, handle, size):
-        if size > MAX_EDIT_BYTES or _signature(os.fstat(handle.fileno())) != entry.proof:
+    def _capture(entry, handle, size, offset, limit):
+        if size > ATTACHMENT_COPY_LIMIT or _signature(os.fstat(handle.fileno())) != entry.proof:
             raise FrameworkError("engineering_original_unavailable")
-        content = handle.read(size + 1)
-        if len(content) != size or sha256(content).hexdigest() != entry.sha256:
+        checksum, content = sha256(), b""
+        for start in range(0, size, MAX_READ_BYTES):
+            length = min(MAX_READ_BYTES, size - start)
+            chunk = handle.read(length)
+            if len(chunk) != length:
+                raise FrameworkError("engineering_original_unavailable")
+            checksum.update(chunk)
+            if start == offset:
+                content = chunk[:limit]
+        if handle.read(1) or checksum.hexdigest() != entry.sha256:
             raise FrameworkError("engineering_original_unavailable")
         return content
 
     @staticmethod
     def _source(event, scope, grants):
-        if event is None or event["kind"] != "original.created":
+        if event is None or event["kind"] not in _CREATED:
             return None
-        entry = _Output.model_validate(event["payload"])
-        if (entry.scope == scope and entry.grant_ref in grants and not entry.relative.is_absolute()
+        try:
+            entry = _Output.model_validate(event["payload"])
+        except ValidationError:
+            return None
+        additional = event["kind"] == _ADDITIONAL_NOTE
+        if additional != (entry.additional_note_operation is not None):
+            return None
+        kind = "additional" if additional else "project"
+        if (entry.scope == scope and grants.get(entry.grant_ref) == kind and 0 <= entry.proof[2] <= ATTACHMENT_COPY_LIMIT
+                and not entry.relative.is_absolute()
                 and safe_parts(entry.relative.as_posix()) == entry.relative and not _UNSAFE_LABEL.search(entry.relative.name)
                 and event["event_id"] == _key("tool", entry.turn_id, entry.turn_epoch, entry.tool_id)):
             return entry
         return None
 
-    def _list(self, conversation, anchors, scope, grants):
+    def _list(self, conversation, anchors, scope, grants, context):
         if not anchors or not grants:
             return []
         keys = [_key(a.kind, a.turn_id, a.turn_epoch, a.item_id) for a in anchors]
@@ -362,26 +439,47 @@ class OriginalOutputs:
         if len(set(keys)) != len(keys):
             raise FrameworkError("engineering_original_request_invalid")
         found = self._get(conversation, set(keys + finals))
-        refs_by_anchor = []
-        terminals = set()
+        refs_by_anchor, bindings = [], []
         for key, final in zip(keys, finals, strict=True):
             event = found.get(key)
-            refs = [key] if event and event["kind"] == "original.created" else (
+            refs = [key] if event and event["kind"] in _CREATED else (
                 event["payload"]["refs"] if event and event["kind"] == "original.links" else [])
             refs_by_anchor.append(refs)
-            if refs and final in found and found[final]["kind"] == "original.final":
-                terminals.add(found[final]["payload"]["terminal"])
+            binding = found[final] if final in found and found[final]["kind"] == "original.final" else None
+            bindings.append(binding["payload"] if binding else {})
+        terminals = {binding["terminal"] for anchor, binding in zip(anchors, bindings, strict=True)
+                     if anchor.kind == "message" and binding.get("item_id") == anchor.item_id}
         states = {e["event_id"]: e for e in self.host._history.events_by_id(conversation, tuple(terminals))} if terminals else {}
-        found.update(self._get(conversation, {ref for refs in refs_by_anchor for ref in refs if ref not in found}))
-        rows = []
-        for index, (anchor, refs, final) in enumerate(zip(anchors, refs_by_anchor, finals, strict=True)):
-            binding = found[final]["payload"] if final in found and found[final]["kind"] == "original.final" else {}
+        deliveries = []
+        for index, (anchor, binding) in enumerate(zip(anchors, bindings, strict=True)):
             event = states.get(binding.get("terminal"))
             delivered = bool(anchor.kind == "message" and binding.get("item_id") == anchor.item_id and event
                 and event["kind"] == "turn.state" and event["payload"].get("state") == "completed"
+                and not event["payload"].get("code") and event["payload"].get("final_item_id", anchor.item_id) == anchor.item_id
                 and (event["payload"].get("turn_id"), event["payload"].get("turn_epoch")) == (anchor.turn_id, anchor.turn_epoch))
+            deliveries.append(delivered)
+            if delivered and "note_refs" in binding:
+                refs_by_anchor[index] = list(dict.fromkeys([*binding["note_refs"], *refs_by_anchor[index]]))[:_MAX_LINKS]
+        refs = {ref for group in refs_by_anchor for ref in group}
+        found.update(self._get(conversation, refs.difference(found)))
+        sources = {}
+        for ref in refs:
+            entry = self._source(found.get(ref), scope, grants)
+            if entry is None:
+                continue
+            if entry.additional_note_operation is not None:
+                # Hide stale extra-directory cards. Native actions and byte reads
+                # still verify the content digest at the point of use.
+                try:
+                    with self._files(entry, context).pin_created_original(entry.proof):
+                        pass
+                except (FrameworkError, *STORAGE_FAILURES):
+                    continue
+            sources[ref] = entry
+        rows = []
+        for index, (anchor, refs, delivered) in enumerate(zip(anchors, refs_by_anchor, deliveries, strict=True)):
             for ref in refs:
-                entry = self._source(found.get(ref), scope, grants)
+                entry = sources.get(ref)
                 if entry is not None and (entry.turn_id, entry.turn_epoch) == (anchor.turn_id, anchor.turn_epoch):
                     rows.append({"anchor": index, "delivery": delivered, "output_ref": ref,
                                  "display_name": entry.relative.name, "size_bytes": entry.proof[2]})
@@ -389,33 +487,41 @@ class OriginalOutputs:
 
     def _files(self, entry, context):
         engineering = self.engineering
-        roots, other_projects, ancestor = engineering._projects(context, access="read")
+        access = "write" if entry.additional_note_operation is not None else "read"
+        roots, other_projects, ancestor = engineering._projects(context, access=access)
         root = next((root for root in roots if root.ref == entry.grant_ref), None)
         if root is None or (root.path, root.identity) != (entry.root_path, entry.root_identity):
             raise FrameworkError("engineering_original_unavailable")
         engineering._local(root.path)
         blocked = engineering._blocked_paths(other_projects, ancestor, root)
+        engineering._protect(root.path / entry.relative, grant=root, other_projects=blocked)
         return ProjectFiles(root.path, root_identity=root.identity, relative=entry.relative,
                             assert_current=lambda: engineering._assert_current(context),
                             protect=lambda path: engineering._protect(path, grant=root, other_projects=blocked))
 
-    def _reveal(self, entry, context):
+    def _desktop_action(self, entry, context, request):
+        opening = isinstance(request, _Open)
+        action = "open" if opening else "reveal"
+        unknown = "engineering_original_" + action + "_unknown"
         try:
             files = self._files(entry, context)
             with files.pin_created_original(entry.proof):
-                # Only this private callback receives the resolved grant root and
-                # the relative member, while the owner still holds the file.
-                result = self.host._native_request("engineering.original.reveal", {
+                original = {
                     "project_root": str(files.root), "relative_file": entry.relative.as_posix(),
                     "size_bytes": entry.proof[2], "sha256": entry.sha256,
                     "expires_at_unix_ms": time_ns() // 1_000_000 + 3000,
-                }, timeout=5.0)
+                }
+                # Only the native callback sees the pinned original. An open
+                # also consumes the one-use admission for this specific click.
+                wire = ({"target": request.model_dump(exclude={"admission_ref"}),
+                         "admission_ref": request.admission_ref, "original": original} if opening else original)
+                result = self.host._native_request("engineering.original." + action, wire, timeout=5.0)
         except SidecarHostGatewayError as error:
-            raise FrameworkError("engineering_original_reveal_unknown") from error
+            raise FrameworkError(unknown) from error
         except (FrameworkError, *STORAGE_FAILURES) as error:
             raise FrameworkError("engineering_original_unavailable") from error
         if result == {"status": "dispatched"}:
             return result
         if result == {"status": "unavailable"}:
             raise FrameworkError("engineering_original_unavailable")
-        raise FrameworkError("engineering_original_reveal_unknown")
+        raise FrameworkError(unknown)

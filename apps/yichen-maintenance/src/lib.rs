@@ -22,7 +22,9 @@ mod tree;
 mod transaction;
 mod automatic_backup;
 #[cfg(windows)]
-pub use transaction::{P17RecoveryReceipt, recover_p17_bootstrap};
+pub use transaction::{
+    Local023To024RecoveryReceipt, P17RecoveryReceipt, recover_local_023_to_024, recover_p17_bootstrap,
+};
 #[cfg(windows)]
 mod webview2_acl;
 

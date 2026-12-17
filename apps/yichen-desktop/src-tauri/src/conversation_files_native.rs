@@ -10,6 +10,53 @@ use yichen_transfer::core::{CoreError, SourceSnapshot, TransferSource};
 pub(crate) const PREPARE_COMMAND: &str = "beichen.conversation_file_prepare";
 pub(crate) const DOWNLOAD_COMMAND: &str = "beichen.conversation_file_download";
 
+// Only this desktop command accepts the old framework projection. The shared
+// Personal/Server wire type and its existing callers retain their meaning.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum DesktopConversationFileDownloadRequest {
+    Standard(NativeConversationFileDownloadRequestV1),
+    Framework(FrameworkConversationImageDownloadRequest),
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FrameworkImageScope {
+    Framework,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum FrameworkImageReference {
+    Image { media_ref: ConversationMediaRefV1 },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FrameworkConversationImageDownloadRequest {
+    workspace_id: String,
+    #[serde(rename = "scope")]
+    _scope: FrameworkImageScope,
+    conversation_id: String,
+    message_id: String,
+    reference: FrameworkImageReference,
+}
+
+pub(crate) fn download_from_desktop(
+    app: &AppHandle,
+    scope: &AuthenticatedInterconnectScope,
+    request: DesktopConversationFileDownloadRequest,
+    main_renderer: bool,
+) -> Result<NativeConversationFileDownloadResultV1, &'static str> {
+    match request {
+        DesktopConversationFileDownloadRequest::Standard(request) => download(app, scope, &request),
+        DesktopConversationFileDownloadRequest::Framework(request) if main_renderer => {
+            download_framework_image(app, scope, request)
+        }
+        DesktopConversationFileDownloadRequest::Framework(_) => Err("workspace.access_denied"),
+    }
+}
+
 pub(crate) fn prepare(
     app: &AppHandle,
     scope: &AuthenticatedInterconnectScope,
@@ -428,11 +475,7 @@ pub(crate) fn download(
             media_ref
                 .validate()
                 .map_err(|_| "conversation.file_invalid")?;
-            let extension = media_ref.mime_type.rsplit('/').next().unwrap_or("bin");
-            (
-                format!("image-{}.{}", media_ref.media_id, extension),
-                media_ref.byte_length,
-            )
+            (image_download_name(media_ref), media_ref.byte_length)
         }
     };
     let name = std::path::Path::new(&name)
@@ -467,23 +510,9 @@ pub(crate) fn download(
                 .ok_or("conversation.file_not_found")?;
         }
     }
-    let target = app
-        .dialog()
-        .file()
-        .set_title("保存聊天文件")
-        .set_file_name(name)
-        .blocking_save_file();
-    let Some(target) = target else {
-        return Ok(NativeConversationFileDownloadResultV1 {
-            version: 1,
-            status: ConversationFileDownloadStatusV1::Cancelled,
-            file_name: None,
-            byte_length: None,
-        });
+    let Some(target) = choose_download_target(app, name)? else {
+        return Ok(cancelled_download());
     };
-    let target = target
-        .into_path()
-        .map_err(|_| "file_picker.save_target_invalid")?;
     app.state::<DesktopIdentityState>()
         .check_interconnect_scope(scope)?;
     let bytes = match &request.reference {
@@ -510,7 +539,64 @@ pub(crate) fn download(
     };
     app.state::<DesktopIdentityState>()
         .check_interconnect_scope(scope)?;
-    let result = crate::file_picker::save_native_file_bytes(&target, &bytes)?;
+    finish_download(&target, &bytes, length)
+}
+
+fn download_framework_image(
+    app: &AppHandle,
+    scope: &AuthenticatedInterconnectScope,
+    request: FrameworkConversationImageDownloadRequest,
+) -> Result<NativeConversationFileDownloadResultV1, &'static str> {
+    let FrameworkImageReference::Image { media_ref } = request.reference;
+    let name = image_download_name(&media_ref);
+    let length = media_ref.byte_length;
+    let source = super::conversation_media_native::ConversationMediaPreviewOpenRequest::for_framework(
+        request.workspace_id,
+        request.conversation_id,
+        request.message_id,
+        media_ref,
+    )?;
+    let Some(target) = choose_download_target(app, &name)? else {
+        return Ok(cancelled_download());
+    };
+    let identity = app.state::<DesktopIdentityState>();
+    identity.check_interconnect_scope(scope)?;
+    let _work = app.state::<DesktopInterconnectState>().register_owned_source_work()?;
+    let bytes = super::conversation_media_native::read_explicit_framework_image(app, scope, &source)?;
+    identity.check_interconnect_scope(scope)?;
+    finish_download(&target, &bytes, length)
+}
+
+fn image_download_name(media: &ConversationMediaRefV1) -> String {
+    let extension = media.mime_type.rsplit('/').next().unwrap_or("bin");
+    format!("image-{}.{}", media.media_id, extension)
+}
+
+fn choose_download_target(app: &AppHandle, name: &str) -> Result<Option<std::path::PathBuf>, &'static str> {
+    app.dialog()
+        .file()
+        .set_title("保存聊天文件")
+        .set_file_name(name)
+        .blocking_save_file()
+        .map(|target| target.into_path().map_err(|_| "file_picker.save_target_invalid"))
+        .transpose()
+}
+
+fn cancelled_download() -> NativeConversationFileDownloadResultV1 {
+    NativeConversationFileDownloadResultV1 {
+        version: 1,
+        status: ConversationFileDownloadStatusV1::Cancelled,
+        file_name: None,
+        byte_length: None,
+    }
+}
+
+fn finish_download(
+    target: &std::path::Path,
+    bytes: &[u8],
+    length: u64,
+) -> Result<NativeConversationFileDownloadResultV1, &'static str> {
+    let result = crate::file_picker::save_native_file_bytes(target, bytes)?;
     if result.status != SystemSaveFileStatus::Saved {
         return Err("conversation.file_save_failed");
     }
@@ -520,6 +606,60 @@ pub(crate) fn download(
         file_name: result.display_name,
         byte_length: Some(length),
     })
+}
+
+#[cfg(test)]
+mod desktop_download_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn framework_download_desktop_envelope_is_image_only_and_keeps_legacy_ids() {
+        let legacy = json!({
+            "workspace_id": "1".repeat(32),
+            "scope": "framework",
+            "conversation_id": "2".repeat(64),
+            "message_id": "3".repeat(64),
+            "reference": { "kind": "image", "media_ref": {
+                "version": 1, "media_id": "4".repeat(32), "sha256": "5".repeat(64),
+                "byte_length": 64, "mime_type": "image/png", "width": 1, "height": 1, "animated": false
+            }}
+        });
+        assert!(serde_json::from_value::<NativeConversationFileDownloadRequestV1>(legacy.clone()).is_err());
+        let DesktopConversationFileDownloadRequest::Framework(decoded) =
+            serde_json::from_value(legacy.clone()).unwrap() else { panic!("wrong download owner"); };
+        assert_eq!(decoded.conversation_id.len(), 64);
+        assert_eq!(decoded.message_id.len(), 64);
+        let FrameworkImageReference::Image { media_ref } = decoded.reference;
+        assert!(super::super::conversation_media_native::ConversationMediaPreviewOpenRequest::for_framework(
+            decoded.workspace_id.clone(), decoded.conversation_id, decoded.message_id.clone(), media_ref.clone()
+        ).is_ok());
+        assert!(super::super::conversation_media_native::ConversationMediaPreviewOpenRequest::for_framework(
+            decoded.workspace_id, "1".repeat(33), decoded.message_id, media_ref
+        ).is_err());
+
+        let file_ref = json!({ "version": 1, "file_id": "4".repeat(32), "sha256": "5".repeat(64),
+            "byte_length": 64, "mime_type": "image/png" });
+        let mut file = legacy.clone();
+        file["reference"] = json!({ "kind": "file", "file_ref": file_ref });
+        assert!(serde_json::from_value::<DesktopConversationFileDownloadRequest>(file.clone()).is_err());
+        for scope in ["personal", "server"] {
+            file["scope"] = json!(scope);
+            file["conversation_id"] = json!("2".repeat(32));
+            file["message_id"] = json!("3".repeat(32));
+            assert!(matches!(serde_json::from_value(file.clone()),
+                Ok(DesktopConversationFileDownloadRequest::Standard(_))));
+        }
+        for (field, value) in [
+            ("preview_id", json!("preview-cannot-be-reused")),
+            ("target_path", json!("caller-may-not-supply-path")),
+            ("url", json!("https://example.invalid/not-a-source")),
+        ] {
+            let mut forged = legacy.clone();
+            forged[field] = value;
+            assert!(serde_json::from_value::<DesktopConversationFileDownloadRequest>(forged).is_err());
+        }
+    }
 }
 
 /// Preview and explicit save share the same current message/source authority.

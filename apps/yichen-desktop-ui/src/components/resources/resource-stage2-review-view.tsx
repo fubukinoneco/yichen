@@ -22,6 +22,7 @@ import type {
 } from "../../../../../.tmp/yichen-contracts/index.js";
 import { effectAttributes } from "../../design/effects.js";
 import "./resource-stage2-review-view.css";
+import { ResourceTable, resourceTableColumns } from "./resource-table.js";
 
 export type ResourceStage2JsonValue =
   | null
@@ -1035,25 +1036,19 @@ export function ResourceStage2ReviewView({
           正在读取待审核数据...
         </div>
       ) : (
-        <div className="stage2-review-sheet-wrap">
-          <table className="stage2-review-sheet">
-            <thead>
-              <tr>
-                <th scope="col">资源包</th>
-                <th scope="col">资源项</th>
-                <th scope="col">系统状态</th>
-                {pending.fields.map((field) => (
-                  <th
-                    scope="col"
-                    key={field.field_id}
-                    title={field.field_contract.explanation}
-                  >
-                    {field.field_contract.display_name}
-                    {field.field_id === "tags" ? <strong>必填</strong> : null}
-                  </th>
-                ))}
-              </tr>
-            </thead>
+        <ResourceTable
+          label="第二阶段审核详情表格"
+          viewportClassName="stage2-review-sheet-wrap"
+          className="stage2-review-sheet"
+          columns={[
+            ...resourceTableColumns([["资源包", 144, 88], ["资源项", 162, 96], ["系统状态", 145, 86]]),
+            ...pending.fields.map((field) => ({
+              id: `field-${field.field_id}`, label: field.field_contract.display_name,
+              title: field.field_contract.explanation, width: 152, min: 108,
+              ...(field.field_id === "tags" ? { heading: <>{field.field_contract.display_name}<strong>必填</strong></> } : {}),
+            })),
+          ]}
+        >
             <tbody>
               <tr>
                 <th scope="row" className="stage2-review-package-cell">
@@ -1147,8 +1142,7 @@ export function ResourceStage2ReviewView({
                 })}
               </tr>
             </tbody>
-          </table>
-        </div>
+        </ResourceTable>
       )}
 
       {editingFieldId === null

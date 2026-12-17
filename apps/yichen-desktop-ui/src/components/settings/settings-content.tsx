@@ -46,6 +46,7 @@ type Props = GeneralSettingsProps & Readonly<{
   onLoadBeichenFrontend: () => Promise<string>;
   onRefreshAiAppearance: () => Promise<void> | void;
   onSelectSection: (section: SettingsSection) => void;
+  initialBeichenEntry?: "external-cli" | undefined;
   onBeginUpgrade?: (target: AvailableUpdate) => void;
   onRegisterCloseGuard?: (guard: (() => Promise<boolean>) | null) => void;
   workbenchPluginRuntime?: InteractivePluginRuntime;
@@ -63,7 +64,9 @@ export function SettingsContent(props: Props) {
   const root = useRef<HTMLElement>(null);
   const page = useRef<HTMLDivElement>(null);
   const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(null);
-  const [approvalChannelEntryScope, setApprovalChannelEntryScope] = useState<string | null>(null);
+  const [beichenEntry, setBeichenEntry] = useState<Readonly<{ scope: string; page: "chat-channels" | "external-cli" }> | null>(
+    () => section === "beichen" && props.initialBeichenEntry ? { scope, page: props.initialBeichenEntry } : null,
+  );
   const leaveGuard = useRef<(() => Promise<boolean>) | null>(null);
   const registerLeaveGuard = useCallback((guard: (() => Promise<boolean>) | null) => { leaveGuard.current = guard; }, []);
   const current = useRef({ section, scope, beichenAvailable, embeddedBeichen, onSelectSection });
@@ -86,7 +89,7 @@ export function SettingsContent(props: Props) {
   useEffect(() => {
     finishConfirmation(false);
     setNotice(null);
-    if (section !== "beichen") setApprovalChannelEntryScope(null);
+    if (section !== "beichen") setBeichenEntry(null);
   }, [section, scope, finishConfirmation]);
   useLayoutEffect(() => { if (page.current) { page.current.scrollTop = 0; page.current.scrollLeft = 0; } }, [section, scope]);
   useEffect(() => {
@@ -135,11 +138,11 @@ export function SettingsContent(props: Props) {
     return () => onRegisterCloseGuard?.(null);
   }, [onRegisterCloseGuard, requestSectionLeave]);
 
-  async function select(next: SettingsSection, openApprovalChannels = false) {
+  async function select(next: SettingsSection, beichenPage?: "chat-channels" | "external-cli") {
     if (next === current.current.section || !await requestSectionLeave()) return;
     const latest = current.current;
     const destination = resolveSettingsSection(next, latest.beichenAvailable);
-    setApprovalChannelEntryScope(destination === "beichen" && openApprovalChannels ? latest.scope : null);
+    setBeichenEntry(destination === "beichen" && beichenPage ? { scope: latest.scope, page: beichenPage } : null);
     latest.onSelectSection(destination);
   }
 
@@ -161,11 +164,13 @@ export function SettingsContent(props: Props) {
         <BeichenSettingsPanel key={scope} visualPreferences={visualPreferences} personId={personId}
           personalWorkspaceId={personalWorkspaceId} loadFrontend={onLoadBeichenFrontend}
           onRefreshAppearance={onRefreshAiAppearance} toolbarTarget={toolbarTarget} onRegisterLeaveGuard={registerLeaveGuard}
-          openChatChannels={approvalChannelEntryScope === scope}
+          openChatChannels={beichenEntry?.scope === scope && beichenEntry.page === "chat-channels"}
+          openExternalCli={beichenEntry?.scope === scope && beichenEntry.page === "external-cli"}
           {...(pluginRuntime === undefined ? {} : { pluginRuntime })} />
       ) : section === "llm" ? (
         <div key={scope} className="settings-workbench-surface">{personId === null ? unauthenticated : <LlmWorkbenchSettingsPanel
-          onOpenApprovalChannels={beichenAvailable && personalWorkspaceId !== null ? () => void select("beichen", true) : undefined}
+          onOpenApprovalChannels={beichenAvailable && personalWorkspaceId !== null ? () => void select("beichen", "chat-channels") : undefined}
+          onOpenExternalCliSettings={beichenAvailable && personalWorkspaceId !== null ? () => void select("beichen", "external-cli") : undefined}
           {...(props.workbenchCommandStatusRuntime === undefined ? {} : { commandStatus: props.workbenchCommandStatusRuntime })}
           {...(props.workbenchPluginRuntime === undefined ? {} : { pluginRuntime: props.workbenchPluginRuntime })} />}</div>
       ) : framework ? (

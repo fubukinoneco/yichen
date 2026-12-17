@@ -60,6 +60,8 @@ import {
   type ResourceUseCoordinator,
 } from "./resource-use-coordinator.js";
 import { useSearchExpansion } from "./search-expansion.js";
+import { ResourceTable, resourceTableColumns } from "./resource-table.js";
+import { useResourceTablePages, WorkListPager } from "./index-workspace/work-list-controls.js";
 import "./external-index-view.css";
 
 const NETMUSIC_MODULE_ID = "netmusic_music";
@@ -585,6 +587,7 @@ export function useExternalEntryPage({
   }, [effectiveNavigation, sourceRevision]);
 
   return {
+    pageKey,
     entries: loadedKey !== pageKey ? [] : entries,
     readAtUnixMs,
     sourceUpdatedAtUnixMs,
@@ -610,6 +613,7 @@ export function ExternalPageControls({
   hasPrevious,
   hasNext,
   loading,
+  error = null,
   onPrevious,
   onNext,
 }: Readonly<{
@@ -619,14 +623,15 @@ export function ExternalPageControls({
   hasPrevious: boolean;
   hasNext: boolean;
   loading: boolean;
+  error?: string | null;
   onPrevious: () => void;
   onNext: () => void;
 }>) {
   return (
     <footer className="external-page-controls">
-      <span>
-        第 {pageNumber} 页 · 本页 {entryCount} 项
-        {totalCount === null ? "" : ` · 共 ${totalCount} 项`}
+      <span role="status">
+        {loading ? "正在读取分页结果" : error !== null ? `第 ${pageNumber} 页 · 未取得结果` :
+          `第 ${pageNumber} 页 · 本页 ${entryCount} 项${totalCount === null ? "" : ` · 共 ${totalCount} 项`}`}
       </span>
       <div>
         <button
@@ -697,7 +702,7 @@ function statusLabel(status: string): string {
     case "unavailable":
       return "不可用";
     default:
-      return status;
+      return "状态未确认";
   }
 }
 
@@ -708,12 +713,43 @@ export function sourceLabel(entry: ExternalIndexV2Entry): string {
         ? "QQ 音乐"
         : entry.remote_provider === "kugou"
           ? "酷狗音乐"
-          : "网易云音乐";
+          : entry.remote_provider === "netease"
+            ? "网易云音乐"
+            : entry.remote_provider?.trim() || "平台未记录";
     return `网络音乐 · ${channel}`;
   }
   if (entry.module_id === BILIBILI_MODULE_ID) return "Bilibili";
   if (entry.module_id === WEB_PAGE_MODULE_ID) return "网页";
   return entry.module_id;
+}
+
+export function externalSourceIdentity(entry: Pick<ExternalIndexV2Entry, "role" | "remote_id">) {
+  const value = entry.remote_id.trim();
+  if (entry.role === "package" && value.startsWith("local:")) return { kind: "local" } as const;
+  return value === "" ? { kind: "missing" } as const : { kind: "source", value } as const;
+}
+
+function ExternalEntryIdentity({ entry }: Readonly<{ entry: ExternalIndexV2Entry }>) {
+  const identity = externalSourceIdentity(entry);
+  return (
+    <span className="external-all__identity">
+      {identity.kind === "source" ? <code title={identity.value}>{identity.value}</code> : (
+        <span className="external-all__missing">{identity.kind === "local" ? "本地编组" : "未取得来源标识"}</span>
+      )}
+      <small title={entryKey(entry)}>库内 {entryKey(entry)}</small>
+    </span>
+  );
+}
+
+const externalIndexTime = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+});
+
+function ExternalEntryUpdatedAt({ timestamp }: Readonly<{ timestamp: number }>) {
+  const date = new Date(timestamp);
+  return timestamp > 0 && Number.isFinite(date.getTime())
+    ? <time dateTime={date.toISOString()}>{externalIndexTime.format(date)}</time>
+    : <span className="external-all__missing">未记录</span>;
 }
 
 function dynamicFieldLabel(key: string): string {
@@ -958,6 +994,7 @@ function LoginSection({
   channelName: string;
 }>) {
   const [loggedIn, setLoggedIn] = useState(false);
+  const [loginStatusKnown, setLoginStatusKnown] = useState(false);
   const [accountName, setAccountName] = useState<string | null>(null);
   const [qrMatrix, setQrMatrix] = useState<
     readonly (readonly boolean[])[] | null
@@ -991,9 +1028,11 @@ function LoginSection({
         });
         if (scopeGeneration.current !== generation) return;
         setLoggedIn(result.logged_in);
+        setLoginStatusKnown(true);
         setAccountName(result.account_name ?? null);
       } catch (cause) {
         if (scopeGeneration.current !== generation) return;
+        setLoginStatusKnown(false);
         setError(errorText(cause, `读取${channelName}登录状态失败`));
       }
     },
@@ -1004,6 +1043,7 @@ function LoginSection({
     const generation = scopeGeneration.current + 1;
     scopeGeneration.current = generation;
     setLoggedIn(false);
+    setLoginStatusKnown(false);
     setAccountName(null);
     setQrMatrix(null);
     setQrImage(null);
@@ -1157,6 +1197,7 @@ function LoginSection({
         activeSession.current = null;
         setAccountName(result.account_name ?? null);
         setLoggedIn(true);
+        setLoginStatusKnown(true);
         setPasswordMode(false);
       } else if (result.status === "expired" || result.status === "failed") {
         if (pollTimer.current !== null) window.clearInterval(pollTimer.current);
@@ -1238,6 +1279,7 @@ function LoginSection({
       if (scopeGeneration.current !== scope) return;
       activeSession.current = null;
       setLoggedIn(false);
+      setLoginStatusKnown(true);
       setAccountName(null);
       setQrMatrix(null);
       setQrImage(null);
@@ -1265,7 +1307,9 @@ function LoginSection({
     >
       <div className="external-panel__login-info">
         <strong>{channelName}</strong>
-        {loggedIn ? (
+        {!loginStatusKnown ? (
+          <span>登录状态未确认</span>
+        ) : loggedIn ? (
           <span className="is-online">
             <CheckCircle2 size={13} aria-hidden="true" />
             {accountName === null ? "已登录" : accountName}
@@ -1726,6 +1770,7 @@ function PackageItemsPage({
         hasPrevious={page.hasPrevious}
         hasNext={page.hasNext}
         loading={page.loading}
+        error={page.error}
         onPrevious={page.previousPage}
         onNext={page.nextPage}
       />
@@ -1973,13 +2018,16 @@ function PackageManager({
     <section className="external-panel__packages" aria-label="已引入资源">
       <header>
         <h3>已引入资源包</h3>
-        <span>
-          本页 {filteredPackages.length} 个
-          {page.totalCount === null ? "" : ` / 共 ${page.totalCount} 个`}
-        </span>
+        {page.loading || page.error !== null ? null : (
+          <span>
+            本页 {filteredPackages.length} 个
+            {page.totalCount === null ? "" : ` / 共 ${page.totalCount} 个`}
+          </span>
+        )}
         <div className="external-panel__package-search">
           <input
             value={query}
+            aria-label="搜索已引入资源包"
             onChange={(event) => setQuery(event.currentTarget.value)}
             placeholder="搜索名称、来源或动态字段"
             onKeyDown={(event) => {
@@ -2059,8 +2107,10 @@ function PackageManager({
           />
           正在读取资源包
         </p>
-      ) : packages.length === 0 ? (
-        <p className="external-panel__empty">尚未引入资源包</p>
+      ) : page.error !== null ? (
+        <p className="external-panel__empty">未取得资源包结果</p>
+      ) : filteredPackages.length === 0 ? (
+        <p className="external-panel__empty">{page.query === "" ? "尚未引入资源包" : "没有符合搜索条件的资源包"}</p>
       ) : (
         <div className="external-panel__package-list">
           {filteredPackages.map((entry) => {
@@ -2171,12 +2221,15 @@ function PackageManager({
         hasPrevious={page.hasPrevious}
         hasNext={page.hasNext}
         loading={page.loading}
+        error={page.error}
         onPrevious={page.previousPage}
         onNext={page.nextPage}
       />
     </section>
   );
 }
+
+const ALL_RESOURCE_COLUMN_COUNT = 11;
 
 function AllResourcesItemsRow({
   runtime,
@@ -2202,7 +2255,7 @@ function AllResourcesItemsRow({
   });
   return (
     <tr className="external-all__items-row">
-      <td colSpan={10}>
+      <td colSpan={ALL_RESOURCE_COLUMN_COUNT}>
         {page.loading ? (
           <p className="external-all__empty">
             <LoaderCircle
@@ -2236,9 +2289,7 @@ function AllResourcesItemsRow({
                 <span className="external-all__item-source">
                   {sourceLabel(item)}
                 </span>
-                <code>
-                  {item.module_id}:{item.module_resource_id}
-                </code>
+                <ExternalEntryIdentity entry={item} />
                 <span>{pipelineLabel(item.usage_pipeline)}</span>
                 <span className="external-all__knowledge-marker">
                   是否已建数据库 {externalKnowledgeIndexMarker(item)}
@@ -2263,6 +2314,7 @@ function AllResourcesItemsRow({
           hasPrevious={page.hasPrevious}
           hasNext={page.hasNext}
           loading={page.loading}
+          error={page.error}
           onPrevious={page.previousPage}
           onNext={page.nextPage}
         />
@@ -2323,6 +2375,7 @@ function AllResourcesPanel({
     sourceRevision: revision,
   });
   const filtered = page.entries;
+  const allPageSelected = filtered.length > 0 && filtered.every((entry) => selectedEntries.has(entryKey(entry)));
   useEffect(() => {
     onKnowledgeSelectionChange(
       externalKnowledgeIndexSelections([...selectedEntries.values()]),
@@ -2362,13 +2415,10 @@ function AllResourcesPanel({
   }
 
   function toggleSelectAll() {
-    const allSelected =
-      filtered.length > 0 &&
-      filtered.every((entry) => selectedEntries.has(entryKey(entry)));
     setSelectedEntries((current) => {
       let next: ReadonlyMap<string, ExternalIndexV2Entry> = new Map(current);
       for (const entry of filtered) {
-        next = externalNextKnowledgeSelection(next, entry, !allSelected);
+        next = externalNextKnowledgeSelection(next, entry, !allPageSelected);
       }
       return next;
     });
@@ -2402,32 +2452,28 @@ function AllResourcesPanel({
 
   return (
     <div className="external-panel">
-      <section className="external-all__toolbar">
-        <div className="external-panel__search">
+      <section className="external-all__toolbar" aria-label="全部外部资源操作">
+        <form className="external-all__search" onSubmit={(event) => {
+          event.preventDefault();
+          setActiveTarget(null);
+          page.search(query);
+        }}>
           <input
             value={query}
             onChange={(event) => setQuery(event.currentTarget.value)}
             placeholder="搜索名称、来源或动态字段"
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                setActiveTarget(null);
-                page.search(query);
-              }
-            }}
+            aria-label="搜索全部外部资源"
           />
           <button
-            type="button"
-            onClick={() => {
-              setActiveTarget(null);
-              page.search(query);
-            }}
+            type="submit"
+            title="搜索"
             {...effectAttributes("press_feedback")}
           >
             <Search size={15} aria-hidden="true" />
-            搜索
           </button>
           <button
             type="button"
+            title="取消搜索"
             disabled={
               query === "" && page.query === "" && activeTarget === null
             }
@@ -2439,10 +2485,12 @@ function AllResourcesPanel({
             {...effectAttributes("press_feedback")}
           >
             <X size={15} aria-hidden="true" />
-            取消搜索
           </button>
+        </form>
+        <div className="external-all__select-actions">
           <button
             type="button"
+            title="手动刷新本地外部索引"
             disabled={page.loading}
             onClick={page.reload}
             {...effectAttributes("press_feedback")}
@@ -2456,17 +2504,14 @@ function AllResourcesPanel({
             ) : (
               <RefreshCw size={15} aria-hidden="true" />
             )}
-            手动刷新
           </button>
-        </div>
-        <div className="external-all__select-actions">
           <button
             type="button"
             disabled={filtered.length === 0}
             onClick={toggleSelectAll}
             {...effectAttributes("press_feedback")}
           >
-            全选本页
+            {allPageSelected ? "取消全选" : "全选本页"}
           </button>
           <button
             type="button"
@@ -2477,10 +2522,6 @@ function AllResourcesPanel({
             清空
           </button>
         </div>
-        <span>
-          本页 {filtered.length} 项
-          {page.totalCount === null ? "" : ` / 共 ${page.totalCount} 项`}
-        </span>
       </section>
       <Notice error={error} notice={notice} />
       <Notice error={page.error} notice={null} />
@@ -2497,44 +2538,46 @@ function AllResourcesPanel({
             {moduleStatusSuffix(status)}
           </div>
         ))}
-      <section
-        className="external-all__table-wrap"
-        aria-label="全部外部资源索引表"
+      <ResourceTable
+        className="external-all__table"
+        viewportClassName="external-all__table-wrap"
+        label="全部外部资源索引表"
+        loading={page.loading}
+        scrollKey={page.pageKey}
+        columns={[
+          { id: "selection", label: "全选当前页", width: 40, min: 34, className: "external-all__selection", heading: (
+            <input type="checkbox" checked={allPageSelected} onChange={toggleSelectAll} aria-label="全选当前页" />
+          ) },
+          { id: "name", label: "名称", width: 168, min: 108 },
+          { id: "source", label: "来源", width: 90, min: 62, className: "external-all__source" },
+          ...resourceTableColumns([
+            ["来源标识", 106, 64], ["内部使用", 84, 58], ["状态", 75, 56],
+            ["索引更新时间", 104, 75], ["简介与来源字段", 172, 90],
+            ["数据库", 74, 55], ["操作", 82, 76], ["查看", 58, 51],
+          ]),
+        ]}
+        pager={(
+          <ExternalPageControls
+            pageNumber={page.pageNumber}
+            entryCount={filtered.length}
+            totalCount={page.totalCount}
+            hasPrevious={page.hasPrevious}
+            hasNext={page.hasNext}
+            loading={page.loading}
+            error={page.error}
+            onPrevious={page.previousPage}
+            onNext={page.nextPage}
+          />
+        )}
       >
-        <table className="external-all__table">
-          <thead>
-            <tr>
-              <th>
-                <input
-                  type="checkbox"
-                  checked={
-                    filtered.length > 0 &&
-                    filtered.every((entry) =>
-                      selectedEntries.has(entryKey(entry)),
-                    )
-                  }
-                  onChange={toggleSelectAll}
-                  aria-label="全选当前页"
-                />
-              </th>
-              <th>名称</th>
-              <th>来源</th>
-              <th>ID</th>
-              <th>内部使用</th>
-              <th>状态</th>
-              <th>动态字段</th>
-              <th>是否已建数据库</th>
-              <th>操作</th>
-              <th>查看</th>
-            </tr>
-          </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td className="external-all__empty" colSpan={10}>
-                  {activeTarget === null
-                    ? "尚未引入外部资源"
-                    : `未找到目标资源 ${activeTarget.moduleId}:${activeTarget.externalResourceId}`}
+                <td className="external-all__empty" colSpan={ALL_RESOURCE_COLUMN_COUNT}>
+                  {page.loading ? "正在读取外部资源" : page.error !== null ? "未取得外部资源结果" :
+                    page.moduleStatus.some((status) => status.status !== "healthy") ? "可用来源中没有可显示的资源" :
+                    activeTarget !== null ? `未找到目标资源 ${activeTarget.moduleId}:${activeTarget.externalResourceId}` :
+                    page.query !== "" ? "没有符合搜索条件的外部资源" : "尚未引入外部资源"}
                 </td>
               </tr>
             ) : (
@@ -2547,6 +2590,7 @@ function AllResourcesPanel({
                 const expandable =
                   entry.role === "package" &&
                   entry.parent_module_resource_id === null;
+                const sourceSummary = dynamicFieldSummary(entry.source_fields);
                 return (
                   <Fragment
                     key={`${entry.module_id}:${entry.module_resource_id}`}
@@ -2559,7 +2603,7 @@ function AllResourcesPanel({
                           : undefined
                       }
                     >
-                      <td>
+                      <td className="external-all__selection">
                         <input
                           type="checkbox"
                           checked={selectedEntries.has(entryKey(entry))}
@@ -2572,12 +2616,14 @@ function AllResourcesPanel({
                           aria-label={`选择 ${entryDisplayName(entry)}`}
                         />
                       </td>
-                      <td>
+                      <th scope="row" className="external-all__resource-name">
                         <div className="external-all__name-cell">
                           {expandable ? (
                             <button
                               type="button"
                               className="external-all__expand"
+                              aria-expanded={expanded}
+                              aria-label={`${expanded ? "收起" : "展开"} ${entryDisplayName(entry)}`}
                               title={
                                 expanded ? "收起资源包内容" : "查看资源包内容"
                               }
@@ -2591,22 +2637,22 @@ function AllResourcesPanel({
                               />
                             </button>
                           ) : (
-                            <span className="external-all__expand" />
+                            <span className="external-all__expand-placeholder" aria-hidden="true" />
                           )}
+                          <span className="external-all__cover"><ExternalEntryCover entry={entry} size={24} /></span>
                           <span className="external-all__name-main">
                             <strong>{entryDisplayName(entry)}</strong>
                             <small>
-                              {entry.resource_kind}
-                              {entry.role === "item" ? " · 资源项" : ""}
+                              {entry.role === "item" ? "资源项" : "资源包"}
+                              {entry.resource_kind === "package" ? "" : ` · ${entry.resource_kind}`}
+                              {entry.effective_content.author ? ` · ${entry.effective_content.author}` : ""}
                             </small>
                           </span>
                         </div>
-                      </td>
-                      <td>{sourceLabel(entry)}</td>
+                      </th>
+                      <td className="external-all__source">{sourceLabel(entry)}</td>
                       <td>
-                        <code>
-                          {entry.module_id}:{entry.module_resource_id}
-                        </code>
+                        <ExternalEntryIdentity entry={entry} />
                       </td>
                       <td>{pipelineLabel(entry.usage_pipeline)}</td>
                       <td>
@@ -2616,31 +2662,39 @@ function AllResourcesPanel({
                           {statusLabel(entry.remote_status)}
                         </span>
                       </td>
+                      <td className="external-all__updated"><ExternalEntryUpdatedAt timestamp={entry.updated_at_unix_ms} /></td>
                       <td className="external-all__fields">
-                        {dynamicFieldSummary(entry.source_fields)}
+                        {entry.effective_content.description ? (
+                          <span className="external-all__excerpt" title={entry.effective_content.description}>{entry.effective_content.description}</span>
+                        ) : null}
+                        {sourceSummary === "—" ? null : (
+                          <small className="external-all__excerpt" title={sourceSummary}>{sourceSummary}</small>
+                        )}
                       </td>
                       <td className="external-all__knowledge-marker">
                         {externalKnowledgeIndexMarker(entry)}
                       </td>
-                      <td className="external-all__actions">
-                        <button
-                          type="button"
-                          title="播放 / 打开"
-                          onClick={() => void launch(entry)}
-                          {...effectAttributes("press_feedback")}
-                        >
-                          <Play size={14} aria-hidden="true" />
-                        </button>
-                        {entry.canonical_url === null ? null : (
-                          <a
-                            href={entry.canonical_url}
-                            target="_blank"
-                            rel="noreferrer"
-                            title="打开原链接"
+                      <td>
+                        <div className="external-all__actions">
+                          <button
+                            type="button"
+                            title="播放 / 打开"
+                            onClick={() => void launch(entry)}
+                            {...effectAttributes("press_feedback")}
                           >
-                            <ExternalLink size={14} aria-hidden="true" />
-                          </a>
-                        )}
+                            <Play size={14} aria-hidden="true" />
+                          </button>
+                          {entry.canonical_url === null ? null : (
+                            <a
+                              href={entry.canonical_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              title="打开原链接"
+                            >
+                              <ExternalLink size={14} aria-hidden="true" />
+                            </a>
+                          )}
+                        </div>
                       </td>
                       <td>
                         <ExternalResourceViewButton entry={entry} />
@@ -2660,18 +2714,7 @@ function AllResourcesPanel({
               })
             )}
           </tbody>
-        </table>
-      </section>
-      <ExternalPageControls
-        pageNumber={page.pageNumber}
-        entryCount={filtered.length}
-        totalCount={page.totalCount}
-        hasPrevious={page.hasPrevious}
-        hasNext={page.hasNext}
-        loading={page.loading}
-        onPrevious={page.previousPage}
-        onNext={page.nextPage}
-      />
+      </ResourceTable>
     </div>
   );
 }
@@ -3603,20 +3646,23 @@ function WebPagePanel({
 
 function ExternalIndexSettingsDialog({
   catalog,
+  loadError,
   moduleStatus,
   onClose,
 }: Readonly<{
   catalog: ExternalIndexV2CatalogResult | null;
+  loadError: string | null;
   moduleStatus: readonly ExternalIndexV2ModuleStatus[];
   onClose: () => void;
 }>) {
   const statuses = new Map(
     moduleStatus.map((status) => [status.module_id, status] as const),
   );
+  const page = useResourceTablePages(catalog?.modules ?? []);
   return (
     <div className="external-index__help-overlay" role="presentation">
       <section
-        className="external-index__help-dialog external-index__settings-dialog"
+        className="external-index__help-dialog external-index__settings-dialog resource-table-page"
         role="dialog"
         aria-modal="true"
         aria-labelledby="external-index-settings-title"
@@ -3635,21 +3681,23 @@ function ExternalIndexSettingsDialog({
             <X size={16} aria-hidden="true" />
           </button>
         </header>
-        {catalog === null ? (
+        {loadError !== null ? (
+          <p className="external-index__settings-empty" role="alert">{loadError}</p>
+        ) : catalog === null ? (
           <p className="external-index__settings-empty">正在读取模块目录</p>
+        ) : catalog.modules.length === 0 ? (
+          <p className="external-index__settings-empty">未登记外部索引模块</p>
         ) : (
-          <div className="external-index__settings-table-wrap">
-            <table className="external-index__settings-table">
-              <thead>
-                <tr>
-                  <th>模块目录</th>
-                  <th>渠道</th>
-                  <th>资源类型</th>
-                  <th>保护状态</th>
-                </tr>
-              </thead>
+          <ResourceTable
+            label="外部索引模块目录"
+            viewportClassName="external-index__settings-table-wrap"
+            className="external-index__settings-table"
+            columns={resourceTableColumns([["模块目录", 142, 80], ["渠道", 170, 88], ["资源类型", 182, 88], ["保护状态", 154, 80]])}
+            scrollKey={page.pageKey}
+            pager={page.pager.total > page.pager.limit ? <WorkListPager {...page.pager} label="外部索引模块目录分页" /> : null}
+          >
               <tbody>
-                {catalog.modules.map((module) => {
+                {page.rows.map((module) => {
                   const status = statuses.get(module.module_id);
                   return (
                     <tr key={module.module_id}>
@@ -3675,7 +3723,7 @@ function ExternalIndexSettingsDialog({
                       </td>
                       <td>
                         {status === undefined
-                          ? "等待索引表状态"
+                          ? "未取得索引表状态"
                           : status.status === "healthy"
                             ? `正常 · ${status.entry_count} 项`
                             : status.status === "degraded"
@@ -3686,8 +3734,7 @@ function ExternalIndexSettingsDialog({
                   );
                 })}
               </tbody>
-            </table>
-          </div>
+          </ResourceTable>
         )}
       </section>
     </div>
@@ -3725,7 +3772,10 @@ function ExternalIndexContent({
     runtime
       .externalV2Catalog()
       .then((result) => {
-        if (!cancelled) setCatalog(result);
+        if (!cancelled) {
+          setCatalog(result);
+          setLoadError(null);
+        }
       })
       .catch((cause) => {
         if (!cancelled) {
@@ -3787,7 +3837,7 @@ function ExternalIndexContent({
         ) : null}
       </nav>
       <Notice error={loadError} notice={null} />
-      <div className="external-index__body external-index__body--v2">
+      <div className="external-index__body external-index__body--v2 resource-table-page">
         {activePage === "index" ? (
           <ExternalModuleBoundary moduleId="all">
             <AllResourcesPanel
@@ -3881,6 +3931,7 @@ function ExternalIndexContent({
       {settingsOpen ? (
         <ExternalIndexSettingsDialog
           catalog={catalog}
+          loadError={loadError}
           moduleStatus={moduleStatus}
           onClose={() => setSettingsOpen(false)}
         />

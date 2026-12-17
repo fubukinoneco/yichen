@@ -1,0 +1,68 @@
+.notebook-view .dialog.notebook-import-dialog {
+  width: min(660px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 24px);
+  border-color: var(--line);
+}
+.notebook-view .dialog.notebook-import-dialog[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
+
+.notebook-view .notebook-import-dialog::backdrop { background: #2535404d; backdrop-filter: none; }
+.notebook-view .notebook-import-dialog > header { position: static; padding: 11px 19px; }
+.notebook-view .notebook-import-dialog > footer { position: static; padding: 12px 19px; background: #f7f9fb; }
+.notebook-view .notebook-import-dialog .notebook-import-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 19px; overflow-wrap: anywhere; }
+.notebook-view .notebook-import-dialog .icon-button { border: 1px solid var(--line); }
+.notebook-view .notebook-import-dialog .command-button.primary { background: #245e9a; border-color: #245e9a; color: #fff; }
+.notebook-view .notebook-import-dialog .command-button.primary:hover:not(:disabled) { background: #194675; border-color: #194675; }
+.notebook-view .notebook-import-dialog .command-button { font-size: 13px; min-height: 35px; }
+.notebook-view .notebook-import-submit { min-inline-size: 145px; }
+.notebook-view .notebook-import-output { margin-right: auto; color: #536476; font-size: 12px; }
+.notebook-view .notebook-import-summary { display: flex; align-items: center; gap: 11px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.notebook-view .notebook-import-summary > div { min-width: 0; }
+.notebook-view .notebook-import-source-icon { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border-radius: 6px; color: #23668a; background: #ebf3f8; }
+.notebook-view .notebook-import-secondary { font-size: 12px; color: #536476; }
+.notebook-view .notebook-import-fields { min-inline-size: 0; padding: 0; border: 0; margin: 13px 0 0; }
+.notebook-view .notebook-import-grid { display: grid; grid-template-columns: minmax(0, 1.06fr) minmax(0, 1fr); gap: 17px; }
+.notebook-view .notebook-import-dialog :is(.notebook-import-grid h3, .notebook-import-corners legend) { color: #273948; font-size: 13px; font-weight: 650; margin: 0; padding: 0; }
+.notebook-view .notebook-import-settings { min-width: 0; padding-inline-start: 17px; border-inline-start: 1px solid var(--line); }
+.notebook-view .notebook-import-order { --thumbnail-width: 48px; list-style: none; overflow: auto; max-height: 213px; margin: 5px 0 0; padding: 0 3px; }
+.notebook-view .notebook-import-order li { display: grid; grid-template-columns: 20px var(--thumbnail-width) minmax(0, 1fr) auto; gap: 7px; align-items: center; min-height: 52px; padding: 5px 0; border-bottom: 1px solid var(--line); }
+.notebook-view .notebook-import-thumbnail { display: flex; align-items: center; justify-content: center; width: 100%; height: 40px; overflow: hidden; color: #536476; background: #f0f3f6; border: 1px solid var(--line); border-radius: 4px; }
+.notebook-view .notebook-import-thumbnail img { display: block; width: 100%; height: 100%; object-fit: contain; image-orientation: none; }
+.notebook-view .notebook-import-page-number { color: #536476; font-size: 12px; font-variant-numeric: tabular-nums; }
+.notebook-view .notebook-import-name { min-width: 0; }
+.notebook-view .notebook-import-reorder { display: flex; gap: 4px; }
+.notebook-view .notebook-import-reorder .icon-button { width: 27px; height: 27px; color: #3e576b; border-radius: 4px; }
+.notebook-view .notebook-import-segment { display: grid; grid-template-columns: 1fr 1fr; margin: 6px 0 7px; border: 1px solid #c7d3e0; border-radius: 5px; }
+.notebook-view .notebook-import-segment label { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 7px 9px; cursor: pointer; }
+.notebook-view .notebook-import-segment label:has(:checked) { background: #eaf2fb; color: #235b8c; font-weight: 600; }
+.notebook-view .notebook-import-segment label:has(:disabled) { opacity: .62; cursor: not-allowed; }
+.notebook-view .notebook-import-segment input[type=radio] { flex: none; padding: 0; width: 15px; height: 15px; min-height: 0; margin: 0; accent-color: #245e9a; }
+.notebook-view .notebook-import-field { display: grid; min-width: 0; gap: 4px; margin-block: 9px; color: #344859; }
+.notebook-view .notebook-import-field > :is(input, select) { width: 100%; max-width: 100%; border-color: #c7d3e0; }
+.notebook-view .notebook-import-note-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); column-gap: 14px; }
+.notebook-view .notebook-import-note-fields .notebook-import-field { margin-top: 0; }
+.notebook-view .notebook-import-corners { min-width: 0; border: 0; padding: 0; margin: 10px 0 0; }
+.notebook-view .notebook-import-corner { display: grid; grid-template-columns: auto repeat(2, minmax(0, 1fr)); gap: 6px; align-items: center; margin: 5px 0; }
+.notebook-view .notebook-import-dialog .notebook-import-validation { color: #983e1b; margin: 0 0 6px; font-size: 12px; }
+.notebook-view .notebook-import-dialog .notebook-import-notice,
+.notebook-view .notebook-import-dialog .notebook-import-problem { display: flex; align-items: flex-start; gap: 8px; margin: 13px 0 0; padding: 8px 10px; background: #edf3f8; color: #2c4c62; border-radius: 4px; font-size: 12px; }
+.notebook-view .notebook-import-result-notices { list-style: none; margin: 0; padding: 0; }
+.notebook-view .notebook-import-result-notices svg { flex: none; }
+.notebook-view .notebook-import-dialog .notebook-import-problem { background: #fff3e7; color: #793e22; }
+.notebook-view .notebook-import-dialog .notebook-import-problem:first-child { margin: 0; }
+.notebook-view .notebook-import-blocked { max-height: 200px; overflow: auto; list-style: none; margin: 4px 0; padding: 0; }
+.notebook-view .notebook-import-blocked li { display: grid; gap: 3px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.notebook-view .notebook-import-blocked li span { font-size: 12px; color: #793e22; }
+.notebook-view .notebook-import-picking, .notebook-view .notebook-import-saved { display: flex; align-items: flex-start; gap: 9px; }
+.notebook-view .notebook-import-saved > svg { color: #246f52; }
+.notebook-view .notebook-import-spinner { animation: notebook-import-spin 950ms linear infinite; }
+@keyframes notebook-import-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .notebook-view .notebook-import-spinner { animation: none; } }
+
+@media (max-width: 600px) {
+  .notebook-view .notebook-import-dialog > :is(header, footer, .notebook-import-body) { padding: 10px 12px; }
+  .notebook-view .notebook-import-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .notebook-view .notebook-import-settings { padding: 10px 0 0; border: 0; border-top: 1px solid var(--line); }
+  .notebook-view .notebook-import-order { --thumbnail-width: 44px; max-height: 183px; }
+  .notebook-view .notebook-import-output { flex: 1 0 100%; }
+}

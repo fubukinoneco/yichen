@@ -3,6 +3,7 @@ import type { InteractiveConversationRef } from "./interactive-conversation-runt
 
 export const INTERACTIVE_PLUGIN_SELECTION_LIMIT = 4;
 export const INSPIRATION_PLUGIN_ID = "yichen.inspiration_workbench";
+export const OFFICIAL_CLI_PLUGIN_ID = "yichen.official_cli_agents";
 type PendingOwner = "not_declared" | "owner_required";
 type McpOwner = PendingOwner | "approved" | "unavailable";
 type PluginEffectiveState = "available" | "disabled" | "blocked" | "failed";
@@ -36,6 +37,9 @@ export type InteractivePlugin = Readonly<{
   tool_package_count: number; mcp_count: number; tool_packages_state: PendingOwner; mcp_state: McpOwner;
   install_source?: "unknown" | "local_directory" | "reviewed_archive" | "built_in";
 }> & PluginExtensionMetadata;
+export function isOfficialCliPlugin(plugin: InteractivePlugin): boolean {
+  return plugin.plugin_id === OFFICIAL_CLI_PLUGIN_ID && plugin.install_source === "built_in";
+}
 export type InteractivePluginCatalog = Readonly<{
   revision: number; can_manage: boolean; can_create_generic?: boolean; cleanup_pending: boolean; plugins: readonly InteractivePlugin[];
 }>;
@@ -501,9 +505,11 @@ export function createInteractivePluginRuntime(invoke: Invoke, { nativeMcp = fal
       const value = await call("list", {});
       if (!record(value) || !integer(value.revision) || typeof value.can_manage !== "boolean" ||
         (value.can_create_generic !== undefined && value.can_create_generic !== true) ||
-        typeof value.cleanup_pending !== "boolean" || !Array.isArray(value.plugins) || value.plugins.length > 64) return unconfirmed();
+        typeof value.cleanup_pending !== "boolean" || !Array.isArray(value.plugins) || value.plugins.length > 65) return unconfirmed();
       const plugins = value.plugins.map(readRow);
-      if (new Set(plugins.map((plugin) => plugin.plugin_id)).size !== plugins.length) return unconfirmed();
+      const official = plugins.filter(isOfficialCliPlugin).length;
+      if (new Set(plugins.map((plugin) => plugin.plugin_id)).size !== plugins.length ||
+          plugins.length - official > 64 || (official !== 0 && !value.can_manage)) return unconfirmed();
       return { revision: value.revision, can_manage: value.can_manage, cleanup_pending: value.cleanup_pending, plugins,
         ...(value.can_manage && value.can_create_generic ? { can_create_generic: true } : {}) };
     },

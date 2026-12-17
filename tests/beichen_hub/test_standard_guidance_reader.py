@@ -234,6 +234,10 @@ def test_workbench_default_still_reads_the_full_official_skill(reader):
     assert implicit["included_nodes"] == ["use"]
     assert implicit["content"] == reader.read(identifier, "use")["content"]
     assert "## 对话工作台无头子智能体" in implicit["content"]
+    assert "查看另一对话（包括同项目）按当前权限模式核准" in implicit["content"]
+    assert "补充回答不是批准" in implicit["content"]
+    assert "不接收插话。追加任务排到下一轮" in implicit["content"]
+    assert "过期未执行不等于技能未安装" in implicit["content"]
     assert "yichen-plugin.json" in implicit["content"]
 
 

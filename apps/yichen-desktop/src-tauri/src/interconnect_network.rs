@@ -1,6 +1,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::thread;
@@ -14,8 +14,9 @@ use yichen_contracts::{
     CommandEnvelope, CommandResponseEnvelope, DESKTOP_INTERCONNECT_SCHEMA_VERSION, ErrorCategory,
     ErrorEnvelope, ErrorSeverity, INTERCONNECT_DEFAULT_PERSONAL_PORT,
     INTERCONNECT_DEFAULT_SERVER_PORT, INTERCONNECT_MIN_CONFIGURABLE_PORT,
-    InterconnectNetworkSettings, InterconnectNetworkSettingsRequest,
-    InterconnectNetworkSettingsUpdateRequest, Retryability, TraceContext,
+    InterconnectListenScope, InterconnectNetworkSettings, InterconnectNetworkSettingsRequest,
+    InterconnectNetworkSettingsUpdateRequest, Retryability, SERVER_LICENSE_MAX_ADDRESSES,
+    TraceContext,
 };
 use yichen_runtime::{DataDirectory, DataRootLayout};
 
@@ -26,6 +27,7 @@ use crate::interconnect_network_timing::{
 };
 use crate::interconnect_runtime::DesktopInterconnectState;
 use crate::ipc;
+use crate::network_addresses;
 use crate::postgres::DesktopPostgresState;
 use crate::server_init::DesktopServerInitializationState;
 use crate::server_runtime_binding::VerifiedServerOwnerBinding;
@@ -50,6 +52,8 @@ const UPDATE_TRANSACTION_JOURNAL_FILE: &str = "interconnect-network-update-journ
 const UPDATE_TRANSACTION_JOURNAL_NEXT_FILE: &str = ".interconnect-network-update-journal.next";
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
 const MAX_UPDATE_JOURNAL_BYTES: u64 = 32 * 1024;
+const NETWORK_DEFAULT_FORMAT_VERSION: u16 = 1;
+const NETWORK_SCOPED_FORMAT_VERSION: u16 = 2;
 const OPERATION_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
 const OPERATION_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const PROCESS_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
@@ -67,6 +71,12 @@ const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
 pub struct InterconnectPorts {
     pub personal_device_port: u16,
     pub circle_server_port: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InterconnectListenSettings {
+    pub ports: InterconnectPorts,
+    pub scope: InterconnectListenScope,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,14 +99,43 @@ impl Drop for ProcessFileLock {
 }
 
 pub struct InterconnectPortsLease {
-    ports: InterconnectPorts,
+    settings: InterconnectListenSettings,
     _process_lock: Arc<ProcessFileLock>,
+    #[cfg(test)]
+    fixture_loopback: Option<std::net::Ipv4Addr>,
 }
 
 impl InterconnectPortsLease {
     #[must_use]
     pub const fn ports(&self) -> InterconnectPorts {
-        self.ports
+        self.settings.ports
+    }
+
+    #[must_use]
+    pub const fn scope(&self) -> InterconnectListenScope {
+        self.settings.scope
+    }
+
+    pub(crate) fn server_bind_address(
+        &self,
+        candidates: &[String],
+        port: u16,
+    ) -> Result<std::net::SocketAddr, &'static str> {
+        if !network_addresses::https_candidates_use_port(candidates, port) {
+            return Err("interconnect.network.server_license_port_mismatch");
+        }
+        // Mutual-peer fixtures need distinct loopback IPs, never a wildcard bind.
+        #[cfg(test)]
+        if let Some(ip) = self.fixture_loopback {
+            if ip.is_loopback() && candidates == [format!("https://{ip}:{port}")] {
+                return Ok((ip, port).into());
+            }
+            return Err("interconnect.network.server_license_scope_mismatch");
+        }
+        if !network_addresses::https_candidates_match_scope(candidates, port, self.scope()) {
+            return Err("interconnect.network.server_license_scope_mismatch");
+        }
+        Ok(network_addresses::listen_address(self.scope(), port))
     }
 
     #[cfg(test)]
@@ -104,12 +143,28 @@ impl InterconnectPortsLease {
         directory: &Path,
         ports: InterconnectPorts,
     ) -> Result<Self, &'static str> {
+        Self::for_test_on_loopback(directory, ports, std::net::Ipv4Addr::LOCALHOST)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_on_loopback(
+        directory: &Path,
+        ports: InterconnectPorts,
+        ip: std::net::Ipv4Addr,
+    ) -> Result<Self, &'static str> {
+        if !ip.is_loopback() {
+            return Err("interconnect.network.server_license_scope_mismatch");
+        }
         fs::create_dir_all(directory).map_err(|_| "interconnect.network.settings_unavailable")?;
         let directory = directory
             .canonicalize()
             .map_err(|_| "interconnect.network.settings_unavailable")?;
         Ok(Self {
-            ports,
+            settings: InterconnectListenSettings {
+                ports,
+                scope: InterconnectListenScope::LoopbackOnly,
+            },
+            fixture_loopback: (ip != std::net::Ipv4Addr::LOCALHOST).then_some(ip),
             _process_lock: Arc::new(acquire_process_lock(&directory, PROCESS_LOCK_TIMEOUT)?),
         })
     }
@@ -122,6 +177,36 @@ struct PersistedNetworkSettings {
     revision: u64,
     personal_device_port: u16,
     circle_server_port: u16,
+    #[serde(default, skip_serializing_if = "InterconnectListenScope::is_all_interfaces")]
+    listen_scope: InterconnectListenScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suppressed_server_candidates: Option<SavedServerCandidates>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedServerCandidates {
+    workspace_id: String,
+    addresses: Vec<String>,
+}
+
+impl SavedServerCandidates {
+    fn validate(&self) -> bool {
+        self.workspace_id.len() == 32
+            && self.workspace_id.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            && !self.addresses.is_empty()
+            && self.addresses.len() <= SERVER_LICENSE_MAX_ADDRESSES
+            && self.addresses.iter().all(|address| address.is_ascii() && address.len() <= 520)
+            && self.addresses.windows(2).all(|pair| pair[0] < pair[1])
+            && network_addresses::rebind_https_candidates(&self.addresses, 1).is_some()
+    }
+
+    fn for_workspace(&self, workspace_id: &str, port: u16) -> Option<Vec<String>> {
+        if self.workspace_id != workspace_id {
+            return None;
+        }
+        network_addresses::rebind_https_candidates(&self.addresses, port)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +216,10 @@ struct DurableNetworkUpdateJournal {
     previous: PersistedNetworkSettings,
     next_personal_device_port: u16,
     next_circle_server_port: u16,
+    #[serde(default, skip_serializing_if = "InterconnectListenScope::is_all_interfaces")]
+    next_listen_scope: InterconnectListenScope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_suppressed_server_candidates: Option<SavedServerCandidates>,
     personal_changed: bool,
     server_changed: bool,
     restart_personal: bool,
@@ -145,20 +234,69 @@ impl DurableNetworkUpdateJournal {
             expected_revision: self.previous.revision,
             personal_device_port: self.next_personal_device_port,
             circle_server_port: self.next_circle_server_port,
+            listen_scope: Some(self.next_listen_scope),
         };
-        self.schema_version == 1
+        let scope_changed = self.scope_changed();
+        let (firewall_personal, firewall_server) = self.firewall_changes();
+        self.schema_version == journal_format_version(self.previous.listen_scope, self.next_listen_scope)
             && self.previous.validate()
+            && self.next_settings().validate()
             && request.validate().is_ok()
             && self.personal_changed
-                == (self.previous.personal_device_port != self.next_personal_device_port)
+                == (scope_changed || self.previous.personal_device_port != self.next_personal_device_port)
             && self.server_changed
-                == (self.previous.circle_server_port != self.next_circle_server_port)
+                == (scope_changed || self.previous.circle_server_port != self.next_circle_server_port)
             && (self.personal_changed || self.server_changed)
             && (!self.restart_personal || self.personal_changed)
             && (!self.restart_server || self.server_changed)
-            && self.firewall.personal.is_some() == self.personal_changed
-            && self.firewall.server.is_some() == self.server_changed
+            && self.firewall.personal.is_some() == firewall_personal
+            && self.firewall.server.is_some() == firewall_server
             && (!self.server_initialized || self.server_changed)
+    }
+
+    fn scope_changed(&self) -> bool {
+        self.previous.listen_scope != self.next_listen_scope
+    }
+
+    fn firewall_changes(&self) -> (bool, bool) {
+        if self.previous.listen_scope.is_all_interfaces() && self.next_listen_scope.is_all_interfaces() {
+            (self.personal_changed, self.server_changed)
+        } else {
+            (false, false)
+        }
+    }
+
+    fn next_settings(&self) -> PersistedNetworkSettings {
+        PersistedNetworkSettings {
+            schema_version: settings_format_version(self.next_listen_scope),
+            personal_device_port: self.next_personal_device_port,
+            circle_server_port: self.next_circle_server_port,
+            listen_scope: self.next_listen_scope,
+            suppressed_server_candidates: self.next_suppressed_server_candidates.clone(),
+            ..self.previous.clone()
+        }
+    }
+
+    fn candidate_override(&self, previous: bool, workspace_id: &str) -> Option<Vec<String>> {
+        let (scope, port) = if previous {
+            (self.previous.listen_scope, self.previous.circle_server_port)
+        } else {
+            (self.next_listen_scope, self.next_circle_server_port)
+        };
+        if !scope.is_all_interfaces() {
+            return Some(vec![network_addresses::loopback_https_candidate(port)]);
+        }
+        if !self.scope_changed() {
+            return None;
+        }
+        let saved = if previous {
+            self.next_suppressed_server_candidates.as_ref()
+        } else {
+            self.previous.suppressed_server_candidates.as_ref()
+        };
+        Some(saved.and_then(|saved| saved.for_workspace(workspace_id, port)).unwrap_or_else(|| {
+            network_addresses::scoped_https_candidates(scope, port, &[])
+        }))
     }
 
     fn restart_plan(&self) -> ListenerRestartPlan {
@@ -172,17 +310,21 @@ impl DurableNetworkUpdateJournal {
 impl PersistedNetworkSettings {
     fn defaults() -> Self {
         Self {
-            schema_version: DESKTOP_INTERCONNECT_SCHEMA_VERSION,
+            schema_version: NETWORK_DEFAULT_FORMAT_VERSION,
             revision: 1,
             personal_device_port: INTERCONNECT_DEFAULT_PERSONAL_PORT,
             circle_server_port: INTERCONNECT_DEFAULT_SERVER_PORT,
+            listen_scope: InterconnectListenScope::default(),
+            suppressed_server_candidates: None,
         }
     }
 
     fn validate(&self) -> bool {
-        self.contract(InterconnectPortLocks::default())
-            .validate()
-            .is_ok()
+        self.schema_version == settings_format_version(self.listen_scope)
+            && self.contract(InterconnectPortLocks::default()).validate().is_ok()
+            && self.suppressed_server_candidates.as_ref().is_none_or(|saved| {
+                !self.listen_scope.is_all_interfaces() && saved.validate()
+            })
     }
 
     fn ports(&self) -> InterconnectPorts {
@@ -192,16 +334,33 @@ impl PersistedNetworkSettings {
         }
     }
 
+    fn listen_settings(&self) -> InterconnectListenSettings {
+        InterconnectListenSettings { ports: self.ports(), scope: self.listen_scope }
+    }
+
     fn contract(&self, locks: InterconnectPortLocks) -> InterconnectNetworkSettings {
         InterconnectNetworkSettings {
-            schema_version: self.schema_version,
+            schema_version: DESKTOP_INTERCONNECT_SCHEMA_VERSION,
             revision: self.revision,
             personal_device_port: self.personal_device_port,
             circle_server_port: self.circle_server_port,
+            listen_scope: self.listen_scope,
             personal_device_port_locked: locks.personal_device_port_locked,
             circle_server_port_locked: locks.circle_server_port_locked,
         }
     }
+}
+
+fn settings_format_version(scope: InterconnectListenScope) -> u16 {
+    if scope.is_all_interfaces() {
+        NETWORK_DEFAULT_FORMAT_VERSION
+    } else {
+        NETWORK_SCOPED_FORMAT_VERSION
+    }
+}
+
+fn journal_format_version(previous: InterconnectListenScope, next: InterconnectListenScope) -> u16 {
+    settings_format_version(if previous.is_all_interfaces() { next } else { previous })
 }
 
 struct NetworkSettingsStore {
@@ -239,6 +398,7 @@ impl DesktopInterconnectNetworkState {
                 expected_revision: 1,
                 personal_device_port: ports.personal_device_port,
                 circle_server_port: ports.circle_server_port,
+                listen_scope: Some(InterconnectListenScope::LoopbackOnly),
             },
             || Ok(InterconnectPortLocks::default()),
             |_, _, _| Ok(()),
@@ -279,17 +439,35 @@ impl DesktopInterconnectNetworkState {
         &self.timing
     }
 
-    pub fn with_ports<R>(
+    pub fn with_listen_settings<R>(
         &self,
-        operation: impl FnOnce(InterconnectPorts) -> Result<R, &'static str>,
+        operation: impl FnOnce(InterconnectListenSettings) -> Result<R, &'static str>,
     ) -> Result<R, &'static str> {
         let mut store = self.lock_operation()?;
         let _process_lock = self.acquire_or_reuse_process_lock(&mut store)?;
         refresh_settings(&mut store)?;
-        operation(store.settings.ports())
+        operation(store.settings.listen_settings())
+    }
+
+    pub fn with_stable_listen_settings<R>(
+        &self,
+        operation: impl FnOnce(InterconnectListenSettings) -> Result<R, &'static str>,
+    ) -> Result<R, &'static str> {
+        let _transaction = self.acquire_update_transaction()?;
+        self.reject_pending_scope_change()?;
+        self.with_listen_settings(operation)
     }
 
     pub fn with_ports_lease<R>(
+        &self,
+        operation: impl FnOnce(InterconnectPortsLease) -> Result<R, &'static str>,
+    ) -> Result<R, &'static str> {
+        let _transaction = self.acquire_update_transaction()?;
+        self.reject_pending_scope_change()?;
+        self.with_ports_lease_during_update(operation)
+    }
+
+    fn with_ports_lease_during_update<R>(
         &self,
         operation: impl FnOnce(InterconnectPortsLease) -> Result<R, &'static str>,
     ) -> Result<R, &'static str> {
@@ -297,8 +475,10 @@ impl DesktopInterconnectNetworkState {
         let process_lock = self.acquire_or_reuse_process_lock(&mut store)?;
         refresh_settings(&mut store)?;
         let lease = InterconnectPortsLease {
-            ports: store.settings.ports(),
+            settings: store.settings.listen_settings(),
             _process_lock: process_lock,
+            #[cfg(test)]
+            fixture_loopback: None,
         };
         // Keep the cross-process port lease, but do not make status reads wait for a
         // listener build. Same-process port mutation is serialized by the listener
@@ -319,15 +499,31 @@ impl DesktopInterconnectNetworkState {
         &self,
         lock_snapshot: impl FnOnce() -> Result<InterconnectPortLocks, &'static str>,
     ) -> Result<InterconnectNetworkSettings, &'static str> {
+        Ok(self.settings_snapshot()?.contract(lock_snapshot()?))
+    }
+
+    fn settings_snapshot(&self) -> Result<PersistedNetworkSettings, &'static str> {
         let mut store = self.lock_operation()?;
         let _process_lock = self.acquire_or_reuse_process_lock(&mut store)?;
         refresh_settings(&mut store)?;
-        Ok(store.settings.contract(lock_snapshot()?))
+        Ok(store.settings.clone())
     }
 
+    #[cfg(test)]
     fn update(
         &self,
         request: &InterconnectNetworkSettingsUpdateRequest,
+        lock_snapshot: impl FnOnce() -> Result<InterconnectPortLocks, &'static str>,
+        before_settings_save: impl FnOnce(InterconnectPorts, bool, bool) -> Result<(), &'static str>,
+        settings_saved: impl FnOnce(bool, bool),
+    ) -> Result<InterconnectNetworkSettings, &'static str> {
+        self.update_with_candidates(request, None, lock_snapshot, before_settings_save, settings_saved)
+    }
+
+    fn update_with_candidates(
+        &self,
+        request: &InterconnectNetworkSettingsUpdateRequest,
+        saved_candidates: Option<&Option<SavedServerCandidates>>,
         lock_snapshot: impl FnOnce() -> Result<InterconnectPortLocks, &'static str>,
         before_settings_save: impl FnOnce(InterconnectPorts, bool, bool) -> Result<(), &'static str>,
         settings_saved: impl FnOnce(bool, bool),
@@ -352,13 +548,17 @@ impl DesktopInterconnectNetworkState {
             return Err("interconnect.network.revision_conflict");
         }
 
-        let personal_changed = request.personal_device_port != store.settings.personal_device_port;
-        let server_changed = request.circle_server_port != store.settings.circle_server_port;
+        let scope = request.listen_scope.unwrap_or(store.settings.listen_scope);
+        let scope_changed = scope != store.settings.listen_scope;
+        let personal_port_changed = request.personal_device_port != store.settings.personal_device_port;
+        let server_port_changed = request.circle_server_port != store.settings.circle_server_port;
+        let personal_changed = scope_changed || personal_port_changed;
+        let server_changed = scope_changed || server_port_changed;
         let locks = lock_snapshot()?;
-        if personal_changed && locks.personal_device_port_locked {
+        if personal_port_changed && locks.personal_device_port_locked {
             return Err("interconnect.network.personal_port_locked");
         }
-        if server_changed && locks.circle_server_port_locked {
+        if server_port_changed && locks.circle_server_port_locked {
             return Err("interconnect.network.server_port_locked");
         }
         if !personal_changed && !server_changed {
@@ -368,10 +568,10 @@ impl DesktopInterconnectNetworkState {
         // Keep every changed port reserved until the new settings have reached a durable slot.
         let mut probes = Vec::with_capacity(2);
         if personal_changed {
-            probes.push(probe_port(request.personal_device_port)?);
+            probes.push(probe_port(scope, request.personal_device_port)?);
         }
         if server_changed {
-            probes.push(probe_port(request.circle_server_port)?);
+            probes.push(probe_port(scope, request.circle_server_port)?);
         }
 
         before_settings_save(store.settings.ports(), personal_changed, server_changed)?;
@@ -382,16 +582,34 @@ impl DesktopInterconnectNetworkState {
             .checked_add(1)
             .ok_or("interconnect.network.settings_invalid")?;
         let updated = PersistedNetworkSettings {
-            schema_version: DESKTOP_INTERCONNECT_SCHEMA_VERSION,
+            schema_version: settings_format_version(scope),
             revision,
             personal_device_port: request.personal_device_port,
             circle_server_port: request.circle_server_port,
+            listen_scope: scope,
+            suppressed_server_candidates: if scope.is_all_interfaces() {
+                None
+            } else {
+                saved_candidates.unwrap_or(&store.settings.suppressed_server_candidates).clone()
+            },
         };
         persist_settings(&store.directory, &updated)?;
         store.settings = updated;
         settings_saved(personal_changed, server_changed);
         drop(probes);
         Ok(store.settings.contract(locks))
+    }
+
+    fn confirm_scope_settings(&self, expected_revision: u64) -> Result<(), &'static str> {
+        let mut store = self.lock_operation()?;
+        let _process_lock = self.acquire_or_reuse_process_lock(&mut store)?;
+        refresh_settings(&mut store)?;
+        if store.settings.revision != expected_revision {
+            return Err("interconnect.network.revision_conflict");
+        }
+        // Keep the committed scope in both slots so a single damaged slot cannot
+        // silently turn a successful loopback-only switch back into a LAN bind.
+        persist_settings(&store.directory, &store.settings)
     }
 
     fn lock_operation(&self) -> Result<MutexGuard<'_, NetworkSettingsStore>, &'static str> {
@@ -437,6 +655,13 @@ impl DesktopInterconnectNetworkState {
 
     fn pending_update_journal(&self) -> Result<Option<DurableNetworkUpdateJournal>, &'static str> {
         read_update_journal(&self.directory)
+    }
+
+    pub(crate) fn reject_pending_scope_change(&self) -> Result<(), &'static str> {
+        if self.pending_update_journal()?.is_some_and(|journal| journal.scope_changed()) {
+            return Err("interconnect.network.recovery_required");
+        }
+        Ok(())
     }
 
     fn persist_update_journal(
@@ -676,8 +901,8 @@ fn clear_update_journal(directory: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn probe_port(port: u16) -> Result<TcpListener, &'static str> {
-    TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
+fn probe_port(scope: InterconnectListenScope, port: u16) -> Result<TcpListener, &'static str> {
+    TcpListener::bind(network_addresses::listen_address(scope, port))
         .map_err(|_| "interconnect.network.port_unavailable")
 }
 
@@ -743,7 +968,7 @@ pub fn update(
     }
     let previous =
         observe_network_timing(timing.as_ref(), NetworkTimingStage::SettingsStatus, || {
-            state.status(|| Ok(InterconnectPortLocks::default()))
+            state.settings_snapshot()
         })?;
     if let Err(code) =
         observe_network_timing(timing.as_ref(), NetworkTimingStage::RevisionCheck, || {
@@ -757,21 +982,34 @@ pub fn update(
         fail_network_timing(&mut timing, code);
         return failed_response(trace, request.command_id, code);
     }
-    let personal_changed = request.payload.personal_device_port != previous.personal_device_port;
-    let server_changed = request.payload.circle_server_port != previous.circle_server_port;
+    if request.payload.personal_device_port == request.payload.circle_server_port {
+        fail_network_timing(&mut timing, "interconnect.network.port_conflict");
+        return failed_response(trace, request.command_id, "interconnect.network.port_conflict");
+    }
+    if request.payload.validate().is_err() {
+        fail_network_timing(&mut timing, "interconnect.network.settings_invalid");
+        return failed_response(trace, request.command_id, "interconnect.network.settings_invalid");
+    }
+    let scope = request.payload.listen_scope.unwrap_or(previous.listen_scope);
+    let scope_changed = scope != previous.listen_scope;
+    let personal_port_changed = request.payload.personal_device_port != previous.personal_device_port;
+    let server_port_changed = request.payload.circle_server_port != previous.circle_server_port;
+    let personal_changed = scope_changed || personal_port_changed;
+    let server_changed = scope_changed || server_port_changed;
     if !personal_changed && !server_changed {
         if let Some(timing) = timing.as_mut() {
             timing.set_flags(false, false, false, false);
             timing.complete();
         }
-        return CommandResponseEnvelope::succeeded(trace, request.command_id, previous)
+        return CommandResponseEnvelope::succeeded(trace, request.command_id, previous.contract(InterconnectPortLocks::default()))
             .map_err(|_| "desktop.response_envelope_unavailable");
     }
     let restart =
         observe_network_timing(timing.as_ref(), NetworkTimingStage::ListenerPlan, || {
+            let server = runtime.server_snapshot()?;
             Ok(ListenerRestartPlan {
                 personal: personal_changed && runtime.personal_snapshot()?.enabled,
-                server: server_changed && runtime.server_snapshot()?.enabled,
+                server: server_changed && (server.enabled || (scope_changed && server.restore_in_progress)),
             })
         })?;
     if let Some(timing) = timing.as_ref() {
@@ -783,13 +1021,13 @@ pub fn update(
         );
     }
     let server_initialized = server_changed && server.server_workspace_initialized();
-    let server_authorization = if server_initialized {
+    let (server_authorization, current_server_candidates) = if server_initialized {
         match observe_network_timing(
             timing.as_ref(),
             NetworkTimingStage::ServerAuthorization,
-            || authorize_server_network_change(identity, postgres, true),
+            || authorize_server_network_change(identity, postgres, server_port_changed),
         ) {
-            Ok(authorization) => Some(authorization),
+            Ok((authorization, candidates)) => (Some(authorization), Some(candidates)),
             Err(code) if is_expected_update_error(code) => {
                 fail_network_timing(&mut timing, code);
                 return failed_response(trace, request.command_id, code);
@@ -800,10 +1038,14 @@ pub fn update(
             }
         }
     } else {
-        None
+        (None, None)
     };
+    let firewall_needed = previous.listen_scope.is_all_interfaces() && scope.is_all_interfaces();
     let firewall_snapshot =
         match observe_network_timing(timing.as_ref(), NetworkTimingStage::FirewallInspect, || {
+            if !firewall_needed {
+                return Ok(DesktopFirewallPortMigrationSnapshot::default());
+            }
             let old_ports = DesktopInterconnectFirewallPorts::new(
                 previous.personal_device_port,
                 previous.circle_server_port,
@@ -815,8 +1057,8 @@ pub fn update(
             firewall.inspect_changed_inbound_allow_rules(
                 old_ports,
                 new_ports,
-                personal_changed,
-                server_changed,
+                personal_port_changed,
+                server_port_changed,
             )
         }) {
             Ok(snapshot) => snapshot,
@@ -830,15 +1072,18 @@ pub fn update(
             }
         };
     let journal = DurableNetworkUpdateJournal {
-        schema_version: 1,
-        previous: PersistedNetworkSettings {
-            schema_version: previous.schema_version,
-            revision: previous.revision,
-            personal_device_port: previous.personal_device_port,
-            circle_server_port: previous.circle_server_port,
+        schema_version: journal_format_version(previous.listen_scope, scope),
+        next_suppressed_server_candidates: if scope.is_all_interfaces() {
+            None
+        } else if scope_changed {
+            current_server_candidates
+        } else {
+            previous.suppressed_server_candidates.clone()
         },
+        previous,
         next_personal_device_port: request.payload.personal_device_port,
         next_circle_server_port: request.payload.circle_server_port,
+        next_listen_scope: scope,
         personal_changed,
         server_changed,
         restart_personal: restart.personal,
@@ -853,17 +1098,12 @@ pub fn update(
         identity,
         state,
         runtime,
-        server,
         firewall,
         components,
         postgres,
         request: &request.payload,
-        previous: &previous,
-        personal_changed,
-        server_changed,
-        restart,
+        journal: &journal,
         server_authorization,
-        firewall_snapshot,
         firewall_migration: None,
         updated: None,
     };
@@ -911,7 +1151,7 @@ fn authorize_server_network_change(
     identity: &DesktopIdentityState,
     postgres: &DesktopPostgresState,
     reject_active_members: bool,
-) -> Result<VerifiedServerOwnerBinding, &'static str> {
+) -> Result<(VerifiedServerOwnerBinding, SavedServerCandidates), &'static str> {
     let material = DesktopServerRuntimeMaterial::load(
         &postgres.primary_server_root(),
         ipc::unix_time_ms()?.max(1),
@@ -953,7 +1193,10 @@ fn authorize_server_network_change(
             return Err("interconnect.network.server_port_change_remote_dependents");
         }
     }
-    Ok(authorization)
+    Ok((authorization, SavedServerCandidates {
+        workspace_id,
+        addresses: material.license.claims.candidate_addresses,
+    }))
 }
 
 fn port_change_has_remote_dependents(retained_members: i64, pending_applications: i64) -> bool {
@@ -969,7 +1212,7 @@ fn require_remote_dependency_table(
 
 fn repair_server_license_with_transaction_authorization(
     postgres: &DesktopPostgresState,
-    port: u16,
+    journal: &DurableNetworkUpdateJournal,
     now_unix_ms: u64,
     authorization: &VerifiedServerOwnerBinding,
 ) -> Result<(), &'static str> {
@@ -983,10 +1226,11 @@ fn repair_server_license_with_transaction_authorization(
         .ok_or("server.runtime_binding_invalid")?;
     DesktopServerRuntimeMaterial::repair_selected_candidate_for_port_authorized(
         &postgres.primary_server_root(),
-        port,
+        journal.previous.circle_server_port,
         now_unix_ms,
         authorization,
         &candidate,
+        journal.candidate_override(true, &candidate.license.claims.workspace_id),
     )
     .map(drop)
 }
@@ -1033,85 +1277,79 @@ fn recover_pending_network_update(
         None
     };
 
-    let restart = journal.restart_plan();
-    let mut failed = stop_changed_listeners(runtime, restart).is_err();
-    if journal.server_initialized {
-        let repaired = repair_binding
-            .as_ref()
-            .is_some_and(|(material, authorization)| {
-                DesktopServerRuntimeMaterial::repair_selected_candidate_for_port_authorized(
-                    &postgres.primary_server_root(),
-                    journal.previous.circle_server_port,
-                    ipc::unix_time_ms().unwrap_or(0),
-                    authorization,
-                    material,
-                )
-                .is_ok()
-            });
-        if !repaired {
-            failed = true;
+    let recover = || {
+        let restart = journal.restart_plan();
+        stop_changed_listeners(runtime, restart)?;
+        // Publish LAN candidates only after returning to the wider settings;
+        // publish loopback candidates before committing the matching scope.
+        let restore_wide_scope = journal.scope_changed() && journal.previous.listen_scope.is_all_interfaces();
+        if restore_wide_scope {
+            restore_journal_settings(state, &journal)?;
         }
-    }
-    if restore_journal_settings(state, &journal).is_err() {
-        failed = true;
-    }
-    let old_ports = DesktopInterconnectFirewallPorts::new(
-        journal.previous.personal_device_port,
-        journal.previous.circle_server_port,
-    )?;
-    let new_ports = DesktopInterconnectFirewallPorts::new(
-        journal.next_personal_device_port,
-        journal.next_circle_server_port,
-    )?;
-    if firewall
-        .restore_changed_inbound_prior_states(
-            old_ports,
-            new_ports,
-            journal.personal_changed,
-            journal.server_changed,
-            journal.firewall,
-        )
-        .is_err()
-    {
-        failed = true;
-    }
-    if restart_changed_listeners(identity, runtime, state, components, postgres, restart).is_err() {
-        failed = true;
-    }
-    if failed {
-        Err("interconnect.network.recovery_failed")
-    } else {
-        state.clear_update_journal()
-    }
+        if let Some((material, authorization)) = repair_binding {
+            DesktopServerRuntimeMaterial::repair_selected_candidate_for_port_authorized(
+                &postgres.primary_server_root(),
+                journal.previous.circle_server_port,
+                ipc::unix_time_ms()?,
+                &authorization,
+                &material,
+                journal.candidate_override(true, &material.license.claims.workspace_id),
+            )?;
+        }
+        if !restore_wide_scope {
+            restore_journal_settings(state, &journal)?;
+        }
+        let (personal, server) = journal.firewall_changes();
+        if personal || server {
+            let old_ports = DesktopInterconnectFirewallPorts::new(
+                journal.previous.personal_device_port,
+                journal.previous.circle_server_port,
+            )?;
+            let new_ports = DesktopInterconnectFirewallPorts::new(
+                journal.next_personal_device_port,
+                journal.next_circle_server_port,
+            )?;
+            firewall.restore_changed_inbound_prior_states(old_ports, new_ports, personal, server, journal.firewall)?;
+        }
+        restart_changed_listeners(identity, runtime, state, components, postgres, restart)
+    };
+    recover().map_err(|_| "interconnect.network.recovery_failed")?;
+    state.clear_update_journal()
+}
+
+fn same_network_configuration(left: &PersistedNetworkSettings, right: &PersistedNetworkSettings) -> bool {
+    left.listen_settings() == right.listen_settings()
+        && left.suppressed_server_candidates == right.suppressed_server_candidates
 }
 
 fn restore_journal_settings(
     state: &DesktopInterconnectNetworkState,
     journal: &DurableNetworkUpdateJournal,
 ) -> Result<(), &'static str> {
-    let current = state.status(|| Ok(InterconnectPortLocks::default()))?;
-    if current.personal_device_port == journal.previous.personal_device_port
-        && current.circle_server_port == journal.previous.circle_server_port
-    {
-        return Ok(());
-    }
-    if current.personal_device_port != journal.next_personal_device_port
-        || current.circle_server_port != journal.next_circle_server_port
-    {
-        return Err("interconnect.network.recovery_invalid");
-    }
-    state
-        .update(
+    let current = state.settings_snapshot()?;
+    let revision = if same_network_configuration(&current, &journal.previous) {
+        current.revision
+    } else {
+        if !same_network_configuration(&current, &journal.next_settings()) {
+            return Err("interconnect.network.recovery_invalid");
+        }
+        state.update_with_candidates(
             &InterconnectNetworkSettingsUpdateRequest {
                 expected_revision: current.revision,
                 personal_device_port: journal.previous.personal_device_port,
                 circle_server_port: journal.previous.circle_server_port,
+                listen_scope: Some(journal.previous.listen_scope),
             },
+            Some(&journal.previous.suppressed_server_candidates),
             || Ok(InterconnectPortLocks::default()),
             |_, _, _| Ok(()),
             |_, _| {},
-        )
-        .map(drop)
+        )?.revision
+    };
+    if journal.scope_changed() {
+        state.confirm_scope_settings(revision)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1123,6 +1361,7 @@ struct NetworkUpdateProgress {
 }
 
 trait NetworkUpdateOperations {
+    fn license_before_settings(&self) -> bool { false }
     fn stop_changed_listeners(&mut self) -> Result<(), &'static str>;
     fn migrate_firewall(&mut self) -> Result<(), &'static str>;
     fn persist_settings(&mut self) -> Result<InterconnectNetworkSettings, &'static str>;
@@ -1169,6 +1408,12 @@ impl<'a, O: NetworkUpdateOperations> NetworkUpdateTransaction<'a, O> {
             return self.fail_with_timing(error, timing);
         }
         self.progress.firewall_migrated = true;
+        let license_first = self.operations.license_before_settings();
+        if license_first {
+            if let Err(error) = self.reissue_license(timing) {
+                return self.fail_with_timing(error, timing);
+            }
+        }
         let updated =
             match observe_network_timing(timing, NetworkTimingStage::SettingsPersist, || {
                 self.operations.persist_settings()
@@ -1177,13 +1422,10 @@ impl<'a, O: NetworkUpdateOperations> NetworkUpdateTransaction<'a, O> {
                 Err(error) => return self.fail_with_timing(error, timing),
             };
         self.progress.settings_persisted = true;
-        self.progress.license_touched = true;
-        if let Err(error) =
-            observe_network_timing(timing, NetworkTimingStage::LicenseReissue, || {
-                self.operations.reissue_server_license()
-            })
-        {
-            return self.fail_with_timing(error, timing);
+        if !license_first {
+            if let Err(error) = self.reissue_license(timing) {
+                return self.fail_with_timing(error, timing);
+            }
         }
         if let Err(error) =
             observe_network_timing(timing, NetworkTimingStage::ListenersRestart, || {
@@ -1193,6 +1435,13 @@ impl<'a, O: NetworkUpdateOperations> NetworkUpdateTransaction<'a, O> {
             return self.fail_with_timing(error, timing);
         }
         Ok(updated)
+    }
+
+    fn reissue_license(&mut self, timing: Option<&NetworkTimingRecorder<'_>>) -> Result<(), &'static str> {
+        self.progress.license_touched = true;
+        observe_network_timing(timing, NetworkTimingStage::LicenseReissue, || {
+            self.operations.reissue_server_license()
+        })
     }
 
     #[cfg(test)]
@@ -1218,30 +1467,33 @@ struct DesktopNetworkUpdateBackend<'a> {
     identity: &'a DesktopIdentityState,
     state: &'a DesktopInterconnectNetworkState,
     runtime: &'a DesktopInterconnectState,
-    server: &'a DesktopServerInitializationState,
     firewall: &'a DesktopWindowsFirewallState,
     components: &'a DesktopComponentState,
     postgres: &'a DesktopPostgresState,
     request: &'a InterconnectNetworkSettingsUpdateRequest,
-    previous: &'a InterconnectNetworkSettings,
-    personal_changed: bool,
-    server_changed: bool,
-    restart: ListenerRestartPlan,
+    journal: &'a DurableNetworkUpdateJournal,
     server_authorization: Option<VerifiedServerOwnerBinding>,
-    firewall_snapshot: DesktopFirewallPortMigrationSnapshot,
     firewall_migration: Option<DesktopFirewallPortMigration>,
     updated: Option<InterconnectNetworkSettings>,
 }
 
 impl NetworkUpdateOperations for DesktopNetworkUpdateBackend<'_> {
+    fn license_before_settings(&self) -> bool {
+        self.journal.scope_changed() && !self.journal.next_listen_scope.is_all_interfaces()
+    }
+
     fn stop_changed_listeners(&mut self) -> Result<(), &'static str> {
-        stop_changed_listeners(self.runtime, self.restart)
+        stop_changed_listeners(self.runtime, self.journal.restart_plan())
     }
 
     fn migrate_firewall(&mut self) -> Result<(), &'static str> {
+        let (personal, server) = self.journal.firewall_changes();
+        if !personal && !server {
+            return Ok(());
+        }
         let old_ports = DesktopInterconnectFirewallPorts::new(
-            self.previous.personal_device_port,
-            self.previous.circle_server_port,
+            self.journal.previous.personal_device_port,
+            self.journal.previous.circle_server_port,
         )?;
         let new_ports = DesktopInterconnectFirewallPorts::new(
             self.request.personal_device_port,
@@ -1250,16 +1502,17 @@ impl NetworkUpdateOperations for DesktopNetworkUpdateBackend<'_> {
         self.firewall_migration = Some(self.firewall.migrate_changed_inbound_allow_rules(
             old_ports,
             new_ports,
-            self.personal_changed,
-            self.server_changed,
-            self.firewall_snapshot,
+            personal,
+            server,
+            self.journal.firewall,
         )?);
         Ok(())
     }
 
     fn persist_settings(&mut self) -> Result<InterconnectNetworkSettings, &'static str> {
-        let updated = self.state.update(
+        let updated = self.state.update_with_candidates(
             self.request,
+            Some(&self.journal.next_suppressed_server_candidates),
             || Ok(InterconnectPortLocks::default()),
             |_, _, _| Ok(()),
             |personal_changed, server_changed| {
@@ -1273,16 +1526,21 @@ impl NetworkUpdateOperations for DesktopNetworkUpdateBackend<'_> {
     }
 
     fn reissue_server_license(&mut self) -> Result<(), &'static str> {
-        if self.server_changed && self.server.server_workspace_initialized() {
+        if self.journal.server_initialized {
             let authorization = self
                 .server_authorization
                 .as_ref()
                 .ok_or("server.owner_authentication_required")?;
+            let root = self.postgres.primary_server_root();
+            let now = ipc::unix_time_ms()?;
+            let material = DesktopServerRuntimeMaterial::load(&root, now)?;
+            let candidates = self.journal.candidate_override(false, &material.license.claims.workspace_id);
             DesktopServerRuntimeMaterial::reissue_for_port_authorized(
-                &self.postgres.primary_server_root(),
+                &root,
                 self.request.circle_server_port,
-                ipc::unix_time_ms()?,
+                now,
                 authorization,
+                candidates,
             )
             .map(drop)?;
         }
@@ -1290,75 +1548,52 @@ impl NetworkUpdateOperations for DesktopNetworkUpdateBackend<'_> {
     }
 
     fn restart_changed_listeners(&mut self) -> Result<(), &'static str> {
+        if self.journal.scope_changed() {
+            let revision = self.updated.as_ref().ok_or("interconnect.network.settings_unavailable")?.revision;
+            self.state.confirm_scope_settings(revision)?;
+        }
         restart_changed_listeners(
             self.identity,
             self.runtime,
             self.state,
             self.components,
             self.postgres,
-            self.restart,
+            self.journal.restart_plan(),
         )
     }
 
     fn rollback(&mut self, progress: NetworkUpdateProgress) -> Result<(), &'static str> {
-        let mut failed = false;
-        if progress.listeners_touched && stop_changed_listeners(self.runtime, self.restart).is_err()
-        {
-            failed = true;
+        let restart = self.journal.restart_plan();
+        if progress.listeners_touched {
+            stop_changed_listeners(self.runtime, restart)?;
         }
-        if progress.license_touched
-            && self.server_changed
-            && self.server.server_workspace_initialized()
-            && self
-                .server_authorization
-                .as_ref()
-                .is_none_or(|authorization| {
-                    repair_server_license_with_transaction_authorization(
-                        self.postgres,
-                        self.previous.circle_server_port,
-                        ipc::unix_time_ms().unwrap_or(0),
-                        authorization,
-                    )
-                    .is_err()
-                })
-        {
-            failed = true;
+        let restore_wide_scope = self.journal.scope_changed() && self.journal.previous.listen_scope.is_all_interfaces();
+        // A failed sync may still leave a complete slot visible to the reader.
+        let restore_settings = progress.settings_persisted || self.journal.scope_changed();
+        if restore_settings && restore_wide_scope {
+            restore_journal_settings(self.state, self.journal)?;
         }
-        if progress.settings_persisted {
-            let settings_restored = self
-                .updated
-                .as_ref()
-                .is_some_and(|updated| rollback_ports(self.state, updated, self.previous).is_ok());
-            if !settings_restored {
-                failed = true;
-            }
+        if progress.license_touched && self.journal.server_initialized {
+            let authorization = self.server_authorization.as_ref().ok_or("server.owner_authentication_required")?;
+            repair_server_license_with_transaction_authorization(self.postgres, self.journal, ipc::unix_time_ms()?, authorization)?;
         }
-        if progress.firewall_migrated
-            && self
-                .firewall_migration
-                .as_ref()
-                .is_some_and(|migration| self.firewall.rollback_port_migration(migration).is_err())
-        {
-            failed = true;
+        if restore_settings && !restore_wide_scope {
+            restore_journal_settings(self.state, self.journal)?;
         }
-        if progress.listeners_touched
-            && restart_changed_listeners(
+        if progress.firewall_migrated && let Some(migration) = &self.firewall_migration {
+            self.firewall.rollback_port_migration(migration)?;
+        }
+        if progress.listeners_touched {
+            restart_changed_listeners(
                 self.identity,
                 self.runtime,
                 self.state,
                 self.components,
                 self.postgres,
-                self.restart,
-            )
-            .is_err()
-        {
-            failed = true;
+                restart,
+            )?;
         }
-        if failed {
-            Err("interconnect.network.rollback_failed")
-        } else {
-            self.state.clear_update_journal()
-        }
+        self.state.clear_update_journal()
     }
 }
 
@@ -1390,7 +1625,9 @@ fn restart_changed_listeners(
     plan: ListenerRestartPlan,
 ) -> Result<(), &'static str> {
     if plan.personal {
-        runtime.start_personal_listener(identity, components, network)?;
+        network.with_ports_lease_during_update(|lease| {
+            runtime.start_personal_listener_with_lease(identity, components, lease)
+        })?;
     }
     if plan.server {
         identity
@@ -1399,7 +1636,9 @@ fn restart_changed_listeners(
         let catalog = crate::workspace_page::server_content_catalog(
             components.catalog_snapshot()?.components,
         );
-        if let Err(error) = runtime.start_server_listener(identity, postgres, catalog, network) {
+        if let Err(error) = network.with_ports_lease_during_update(|lease| {
+            runtime.start_server_listener_with_lease(identity, postgres, catalog, lease, None)
+        }) {
             if plan.personal {
                 let _ = runtime.stop_personal_listener();
             }
@@ -1407,26 +1646,6 @@ fn restart_changed_listeners(
         }
     }
     Ok(())
-}
-
-fn rollback_ports(
-    state: &DesktopInterconnectNetworkState,
-    updated: &InterconnectNetworkSettings,
-    previous: &InterconnectNetworkSettings,
-) -> Result<(), &'static str> {
-    state
-        .update(
-            &InterconnectNetworkSettingsUpdateRequest {
-                expected_revision: updated.revision,
-                personal_device_port: previous.personal_device_port,
-                circle_server_port: previous.circle_server_port,
-            },
-            || Ok(InterconnectPortLocks::default()),
-            |_, _, _| Ok(()),
-            |_, _| {},
-        )
-        .map(|_| ())
-        .map_err(|_| "interconnect.network.rollback_failed")
 }
 
 fn port_locks(
@@ -1557,6 +1776,7 @@ fn failed_response(
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
@@ -1585,7 +1805,7 @@ mod tests {
     }
 
     fn free_port() -> u16 {
-        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("bind free port");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind free port");
         listener.local_addr().expect("local address").port()
     }
 
@@ -1622,6 +1842,7 @@ mod tests {
 
     struct FakeNetworkUpdateOperations {
         fault: FaultPhase,
+        license_first: bool,
         old_listener_running: bool,
         new_listener_running: bool,
         old_firewall_enabled: bool,
@@ -1635,6 +1856,7 @@ mod tests {
         fn new(fault: FaultPhase) -> Self {
             Self {
                 fault,
+                license_first: false,
                 old_listener_running: true,
                 new_listener_running: false,
                 old_firewall_enabled: true,
@@ -1651,6 +1873,7 @@ mod tests {
                 revision: if self.settings_new { 2 } else { 1 },
                 personal_device_port: if self.settings_new { 38_001 } else { 28_451 },
                 circle_server_port: if self.settings_new { 38_002 } else { 28_452 },
+                listen_scope: InterconnectListenScope::AllInterfaces,
                 personal_device_port_locked: false,
                 circle_server_port_locked: false,
             }
@@ -1667,6 +1890,10 @@ mod tests {
     }
 
     impl NetworkUpdateOperations for FakeNetworkUpdateOperations {
+        fn license_before_settings(&self) -> bool {
+            self.license_first
+        }
+
         fn stop_changed_listeners(&mut self) -> Result<(), &'static str> {
             self.events.push("stop");
             self.old_listener_running = false;
@@ -1677,6 +1904,9 @@ mod tests {
         }
 
         fn migrate_firewall(&mut self) -> Result<(), &'static str> {
+            if self.license_first {
+                return Ok(());
+            }
             self.events.push("firewall");
             if self.fault == FaultPhase::Firewall {
                 return Err("windows.firewall.apply_failed");
@@ -1928,9 +2158,13 @@ mod tests {
                 revision: 1,
                 personal_device_port: 28_451,
                 circle_server_port: 28_452,
+                listen_scope: InterconnectListenScope::AllInterfaces,
+                suppressed_server_candidates: None,
             },
             next_personal_device_port: 38_001,
             next_circle_server_port: 38_002,
+            next_listen_scope: InterconnectListenScope::AllInterfaces,
+            next_suppressed_server_candidates: None,
             personal_changed: true,
             server_changed: true,
             restart_personal: true,
@@ -1947,6 +2181,99 @@ mod tests {
                 }),
             },
         }
+    }
+
+    #[test]
+    fn loopback_scope_cold_read_survives_one_damaged_slot_and_legacy_request_does_not_widen() {
+        let directory = TestDirectory::new();
+        let first = probe_port(InterconnectListenScope::LoopbackOnly, 0).unwrap();
+        let second = probe_port(InterconnectListenScope::LoopbackOnly, 0).unwrap();
+        let personal_port = first.local_addr().unwrap().port();
+        let server_port = second.local_addr().unwrap().port();
+        drop((first, second));
+        let v1 = serde_json::json!({
+            "schema_version": 1,
+            "revision": 8,
+            "personal_device_port": personal_port,
+            "circle_server_port": server_port,
+        });
+        fs::write(directory.0.join(SETTINGS_SLOT_A), serde_json::to_vec(&v1).unwrap()).unwrap();
+        let state = DesktopInterconnectNetworkState::open(directory.0.clone()).unwrap();
+        assert_eq!(state.status(unlocked).unwrap().listen_scope, InterconnectListenScope::AllInterfaces);
+        let mut request = InterconnectNetworkSettingsUpdateRequest {
+            expected_revision: 8,
+            personal_device_port: personal_port,
+            circle_server_port: server_port,
+            listen_scope: Some(InterconnectListenScope::LoopbackOnly),
+        };
+        let saved = state.update(&request, unlocked, |_, personal, server| {
+            assert!(personal && server);
+            Ok(())
+        }, |_, _| {}).unwrap();
+        assert_eq!(saved.revision, 9);
+        assert_eq!(saved.listen_scope, InterconnectListenScope::LoopbackOnly);
+        assert_eq!(state.settings_snapshot().unwrap().schema_version, NETWORK_SCOPED_FORMAT_VERSION);
+        state.confirm_scope_settings(saved.revision).unwrap();
+        drop(state);
+        fs::write(directory.0.join(SETTINGS_SLOT_A), b"{").unwrap();
+        let reopened = DesktopInterconnectNetworkState::open(directory.0.clone()).unwrap();
+        request.expected_revision = saved.revision;
+        request.listen_scope = None;
+        assert_eq!(reopened.update(&request, unlocked, allow_firewall_cleanup, |_, _| {}).unwrap(), saved);
+        reopened.with_ports_lease(|lease| {
+            assert_eq!(lease.scope(), InterconnectListenScope::LoopbackOnly);
+            assert_eq!(lease.ports().personal_device_port, personal_port);
+            assert_eq!(lease.ports().circle_server_port, server_port);
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn loopback_scope_journal_blocks_starts_and_retains_workspace_bound_lan_candidates() {
+        let directory = TestDirectory::new();
+        let state = DesktopInterconnectNetworkState::open(directory.0.clone()).unwrap();
+        let workspace_id = "1".repeat(32);
+        let mut journal = test_update_journal();
+        journal.schema_version = NETWORK_SCOPED_FORMAT_VERSION;
+        journal.next_listen_scope = InterconnectListenScope::LoopbackOnly;
+        journal.next_suppressed_server_candidates = Some(SavedServerCandidates {
+            workspace_id: workspace_id.clone(),
+            addresses: vec!["https://127.0.0.1:28452".to_owned(), "https://example.test:28452".to_owned()],
+        });
+        journal.firewall = DesktopFirewallPortMigrationSnapshot::default();
+        assert!(journal.validate());
+        assert_eq!(journal.firewall_changes(), (false, false));
+        assert_eq!(journal.candidate_override(false, &workspace_id).unwrap(), ["https://127.0.0.1:38002"]);
+        assert_eq!(journal.candidate_override(true, &workspace_id).unwrap(), ["https://127.0.0.1:28452", "https://example.test:28452"]);
+        let local = journal.next_settings();
+        let mut widen = journal.clone();
+        widen.previous = local;
+        widen.next_listen_scope = InterconnectListenScope::AllInterfaces;
+        widen.next_suppressed_server_candidates = None;
+        assert!(widen.validate());
+        assert_eq!(widen.candidate_override(false, &workspace_id).unwrap(), ["https://127.0.0.1:38002", "https://example.test:38002"]);
+        assert!(widen.previous.suppressed_server_candidates.as_ref().unwrap().for_workspace(&"2".repeat(32), 38002).is_none());
+
+        state.persist_update_journal(&journal).unwrap();
+        assert_eq!(state.with_ports_lease(|_| panic!("pending scope must not run a listener")), Err::<(), _>("interconnect.network.recovery_required"));
+        assert_eq!(
+            state.with_stable_listen_settings(|_| panic!("pending scope must not publish or inspect")),
+            Err::<(), _>("interconnect.network.recovery_required"),
+        );
+        state.clear_update_journal().unwrap();
+        state.with_ports_lease(|_| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn loopback_scope_license_reissue_precedes_settings_and_rolls_back_failed_write() {
+        let mut operations = FakeNetworkUpdateOperations::new(FaultPhase::Persist);
+        operations.license_first = true;
+        assert_eq!(
+            NetworkUpdateTransaction::new(&mut operations).execute(),
+            Err("interconnect.network.settings_unavailable")
+        );
+        assert_eq!(operations.events, ["stop", "license", "persist", "rollback"]);
+        operations.assert_old_state();
     }
 
     #[test]
@@ -2047,22 +2374,26 @@ mod tests {
                     expected_revision: 1,
                     personal_device_port: personal_one,
                     circle_server_port: server_one,
+                    listen_scope: Some(InterconnectListenScope::LoopbackOnly),
                 },
                 unlocked,
                 allow_firewall_cleanup,
                 |_, _| {},
             )
             .expect("revision two");
-        let (personal_two, mut server_two) = distinct_free_ports();
-        while server_two == personal_one || personal_two == server_one {
-            server_two = free_port();
-        }
+        let (personal_two, server_two) = loop {
+            let ports = distinct_free_ports();
+            if ports != (personal_one, server_one) {
+                break ports;
+            }
+        };
         state
             .update(
                 &InterconnectNetworkSettingsUpdateRequest {
                     expected_revision: revision_two.revision,
                     personal_device_port: personal_two,
                     circle_server_port: server_two,
+                    listen_scope: None,
                 },
                 unlocked,
                 allow_firewall_cleanup,
@@ -2109,6 +2440,7 @@ mod tests {
             expected_revision: 1,
             personal_device_port: personal,
             circle_server_port: server,
+            listen_scope: None,
         };
         let mut stale = base.clone();
         stale.expected_revision = 2;
@@ -2156,7 +2488,7 @@ mod tests {
     fn update_rejects_a_port_reserved_by_another_listener() {
         let directory = TestDirectory::new();
         let state = DesktopInterconnectNetworkState::open(directory.0.clone()).expect("state");
-        let occupied = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).expect("occupied listener");
+        let occupied = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("occupied listener");
         let occupied_port = occupied.local_addr().expect("occupied address").port();
         let mut server = free_port();
         while server == occupied_port {
@@ -2167,6 +2499,7 @@ mod tests {
                 expected_revision: 1,
                 personal_device_port: occupied_port,
                 circle_server_port: server,
+                listen_scope: Some(InterconnectListenScope::LoopbackOnly),
             },
             unlocked,
             allow_firewall_cleanup,
@@ -2186,6 +2519,7 @@ mod tests {
                 expected_revision: 1,
                 personal_device_port: personal,
                 circle_server_port: server,
+                listen_scope: Some(InterconnectListenScope::LoopbackOnly),
             },
             unlocked,
             |old_ports, personal_changed, server_changed| {
@@ -2220,16 +2554,29 @@ mod tests {
     fn server_lock_allows_personal_only_change_and_same_value_no_op() {
         let directory = TestDirectory::new();
         let state = DesktopInterconnectNetworkState::open(directory.0.clone()).expect("state");
+        let (old_personal, server) = distinct_free_ports();
+        let initial = state.update(
+            &InterconnectNetworkSettingsUpdateRequest {
+                expected_revision: 1,
+                personal_device_port: old_personal,
+                circle_server_port: server,
+                listen_scope: Some(InterconnectListenScope::LoopbackOnly),
+            },
+            unlocked,
+            allow_firewall_cleanup,
+            |_, _| {},
+        ).expect("start with loopback before locking the server port");
         let mut personal = free_port();
-        while personal == INTERCONNECT_DEFAULT_SERVER_PORT {
+        while personal == old_personal || personal == server {
             personal = free_port();
         }
         let updated = state
             .update(
                 &InterconnectNetworkSettingsUpdateRequest {
-                    expected_revision: 1,
+                    expected_revision: initial.revision,
                     personal_device_port: personal,
-                    circle_server_port: INTERCONNECT_DEFAULT_SERVER_PORT,
+                    circle_server_port: server,
+                    listen_scope: None,
                 },
                 || {
                     Ok(InterconnectPortLocks {
@@ -2241,7 +2588,8 @@ mod tests {
                 |_, _| {},
             )
             .expect("personal-only update");
-        assert_eq!(updated.revision, 2);
+        assert_eq!(updated.revision, initial.revision + 1);
+        assert_eq!(updated.circle_server_port, server);
 
         let no_op = state
             .update(
@@ -2249,6 +2597,7 @@ mod tests {
                     expected_revision: updated.revision,
                     personal_device_port: updated.personal_device_port,
                     circle_server_port: updated.circle_server_port,
+                    listen_scope: None,
                 },
                 || {
                     Ok(InterconnectPortLocks {
@@ -2283,6 +2632,7 @@ mod tests {
                     expected_revision: 1,
                     personal_device_port: personal,
                     circle_server_port: server,
+                    listen_scope: Some(InterconnectListenScope::LoopbackOnly),
                 },
                 unlocked,
                 allow_firewall_cleanup,
@@ -2297,6 +2647,7 @@ mod tests {
                     expected_revision: 1,
                     personal_device_port: personal,
                     circle_server_port: server,
+                    listen_scope: None,
                 },
                 unlocked,
                 allow_firewall_cleanup,
@@ -2369,7 +2720,7 @@ mod tests {
         .expect("second state");
 
         first
-            .with_ports(|_ports| {
+            .with_listen_settings(|_settings| {
                 assert_eq!(second.ports_snapshot(), Err("interconnect.network.busy"));
                 Ok(())
             })
@@ -2418,7 +2769,7 @@ mod tests {
         // The transaction lock is separate from the settings/listener lease,
         // so listener restart can still read the newly persisted ports.
         first
-            .with_ports(|_| Ok(()))
+            .with_listen_settings(|_| Ok(()))
             .expect("settings remain readable");
         drop(lease);
         second

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Check, CircleAlert, ListChecks, RefreshCw } from "lucide-react";
+import { Check, CircleAlert, ListChecks, RefreshCw, Settings, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   type BackgroundStartupObservation,
@@ -18,7 +18,8 @@ const COMPLETE_FADE_MS = 180;
 export function DesktopStartupStatus({
   personId,
   reduceMotion,
-}: Readonly<{ personId: string; reduceMotion: boolean }>) {
+  openModelSettings,
+}: Readonly<{ personId: string; reduceMotion: boolean; openModelSettings: (() => void) | null }>) {
   const [observation, setObservation] = useState(initialBackgroundStartupObservation);
   const refresh = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -39,6 +40,7 @@ export function DesktopStartupStatus({
   return (
     <DesktopStartupStatusView
       observation={observation}
+      openModelSettings={openModelSettings}
       refresh={() => refresh.current?.()}
       reduceMotion={reduceMotion}
     />
@@ -48,10 +50,12 @@ export function DesktopStartupStatus({
 export function DesktopStartupStatusView({
   observation,
   refresh,
+  openModelSettings,
   reduceMotion = false,
 }: Readonly<{
   observation: BackgroundStartupObservation;
   refresh: () => void;
+  openModelSettings?: (() => void) | null;
   reduceMotion?: boolean;
 }>) {
   const generation = observation.snapshot?.generation ?? null;
@@ -59,6 +63,7 @@ export function DesktopStartupStatusView({
   const rows = backgroundStartupProgress(observation);
   const { planned, ready, waiting } = summarizeStartup(rows);
   const [dismissedGeneration, setDismissedGeneration] = useState<number | null>(null);
+  const [closedHint, setClosedHint] = useState<number | null>(null);
   const [fadingGeneration, setFadingGeneration] = useState<number | null>(null);
   // An absent or older snapshot is not evidence of a new run after dismissal.
   const dismissed = dismissedGeneration !== null &&
@@ -87,12 +92,18 @@ export function DesktopStartupStatusView({
   if (dismissed) return null;
   const complete = completionGeneration !== null;
   const knownBlock = rows.some(({ status }) => status === "failed" || status === "unavailable" || status === "repair");
+  // Dismissing the hint must never suppress a failure or a new startup.
+  const configurationOnly = observed && ready + 1 === planned &&
+    observation.snapshot?.stages.workbench === "configuration_only";
+  if (configurationOnly && closedHint === generation) return null;
   let status = "后台启动状态待确认";
   if (complete) status = "已完成加载";
   else if (knownBlock) status = "部分后台服务未就绪";
   else if (rows.some(({ status }) => status === "loading")) status = "后台正在加载";
   else if (waiting > 0) status = "后台等待启动";
-  const StatusIcon = complete ? Check : knownBlock ? CircleAlert : ListChecks;
+  else if (configurationOnly) status = "工作台已启动，待配置对话模型";
+  const StatusIcon = complete ? Check : knownBlock ? CircleAlert : configurationOnly ? Settings : ListChecks;
+  const progress = <StartupProgress observed={observed} rows={rows} label="后台加载顺序" />;
 
   return (
     <section
@@ -103,7 +114,7 @@ export function DesktopStartupStatusView({
     >
       <header className="desktop-startup-status-heading">
         <p role="status"><StatusIcon size={16} aria-hidden="true" />{status}</p>
-        {complete ? null : (
+        {!complete && (
           <button
             type="button"
             aria-label="刷新加载状态"
@@ -113,10 +124,21 @@ export function DesktopStartupStatusView({
             <RefreshCw size={15} aria-hidden="true" />
           </button>
         )}
+        {configurationOnly && (
+          <button type="button" aria-label="关闭配置提示" title="关闭配置提示" onClick={() => setClosedHint(generation)}>
+            <X size={16} aria-hidden="true" />
+          </button>
+        )}
       </header>
-      {complete ? null : (
-        <StartupProgress observed={observed} rows={rows} label="后台加载顺序" />
-      )}
+      {configurationOnly ? (
+        <div className="desktop-startup-configuration">
+          {openModelSettings && <button type="button" onClick={openModelSettings}>配置对话模型</button>}
+          <details>
+            <summary>启动详情</summary>
+            {progress}
+          </details>
+        </div>
+      ) : complete ? null : progress}
     </section>
   );
 }

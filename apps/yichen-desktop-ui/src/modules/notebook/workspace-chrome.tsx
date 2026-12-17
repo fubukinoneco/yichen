@@ -15,6 +15,7 @@ import {
   Columns3,
   Eraser,
   Eye,
+  FileInput,
   FilePlus2,
   FileText,
   FolderOpen,
@@ -1220,6 +1221,7 @@ export interface LibrarySurfaceProps {
   onRetryTemplates: () => void;
   onOpenDoc: (id: string) => void;
   onNew: (templateId?: string) => void;
+  onImportFile?: (() => void) | undefined;
   onOpenSnapshot: () => void;
   onOpenOriginalSource: () => void;
   openingOriginalSource: boolean;
@@ -1468,6 +1470,7 @@ export function LibrarySurface({
   onRetryTemplates,
   onOpenDoc,
   onNew,
+  onImportFile,
   onOpenSnapshot,
   onOpenOriginalSource,
   openingOriginalSource,
@@ -1523,6 +1526,7 @@ export function LibrarySurface({
     [templates, templateQuery],
   );
   const fileCommands = <div className="library-surface-actions" role="group" aria-label="文档库命令">
+    {onImportFile && <LibraryCommand icon={FileInput} label="导入文件" disabled={loading || openingOriginalSource} onClick={onImportFile} />}
     <LibraryCommand icon={Upload} label="导入原生文档副本" disabled={loading} onClick={onOpenSnapshot} />
     <LibraryCommand icon={FolderOpen} label="打开原文件" disabled={loading || openingOriginalSource} onClick={onOpenOriginalSource} />
   </div>;

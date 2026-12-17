@@ -49,6 +49,7 @@ sha2 = "0.10"
 tauri = { version = "2.11.3", features = ["tray-icon", "unstable"] }
 tauri-plugin-autostart = "=2.5.1"
 tauri-plugin-dialog = "=2.7.1"
+tempfile = "=3.27.0"
 tokio = { version = "1.52.3", features = ["sync", "time"] }
 yichen-contracts = { path = "../../../crates/yichen-contracts" }
 yichen-components = { path = "../../../crates/yichen-components" }
@@ -71,6 +72,7 @@ yichen-managed-sidecar = { path = "../../../crates/yichen-managed-sidecar" }
 yichen-mod-store = { path = "../../../crates/yichen-mod-store" }
 yichen-notebook = { path = "../../../crates/yichen-notebook" }
 yichen-platform-windows = { path = "../../../crates/yichen-platform-windows" }
+yichen-process-native = { path = "../../../crates/yichen-process-native" }
 yichen-postgres-runtime = { path = "../../../crates/yichen-postgres-runtime" }
 yichen-runtime = { path = "../../../crates/yichen-runtime" }
 yichen-maintenance = { path = "../../yichen-maintenance" }

@@ -1,6 +1,5 @@
-// Normal account/TLS file metadata routes. No network byte task is created.
-// Current mapped/loc rules replace this fixture's historical publication setup;
-// its historical pass is not evidence for the new model.
+// Normal account/TLS file metadata routes. The mapped source is seeded only
+// in the isolated fixture DB; no OS drive mapping or byte task is created.
 use super::*;
 use serde::{de::DeserializeOwned, Serialize};
 use yichen_contracts::{
@@ -12,9 +11,11 @@ use yichen_contracts::{
     ServerFileAction, ServerFileAuthorizationRule, WorkspaceFixedModuleKind,
     WorkspaceModuleServiceMode, WorkspacePageAvailability, LOCAL_FILE_REMOTE_PAGE_MAX,
 };
+use yichen_server::ServerAuthorizationError;
 
 const ROOT_ID: &str = "metadata-source";
-const ROOT_NAME: &str = "Shared root";
+const ROOT_NAME: &str = "Source root";
+const BROWSE_NAME: &str = "Shared browse";
 const READ_NAME: &str = "Shared reading";
 const CREATE_NAME: &str = "Shared inbox";
 
@@ -22,10 +23,13 @@ struct Inputs {
     initialize: String,
     initialize_trace: String,
     configure: String,
+    publish_browse: String,
     publish_read: String,
     publish_create: String,
     publish_hidden: String,
     publish_root: String,
+    reject_root_rule: String,
+    reject_root_rule_trace: String,
     allow: String,
     allow_trace: String,
     deny: String,
@@ -43,10 +47,18 @@ impl Inputs {
             .unwrap()
             .trace_id,
             configure: ipc::random_hex(16).unwrap(),
+            publish_browse: ipc::random_hex(16).unwrap(),
             publish_read: ipc::random_hex(16).unwrap(),
             publish_create: ipc::random_hex(16).unwrap(),
             publish_hidden: ipc::random_hex(16).unwrap(),
             publish_root: ipc::random_hex(16).unwrap(),
+            reject_root_rule: ipc::random_hex(16).unwrap(),
+            reject_root_rule_trace: TraceContext::root(
+                ipc::random_hex(16).unwrap(),
+                ipc::random_hex(8).unwrap(),
+            )
+            .unwrap()
+            .trace_id,
             allow: ipc::random_hex(16).unwrap(),
             allow_trace: TraceContext::root(
                 ipc::random_hex(16).unwrap(),
@@ -66,9 +78,11 @@ impl Inputs {
         // These synthetic refs prove grammar only. The test never uses them as
         // runtime grants, sessions or filesystem capabilities.
         for (operation, name) in [
+            (&inputs.publish_browse, BROWSE_NAME),
             (&inputs.publish_read, READ_NAME),
             (&inputs.publish_create, CREATE_NAME),
             (&inputs.publish_hidden, "Hidden bookmark"),
+            (&inputs.publish_root, ROOT_NAME),
         ] {
             LocalFileDirectoryBindingRequest {
                 operation_id: operation.clone(),
@@ -79,14 +93,6 @@ impl Inputs {
             .validate()
             .unwrap();
         }
-        LocalFileDirectoryBindingRequest {
-            operation_id: inputs.publish_root.clone(),
-            directory_ref: "a".repeat(64),
-            expected_revision: "b".repeat(64),
-            display_name: ROOT_NAME.into(),
-        }
-        .validate()
-        .unwrap();
         let workspace = "1".repeat(32);
         let session = "2".repeat(32);
         page_request(&workspace, &session)
@@ -535,7 +541,13 @@ fn real_host_account_tls_file_service_cold_page_and_current_actor_metadata() {
         "b",
         &program,
     );
+    // Serving local_files must not require a writable conversation media cache.
+    let media_cache = host.scope.profile.paths().personal_workspace_directory()
+        .join("conversation-media-snapshots");
+    assert!(media_cache.parent().unwrap().canonicalize().unwrap().starts_with(&root));
+    fs::File::create_new(&media_cache).unwrap();
     let (initialized, context) = start_host(&host, &root);
+    assert!(media_cache.is_file());
     let local_owner = TrustedLocalOwnerContext::from_trusted_host(
         initialized.workspace.workspace_id.clone(),
         host.scope.native.owner_person_id.clone(),
@@ -604,7 +616,7 @@ fn real_host_account_tls_file_service_cold_page_and_current_actor_metadata() {
     let lifecycle = domain.manager.native_lifecycle();
     let files = root.join("owned-files");
     fs::create_dir(&files).unwrap();
-    for name in ["reading", "inbox", "hidden", "unpublished"] {
+    for name in ["browse", "reading", "inbox", "hidden", "unpublished"] {
         fs::create_dir(files.join(name)).unwrap();
     }
     fs::write(
@@ -662,20 +674,14 @@ fn real_host_account_tls_file_service_cold_page_and_current_actor_metadata() {
             .unwrap()
             .clone()
     };
-    let mut targets = Vec::new();
-    for (name, operation, display) in [
-        ("reading", &inputs.publish_read, READ_NAME),
-        ("inbox", &inputs.publish_create, CREATE_NAME),
-        ("hidden", &inputs.publish_hidden, "Hidden bookmark"),
-    ] {
-        let entry = selected(name);
+    let register = |entry: &LocalFileEntryView, operation: &str, display: &str| {
         let receipt = tauri::async_runtime::block_on(
             crate::local_file_commands::local_files_register_directory_binding(
                 host.app.handle().clone(),
                 LocalFileDirectoryBindingRequest {
-                    operation_id: operation.clone(),
-                    directory_ref: entry.entry_ref,
-                    expected_revision: entry.revision,
+                    operation_id: operation.into(),
+                    directory_ref: entry.entry_ref.clone(),
+                    expected_revision: entry.revision.clone(),
                     display_name: display.into(),
                 },
             ),
@@ -686,26 +692,19 @@ fn real_host_account_tls_file_service_cold_page_and_current_actor_metadata() {
             receipt.catalog_state,
             LocalFileDirectoryCatalogState::Confirmed
         );
-        targets.push(receipt.target.unwrap());
-    }
-    let root_receipt = tauri::async_runtime::block_on(
-        crate::local_file_commands::local_files_register_directory_binding(
-            host.app.handle().clone(),
-            LocalFileDirectoryBindingRequest {
-                operation_id: inputs.publish_root.clone(),
-                directory_ref: owner_root.entry_ref.clone(),
-                expected_revision: owner_root.revision.clone(),
-                display_name: ROOT_NAME.into(),
-            },
-        ),
-    )
-    .unwrap();
-    assert_eq!(root_receipt.effect.state, LocalFileEffectState::Applied);
-    assert_eq!(
-        root_receipt.catalog_state,
-        LocalFileDirectoryCatalogState::Confirmed
+        receipt.target.unwrap()
+    };
+    let owner_browse = selected("browse");
+    let owner_reading = selected("reading");
+    let browse_target = register(&owner_browse, &inputs.publish_browse, BROWSE_NAME);
+    let reading_target = register(&owner_reading, &inputs.publish_read, READ_NAME);
+    let inbox_target = register(&selected("inbox"), &inputs.publish_create, CREATE_NAME);
+    let hidden_target = register(
+        &selected("hidden"),
+        &inputs.publish_hidden,
+        "Hidden bookmark",
     );
-    let root_target = root_receipt.target.unwrap();
+    let root_target = register(&owner_root, &inputs.publish_root, ROOT_NAME);
     assert_eq!(
         root_target.root_security_generation, binding.security_generation,
         "root-directory registration does not rebind the physical source or invalidate its children"
@@ -715,25 +714,59 @@ fn real_host_account_tls_file_service_cold_page_and_current_actor_metadata() {
     let current = authorization
         .load_member_authorization(&actor, &member_id, ipc::unix_time_ms().unwrap())
         .unwrap();
+
+    // The obsolete root-only grant has valid wire syntax but is not legal for
+    // a current loc binding. Reject it without changing the member revision.
+    let mut invalid = current.snapshot.clone();
+    invalid.file_rules.push(rule(
+        "non-inheriting-root",
+        &root_target,
+        vec![ServerFileAction::List],
+        vec![],
+        false,
+    ));
+    invalid.validate().unwrap();
+    assert_eq!(
+        authorization
+            .write(
+                &actor,
+                &ServerAuthorizationWriteRequest {
+                    operation_id: inputs.reject_root_rule.clone(),
+                    trace_id: inputs.reject_root_rule_trace.clone(),
+                    mutation: ServerAuthorizationMutation::EditMember {
+                        member_id: member_id.clone(),
+                        expected_revision: current.revision,
+                        snapshot: invalid,
+                    },
+                },
+                ipc::unix_time_ms().unwrap(),
+            )
+            .err(),
+        Some(ServerAuthorizationError::Denied),
+        "loc rules cannot grant List to the source root without inheritance"
+    );
+
+    // Keep List grants on sibling subtrees. Granting the source root would
+    // fold reading into its ancestor entry and disclose the create-only inbox.
     let mut snapshot = current.snapshot;
     snapshot.file_rules.extend([
         rule(
-            "root-discovery",
-            &root_target,
+            "browse",
+            &browse_target,
             vec![ServerFileAction::List],
             vec![],
-            false,
+            true,
         ),
         rule(
             "reading",
-            &targets[0],
+            &reading_target,
             vec![ServerFileAction::List, ServerFileAction::ReadPreview],
             vec![],
             true,
         ),
         rule(
             "inbox-create-only",
-            &targets[1],
+            &inbox_target,
             vec![ServerFileAction::CreateFile],
             vec![],
             true,
@@ -765,9 +798,7 @@ fn real_host_account_tls_file_service_cold_page_and_current_actor_metadata() {
         .map(|entry| entry.display_name.as_str())
         .collect();
     names.sort();
-    // The latest product rule replaces the old create-only bookmark contract:
-    // without List, an inbox is neither discoverable nor enterable.
-    let mut expected = vec![ROOT_NAME, READ_NAME];
+    let mut expected = vec![BROWSE_NAME, READ_NAME];
     expected.sort();
     assert_eq!(names, expected);
     assert!(entries
@@ -805,46 +836,37 @@ fn real_host_account_tls_file_service_cold_page_and_current_actor_metadata() {
         Some("local_files.denied".into()),
         "ordinary discovery never exposes management targets"
     );
-    let reading_selector = LocalFilePublishedEntrySelector::Directory {
-        directory_anchor: targets[0].directory_anchor.clone(),
+    let selector_for = |target: &LocalFileDirectoryTarget| {
+        LocalFilePublishedEntrySelector::Directory {
+            directory_anchor: target.directory_anchor.clone(),
+        }
     };
-    let inbox_selector = LocalFilePublishedEntrySelector::Directory {
-        directory_anchor: targets[1].directory_anchor.clone(),
-    };
-    for (selector, alias, owner_ref) in [
-        (
-            LocalFilePublishedEntrySelector::Directory {
-                directory_anchor: root_target.directory_anchor.clone(),
-            },
-            ROOT_NAME,
-            owner_root.entry_ref.clone(),
-        ),
-        (
-            reading_selector.clone(),
-            READ_NAME,
-            selected("reading").entry_ref,
-        ),
-    ] {
+    let [_, reading] = [
+        (BROWSE_NAME, &browse_target, &owner_browse.entry_ref),
+        (READ_NAME, &reading_target, &owner_reading.entry_ref),
+    ]
+    .map(|(alias, target, owner_ref)| {
+        let published = entries
+            .entries
+            .iter()
+            .find(|entry| entry.display_name == alias)
+            .unwrap();
+        assert_eq!(published.selector, selector_for(target));
         let entry: LocalFileEntryView = read(
             &member,
             &mut known,
             file_service::ENTER_PUBLISHED_ENTRY,
-            LocalFileEnterPublishedEntryRequest { selector },
+            LocalFileEnterPublishedEntryRequest {
+                selector: published.selector.clone(),
+            },
         );
         assert_eq!(entry.display_name, alias);
         assert_ne!(
-            entry.entry_ref, owner_ref,
+            &entry.entry_ref, owner_ref,
             "explicit enter issues the actual member's new ref, never borrows owner capability"
         );
-    }
-    let reading: LocalFileEntryView = read(
-        &member,
-        &mut known,
-        file_service::ENTER_PUBLISHED_ENTRY,
-        LocalFileEnterPublishedEntryRequest {
-            selector: reading_selector,
-        },
-    );
+        entry
+    });
     let listing: LocalFileListPage = read(
         &member,
         &mut known,
@@ -858,34 +880,40 @@ fn real_host_account_tls_file_service_cold_page_and_current_actor_metadata() {
             &member,
             &mut known,
             file_service::LIST,
-            list_request(&selected("reading").entry_ref)
+            list_request(&owner_reading.entry_ref)
         )
         .err()
         .map(|error| error.code),
         Some("local_files.denied".into()),
         "another actor's valid native ref stays denied"
     );
-    assert_eq!(
-        invoke_file(
-            &member,
-            &mut known,
-            file_service::ENTER_PUBLISHED_ENTRY,
-            LocalFileEnterPublishedEntryRequest {
-                selector: inbox_selector
-            }
-        )
-        .err()
-        .map(|error| error.code),
-        Some("local_files.denied".into()),
-        "CreateFile alone is neither visibility nor entry/List authority"
-    );
+    for (target, reason) in [
+        (&inbox_target, "CreateFile alone does not authorize entry"),
+        (&root_target, "child rules do not authorize entry to the source root"),
+        (&hidden_target, "registering a directory does not authorize entry"),
+    ] {
+        assert_eq!(
+            invoke_file(
+                &member,
+                &mut known,
+                file_service::ENTER_PUBLISHED_ENTRY,
+                LocalFileEnterPublishedEntryRequest {
+                    selector: selector_for(target),
+                }
+            )
+            .err()
+            .map(|error| error.code),
+            Some("local_files.denied".into()),
+            "{reason}"
+        );
+    }
     let current = authorization
         .load_member_authorization(&actor, &member_id, ipc::unix_time_ms().unwrap())
         .unwrap();
     let mut snapshot = current.snapshot;
     snapshot.file_rules.push(rule(
         "reading-deny",
-        &targets[0],
+        &reading_target,
         vec![],
         vec![ServerFileAction::List, ServerFileAction::ReadPreview],
         true,
@@ -910,10 +938,9 @@ fn real_host_account_tls_file_service_cold_page_and_current_actor_metadata() {
         entries_request(),
     );
     assert_eq!(after.entries.len(), 1);
-    assert!(!after
-        .entries
-        .iter()
-        .any(|entry| entry.display_name == READ_NAME));
+    assert_eq!(after.entries[0].display_name, BROWSE_NAME);
+    assert_eq!(after.entries[0].selector, selector_for(&browse_target));
+    assert!(after.next_after.is_none());
     assert_eq!(
         invoke_file(
             &member,
@@ -981,10 +1008,12 @@ fn real_host_account_tls_file_service_cold_page_and_current_actor_metadata() {
     fs::write(root.join("file-service-results.json"), serde_json::to_vec_pretty(&json!({
         "started_at_unix_ms": started, "ended_at_unix_ms": ended,
         "scope": "actual no-window Wry/account/pinned TLS + production file worker; metadata only",
+        "source_fixture": "owned local subtree; mapped kind seeded in isolated test DB, no OS drive mapping",
         "cold_login_page_factory_calls": 0, "cold_login_page_catalog_dispatches": 0, "cold_file_lifecycle_tokens": 0,
         "legacy_cap_auth_page_typed_compatible": true, "unnegotiated_metadata_denied": true,
         "empty_entries_initialize_once": true, "total_factory_calls": counts.0, "total_catalog_dispatches": counts.1,
-        "published_public_aliases": expected, "root_and_child_refs_actor_bound": true, "create_only_enter_without_list": true,
+        "published_public_aliases": expected, "public_directory_refs_actor_bound": true, "non_recursive_loc_rule_denied": true,
+        "create_only_hidden_and_enter_denied": true, "ungranted_source_root_hidden_and_enter_denied": true,
         "ordinary_targets_denied": true, "current_deny_hides_entry_and_refused_list": true, "canonical_byte_tasks": 0,
         "account_memory_calls": account_memory_calls, "provider_started": false, "source_epoch_change_denied": true,
         "native_actual_exit_before_owned_pg_stop": lifecycle.actual_exit(), "pg_pidfile_after_stop": false,

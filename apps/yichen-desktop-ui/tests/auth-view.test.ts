@@ -118,6 +118,16 @@ test("new identity confirmation compares the exact password and never enters a c
   assert.equal(appSource.match(/setPassphrase\(""\);/g)?.length, appSource.match(/setPassphraseConfirmation\(""\);/g)?.length);
 });
 
+test("new identity creation has a distinct affirmative action before the native call", () => {
+  assert.match(appSource, /if \(!creationConfirmation\) void submitIdentity\(false\)/);
+  assert.match(
+    appSource,
+    /if \(!confirmedCreation\) \{\s*setError\(null\);\s*setCreationConfirmation\(true\);\s*return;/,
+  );
+  assert.equal(appSource.match(/submitIdentity\(true\)/g)?.length, 1);
+  assert.match(appSource, /data-confirm="true" onClick=\{\(\) => dismiss\(onConfirm\)\}[\s\S]*?>\s*从未注册，创建身份/u);
+});
+
 test("credential resource exhaustion is distinct from generic unavailable storage", () => {
   assert.equal(
     authErrorMessage("identity.device_secret_store_resource_exhausted"),

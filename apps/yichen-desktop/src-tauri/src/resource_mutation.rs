@@ -958,7 +958,7 @@ impl ResourceMutationOwnerPort for DesktopMutationOwnerPort {
                     expected_control_revision: *expected_control_revision,
                     action: ResourceManagerIndexControlAction::Cancel,
                 };
-                let receipt = match self.store.apply_index_batch_control(
+                let receipt = match self.store.apply_structure_index_batch_control(
                     &self.owner_id,
                     &request,
                     self.now_unix_ms,
@@ -995,6 +995,9 @@ impl ResourceMutationOwnerPort for DesktopMutationOwnerPort {
                         } else {
                             return Err("resource.mutation.stage1_subject_changed");
                         }
+                    }
+                    Err(error) if error.invariant_code() == Some("resource.index_legacy_cancel_unconfirmed") => {
+                        return Err("resource.index_legacy_cancel_unconfirmed");
                     }
                     Err(_) => return Err("resource.mutation.stage1_owner_failed"),
                 };

@@ -18,6 +18,8 @@ const KEEP_DAYS: u64 = 7;
 const MAX_RECORD_BYTES: usize = 2 * 1024;
 const MAX_DAY_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PENDING_BEICHEN_FAILURES: usize = 64;
+const BEICHEN_SLOT_WARNING_INTERVAL: Duration = Duration::from_secs(30);
+pub(super) const BEICHEN_ORDINARY_SLOTS_EXHAUSTED: &str = "beichen.ordinary_request_slots_exhausted";
 const PERIODIC_FAILURE_REPORT_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 const LOG_UNAVAILABLE: &str = "yichen.support_log_unavailable";
@@ -36,14 +38,36 @@ pub(crate) fn process_log() -> Option<&'static DesktopSupportLog> {
     PROCESS_LOG.get()
 }
 
-pub(super) fn beichen_request_operation_allowed(operation: &str) -> bool {
+fn beichen_request_operation_name_allowed(operation: &str) -> bool {
     crate::beichen::is_framework_background_operation(operation)
         || crate::beichen::is_formal_background_operation(operation)
-        || matches!(
-            operation,
-            "system.health" | "health" | "beichen_task" | "component_task" | "resource_task"
-                | "llm_task" | "llm_run" | "llm_control" | "repair_control" | "other"
-        )
+        || yichen_managed_sidecar::beichen_ordinary_diagnostic_operation_allowed(operation)
+}
+
+fn beichen_request_operation_class_allowed(operation: &str) -> bool {
+    matches!(
+        operation,
+        "health" | "beichen_task" | "component_task" | "resource_task" | "llm_task"
+            | "llm_run" | "llm_control" | "repair_control" | "other"
+    )
+}
+
+pub(super) fn beichen_request_operation_allowed(operation: &str) -> bool {
+    operation == "system.health"
+        || beichen_request_operation_name_allowed(operation)
+        || beichen_request_operation_class_allowed(operation)
+}
+
+pub(super) fn beichen_request_error_kind_allowed(kind: &str) -> bool {
+    matches!(
+        kind,
+        "request_timed_out" | "health_check_timed_out" | "health_check_failed"
+            | "protocol_timed_out" | "protocol_disconnected" | "protocol_failed"
+            | "protocol_frame_too_large" | "not_running" | "process_containment_failed"
+            | "process_id_mismatch" | "authentication_failed" | "random_unavailable"
+            | "bootstrap_protocol_mismatch" | "bootstrap_state_invalid"
+            | "bootstrap_control_protocol_invalid" | "shutdown_failed" | "shutdown_timed_out"
+    )
 }
 
 pub(crate) fn register_process_workbench_log(log: DesktopSupportLog) {
@@ -90,7 +114,7 @@ struct SupportLog {
     domain: SupportLogDomain,
     directory: PathBuf,
     state: Mutex<LogState>,
-    beichen_failures: Mutex<VecDeque<BeichenRequestFailureEvidence>>,
+    beichen_failures: Mutex<PendingBeichenRequestFailures>,
     catalog_reads: Mutex<VecDeque<CatalogReadEvidence>>,
 }
 
@@ -106,6 +130,12 @@ struct CatalogReadEvidence {
     availability_revision: Option<u64>,
 }
 
+#[derive(Default)]
+struct PendingBeichenRequestFailures {
+    events: VecDeque<BeichenRequestFailureEvidence>,
+    last_slot_warning_at: Option<Instant>,
+}
+
 struct BeichenRequestFailureEvidence {
     observed_at: DateTime<Utc>,
     phase: &'static str,
@@ -114,6 +144,8 @@ struct BeichenRequestFailureEvidence {
     request_sequence: u64,
     elapsed_ms: u64,
     request_timeout_ms: Option<u64>,
+    outcome: Option<&'static str>,
+    error_kind: Option<String>,
 }
 
 #[derive(Default)]
@@ -465,7 +497,10 @@ impl WorkbenchOperation {
             | "conversation.framework.project.list"
             | "conversation.framework.project.usage"
             | "conversation.framework.session.list"
+            | "conversation.framework.session.link.copy"
+            | "conversation.framework.session.link.resolve"
             | "conversation.framework.session.sidebar"
+            | "conversation.framework.session.history.read"
             | "conversation.framework.agent.view"
             | "conversation.framework.plugin.list"
             | "conversation.framework.plugin.import.preview"
@@ -565,6 +600,8 @@ enum SupportEvent<'a> {
         stage: &'static str,
         outcome: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
+        argument_checks: Option<&'a Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         trace_id: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error_code: Option<&'a str>,
@@ -583,6 +620,12 @@ enum SupportEvent<'a> {
         elapsed_ms: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         request_timeout_ms: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        outcome: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error_kind: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error_code: Option<&'static str>,
     },
     Scheduler {
         operation: SchedulerOperation,
@@ -627,7 +670,7 @@ impl DesktopSupportLog {
             domain,
             directory: logs_directory.join(domain.directory_name()).join("support"),
             state: Mutex::new(LogState::default()),
-            beichen_failures: Mutex::new(VecDeque::new()),
+            beichen_failures: Mutex::new(PendingBeichenRequestFailures::default()),
             catalog_reads: Mutex::new(VecDeque::new()),
         }))
     }
@@ -845,6 +888,8 @@ impl DesktopSupportLog {
             drop(state);
             self.record(SupportEvent::WorkbenchConversationObservation {
                 turn_id, stage, outcome, trace_id: Some(trace_id).filter(|value| lower_hex(value, 32)), error_code: code,
+                argument_checks: payload.get("argument_checks")
+                    .filter(|checks| stage == "terminal" && valid_argument_checks(checks)),
             });
         }
     }
@@ -864,11 +909,19 @@ impl DesktopSupportLog {
         if self.0.domain != SupportLogDomain::Framework {
             return;
         }
-        let phase = match event.get("phase").and_then(Value::as_str) {
-            Some("background_response_deadline") => "background_response_deadline",
-            Some("ordinary_response_deadline") => "ordinary_response_deadline",
-            Some("health_finished") if event.get("outcome").and_then(Value::as_str) == Some("failed") => {
-                "health_finished"
+        let (phase, outcome) = match (
+            event.get("phase").and_then(Value::as_str),
+            event.get("outcome").and_then(Value::as_str),
+        ) {
+            (Some("background_response_deadline"), _) => ("background_response_deadline", None),
+            (Some("ordinary_response_deadline"), _) => ("ordinary_response_deadline", None),
+            (Some("ordinary_unresolved_limit"), _) => ("ordinary_unresolved_limit", None),
+            (Some("health_finished"), Some("failed")) => ("health_finished", None),
+            (Some("ordinary_revalidation_finished"), Some("succeeded")) => {
+                ("ordinary_revalidation_finished", Some("succeeded"))
+            }
+            (Some("ordinary_revalidation_finished"), Some("failed")) => {
+                ("ordinary_revalidation_finished", Some("failed"))
             }
             _ => return,
         };
@@ -877,9 +930,9 @@ impl DesktopSupportLog {
             _ => event
                 .get("operation")
                 .and_then(Value::as_str)
-                .filter(|name| beichen_request_operation_allowed(name))
+                .filter(|name| beichen_request_operation_name_allowed(name))
                 .or_else(|| event.get("operation_class").and_then(Value::as_str)
-                    .filter(|name| beichen_request_operation_allowed(name))),
+                    .filter(|name| beichen_request_operation_class_allowed(name))),
         };
         let (Some(operation), Some(worker_generation), Some(request_sequence), Some(elapsed_ms)) = (
             operation,
@@ -889,10 +942,17 @@ impl DesktopSupportLog {
         ) else { return };
         // The pipe owner must never wait for log retention or disk I/O.
         let Ok(mut pending) = self.0.beichen_failures.try_lock() else { return };
-        if pending.len() == MAX_PENDING_BEICHEN_FAILURES {
-            pending.pop_front();
+        if phase == "ordinary_unresolved_limit" {
+            let now = Instant::now();
+            if pending.last_slot_warning_at.is_some_and(|last| now.duration_since(last) < BEICHEN_SLOT_WARNING_INTERVAL) {
+                return;
+            }
+            pending.last_slot_warning_at = Some(now);
         }
-        pending.push_back(BeichenRequestFailureEvidence {
+        if pending.events.len() == MAX_PENDING_BEICHEN_FAILURES {
+            pending.events.pop_front();
+        }
+        pending.events.push_back(BeichenRequestFailureEvidence {
             observed_at: Utc::now(),
             phase,
             operation: operation.to_owned(),
@@ -900,6 +960,12 @@ impl DesktopSupportLog {
             request_sequence,
             elapsed_ms,
             request_timeout_ms: event.get("request_timeout_ms").and_then(Value::as_u64),
+            outcome,
+            error_kind: event
+                .get("error_kind")
+                .and_then(Value::as_str)
+                .filter(|kind| outcome != Some("succeeded") && beichen_request_error_kind_allowed(kind))
+                .map(str::to_owned),
         });
     }
 
@@ -958,7 +1024,7 @@ impl DesktopSupportLog {
         // Use the existing maintenance tick without waiting for an event writer.
         if let Ok(mut state) = self.0.state.try_lock() {
             let failures = self.0.beichen_failures.try_lock().ok()
-                .map(|mut pending| std::mem::take(&mut *pending)).unwrap_or_default();
+                .map(|mut pending| std::mem::take(&mut pending.events)).unwrap_or_default();
             for failure in failures {
                 let _ = self.record_locked(&mut state, failure.observed_at, SupportEvent::BeichenRequestFailure {
                     phase: failure.phase,
@@ -967,6 +1033,9 @@ impl DesktopSupportLog {
                     request_sequence: failure.request_sequence,
                     elapsed_ms: failure.elapsed_ms,
                     request_timeout_ms: failure.request_timeout_ms,
+                    outcome: failure.outcome,
+                    error_kind: failure.error_kind.as_deref(),
+                    error_code: (failure.phase == "ordinary_unresolved_limit").then_some(BEICHEN_ORDINARY_SLOTS_EXHAUSTED),
                 });
             }
             let reads = self.0.catalog_reads.try_lock().ok()
@@ -1073,6 +1142,29 @@ pub(super) fn beichen_observation_allowed(stage: &str, reason: &str) -> bool {
             | "tools_invariant" | "browser_invariant" | "b3_invariant" | "projection_serialize"),
         _ => false,
     }
+}
+
+// Local support log only. Never serialize arbitrary model keys or a raw schema path.
+fn valid_argument_checks(value: &Value) -> bool {
+    let Some(map) = value.as_object().filter(|m| m.len() == 2) else { return false };
+    let Some(counts) = map.get("counts").and_then(Value::as_object) else { return false };
+    let Some(issues) = map.get("issues").and_then(Value::as_array) else { return false };
+    let group = |s: &str| matches!(s, "notes_export" | "notes_page" | "notes_other" | "window_note" | "engineering" | "other");
+    let count = |v: &Value| v.as_u64().is_some_and(|n| n <= 64);
+    !counts.is_empty() && counts.iter().all(|(key, vals)| group(key) &&
+        vals.as_array().is_some_and(|a| a.len() == 4 && a.iter().all(count))) &&
+        issues.len() <= 6 && issues.iter().all(|entry| {
+            let Some(row) = entry.as_array().filter(|a| a.len() == 4) else { return false };
+            row[0].as_str().is_some_and(|name| counts.contains_key(name)) &&
+            matches!(row[1].as_str(), Some("title" | "output_path" | "format" | "blocks" | "kind" |
+                "level" | "runs" | "text" | "style" | "label" | "rows" | "header_rows" | "column_weights" |
+                "items" | "marker" | "indent" | "rowspan" | "colspan" | "review_items" | "location" |
+                "source" | "sources" | "path" | "page" | "box" | "attachment_id" | "tool_refs" |
+                "note" | "action" | "command" | "root" | "other")) &&
+            matches!(row[2].as_str(), Some("array" | "object" | "string" | "integer" | "boolean" |
+                "required" | "additionalProperties" | "oneOf" | "enum" | "const" | "type" |
+                "constraint" | "size" | "json" | "schema")) && count(&row[3])
+        })
 }
 
 pub(super) fn known_workbench_observation_code(code: &str) -> bool {
@@ -1705,8 +1797,10 @@ mod tests {
             {"kind":"tool.state", "event_id":"3".repeat(32), "payload":{"turn_id":turn_id, "state":"failed",
                 "diagnostic_code":"conversation.framework.schedule_not_found", "arguments":"PRIVATE-ARGUMENTS"}},
             {"kind":"turn.state", "event_id":"4".repeat(32), "payload":{"turn_id":turn_id, "state":"failed",
+                "argument_checks":{"counts":{"notes_export":[0,1,0,1]},"issues":[["notes_export","output_path","required",2]]},
                 "code":"PRIVATE-CODE"}},
             {"kind":"turn.state", "event_id":"5".repeat(32), "payload":{"turn_id":"c".repeat(32), "state":"failed",
+                "argument_checks":{"counts":{"other":[0,1,0,0]},"issues":[["other","PRIVATE-PATH","required",1]]},
                 "code":"llm.interactive.response_invalid.tool_arguments_json", "arguments":"PRIVATE-ARGUMENTS"}},
         ]});
         workbench.record_workbench_conversation_events(&trace_id, &events);
@@ -1718,6 +1812,8 @@ mod tests {
         assert_eq!(rows[1]["error_code"], "conversation.framework.schedule_not_found");
         assert_eq!(rows[2]["stage"], "terminal");
         assert_eq!(rows[2]["outcome"], "failed");
+        assert_eq!(rows[2]["argument_checks"]["counts"]["notes_export"], json!([0,1,0,1]));
+        assert!(rows[3].get("argument_checks").is_none());
         assert_eq!(rows[3]["error_code"], "llm.interactive.response_invalid.tool_arguments_json");
         assert!(!text.contains("PRIVATE-"));
 
@@ -1733,7 +1829,7 @@ mod tests {
     }
 
     #[test]
-    fn beichen_request_failure_keeps_phase_and_approved_operation_without_payload() {
+    fn bc01_beichen_request_failure_keeps_phase_and_approved_operation_without_payload() {
         let fixture = TestLogs::new();
         let log = DesktopSupportLog::new(&fixture.0);
         let mut background = json!({
@@ -1759,6 +1855,85 @@ mod tests {
         assert_eq!(rows[0]["request_timeout_ms"], 5000);
         assert_eq!(rows[1]["operation"], "system.health");
         assert!(!text.contains("PRIVATE-"));
+    }
+
+    #[test]
+    fn bc01_beichen_ordinary_timeout_and_health_revalidation_are_distinct_and_correlated() {
+        let fixture = TestLogs::new();
+        let log = DesktopSupportLog::new(&fixture.0);
+        let mut request = json!({
+            "phase": "ordinary_response_deadline", "operation": "settings.prompt.read", "operation_class": "other",
+            "worker_generation": 3, "request_sequence": 51, "request_timeout_ms": 5000,
+            "elapsed_ms": 5004, "error_kind": "request_timed_out", "outcome": "failed",
+            "request_id": "private.sentinel", "payload": {"prompt": "private.sentinel"},
+        });
+        log.record_beichen_request_failure(&request);
+        request["phase"] = json!("ordinary_revalidation_finished");
+        request["error_kind"] = json!("protocol_disconnected");
+        log.record_beichen_request_failure(&request);
+
+        request["request_sequence"] = json!(52);
+        request["phase"] = json!("ordinary_response_deadline");
+        request["operation"] = json!("settings.work_mode.switch");
+        request["error_kind"] = json!("private.sentinel");
+        log.record_beichen_request_failure(&request);
+
+        request["phase"] = json!("ordinary_revalidation_finished");
+        request["outcome"] = json!("succeeded");
+        request["error_kind"] = json!("protocol_disconnected");
+        log.record_beichen_request_failure(&request);
+        request["outcome"] = json!("private.sentinel");
+        log.record_beichen_request_failure(&request);
+
+        request["phase"] = json!("ordinary_response_deadline");
+        request["request_sequence"] = json!(53);
+        request["operation"] = json!("framework.live_poll");
+        log.record_beichen_request_failure(&request);
+
+        log.maintain_retention();
+        let text = read_support_rows(&log);
+        let rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0]["phase"], "ordinary_response_deadline");
+        assert_eq!(rows[0]["operation"], "settings.prompt.read");
+        assert_eq!(rows[0]["error_kind"], "request_timed_out");
+        assert_eq!(rows[1]["phase"], "ordinary_revalidation_finished");
+        assert_eq!(rows[1]["outcome"], "failed");
+        assert_eq!(rows[1]["error_kind"], "protocol_disconnected");
+        for key in ["worker_generation", "request_sequence", "request_timeout_ms", "operation"] {
+            assert_eq!(rows[1][key], rows[0][key]);
+        }
+        assert_eq!(rows[2]["operation"], "other");
+        assert!(rows[2].get("error_kind").is_none());
+        assert_eq!(rows[3]["outcome"], "succeeded");
+        assert!(rows[3].get("error_kind").is_none());
+        assert_eq!(rows[4]["operation"], "framework.live_poll");
+        assert!(!text.contains("private.sentinel"));
+        assert!(!text.contains("settings.work_mode.switch"));
+    }
+
+    #[test]
+    fn bc01_beichen_ordinary_slot_pressure_is_safe_and_rate_limited_across_flushes() {
+        let fixture = TestLogs::new();
+        let log = DesktopSupportLog::new(&fixture.0);
+        let mut pressure = json!({
+            "phase": "ordinary_unresolved_limit", "operation": "settings.work_mode.switch",
+            "operation_class": "other", "worker_generation": 3, "request_sequence": 55,
+            "elapsed_ms": 0, "payload": "private.sentinel",
+        });
+        log.record_beichen_request_failure(&pressure);
+        log.maintain_retention();
+        pressure["request_sequence"] = json!(56);
+        log.record_beichen_request_failure(&pressure);
+        log.maintain_retention();
+        let text = read_support_rows(&log);
+        let row: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(row["phase"], "ordinary_unresolved_limit");
+        assert_eq!(row["error_code"], BEICHEN_ORDINARY_SLOTS_EXHAUSTED);
+        assert_eq!(row["request_sequence"], 55);
+        assert_eq!(row["operation"], "other");
+        assert!(!text.contains("private.sentinel"));
+        assert!(!text.contains("settings.work_mode.switch"));
     }
 
     #[test]

@@ -77,7 +77,7 @@ _DEFINITION = _object({
 }, ("title", "prompt", "target", "timing"))
 
 
-def action_schema(action):
+def action_schema(action, *, beichen=False):
     from copy import deepcopy
 
     def page_fields(limit):
@@ -124,6 +124,41 @@ def action_schema(action):
         "schedule_remove": _object(_SCHEDULE, _SCHEDULE),
         "schedule_receipt": _object({"operation_id": _ID}, ("operation_id",)),
     }
+    if beichen:
+        # The two hosts share this package, not their authority. In particular
+        # a Workbench model cannot disclose or submit its own pending cards.
+        card = {**_TARGET, "card_id": _ID}
+        queue = {**_TARGET, "expected_revision": _EPOCH}
+        entry = {**queue, "entry_id": _ID}
+        schema.update({
+            "cards": _object({**_TARGET, **page_fields(8)}, _TARGET),
+            "decide": _object({**card, "decision": {"enum": ["approve", "deny"]},
+                "reason": {"type": "string", "minLength": 1, "maxLength": 480}}, (*card, "decision")),
+            "answer": {
+                **_object({**card, "option_id": {"enum": ["a", "b", "c"]}, "text": _TEXT}, card),
+                "oneOf": [{"required": ["option_id"]}, {"required": ["text"]}],
+            },
+            "progress": {**_object({**_TARGET, "after_sequence": _EPOCH, "before_sequence": _REVISION,
+                                    "limit": page["limit"]}, _TARGET),
+                         "not": {"required": ["after_sequence", "before_sequence"]}},
+            "queue_list": _object({**_TARGET, **page}, _TARGET),
+            "queue_update": _object({**entry, "text": _TEXT}, (*entry, "text")),
+            "queue_remove": _object(entry, entry),
+            "queue_reorder": _object({**queue, "entry_ids": {
+                "type": "array", "items": _ID, "minItems": 1, "maxItems": 100, "uniqueItems": True,
+            }}, (*queue, "entry_ids")),
+        })
+        for name in ("send", "queue"):
+            schema[name]["properties"]["text"] = {"type": "string", "maxLength": _TEXT["maxLength"]}
+            schema[name]["properties"]["attachment_ids"] = {
+                "type": "array", "items": _ID, "maxItems": 4, "uniqueItems": True,
+            }
+            schema[name]["anyOf"] = [{"properties": {"text": _TEXT}},
+                {"required": ["attachment_ids"], "properties": {"attachment_ids": {"minItems": 1}}}]
+        schema["resume_queue"]["properties"].update(expected_turn_id=_ID, expected_turn_epoch=_ID)
+        schema["receipt"]["properties"]["before_sequence"] = _REVISION
+        schema["receipt"]["properties"]["action"]["enum"].extend(
+            ("decide", "answer", "queue_update", "queue_remove", "queue_reorder"))
     return deepcopy(schema[action])
 
 

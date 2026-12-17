@@ -66,6 +66,7 @@ def normalize_onebot_message(message: Any) -> tuple[Any, tuple[str, ...]]:
         # This flag is owned by successful server-side materialization.
         data.pop("beichen_materialized", None)
         data.pop("beichen_qq_attachment_reference_only", None)
+        data.pop("beichen_qq_current_document_sha256", None)
         url = data.get("url")
         if isinstance(url, str):
             try:

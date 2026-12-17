@@ -154,6 +154,7 @@ from .task_tool_transport import (
     PrivateTaskToolLoanRegistry,
     PrivateTaskToolRetirementResponse,
     build_sidecar_task_tool_attachment,
+    is_native_database_ocr_scope,
 )
 from .task_runtime_attachments import TrustedTaskToolAttachment
 from .request_failure_diagnostics import (
@@ -1106,6 +1107,9 @@ class WorkbenchV2SidecarRuntime:
                 cache.publish(candidate)
                 if prepared is not None:
                     self._publish_configuration_control(prepared, snapshot)
+            # A saved default can become selectable only after the first catalogue arrives.
+            # Release the publication guard before starting the host under admission.
+            self._activate_configured_chat()
         else:
             cache.publish(candidate)
 
@@ -1346,11 +1350,26 @@ class WorkbenchV2SidecarRuntime:
                 managed_tools = _merge_managed_non_web_tool_bundles(
                     managed_tools, engineering_bundle(checked_at_unix_ms=time.time_ns() // 1_000_000),
                 )
+            local_history_bundle = getattr(self._interactive_framework, "local_history_tool_bundle", None)
+            if callable(local_history_bundle):
+                from .production_config import _merge_managed_non_web_tool_bundles
+
+                managed_tools = _merge_managed_non_web_tool_bundles(managed_tools, local_history_bundle())
             window_note_bundle = getattr(self._interactive_framework, "window_note_bundle", None)
             if callable(window_note_bundle):
                 from .production_config import _merge_managed_non_web_tool_bundles
 
                 managed_tools = _merge_managed_non_web_tool_bundles(managed_tools, window_note_bundle())
+            design_bundle = getattr(self._interactive_framework, "design_tool_bundle", None)
+            if callable(design_bundle):
+                from .production_config import _merge_managed_non_web_tool_bundles
+
+                managed_tools = _merge_managed_non_web_tool_bundles(managed_tools, design_bundle())
+            public_media_bundle = getattr(self._interactive_framework, "public_media_tool_bundle", None)
+            if callable(public_media_bundle):
+                from .production_config import _merge_managed_non_web_tool_bundles
+
+                managed_tools = _merge_managed_non_web_tool_bundles(managed_tools, public_media_bundle())
             document_scope = getattr(self._interactive_framework, "native_document_scope", None)
             if callable(document_scope):
                 from .local_document_transport import LocalDocumentTransport, create_local_document_tool_bundle
@@ -1358,6 +1377,21 @@ class WorkbenchV2SidecarRuntime:
 
                 managed_tools = _merge_managed_non_web_tool_bundles(managed_tools,
                     create_local_document_tool_bundle(LocalDocumentTransport(self._host_gateway, scope=document_scope)))
+            desktop_capture_scope = getattr(self._interactive_framework, "native_desktop_capture_scope", None)
+            if callable(desktop_capture_scope):
+                from .conversation_computer_use import DesktopCaptureTransport, create_desktop_capture_bundle
+                from .production_config import _merge_managed_non_web_tool_bundles
+
+                managed_tools = _merge_managed_non_web_tool_bundles(managed_tools,
+                    create_desktop_capture_bundle(DesktopCaptureTransport(self._host_gateway, scope=desktop_capture_scope)))
+            image_scope = getattr(self._interactive_framework, "native_gpt_image_scope", None)
+            image_publish = getattr(self._interactive_framework, "publish_gpt_image_artifact", None)
+            if self._furnace is not None and callable(image_scope) and callable(image_publish):
+                from .conversation_gpt_image import GptImageTransport, create_gpt_image_bundle
+                from .production_config import _merge_managed_non_web_tool_bundles
+
+                managed_tools = _merge_managed_non_web_tool_bundles(managed_tools,
+                    create_gpt_image_bundle(GptImageTransport(self._furnace, scope=image_scope, publish=image_publish)))
             sequence_transport = None
             skill_bundle = getattr(self._interactive_framework, "shared_sequence_skill_bundle", None)
             if callable(skill_bundle):
@@ -1394,6 +1428,7 @@ class WorkbenchV2SidecarRuntime:
                     self._interactive_framework, "discover_shared_sequence_mcp", None,
                 )
                 sequence_transport.workbench_control_access = getattr(self._interactive_framework, "workbench_control_access", None)
+                sequence_transport.local_expression_enabled = getattr(self._interactive_framework, "local_expression_enabled", None)
                 sequence_transport.shared_mcp_disclosure_current = getattr(
                     self._interactive_framework, "shared_sequence_mcp_disclosure_current", None,
                 )
@@ -1436,6 +1471,7 @@ class WorkbenchV2SidecarRuntime:
                     ),
                 },
                 task_port_web_enabled={
+                    SIDECAR_MODULE_TASK_PORT_REF: True,
                     REMOTE_COMPONENT_TASK_PORT_REF: False,
                     SIDECAR_RESOURCE_STRUCTURE_TASK_PORT_REF: False,
                 },
@@ -1686,6 +1722,9 @@ class WorkbenchV2SidecarRuntime:
         if request.operation in local_task_operations:
             self._handle_local_task_projection(request, responder)
             return
+        if request.operation == "beichen.llm_workbench.private_tools.prepare":
+            self._handle_beichen_task_draft_prepare(request, responder)
+            return
         if request.operation in _BEICHEN_TASK_OPERATIONS:
             self._handle_beichen_task(request, responder)
             return
@@ -1859,6 +1898,11 @@ class WorkbenchV2SidecarRuntime:
             from .local_document_transport import local_document_operation
 
             refs = tuple(ref for ref in refs if ref != PRESENT_HTML_REF and local_document_operation(ref) is None)
+        desktop_capture_available = getattr(self._interactive_framework, "desktop_capture_available", None)
+        if not callable(desktop_capture_available) or not desktop_capture_available():
+            from .conversation_computer_use import desktop_capture_ref
+
+            refs = tuple(ref for ref in refs if not desktop_capture_ref(ref))
         if callable(getattr(self._interactive_framework, "native_browser_scope", None)):
             return refs
         from .browser_service_transport import is_conversation_browser_ref
@@ -2007,6 +2051,7 @@ class WorkbenchV2SidecarRuntime:
     def _handle_native_conversation(self, request, responder, cancelled) -> None:
         from core.conversation_framework.native_host import NativeConversationHost
         from core.conversation_framework.schedule_dispatch import SCHEDULE_POLL
+        from core.conversation_framework.session_history import READ_SESSION_HISTORY, SessionHistoryRequest
         from .plugins.mcp_registry import MCP_OPERATIONS
         framework = self._interactive_framework
         if type(framework) is not NativeConversationHost:
@@ -2031,6 +2076,22 @@ class WorkbenchV2SidecarRuntime:
                     responder.complete(result)
                 elif invocation.operation in MCP_OPERATIONS:
                     responder.complete(framework.dispatch_plugin_mcp(invocation.operation, invocation.payload, cancelled=cancelled))
+                elif invocation.operation == READ_SESSION_HISTORY:
+                    values = SessionHistoryRequest.model_validate(invocation.payload)
+                    wait_slot = values.wait_ms > 0 and self._interactive_event_wait.acquire(blocking=False)
+                    try:
+                        if values.wait_ms and not wait_slot:
+                            result = framework._session_history.read(values.model_copy(update={"wait_ms": 0}), cancelled=cancelled)
+                            result["retry_after_ms"] = 250
+                        else:
+                            result = framework._session_history.read(values, cancelled=cancelled)
+                        if stopped():
+                            responder.fail("sidecar.request_cancelled")
+                        else:
+                            responder.complete(result)
+                    finally:
+                        if wait_slot:
+                            self._interactive_event_wait.release()
                 else:
                     self._handle_interactive(replace(request, operation=invocation.operation,
                                                      payload=invocation.payload), responder, cancelled)
@@ -2049,6 +2110,25 @@ class WorkbenchV2SidecarRuntime:
                     and self._activate_configured_chat()):
                 host = self._host
             return host
+
+    def _interactive_draft_cli_options(self, framework):
+        from core.conversation_framework.native_host import NativeConversationHost
+        from core.shared.official_cli_wire import private_cli_option
+        from .furnace_client import FurnaceTransportError
+
+        actor = framework._request_actor() if type(framework) is NativeConversationHost else None
+        if actor is None or not actor.core_admin or self._root_authority is None:
+            raise InteractiveError("llm.interactive.scope_denied")
+        # A draft has no conversation authorization yet. Show a preview only;
+        # the first send resolves the created session's current private catalog.
+        options, generation = {}, 0
+        if self._furnace is not None and self._interactive_chat_host() is not None:
+            try:
+                options, generation = self._furnace.cli_options()
+            except FurnaceTransportError:
+                pass
+        return {"options": [private_cli_option(cli_id, label) for cli_id, label in options.items()],
+                "default_model_option_ref": None, "settings_revision": 0, "catalog_revision": generation}
 
     def _handle_interactive(self, request, responder, cancelled) -> None:
         framework = self._interactive_framework
@@ -2100,6 +2180,8 @@ class WorkbenchV2SidecarRuntime:
                 if cancelled is not None and cancelled.is_set():
                     responder.fail("sidecar.request_cancelled")
                     return
+            elif operation == MODEL_OPTIONS and request.payload == {"draft": True} and request.payload["draft"] is True:
+                result = self._interactive_draft_cli_options(framework)
             else:
                 model = ConversationRequest if operation == MODEL_OPTIONS else TURN_OPERATIONS[operation]
                 values = model.model_validate(request.payload)
@@ -2446,6 +2528,30 @@ class WorkbenchV2SidecarRuntime:
             allow_beichen_skill=request.operation == "beichen.llm_workbench.task.submit",
         )
 
+    def _handle_beichen_task_draft_prepare(self, request, responder):
+        from core.shared.sequence_skill_wire import BEICHEN_SKILL_TASK_CALLER_INSTANCE
+        from .task_tool_prepare import prepare_beichen_task_draft
+
+        if set(request.payload) != {"caller_scope", "declaration"}:
+            responder.fail("llm.workbench.request_invalid")
+            return
+        try:
+            scope = request.payload["caller_scope"]
+            caller = self._component_origin_authority.beichen_grant(scope)
+            if scope["instance_id"] != BEICHEN_SKILL_TASK_CALLER_INSTANCE:
+                raise ValueError("Task draft requires the original native Beichen instance")
+        except (TypeError, ValueError):
+            responder.fail("llm.workbench.request_invalid")
+            return
+        with self._lock:
+            host = self._host
+        if host is None:
+            responder.fail("llm.workbench.chat_unconfigured" if self._configuration_only
+                else "llm.workbench.runtime_not_started", retryable=not self._configuration_only)
+            return
+        self._complete_standard_call(responder, lambda: prepare_beichen_task_draft(
+            caller=caller, declaration=request.payload["declaration"]), diagnostic_request=request)
+
     def _handle_resource_structure_task(
         self,
         request: SidecarRequest,
@@ -2556,10 +2662,12 @@ class WorkbenchV2SidecarRuntime:
 
         outer = set(request.payload)
         plugin_link = request.payload.get("component_plugin_link")
-        has_beichen_skill = allow_beichen_skill and outer == {"caller_scope", "task", "sequence_skill_scope"}
-        if (outer not in ({"caller_scope", "task"}, {"caller_scope", "task", "tool_loan"})
-                and not (allow_plugin_plan and outer == {"caller_scope", "task", "component_plugin_link"}
-                         and type(plugin_link) is dict) and not has_beichen_skill):
+        has_plugin_link = "component_plugin_link" in outer
+        has_beichen_skill = "sequence_skill_scope" in outer
+        if (not {"caller_scope", "task"} <= outer
+                or outer - {"caller_scope", "task", "tool_loan", "component_plugin_link", "sequence_skill_scope"}
+                or (has_plugin_link and (not allow_plugin_plan or type(plugin_link) is not dict))
+                or (has_beichen_skill and (not allow_beichen_skill or has_plugin_link))):
             reject_before_adoption("llm.workbench.request_invalid")
             return
         task = request.payload.get("task")
@@ -2581,6 +2689,7 @@ class WorkbenchV2SidecarRuntime:
             scope = request.payload.get("caller_scope")
             caller = grant(scope)
             native_loan = None
+            resource_database_ocr = False
             sequence_skill_pin = None
             beichen_skill_access = None
             if has_beichen_skill:
@@ -2599,14 +2708,29 @@ class WorkbenchV2SidecarRuntime:
             if plugin_link is not None:
                 self._validate_component_plugin_link(plugin_link, scope, caller, task)
             if "tool_loan" in request.payload:
+                from core.shared.sequence_skill_wire import BEICHEN_SKILL_TASK_CALLER_INSTANCE
+
+                beichen_draft = (task_port_ref == SIDECAR_BEICHEN_TASK_PORT_REF
+                    and caller.origin.origin_kind is TaskOriginKind.BEICHEN
+                    and caller.origin.owner.owner_namespace == "desktop.beichen"
+                    and scope["instance_id"] == BEICHEN_SKILL_TASK_CALLER_INSTANCE)
                 if (operation != "llm.task.submit"
-                        or caller.origin.origin_kind not in {TaskOriginKind.COMPONENT, TaskOriginKind.MODULE}
+                        or (caller.origin.origin_kind not in {TaskOriginKind.COMPONENT, TaskOriginKind.MODULE}
+                            and not beichen_draft)
                         or caller.remote_provenance is not None):
                     raise ValueError("private tools require a local caller's submit envelope")
                 native_loan = NativeTaskToolLoan.model_validate_json(
                     json.dumps(request.payload["tool_loan"]))
+                if beichen_draft or has_plugin_link:
+                    from .task_tool_prepare import require_scoped_task_draft_loan
+
+                    if not isinstance(task.get("external_task_ref"), str) or not task["external_task_ref"]:
+                        raise ValueError("native Task draft requires its original external Task reference")
+                    require_scoped_task_draft_loan(caller=caller, loan=native_loan,
+                        component_id=scope["component_id"] if has_plugin_link else None)
                 if module_registration is not None:
                     original = module_registration(scope)
+                    resource_database_ocr = is_native_database_ocr_scope(original, scope.get("task_type_id"))
                     declaration = original["private_tools"]
                     if declaration is not None and "sequence_skill" in declaration:
                         from core.shared.sequence_skill_wire import SkillMaterialPin
@@ -2646,7 +2770,8 @@ class WorkbenchV2SidecarRuntime:
                 responder,
                 lambda: self._dispatch_task_with_managed_inputs(
                     host, caller, task, native_loan=native_loan, plugin_plan=plugin_plan,
-                    sequence_skill_pin=sequence_skill_pin, beichen_skill_access=beichen_skill_access),
+                    sequence_skill_pin=sequence_skill_pin, beichen_skill_access=beichen_skill_access,
+                    resource_database_ocr=resource_database_ocr),
                 diagnostic_request=request,
             )
 
@@ -2687,12 +2812,12 @@ class WorkbenchV2SidecarRuntime:
         plugin_plan=None,
         sequence_skill_pin=None,
         beichen_skill_access=None,
+        resource_database_ocr=False,
     ) -> object:
-        if plugin_plan is not None:
-            return host.dispatch_trusted_host_task(caller=caller, payload=task, plugin_plan=plugin_plan)
+        extras = {name: value for name, value in (("plugin_plan", plugin_plan),
+            ("beichen_skill_access", beichen_skill_access)) if value is not None}
         if native_loan is None:
-            result = host.dispatch_trusted_host_task(caller=caller, payload=task,
-                **({"beichen_skill_access": beichen_skill_access} if beichen_skill_access is not None else {}))
+            result = host.dispatch_trusted_host_task(caller=caller, payload=task, **extras)
         else:
             registry = getattr(self, "_private_tool_loans", None)
             attachment = build_sidecar_task_tool_attachment(
@@ -2702,12 +2827,13 @@ class WorkbenchV2SidecarRuntime:
                 request=task,
                 on_released=None if registry is None else registry.observe_native_release,
                 sequence_skill_pin=sequence_skill_pin,
+                resource_database_ocr=resource_database_ocr,
             )
             if caller.origin.origin_kind is TaskOriginKind.MODULE and caller.origin.owner.owner_namespace == "desktop.module":
                 self._module_origin_authority.bind_original_attachment(caller, native_loan.loan_id, attachment)
             try:
                 result = host.dispatch_trusted_host_task(
-                    caller=caller, payload=task, tool_attachment=attachment)
+                    caller=caller, payload=task, tool_attachment=attachment, **extras)
             except Exception as error:
                 if attachment.adopted:
                     raise

@@ -1,4 +1,5 @@
 from base64 import b64decode
+from dataclasses import replace
 from hashlib import sha256
 import time
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from core.llm_core.contracts import MediaSettings
 
 from .test_browser_capture_gateway_pipeline import CALL_ID, OWNER, SCOPE, WORKER_GENERATION, WORKSPACE, _png
 from .test_capture_gateway_pipeline import _pipeline
+from .test_native_media_qa023 import frozen_test_routes
 
 
 _SCHEMA = {"type": "object", "properties": {"intent_id": {"type": "string"}, "observation_id": {"type": "string"}},
@@ -114,10 +116,17 @@ def test_local_capture_promotes_only_to_one_bound_provider_wire_image(tmp_path):
         run = RunContext(run_state=SimpleNamespace(run_id=result.run_id), root_event=context.root_event,
             trigger_event=context.root_event, generation=1, _advance_phase=lambda *_: None, _publish=lambda *_: None,
             _is_cancelled=lambda: False)
-        request = LLMRequest(route=LLMRoute(channel_id="fixture", model_id="fixture"), operation=Operation.CHAT,
+        request = LLMRequest(route=LLMRoute(channel_id="chat", model_id="chat"), operation=Operation.CHAT,
             input=LLMInput(messages=[ChatMessage(role="user", content=[ContentPart(type="text", text="Inspect")]), *images]))
+        runner._invoke_primary(context=run, request=request, invocation_id="inv_" + "e" * 32)
+        denied, = posted
+        assert "model_route_not_admitted" in denied.input.messages[-1].content[-1].text
+        posted.clear()
+        admitted, _ = frozen_test_routes(tmp_path, context.root_event)
+        run = replace(run, model_snapshot=admitted.model_snapshot)
         runner._invoke_primary(context=run, request=request, invocation_id="inv_" + "f" * 32)
         assert len(posted) == 1 and len(posted[0].input.messages) == 2
+        assert posted[0].metadata["beichen_allow_unadvertised_images"] is True
         source = posted[0].input.messages[-1].content[-1].media.sources[0]
         assert source.temporary is True and source.kind.value == "base64"
         # A replacement after final verification cannot affect the provider bytes.

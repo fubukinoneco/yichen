@@ -1,0 +1,70 @@
+.resource-workspace-dialog {
+  position: fixed;
+  inline-size: min(620px, calc(100% - 24px));
+  max-block-size: calc(100% - 24px);
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 6px;
+  box-shadow: var(--shadow-system-layer);
+  background: var(--color-surface-content);
+  color: var(--color-text-primary);
+}
+
+.resource-workspace-dialog::backdrop {
+  background: var(--overlay-subpage);
+}
+
+.resource-workspace-dialog__title {
+  position: sticky;
+  inset-block-start: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-block-end: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-title);
+}
+
+.resource-workspace-dialog__title h2 {
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.resource-workspace-dialog__body {
+  padding: 14px;
+}
+
+.resource-workspace-dialog :is(button, select) {
+  display: inline-flex;
+  min-inline-size: 32px;
+  min-block-size: 32px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-control);
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.resource-workspace-dialog__title button {
+  flex: none;
+  padding: 0;
+}
+.resource-workspace-dialog select {
+  background: var(--color-surface-input);
+}
+.resource-workspace-dialog button:enabled:hover {
+  background: var(--color-surface-control-hover);
+}
+.resource-workspace-dialog :is(button, select):disabled {
+  opacity: 0.55;
+}
+.resource-workspace-dialog :is(button, select, summary):focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: 2px;
+}

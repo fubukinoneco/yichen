@@ -5,6 +5,43 @@ pub enum VisionCaptureTargetError {
     ProbeFailed,
 }
 
+#[cfg(windows)]
+pub(crate) use windows_target::window_identity;
+
+/// Opaque monitor identity and physical bounds from one native enumeration.
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct VisionDisplayCaptureIdentity {
+    token: usize,
+    bounds: [i32; 4],
+    primary: bool,
+}
+
+#[cfg(windows)]
+impl VisionDisplayCaptureIdentity {
+    pub fn is_primary(&self) -> bool {
+        self.primary
+    }
+
+    pub fn matches_snapshot(&self, token: u64, x: i64, y: i64, width: u32, height: u32) -> bool {
+        let [left, top, right, bottom] = self.bounds.map(i64::from);
+        usize::try_from(token) == Ok(self.token)
+            && (x, y) == (left, top)
+            && (i64::from(width), i64::from(height)) == (right - left, bottom - top)
+    }
+}
+
+#[cfg(windows)]
+pub fn bind_vision_display_capture_target(
+    target_id: &str,
+) -> Result<VisionDisplayCaptureIdentity, VisionCaptureTargetError> {
+    let name = target_id
+        .strip_prefix("display:")
+        .filter(|name| !name.is_empty())
+        .ok_or(VisionCaptureTargetError::Unavailable)?;
+    windows_target::display_identity(name)?.ok_or(VisionCaptureTargetError::Unavailable)
+}
+
 /// Check an existing capture target without taking a screenshot or enumerating windows.
 /// Capture still verifies its own target eligibility and frame geometry.
 #[cfg(windows)]
@@ -35,13 +72,13 @@ mod windows_target {
             },
             WindowsAndMessaging::{
                 GA_ROOT, GetAncestor, GetWindowRect, GetWindowThreadProcessId, IsIconic,
-                IsWindowVisible,
+                IsWindowVisible, MONITORINFOF_PRIMARY,
             },
         },
     };
     use windows::core::BOOL;
 
-    use super::VisionCaptureTargetError;
+    use super::{VisionCaptureTargetError, VisionDisplayCaptureIdentity};
 
     pub(super) fn validate(
         target_kind: &str,
@@ -51,7 +88,7 @@ mod windows_target {
             "window" => window_identity(target_id)
                 .is_some_and(|(handle, pid)| window_available(HWND(handle as *mut _), pid)),
             "display" => match target_id.strip_prefix("display:") {
-                Some(name) if !name.is_empty() => display_available(name)?,
+                Some(name) if !name.is_empty() => display_identity(name)?.is_some(),
                 _ => false,
             },
             _ => false,
@@ -61,7 +98,7 @@ mod windows_target {
             .ok_or(VisionCaptureTargetError::Unavailable)
     }
 
-    fn window_identity(target_id: &str) -> Option<(usize, u32)> {
+    pub(crate) fn window_identity(target_id: &str) -> Option<(usize, u32)> {
         // Match the catalog's window:{HWND:016x}:{PID} encoding exactly.
         let (handle, pid) = target_id.strip_prefix("window:")?.split_once(':')?;
         if handle.len() != 16
@@ -115,7 +152,7 @@ mod windows_target {
 
     struct DisplayProbe<'a> {
         device_name: &'a str,
-        matched: bool,
+        matched: Option<VisionDisplayCaptureIdentity>,
     }
 
     fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFOEXW> {
@@ -141,7 +178,7 @@ mod windows_target {
         _bounds: *mut RECT,
         data: LPARAM,
     ) -> BOOL {
-        // SAFETY: display_available passes this live stack context to the
+        // SAFETY: display_identity passes this live stack context to the
         // synchronous EnumDisplayMonitors call. The callback is not retained.
         let probe = unsafe { &mut *(data.0 as *mut DisplayProbe<'_>) };
         if let Some(info) = monitor_info(monitor) {
@@ -153,29 +190,44 @@ mod windows_target {
                     .copied()
                     .eq(probe.device_name.encode_utf16())
             {
-                probe.matched = true;
+                probe.matched = Some(VisionDisplayCaptureIdentity {
+                    token: monitor.0 as usize,
+                    bounds: [bounds.left, bounds.top, bounds.right, bounds.bottom],
+                    primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
+                });
                 return BOOL::from(false);
             }
         }
         BOOL::from(true)
     }
 
-    fn display_available(device_name: &str) -> Result<bool, VisionCaptureTargetError> {
+    pub(super) fn display_identity(
+        device_name: &str,
+    ) -> Result<Option<VisionDisplayCaptureIdentity>, VisionCaptureTargetError> {
         let mut probe = DisplayProbe {
             device_name,
-            matched: false,
+            matched: None,
         };
-        // SAFETY: the callback and context stay live until this synchronous
-        // Win32 metadata-only enumeration returns.
+        // Match the capture utility's physical coordinates. This Win32 call
+        // retains neither the callback nor its live stack context.
         let enumerated = unsafe {
-            EnumDisplayMonitors(
+            let mut previous =
+                SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            if previous.0.is_null() {
+                previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
+            }
+            let result = EnumDisplayMonitors(
                 None,
                 None,
                 Some(match_display),
                 LPARAM(&raw mut probe as isize),
-            )
+            );
+            if !previous.0.is_null() {
+                SetThreadDpiAwarenessContext(previous);
+            }
+            result
         };
-        if probe.matched || enumerated.as_bool() {
+        if probe.matched.is_some() || enumerated.as_bool() {
             Ok(probe.matched)
         } else {
             Err(VisionCaptureTargetError::ProbeFailed)
@@ -193,6 +245,19 @@ mod windows_target {
                 WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
             },
         };
+
+        #[test]
+        fn opaque_monitor_identity_matches_snapshot() {
+            let monitor = VisionDisplayCaptureIdentity {
+                token: 42,
+                bounds: [-1920, -40, 0, 1040],
+                primary: false,
+            };
+            assert!(monitor.matches_snapshot(42, -1920, -40, 1920, 1080));
+            assert!(!monitor.matches_snapshot(43, -1920, -40, 1920, 1080));
+            assert!(!monitor.matches_snapshot(42, -1920, 0, 1920, 1080));
+            assert!(!monitor.matches_snapshot(42, -1920, -40, 1921, 1080));
+        }
         use windows::core::w;
 
         #[test]

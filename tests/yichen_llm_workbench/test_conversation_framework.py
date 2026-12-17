@@ -64,7 +64,7 @@ def start(binding):
     return command
 
 
-def test_child_binding_reopens_only_records_and_browser_requires_explicit_ceiling(tmp_path):
+def test_child_binding_reopens_only_records_and_can_narrow_its_browser_ceiling(tmp_path):
     from core.conversation_framework.tools import AGENT_DESCRIPTOR_REF
     from core.yichen_llm_workbench.v2.browser_service_transport import _CONVERSATION_BROWSER_HANDLERS
 
@@ -93,7 +93,7 @@ def test_child_binding_reopens_only_records_and_browser_requires_explicit_ceilin
 
         first = spawn().payload["agent"]["agent_uid"]
         second = spawn(tool_refs=[browser]).payload["agent"]["agent_uid"]
-        assert admitted[0].tool_refs == (AGENT_DESCRIPTOR_REF,)
+        assert admitted[0].tool_refs == binding.tool_refs
         assert admitted[1].tool_refs == (browser,)
         assert admitted[0].conversation_id == first and admitted[1].conversation_id == second
         with pytest.raises(FrameworkError, match="agent_denied"):

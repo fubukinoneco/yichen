@@ -305,7 +305,7 @@ export function BeichenRepairStatus({
         <div>
           <strong>验证正常数据并退出安全修复</strong>
           <span>
-            此操作会先停止当前安全修复壳，再重新加载并验证原始数据。只有正常启动成功后才会清理安全壳；验证失败会保留当前事件和隔离数据。
+            此操作会先停止当前安全修复壳，再重新加载并验证原始数据。只有正常启动成功后才会清理安全壳；验证失败时不会清理隔离数据。
           </span>
         </div>
         <button
@@ -325,8 +325,8 @@ export function BeichenRepairStatus({
         </button>
         {restartState === "failed" ? (
           <span role="alert">
-            验证未成功，安全修复壳保持不变（错误码：
-            {restartErrorCode ?? "beichen.restart_failed"}）
+            未确认正常模式已恢复（错误码：
+            {restartErrorCode ?? "beichen.restart_failed"}）。请查看当前运行状态与事件。
           </span>
         ) : restartState === "completed" ? (
           <span role="status">重新启动请求已完成，正在读取最新状态</span>

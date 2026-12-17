@@ -19,9 +19,19 @@ test("built-in templates satisfy the frozen template contract", () => {
   }
 });
 
+test("the default novel-people template groups familiar roles around concrete story prompts", () => {
+  const template = NOVEL_CHARACTER_TEMPLATE;
+  assert.equal(template.name, "小说人物");
+  assert.equal(template.row_axis.label, "人物类型");
+  assert.deepEqual(template.row_axis.entries.map((entry) => entry.label), ["主角", "搭档", "对手", "关键配角"]);
+  assert.deepEqual(template.fields.map((field) => field.label), [
+    "姓名", "身份", "想做什么", "遇到的麻烦", "重要的人", "第一次出场",
+  ]);
+});
+
 test("template validation rejects an unknown combination placeholder", () => {
   const template = cloneTemplate(NOVEL_CHARACTER_TEMPLATE);
-  template.combination_pattern = "{角色名}\n{不存在的字段}";
+  template.combination_pattern = "{姓名}\n{不存在的字段}";
   assert.match(validateTemplate(template).join(" "), /未知占位符/u);
 });
 
@@ -29,7 +39,7 @@ test("one batch task contains the complete goal, acceptance contract, and busine
   const template = cloneTemplate(NOVEL_CHARACTER_TEMPLATE);
   template.row_axis.entries = template.row_axis.entries.slice(0, 2);
   template.fields = template.fields.slice(0, 2);
-  template.combination_pattern = "{角色名}｜{文化原型}\n{年龄阶段}";
+  template.combination_pattern = "{姓名}｜{人物类型}\n{身份}";
   const request = buildBatchPrompt({
     template,
     rows: template.row_axis.entries,
@@ -38,12 +48,32 @@ test("one batch task contains the complete goal, acceptance contract, and busine
     roundId: "round_1",
     roundIndex: 1,
   });
-  assert.match(request.goal, /完整灵感表/u);
-  assert.equal(request.acceptance_contract.criteria.length, 3);
-  assert.equal(
-    JSON.stringify(request.context).includes("response_schema"),
-    true,
-  );
+  assert.match(request.goal, /灵感表/u);
+  assert.equal(request.acceptance_contract.criteria.length, 1, "table structure is the only mandatory acceptance criterion");
+  const { response_schema } = request.context.task_input as unknown as {
+    response_schema: { required: string[]; properties: { rows: {
+      minItems: number;
+      maxItems: number;
+      items: { properties: {
+        row_entry_id: { enum: string[] };
+        values: { additionalProperties: boolean; required: string[]; properties: Record<string, { type: string }> };
+      } };
+    } } };
+  };
+  assert.deepEqual(response_schema.required, ["schema_version", "generation_session_id", "round_id", "round_index", "rows"]);
+  const { rows } = response_schema.properties;
+  const { row_entry_id, values } = rows.items.properties;
+  assert.equal(rows.minItems, 2);
+  assert.equal(rows.maxItems, 2);
+  assert.deepEqual(row_entry_id.enum, template.row_axis.entries.map((row) => row.row_entry_id));
+  assert.equal(values.additionalProperties, false);
+  assert.deepEqual(values.required, template.fields.map((field) => field.field_id));
+  assert.deepEqual(Object.keys(values.properties), values.required);
+  for (const column of Object.values(values.properties)) {
+    assert.equal(column.type, "string");
+    assert.equal("minLength" in column, false);
+    assert.equal("maxLength" in column, false);
+  }
   assert.equal(request.business_input.row_count, 2);
   assert.equal(request.business_input.field_count, 2);
   assert.equal(JSON.stringify(request).includes("assistant"), false);
@@ -54,19 +84,16 @@ test("one batch task contains the complete goal, acceptance contract, and busine
   assert.equal(instructions.includes("你是"), false);
   assert.match(instructions, /16384/u);
   assert.match(instructions, /context\.task_input\.response_schema/u);
-  assert.match(instructions, /proposal\.summary/u);
-  assert.match(instructions, /原样作为 result_summary/u);
-  assert.match(instructions, /不要创建名为 result_summary 的协议字段/u);
-  assert.match(instructions, /业务 JSON 自己的 schema_version 必须保留/u);
-  assert.match(instructions, /可选字段没有可用内容时只写唯一字符串“暂无”/u);
-  assert.match(instructions, /典型反例/u);
+  assert.match(instructions, /proposal\.summary[^\n]*result_summary/u);
+  assert.match(instructions, /单元格可以填空字符串/u);
+  assert.doesNotMatch(instructions, /只写唯一字符串/u);
 });
 
-test("task leaves self-review inside the agent lifecycle without repair hints", () => {
+test("checks of delivery structure stay within the original task", () => {
   const template = cloneTemplate(NOVEL_CHARACTER_TEMPLATE);
   template.row_axis.entries = template.row_axis.entries.slice(0, 1);
   template.fields = template.fields.slice(0, 1);
-  template.combination_pattern = "{角色名}";
+  template.combination_pattern = "{姓名}";
   const row = template.row_axis.entries[0];
   assert.ok(row);
   const request = buildBatchPrompt({
@@ -78,20 +105,19 @@ test("task leaves self-review inside the agent lifecycle without repair hints", 
     roundIndex: 1,
   });
   assert.equal(JSON.stringify(request).includes("repair_hints"), false);
-  assert.match(String(request.context.instructions), /自行检查结果/u);
-  assert.match(request.acceptance_contract.summary, /自行复核/u);
+  assert.match(String(request.context.instructions), /提交前自行.*核对/u);
 });
 
 test("batch validation normalizes model row order to the frozen template order", () => {
   const template = cloneTemplate(NOVEL_CHARACTER_TEMPLATE);
   template.row_axis.entries = template.row_axis.entries.slice(0, 2);
   template.fields = template.fields.slice(0, 2);
-  template.combination_pattern = "{角色名}｜{文化原型}\n{年龄阶段}";
+  template.combination_pattern = "{姓名}｜{人物类型}\n{身份}";
   const [first, second] = template.row_axis.entries;
   assert.ok(first && second);
   const values = (name: string) => ({
     character_name: name,
-    age_stage: "青年，约二十五岁",
+    identity: "临时工",
   });
   const raw = JSON.stringify({
     schema_version: "1",
@@ -122,7 +148,7 @@ test("batch validation reports the actual unknown field key", () => {
   const template = cloneTemplate(NOVEL_CHARACTER_TEMPLATE);
   template.row_axis.entries = template.row_axis.entries.slice(0, 1);
   template.fields = template.fields.slice(0, 1);
-  template.combination_pattern = "{角色名}";
+  template.combination_pattern = "{姓名}";
   const row = template.row_axis.entries[0];
   assert.ok(row);
   const raw = JSON.stringify({
@@ -150,83 +176,62 @@ test("batch validation reports the actual unknown field key", () => {
   );
 });
 
-test("optional missing sentinel lowers at the inspiration boundary", () => {
+test("aligned sparse cells and model text pass without normalization or per-column length enforcement", () => {
   const template = cloneTemplate(NOVEL_CHARACTER_TEMPLATE);
-  template.row_axis.entries = template.row_axis.entries.slice(0, 1);
-  template.fields = template.fields.slice(0, 2).map((field, index) => ({
-    ...field,
-    required: index === 0 ? false : field.required,
-  }));
-  template.combination_pattern = "{角色名} {年龄阶段}";
-  const row = template.row_axis.entries[0];
-  const field = template.fields[0];
-  const requiredField = template.fields[1];
-  assert.ok(row && field && requiredField);
-  const raw = JSON.stringify({
-    schema_version: "1",
-    generation_session_id: "session_1",
-    round_id: "round_1",
-    round_index: 1,
-    rows: [
-      {
-        row_entry_id: row.row_entry_id,
-        values: {
-          [field.field_id]: "暂无",
-          [requiredField.field_id]: "青年",
-        },
-      },
-    ],
-  });
+  template.row_axis.entries = template.row_axis.entries.slice(0, 3);
+  template.fields = template.fields.slice(0, 2).map((field) => ({ ...field, max_length: 4 }));
+  template.combination_pattern = "{姓名}";
+  const cells = [
+    { character_name: "", identity: "暂无" },
+    { character_name: "null", identity: "  first\tline\r\nsecond line  " },
+    { character_name: " \t ", identity: "" },
+  ];
   const result = validateBatchResponse({
-    raw,
+    raw: JSON.stringify({
+      schema_version: "1",
+      generation_session_id: "session_1",
+      round_id: "round_1",
+      round_index: 1,
+      rows: template.row_axis.entries.map(({ row_entry_id }, index) => ({ row_entry_id, values: cells[index] })),
+    }),
     template,
     generationSessionId: "session_1",
     roundId: "round_1",
     roundIndex: 1,
   });
-  assert.equal(result.ok, true);
-  if (!result.ok) return;
-  assert.equal(result.rows[0]?.values[field.field_id], "");
+  assert.ok(result.ok, result.ok ? undefined : JSON.stringify(result.issues));
+  assert.deepEqual(result.rows.map(({ row_entry_id }) => row_entry_id), template.row_axis.entries.map(({ row_entry_id }) => row_entry_id));
+  assert.deepEqual(result.rows.map(({ values }) => values), cells);
+  assert.ok(result.rows.every(({ status }) => status === "valid"));
+  assert.deepEqual(result.rows.map(({ combined_text }) => combined_text), cells.map(({ character_name }) => character_name));
 });
 
-test("required fields and ambiguous missing encodings are rejected actionably", () => {
+test("empty text is not a license to accept a damaged table shell or misplaced cells", () => {
   const template = cloneTemplate(NOVEL_CHARACTER_TEMPLATE);
-  template.row_axis.entries = template.row_axis.entries.slice(0, 1);
+  template.row_axis.entries = template.row_axis.entries.slice(0, 2);
   template.fields = template.fields.slice(0, 1);
-  template.combination_pattern = "{角色名}";
-  const row = template.row_axis.entries[0];
-  const field = template.fields[0];
-  assert.ok(row && field);
-  const validate = (value: string) =>
-    validateBatchResponse({
-      raw: JSON.stringify({
-        schema_version: "1",
-        generation_session_id: "session_1",
-        round_id: "round_1",
-        round_index: 1,
-        rows: [
-          {
-            row_entry_id: row.row_entry_id,
-            values: { [field.field_id]: value },
-          },
-        ],
-      }),
-      template,
-      generationSessionId: "session_1",
-      roundId: "round_1",
-      roundIndex: 1,
-    });
-  const requiredSentinel = validate("暂无");
-  assert.equal(requiredSentinel.ok, false);
-  if (!requiredSentinel.ok) {
-    assert.equal(requiredSentinel.issues[0]?.code, "required_empty");
-    assert.equal(requiredSentinel.issues[0]?.field_id, field.field_id);
-  }
-  const stringNull = validate("null");
-  assert.equal(stringNull.ok, false);
-  if (!stringNull.ok) {
-    assert.equal(stringNull.issues[0]?.code, "value_type");
-    assert.match(stringNull.issues[0]?.message ?? "", /暂无/u);
+  template.combination_pattern = "{姓名}";
+  const [first, second] = template.row_axis.entries.map(({ row_entry_id }) => ({ row_entry_id, values: { character_name: "" } }));
+  assert.ok(first && second);
+  const table = {
+    schema_version: "1",
+    generation_session_id: "session_1",
+    round_id: "round_1",
+    round_index: 1,
+    rows: [first, second],
+  };
+  for (const [name, raw] of [
+    ["truncated JSON", JSON.stringify(table).slice(0, -1)],
+    ["foreign round", JSON.stringify({ ...table, round_id: "another_round" })],
+    ["missing row", JSON.stringify({ ...table, rows: [first] })],
+    ["foreign row", JSON.stringify({ ...table, rows: [first, { ...second, row_entry_id: "foreign" }] })],
+    ["duplicate row", JSON.stringify({ ...table, rows: [first, first] })],
+    ["missing column", JSON.stringify({ ...table, rows: [first, { ...second, values: {} }] })],
+    ["non-text cell", JSON.stringify({ ...table, rows: [first, { ...second, values: { character_name: null } }] })],
+    ["escaped lone surrogate", JSON.stringify({ ...table, rows: [first, { ...second, values: { character_name: "\ud800" } }] })],
+  ] as const) {
+    const result = validateBatchResponse({ raw, template, generationSessionId: "session_1", roundId: "round_1", roundIndex: 1 });
+    assert.equal(result.ok, false, name);
   }
 });
 
@@ -257,22 +262,30 @@ test("template validation rejects a table whose minimum result cannot fit", () =
   );
 });
 
-test("batch validation rejects output beyond the terminal summary contract", () => {
+test("an already received table is not rejected or truncated by a second transport limit", () => {
   const template = cloneTemplate(NOVEL_CHARACTER_TEMPLATE);
   template.row_axis.entries = template.row_axis.entries.slice(0, 1);
   template.fields = template.fields.slice(0, 1);
-  template.combination_pattern = "{角色名}";
+  template.combination_pattern = "{姓名}";
+  const row = template.row_axis.entries[0];
+  assert.ok(row);
+  const text = "\u{20000}".repeat(16_385);
   const result = validateBatchResponse({
-    raw: `{"padding":"${"x".repeat(128)}"}`,
+    raw: JSON.stringify({
+      schema_version: "1",
+      generation_session_id: "session_1",
+      round_id: "round_1",
+      round_index: 1,
+      rows: [{ row_entry_id: row.row_entry_id, values: { character_name: text } }],
+    }),
     template,
     generationSessionId: "session_1",
     roundId: "round_1",
     roundIndex: 1,
-    maxRawCharacters: 64,
   });
-  assert.equal(result.ok, false);
-  if (result.ok) return;
-  assert.equal(result.issues[0]?.code, "result_too_large");
+  assert.ok(result.ok, result.ok ? undefined : JSON.stringify(result.issues));
+  assert.equal(result.rows[0]?.values.character_name, text);
+  assert.equal(result.rows[0]?.combined_text, text);
 });
 
 test("combination expansion is rejected before joining an oversized string", () => {
@@ -281,7 +294,7 @@ test("combination expansion is rejected before joining an oversized string", () 
   template.fields = template.fields.slice(0, 1);
   template.combination_pattern = Array.from(
     { length: 200 },
-    () => "{角色名}",
+    () => "{姓名}",
   ).join("");
   const row = template.row_axis.entries[0];
   assert.ok(row);

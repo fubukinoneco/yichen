@@ -52,25 +52,27 @@ def test_quick_capture_rejects_output_outside_beichen_data_root(
     assert error.value.code == 2
 
 
-def test_input_control_dispatch_preserves_bounded_arguments(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_packaged_observation_utility_cannot_dispatch_input(tmp_path: Path) -> None:
     data_root, resource_root = _roots(tmp_path)
-    observed: list[str] = []
-    monkeypatch.setattr(
-        utility_cli,
-        "input_control_main",
-        lambda arguments: observed.extend(arguments) or 0,
-    )
     arguments = [
         "--target-kind", "display", "--target-id", "display:primary",
         "--operation", "pointer_move", "--arguments-json", '{"x":1,"y":2}',
     ]
-    assert utility_cli.main([
-        "input-control", "--data-root", str(data_root),
-        "--resource-root", str(resource_root), *arguments,
-    ]) == 0
-    assert observed == arguments
+    with pytest.raises(SystemExit) as error:
+        utility_cli.main(["input-control", "--data-root", str(data_root),
+                          "--resource-root", str(resource_root), *arguments])
+    assert error.value.code == 2
+
+
+def test_legacy_input_is_not_discoverable_or_packaged() -> None:
+    from importlib.util import find_spec
+    from core.beichen_hub.tools import vision_control
+
+    manifest = json.loads(Path(vision_control.__file__).with_name("manifest.json").read_text("utf-8"))
+    assert all(script["module"] != "vision_control.input_control" for script in manifest["scripts"])
+    assert not hasattr(vision_control, "execute_input_control")
+    assert find_spec(f"{vision_control.__name__}.input_control") is None
+    assert find_spec(f"{vision_control.__name__}.input_control_cli") is None
 
 
 def test_target_catalog_stdout_is_ascii_json(

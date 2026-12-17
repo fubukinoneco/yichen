@@ -7,6 +7,9 @@ use std::thread;
 #[cfg(windows)]
 #[path = "sequence_mcp_tests.rs"]
 mod native_sequence_mcp;
+#[cfg(windows)]
+#[path = "task_draft_tests.rs"]
+mod native_task_draft;
 
 fn caller(instance: &str) -> NativeCallerScope {
     NativeCallerScope::new(

@@ -12,6 +12,8 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
+from core.shared.project_bound_skill_wire import bound_skill_package
+
 from ..contracts import (
     CapabilityDefinition, CapabilityExposureMode, CapabilityTargetKind,
     canonical_json_hash, utc_now,
@@ -147,6 +149,7 @@ class ToolPackageAuthor:
         if set(arguments) - {"definition", "materials", "text_materials", "script_text", "required_paths", "requirements"}:
             raise ValueError("Tool author requests cannot select handlers, authority or arbitrary paths")
         definition = ToolPackageDefinition.model_validate(arguments["definition"])
+        self._assert_generic_package(definition.package_id)
         generated = None
         if "script_text" in arguments:
             text = arguments["script_text"]
@@ -185,6 +188,7 @@ class ToolPackageAuthor:
     def inspect(self, candidate_id: str, context: ToolExecutionContext | None = None) -> dict[str, Any]:
         del context
         definition, manifest, files = load_tool_candidate(self.store, candidate_id)
+        self._assert_generic_package(definition.package_id)
         from .tool_package_preparation import inspect_binding_preparation
         result = tool_candidate_summary(manifest, candidate_id)
         head = self._head(definition.package_id)
@@ -207,6 +211,7 @@ class ToolPackageAuthor:
 
         operation = self._operation_id(context)
         definition, manifest, files = load_tool_candidate(self.store, candidate_id)
+        self._assert_generic_package(definition.package_id)
         if version is not None:
             definition = ToolPackageDefinition.model_validate({**definition.model_dump(mode="json"), "version": version})
         fingerprint = canonical_json_hash({"candidate_id": candidate_id, "version": version})
@@ -291,6 +296,11 @@ class ToolPackageAuthor:
         return canonical_json_hash({"binding": definition.binding.model_dump(mode="json"), "manifest_hash": manifest.manifest_hash})
 
     @staticmethod
+    def _assert_generic_package(package_id: str) -> None:
+        if bound_skill_package(package_id):
+            raise HubRuntimeError(BINDING_BLOCKED, "Project Skills are managed only by their original project owner.")
+
+    @staticmethod
     def derive_definition(definition: ToolPackageDefinition, manifest: ToolPackageManifest, profile: OwnerEffectProfile) -> CapabilityDefinition:
         pin = {"kind": definition.binding.kind.value, "ref_id": definition.binding.ref_id,
                "version": definition.binding.version, "definition_hash": definition.binding.definition_hash,
@@ -302,7 +312,8 @@ class ToolPackageAuthor:
             side_effect=profile.side_effect, canonical_action_ref=profile.canonical_action_ref,
             access_profile=profile.access_profile, failure_policy=profile.failure_policy,
             timeout_seconds=profile.timeout_seconds, allowed_control_modes=profile.allowed_control_modes,
-            strict=False, exposure_mode=CapabilityExposureMode.DISCOVERABLE)
+            strict=False, exposure_mode=(CapabilityExposureMode.CONTEXTUAL if bound_skill_package(definition.package_id)
+                                         else CapabilityExposureMode.DISCOVERABLE))
 
     @staticmethod
     def _check_expected_revision(expected_revision: int | None) -> None:
@@ -317,6 +328,7 @@ class ToolPackageAuthor:
         if previous is not None:
             return self._reload_result(previous)
         definition, manifest, files = load_tool_candidate(self.store, candidate_id)
+        self._assert_generic_package(definition.package_id)
         admission_receipt = None
         if definition.binding.kind == ToolBindingKind.MCP:
             from ..sequence_protocol.managed_mcp_owner import ManagedMcpOwner
@@ -363,6 +375,8 @@ class ToolPackageAuthor:
         revision_source: dict[str, Any] | None = None, commit_scope: Callable[[], AbstractContextManager] | None = None,
         project_source: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if bound_skill_package(definition.package_id):
+            raise HubRuntimeError(BINDING_BLOCKED, "Project bindings are managed only by their original project owner.")
         with self._lock, closing(self._connect()) as connection, connection, ExitStack() as fences:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute("SELECT action, fingerprint, result_json FROM operations WHERE operation_id=?", (operation,)).fetchone()
@@ -390,29 +404,32 @@ class ToolPackageAuthor:
                 if commit_scope is not None:
                     fences.enter_context(commit_scope())
                 revision = (head[1] if head is not None else 0) + 1
-                registered_at = utc_now().isoformat()
-                registration_id = f"toolreg_{uuid4().hex}"
-                connection.execute("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (definition.package_id, definition.version, candidate_id, registration_id, revision, operation, registered_at))
-                connection.execute("INSERT INTO heads VALUES (?, ?, ?, ?, 0, ?, ?, ?) ON CONFLICT(package_id) DO UPDATE SET candidate_id=excluded.candidate_id, version=excluded.version, revision=excluded.revision, withdrawn=0, accepted_definition_json=excluded.accepted_definition_json, registration_id=excluded.registration_id, updated_at=excluded.updated_at",
-                    (definition.package_id, candidate_id, definition.version, revision, accepted.model_dump_json(), registration_id, registered_at))
-                result = {"candidate_id": candidate_id, "package_id": definition.package_id, "version": definition.version,
-                          "manifest_hash": manifest.manifest_hash, "registration_id": registration_id,
-                          "binding_hash": self.binding_hash(definition, manifest),
-                          "revision": revision, "registered_at": registered_at,
-                          "accepted_definition_hash": accepted.definition_hash, "registered": True}
-                if admission_receipt is not None:
-                    result["mcp_admission_receipt"] = admission_receipt
-                if revision_source is not None:
-                    result["workbench_revision_source"] = revision_source
-                if project_source is not None:
-                    result["project_navigation_source"] = project_source
-                result = self._save_operation(connection, operation, "register", fingerprint, result, registered_at)
+                scopes = {key: value for key, value in {
+                    "mcp_admission_receipt": admission_receipt, "workbench_revision_source": revision_source,
+                    "project_navigation_source": project_source}.items() if value is not None}
+                result = self._insert_registration(connection, candidate_id, definition, manifest, accepted,
+                    revision, operation, fingerprint, scopes)
                 # Keep the native revocation fence through the actual SQLite
                 # publication, not only the call that checked the grant.
                 if commit_scope is not None:
                     connection.commit()
         return self._reload_result(result)
+
+    def _insert_registration(self, connection, candidate_id, definition, manifest, accepted,
+                             revision, operation, fingerprint, scopes):
+        """Insert one verified head inside the caller's already-fenced owner transaction."""
+        registered_at = utc_now().isoformat()
+        registration_id = f"toolreg_{uuid4().hex}"
+        connection.execute("INSERT INTO versions VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (definition.package_id, definition.version, candidate_id, registration_id, revision, operation, registered_at))
+        connection.execute("INSERT INTO heads VALUES (?, ?, ?, ?, 0, ?, ?, ?) ON CONFLICT(package_id) DO UPDATE SET candidate_id=excluded.candidate_id, version=excluded.version, revision=excluded.revision, withdrawn=0, accepted_definition_json=excluded.accepted_definition_json, registration_id=excluded.registration_id, updated_at=excluded.updated_at",
+            (definition.package_id, candidate_id, definition.version, revision, accepted.model_dump_json(), registration_id, registered_at))
+        result = {"candidate_id": candidate_id, "package_id": definition.package_id, "version": definition.version,
+                  "manifest_hash": manifest.manifest_hash, "registration_id": registration_id,
+                  "binding_hash": self.binding_hash(definition, manifest),
+                  "revision": revision, "registered_at": registered_at,
+                  "accepted_definition_hash": accepted.definition_hash, "registered": True, **scopes}
+        return self._save_operation(connection, operation, "register", fingerprint, result, registered_at)
 
     def _stage_workbench_revision(
         self, *, base: _AcceptedOwnedHead, files: dict[str, bytes], candidate_sha256: str,
@@ -423,6 +440,8 @@ class ToolPackageAuthor:
 
         definition, manifest = _verify_files(files)
         before = base.definition
+        if bound_skill_package(before.package_id):
+            raise HubRuntimeError(BINDING_BLOCKED, "Project bindings are managed only by their original project owner.")
         registry = self.registry
         if (registry is None or candidate_sha256 != manifest.manifest_hash or not manifest.content_complete
                 or definition.package_id != before.package_id or definition.llm_name != before.llm_name
@@ -479,6 +498,8 @@ class ToolPackageAuthor:
     def _commit_withdrawal(self, package_id: str, expected_revision: int, operation: str, fingerprint: str,
                            *, project_source: dict[str, Any] | None = None,
                            commit_scope: Callable[[], AbstractContextManager] | None = None) -> dict[str, Any]:
+        if bound_skill_package(package_id):
+            raise HubRuntimeError(BINDING_BLOCKED, "Project bindings are managed only by their original project owner.")
         self._check_expected_revision(expected_revision)
         if expected_revision is None:
             raise ValueError("Withdrawal requires the exact current revision")
@@ -640,6 +661,17 @@ class ToolPackageAuthor:
     def read_current_mcp_head(self, package_id: str) -> _AcceptedOwnedHead | None:
         return self.read_current_owned_head(package_id, ToolBindingKind.MCP)
 
+    def registration_still_current(self, verified: _AcceptedOwnedHead) -> bool:
+        """Recheck registration within a material read, not a substitute for verifying bytes."""
+        if self.registry is None or not isinstance(verified, _AcceptedOwnedHead):
+            return False
+        row = self._head(verified.definition.package_id)
+        return bool(row and not row[3] and row[0] == verified.candidate_id
+                    and row[1] == verified.definition.version and row[2] == verified.revision
+                    and row[5] == verified.registration_id
+                    and CapabilityDefinition.model_validate_json(row[4]) == verified.accepted
+                    and verified.accepted in self.registry.directory_inventory())
+
     def read_current_owned_head(self, package_id: str, kind: ToolBindingKind) -> _AcceptedOwnedHead | None:
         """Passive internal lookup. No impersonation, SDK admission or caller grant."""
         if self.registry is None:
@@ -653,8 +685,10 @@ class ToolPackageAuthor:
                 or definition.version != version):
             return None
         accepted = CapabilityDefinition.model_validate_json(accepted_json)
+        exposure = (CapabilityExposureMode.CONTEXTUAL if bound_skill_package(package_id)
+                    else CapabilityExposureMode.DISCOVERABLE)
         if (accepted.capability_id != package_id or not accepted.enabled or not accepted.llm_callable
-                or accepted.exposure_mode != CapabilityExposureMode.DISCOVERABLE
+                or accepted.exposure_mode != exposure
                 or accepted not in self.registry.directory_inventory()):
             return None
         if self._head(package_id) != head:
@@ -664,7 +698,9 @@ class ToolPackageAuthor:
 
     def export(self, candidate_id: str, context: ToolExecutionContext) -> dict[str, Any]:
         self._operation_id(context)
-        _, current_manifest, _ = load_tool_candidate(self.store, candidate_id)
+        definition, current_manifest, _ = load_tool_candidate(self.store, candidate_id)
+        if bound_skill_package(definition.package_id):
+            raise HubRuntimeError(BINDING_BLOCKED, "Export the project Skill through its original project binding.")
         previous = self._previous_operation(self._operation_id(context), "export", current_manifest.manifest_hash)
         if previous is not None:
             return previous

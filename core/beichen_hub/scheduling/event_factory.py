@@ -8,6 +8,7 @@ from ..automation_event_policy import (
     AUTOMATION_NOTIFICATION_EVENT,
     AUTOMATION_SOURCE_INSTANCE,
     AUTOMATION_SOURCE_MODULE,
+    REGISTERED_AUTOMATION_SOURCE_INSTANCE,
 )
 
 from ..contracts import (
@@ -37,10 +38,10 @@ def event_for_occurrence(
 ) -> InboundEvent:
     """Build the ordinary M1 trigger for one schedule occurrence.
 
-    Free plans intentionally use the trusted Beichen internal identity.  The
-    creator's source, actor, session and reply target remain audit fields on
-    the plan but are never carried into a future execution.  The legacy branch
-    keeps system-owned callers source-compatible.
+    No wakeup impersonates a person or reuses the creator's conversation.
+    A registered wakeup has a separate internal origin; its grant is read from
+    the schedule owner and never carried in the event. System ownership keeps
+    its legacy source binding.
     """
 
     event_id = "evt_" + hashlib.sha256(
@@ -57,7 +58,8 @@ def event_for_occurrence(
     else:
         source = SourceContext(
             adapter="beichen_internal",
-            instance_id=AUTOMATION_SOURCE_INSTANCE,
+            instance_id=(REGISTERED_AUTOMATION_SOURCE_INSTANCE
+                         if task.registered_authority is not None else AUTOMATION_SOURCE_INSTANCE),
             module_id=AUTOMATION_SOURCE_MODULE,
             external_event_id=occurrence.occurrence_key,
             metadata={

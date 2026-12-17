@@ -68,6 +68,25 @@ function requireInstance(result: ComponentInstanceCreateResult) {
   return result.instance;
 }
 
+test("future service slots travel with known ones, without authorizing a local-only slot", async () => {
+  const enabled = page();
+  const first = enabled.components[0]!;
+  enabled.components.unshift({ ...first, component_id: "future.canvas", required_version: "3.2.1" });
+  const result = {
+    catalog,
+    components: enabled.components.map(slot => ({
+      component_id: slot.component_id, component_version: slot.required_version, service_mode: "workspace_service",
+    })),
+  };
+  const runtime = new RemoteComponentRuntime({
+    invoke: async request => ({ content_id: request.content_id, action: request.action, data: result }),
+  });
+  runtime.bindContext(person, enabled);
+  assert.deepEqual(await runtime.catalog(), result);
+  runtime.bindContext(person, { ...enabled, components: [enabled.components[0]!, { ...first, service_mode: "local_only" }] }, true);
+  await assert.rejects(runtime.catalog(), isCode("remote.capability_response_binding_invalid"));
+});
+
 test("remote creation is session-scoped, reusable across workspace switches and never falls back to local instances", async () => {
   const requests: WorkspaceRemoteCapabilityInvokeRequest[] = [];
   const runtime = new RemoteComponentRuntime({

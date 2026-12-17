@@ -21,6 +21,7 @@ import type {
   ResourceReviewState,
 } from "../../../../../.tmp/yichen-contracts/index.js";
 import { effectAttributes } from "../../design/effects.js";
+import { ResourceTable, resourceTableColumns } from "./resource-table.js";
 import "./resource-review-queue-view.css";
 
 export type ResourceReviewDirectoryEntry = Readonly<{
@@ -459,21 +460,32 @@ export function ResourceReviewQueueView({
         </div>
       ) : null}
 
-      <div className="resource-review-queue__table-wrap">
-        <table>
-          <thead>
-            <tr>
-              {simplifiedStage2 ? null : <th aria-label="批量选择" />}
-              <th>阶段 / 状态</th>
-              <th>审核对象</th>
-              <th>分类 / 管道</th>
-              <th>修订</th>
-              {simplifiedStage2 ? null : <th>领取</th>}
-              <th>异常</th>
-              <th>更新时间</th>
-              <th aria-label="操作" />
-            </tr>
-          </thead>
+      <ResourceTable
+        label="资源审核队列表格"
+        viewportClassName="resource-review-queue__table-wrap"
+        loading={loading}
+        scrollKey={JSON.stringify(filter)}
+        columns={[
+          ...(simplifiedStage2 ? [] : [{ id: "select", label: "批量选择", width: 34, min: 32, heading: null }]),
+          ...resourceTableColumns([["阶段 / 状态", 118, 68], ["审核对象", 190, 106], ["分类 / 管道", 138, 82], ["修订", 74, 54]]),
+          ...(simplifiedStage2 ? [] : resourceTableColumns([["领取", 102, 62]])),
+          ...resourceTableColumns([["异常", 98, 62], ["更新时间", 115, 72]]),
+          { id: "actions", label: "操作", width: 84, min: 68, heading: null },
+        ]}
+        pager={(
+          <footer className="resource-review-queue__footer">
+            <span>筛选与分页由审核服务执行</span>
+            <button
+              type="button"
+              disabled={loading || page?.next_cursor === null || !page || !onLoadMore}
+              onClick={() => { if (page?.next_cursor) void onLoadMore?.(page.next_cursor); }}
+              {...effectAttributes("press_feedback")}
+            >
+              加载更早记录
+            </button>
+          </footer>
+        )}
+      >
           {reviewGroups.length > 0 ? (
             reviewGroups.map((group) => {
               const directoryEntry = directoryByResourceId.get(
@@ -591,24 +603,7 @@ export function ResourceReviewQueueView({
               ))}
             </tbody>
           ) : null}
-        </table>
-      </div>
-
-      <footer className="resource-review-queue__footer">
-        <span>筛选与分页由审核服务执行</span>
-        <button
-          type="button"
-          disabled={
-            loading || page?.next_cursor === null || !page || !onLoadMore
-          }
-          onClick={() => {
-            if (page?.next_cursor) void onLoadMore?.(page.next_cursor);
-          }}
-          {...effectAttributes("press_feedback")}
-        >
-          加载更早记录
-        </button>
-      </footer>
+      </ResourceTable>
     </section>
   );
 }

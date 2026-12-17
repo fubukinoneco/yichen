@@ -22,6 +22,8 @@ import {
   resourceStage2VisibleNodes,
 } from "./resource-stage2-pipeline-editor.js";
 import "./resource-stage2-settings-view.css";
+import { useResourceTablePages, WorkListPager } from "./index-workspace/work-list-controls.js";
+import { ResourceTable, resourceTableColumns } from "./resource-table.js";
 
 export type ResourceStage2SettingsSnapshot = Readonly<{
   classification_source: string;
@@ -230,6 +232,7 @@ export function ResourceStage2SettingsView({
     snapshot?.coverage_complete === true &&
     rows.length > 0 &&
     rows.every((row) => row.ready);
+  const page = useResourceTablePages(rows);
   const promptEditable =
     onAdditionalPromptChange !== undefined ||
     onSaveAdditionalPrompt !== undefined;
@@ -361,19 +364,16 @@ export function ResourceStage2SettingsView({
               <span>第一阶段共享分类目录为空</span>
             </div>
           ) : (
-            <div className="resource-stage2-settings__binding-table-wrap">
-              <table className="resource-stage2-settings__binding-table">
-                <thead>
-                  <tr>
-                    <th scope="col">第一阶段分类</th>
-                    <th scope="col">第二阶段管道</th>
-                    <th scope="col">节点</th>
-                    <th scope="col">字段</th>
-                    <th scope="col">状态</th>
-                  </tr>
-                </thead>
+            <ResourceTable
+              label="分类管道绑定表格"
+              viewportClassName="resource-stage2-settings__binding-table-wrap"
+              className="resource-stage2-settings__binding-table"
+              columns={resourceTableColumns([["第一阶段分类", 164, 86], ["第二阶段管道", 190, 98], ["节点", 67, 56], ["字段", 67, 56], ["状态", 84, 59]])}
+              scrollKey={page.pageKey}
+              pager={page.pager.total > page.pager.limit ? <WorkListPager {...page.pager} label="分类管道绑定分页" /> : null}
+            >
                 <tbody>
-                  {rows.map(({ classification, binding, pipeline, ready }) => (
+                  {page.rows.map(({ classification, binding, pipeline, ready }) => (
                     <tr
                       key={classification.classification_id}
                       data-ready={ready}
@@ -405,8 +405,7 @@ export function ResourceStage2SettingsView({
                     </tr>
                   ))}
                 </tbody>
-              </table>
-            </div>
+            </ResourceTable>
           )}
 
           <ResourceStage2PipelineCatalogView

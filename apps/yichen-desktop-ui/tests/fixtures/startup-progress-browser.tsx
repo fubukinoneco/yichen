@@ -18,6 +18,7 @@ function Fixture() {
   if (variant?.startsWith("background")) {
     const failed = variant === "background-failed";
     const repair = variant === "background-repair";
+    const configurationOnly = variant === "background-configuration-only";
     const observation: BackgroundStartupObservation = {
       snapshot: {
         generation: 1,
@@ -26,7 +27,8 @@ function Fixture() {
           server_listener: "not_applicable",
           workspace_services: "ready",
           beichen: repair ? "repair" : "ready",
-          workbench: failed ? "failed" : repair || startupComplete ? "ready" : "loading",
+          workbench: failed ? "failed" : repair || startupComplete ? "ready"
+            : configurationOnly ? "configuration_only" : "loading",
           personal_listener: "not_applicable",
         },
       },
@@ -47,7 +49,8 @@ function Fixture() {
               </div>
             </section>
             <DesktopStartupStatusView observation={observation}
-              refresh={() => { if (variant === "background-completion") setStartupComplete(true); }} />
+              openModelSettings={() => {}}
+              refresh={() => { if (variant === "background-completion" || configurationOnly) setStartupComplete(true); }} />
           </div>
         </div>
       </main>

@@ -55,6 +55,8 @@ def _framework_checkpoint_preparation(response: HubResponse, previous: dict | No
                 "framework_batch_size": previous["framework_batch_size"]}
     if type(previous.get("framework_question_text_v1")) is bool:
         prepared["framework_question_text_v1"] = previous["framework_question_text_v1"]
+    if previous.get("guest_publication_parts_v1") is True:
+        prepared["guest_publication_parts_v1"] = True
     return prepared
 
 

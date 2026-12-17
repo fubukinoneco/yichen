@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterable
 
 from .contracts import HubRunPhase, HubRunStatus
 from .run_repository import RunRecord
+from .vision_observer import is_vision_observer_event
 
 _PHASE_PRIORITY = {"tool": 0, "thinking": 1, "responding": 2, "queued": 3, "waiting": 4}
 
@@ -20,6 +21,8 @@ def activity_channels(records: Iterable[RunRecord]) -> list[dict[str, str]]:
         }:
             continue
         event = record.root_event
+        if is_vision_observer_event(event):
+            continue
         target = event.reply_target
         adapter = event.source.adapter
         channel = "other"

@@ -589,11 +589,14 @@ def responses_items(data: dict, *, mark_invalid_assistant: bool = False) -> list
 
 
 class ResponsesStream:
-    def __init__(self, *, emit=None, report_usage=None, item_added=None, item_completed=None):
+    def __init__(self, *, emit=None, report_usage=None, item_added=None, item_completed=None, emit_public_text=None,
+                 observe_tool_arguments=None):
         self.emit = emit
         self.report_usage = report_usage
         self.item_added = item_added
         self.item_completed = item_completed
+        self.emit_public_text = emit_public_text
+        self.observe_tool_arguments = observe_tool_arguments
         self.response = None
         self.items = {}
         self.live = {}
@@ -603,6 +606,7 @@ class ResponsesStream:
         self.first_ns = None
         self.last_ns = None
         self.last_emit_ns = None
+        self.live_function_count = 0
 
     @staticmethod
     def iter_lines(chunks, *, allow_unterminated=False):
@@ -688,6 +692,16 @@ class ResponsesStream:
             if self.item_completed is not None and any(row["id"] == item["id"] for row in self.items.values()):
                 raise InvalidStream("repeated Responses item id")
             self.items[index] = {"type": item.get("type"), "id": item.get("id"), **_channel(item)}
+            if self.observe_tool_arguments is not None and item.get("type") == "function_call":
+                self.live_function_count += 1
+                if (self.live_function_count == 1 and isinstance(item.get("name"), str)
+                        and isinstance(item.get("call_id"), str) and item["call_id"] and item.get("arguments") in (None, "")):
+                    self.items[index]["live_function_name"] = item["name"]
+            if self.emit_public_text is not None:
+                self.items[index]["public_text"] = (
+                    item.get("type") == "message" and item.get("role") == "assistant"
+                    and item.get("phase") in (None, "partial_answer", "final_answer")
+                )
             if self.first_ns is None and item.get("type") in ("message", "reasoning", "function_call"):
                 self.first_ns = monotonic_ns()
             if self.item_added is not None and item.get("type") in ("message", "reasoning"):
@@ -700,6 +714,8 @@ class ResponsesStream:
             if (expected is None or type(item) is not dict or expected["id"] != item.get("id")
                     or expected["type"] != item.get("type")):
                 raise InvalidStream("completed Responses item changed identity")
+            if self.observe_tool_arguments is not None:
+                expected.pop("live_function_name", None)
             if self.item_completed is not None and expected["type"] == "message":
                 if expected.get("done"):
                     raise InvalidStream("repeated completed Responses item")
@@ -709,6 +725,12 @@ class ResponsesStream:
                         and item.get("status") in (None, "completed") and (body := _message_text(item))):
                     expected["completed_text_sha256"] = sha256(body.encode()).digest()
                     self.item_completed(index, {"item_type": "assistant_message", "channel": "commentary", "text": body})
+            return
+        if kind == "response.function_call_arguments.done" and self.observe_tool_arguments is not None:
+            index = event.get("output_index")
+            item = self.items.get(index) if type(index) is int else None
+            if item is not None and item["id"] == event.get("item_id"):
+                item.pop("live_function_name", None)
             return
         if kind not in ("response.output_text.delta", "response.refusal.delta", "response.function_call_arguments.delta",
                         "response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
@@ -722,6 +744,16 @@ class ResponsesStream:
         if not delta:
             return
         self.last_ns = monotonic_ns()
+        if (self.observe_tool_arguments is not None and self.live_function_count == 1
+                and kind == "response.function_call_arguments.delta"
+                and (name := item.get("live_function_name"))):
+            first = not item.get("live_function_started")
+            item["live_function_started"] = True
+            self.observe_tool_arguments(index, name, delta, first=first)
+        if (self.emit_public_text is not None and item.get("public_text")
+                and kind in ("response.output_text.delta", "response.refusal.delta")
+                and type(part := event.get("content_index", 0)) is int and part == 0):
+            self.emit_public_text(index, delta)
         if self.emit is None or item["type"] != "message" or kind not in ("response.output_text.delta", "response.refusal.delta"):
             return
         if index not in self.live and len(self.live) >= 8:
@@ -772,8 +804,10 @@ class ResponsesStream:
 class ChatStream(ResponsesStream):
     """Normalize true Chat Completions SSE without publishing reasoning text."""
 
-    def __init__(self, *, emit=None, report_usage=None, item_added=None):
-        super().__init__(emit=emit, report_usage=report_usage, item_added=item_added)
+    def __init__(self, *, emit=None, report_usage=None, item_added=None, emit_public_text=None,
+                 observe_tool_arguments=None):
+        super().__init__(emit=emit, report_usage=report_usage, item_added=item_added, emit_public_text=emit_public_text,
+                         observe_tool_arguments=observe_tool_arguments)
         self.text = []
         self.reasoning = []
         self.calls = {}
@@ -781,6 +815,7 @@ class ChatStream(ResponsesStream):
         self.finish_reason = None
         self.done = False
         self.response_id = None
+        self.public_text = True
 
     def feed(self, line):
         if not line and self.lines == ["[DONE]"]:
@@ -824,6 +859,8 @@ class ChatStream(ResponsesStream):
         text = delta.get("content")
         thought = delta.get("reasoning_content")
         calls = delta.get("tool_calls")
+        if self.emit_public_text is not None and (calls or delta.get("role") not in (None, "assistant")):
+            self.public_text = False
         progress = bool(isinstance(text, str) and text or isinstance(thought, str) and thought)
         if progress:
             self._record_progress()
@@ -835,6 +872,8 @@ class ChatStream(ResponsesStream):
             if not self.text and self.item_added is not None:
                 self.item_added(0, {"item_type": "assistant_message"})
             self.text.append(text)
+            if self.emit_public_text is not None and self.public_text:
+                self.emit_public_text(0, text)
             previous = self.live.get(0, "")
             if self.emit is not None and len(previous) < _LIVE_CHARS:
                 self.live[0] = previous + text[:_LIVE_CHARS - len(previous)]
@@ -845,6 +884,7 @@ class ChatStream(ResponsesStream):
             if type(calls) is not list:
                 raise InvalidStream("invalid Chat tool delta")
             tool_progress = False
+            tool_fragments = [] if self.observe_tool_arguments is not None else None
             for call in calls:
                 if type(call) is not dict or type(call.get("index")) is not int or not 0 <= call["index"] < 32:
                     raise InvalidStream("invalid Chat tool index")
@@ -858,6 +898,7 @@ class ChatStream(ResponsesStream):
                 function = call.get("function", {})
                 if call.get("type", "function") != "function" or type(function) is not dict:
                     raise InvalidStream("invalid Chat function delta")
+                first = tool_fragments is not None and not item["function"]["arguments"]
                 for key in ("name", "arguments"):
                     if key not in function:
                         continue
@@ -866,8 +907,13 @@ class ChatStream(ResponsesStream):
                         raise InvalidStream("invalid or oversized Chat function delta")
                     item["function"][key] += fragment
                     tool_progress = tool_progress or bool(fragment)
+                if tool_fragments is not None and item["id"] and (part := function.get("arguments")):
+                    tool_fragments.append((call["index"], item["function"]["name"], part, first))
             if tool_progress and not progress:
                 self._record_progress()
+            if tool_fragments and len(self.calls) == 1:
+                for index, name, part, first in tool_fragments:
+                    self.observe_tool_arguments(index, name, part, first=first)
         finish_reason = choice.get("finish_reason")
         if finish_reason is not None:
             if not isinstance(finish_reason, str):

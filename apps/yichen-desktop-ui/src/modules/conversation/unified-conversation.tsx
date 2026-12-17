@@ -1,5 +1,5 @@
-import { Archive, ArrowLeft, Bot, ChevronDown, ChevronRight, Layers, MessageSquare, PanelRight, Pencil, Plus, RefreshCw } from "lucide-react";
-import { type CSSProperties, type FormEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Archive, ArrowLeft, Bot, ChevronDown, ChevronRight, Layers, MessageSquare, PanelRight, Pencil, Plus, RefreshCw, Search, Users, X } from "lucide-react";
+import { type CSSProperties, type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { WorkbenchAgentsPanel } from "../../components/terminal/workbench-agents-panel.js";
 import {
   checkedConversationSessionReceipt, conversationSessionErrorText, conversationSessionKey,
@@ -8,6 +8,9 @@ import {
   type ConversationSessionSummary, type ConversationSessionTarget,
 } from "../../platform/conversation-session-runtime.js";
 import { ConversationInspector, useConversationInspector } from "./conversation-inspector.js";
+import { CONVERSATION_MOBILE_MAX_WIDTH } from "./conversation-contacts-resize.js";
+import { ConversationContactAction, ConversationContactActions } from "./conversation-contact-actions.js";
+import { ConversationSidebarHeader, ConversationSidebarLink, type ConversationSidebarParent } from "./conversation-sidebar.js";
 
 export type UnifiedConversationSource = Readonly<{
   id: string;
@@ -25,6 +28,7 @@ export type RenderEmbeddedConversationSessions = (input: Readonly<{
   target: ConversationSessionTarget;
   name: string;
   port: ConversationDirectoryPort;
+  parent?: ConversationSidebarParent | undefined;
   renderSession: (summary: ConversationSessionSummary, active: boolean) => ReactNode;
 }>) => ReactNode;
 
@@ -43,7 +47,8 @@ export function createSessionMutationLedger() {
 const emptyDirectory: Directory = { sessions: [], cursor: null, loading: true, error: null };
 
 export function UnifiedConversation({
-  active, fullPage, embedded = false, sources, sourceStatus, selected, onSelect, directoryEpoch, nativeDirectoryReady = false, mutationLedger, renderSession, renderBrowser, renderFiles, renderShared,
+  active, fullPage, embedded = false, sources, sourceStatus, selected, onSelect, directoryEpoch, nativeDirectoryReady = false,
+  parent, mutationLedger, renderSession, renderBrowser, renderFiles, renderShared,
 }: Readonly<{
   active: boolean;
   fullPage: boolean;
@@ -54,11 +59,12 @@ export function UnifiedConversation({
   onSelect: (session: ConversationSessionRef | null) => void;
   directoryEpoch?: number | undefined;
   nativeDirectoryReady?: boolean;
+  parent?: ConversationSidebarParent | undefined;
   mutationLedger: ReturnType<typeof createSessionMutationLedger>;
   renderSession: (summary: ConversationSessionSummary, active: boolean) => ReactNode;
   renderBrowser?: ((session: ConversationSessionRef, active: boolean) => ReactNode) | undefined;
   renderFiles?: ((session: ConversationSessionRef, active: boolean) => ReactNode) | undefined;
-  renderShared?: ((active: boolean) => ReactNode) | undefined;
+  renderShared?: ((active: boolean, parent: ConversationSidebarParent) => ReactNode) | undefined;
 }>) {
   const root = useRef<HTMLElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -68,7 +74,12 @@ export function UnifiedConversation({
   const [directoryState, setDirectoryState] = useState<"open" | "closed">("open");
   const [detail, setDetail] = useState(selected !== null);
   const [shared, setShared] = useState(false);
-  const inspector = useConversationInspector(root, fullPage, 256 + 420, 1000, 670);
+  const [query, setQuery] = useState("");
+  const nav = useRef<HTMLElement>(null);
+  const detailBack = useRef<HTMLButtonElement>(null);
+  const focusTarget = useRef<"list" | "detail" | null>(null);
+  const inspector = useConversationInspector(root, fullPage || embedded, 256 + 420, 1000,
+    fullPage ? 670 : CONVERSATION_MOBILE_MAX_WIDTH + 1);
   const [modal, setModal] = useState<SessionDialog | null>(null);
   const [title, setTitle] = useState("");
   const [mutationError, setMutationError] = useState<string | null>(null);
@@ -104,6 +115,15 @@ export function UnifiedConversation({
   useEffect(() => {
     if (embedded && selectedKey !== null) setDetail(true);
   }, [embedded, selectedKey]);
+
+  useLayoutEffect(() => {
+    const focus = focusTarget.current;
+    focusTarget.current = null;
+    const element = focus === "detail" ? detailBack.current : focus === "list"
+      ? nav.current?.querySelector<HTMLElement>('button[aria-current], .conversation-sidebar__back, input[type="search"]')
+      : null;
+    element?.focus({ preventScroll: true });
+  });
 
   async function read(source: UnifiedConversationSource, append: string | null = null) {
     const state = directoryState;
@@ -147,6 +167,7 @@ export function UnifiedConversation({
   }, [modal]);
 
   function select(entry: ConversationSessionSummary) {
+    if ((!fullPage && !embedded) || inspector.single) focusTarget.current = "detail";
     setRetained(entry);
     onSelect(entry.session);
     setDetail(true);
@@ -217,44 +238,71 @@ export function UnifiedConversation({
     }
   }
 
-  const showDetail = (fullPage && !inspector.single) || (detail && (!embedded || summary !== null)) || shared;
+  const split = (fullPage || embedded) && !inspector.single;
+  const showDetail = split || (detail && (!embedded || summary !== null));
   const DetailPanel = embedded ? "div" : "main";
-  const showInspector = inspector.open && !shared && showDetail;
-  const back = !fullPage || inspector.single || shared ? <button type="button" className="unified-conversation__back"
-    onClick={() => { setDetail(false); setShared(false); }}><ArrowLeft size={16} aria-hidden="true" />返回会话列表</button> : null;
+  const showInspector = fullPage && inspector.open && showDetail;
+  const back = !split ? <button ref={detailBack} type="button" className="unified-conversation__back"
+    onClick={() => { focusTarget.current = "list"; setDetail(false); }}><ArrowLeft size={16} aria-hidden="true" />返回会话列表</button> : null;
+  const search = query.trim().toLocaleLowerCase();
+  if (shared && renderShared) return <section ref={root} className="unified-conversation" aria-label="工作区对话">
+    <div className="conversation-sidebar__scope">{renderShared(active, {
+      label: "返回 AI 会话列表",
+      onBack: () => { focusTarget.current = "list"; setDetail(false); setShared(false); },
+    })}</div>
+  </section>;
+
   return <section ref={root} className="unified-conversation" data-full={fullPage} data-embedded={embedded ? "true" : undefined} data-detail={showDetail}
-    data-compact={inspector.compact} data-single={inspector.single} data-inspector={showInspector}
+    data-compact={inspector.compact} data-split={split} data-inspector={showInspector}
     style={{ "--unified-right-width": `${inspector.width}px` } as CSSProperties} aria-label="AI 对话">
-    <nav className="unified-conversation__nav" aria-label="会话列表">
-      <header className="unified-conversation__bar"><h2>会话</h2><div className="unified-conversation__actions">
-        <button type="button" title="刷新会话" aria-label="刷新会话" onClick={() => sources.forEach((source) => void read(source))}><RefreshCw size={16} /></button>
-        <button type="button" title="显示已关闭会话" aria-label="显示已关闭会话" aria-pressed={directoryState === "closed"} onClick={() => setDirectoryState((value) => value === "open" ? "closed" : "open")}><Archive size={16} /></button>
-      </div></header>
+    <nav ref={nav} className="unified-conversation__nav" aria-label="北辰会话列表">
+      <ConversationSidebarHeader title={directoryState === "closed" ? "已关闭会话" : "会话"} parent={parent}
+        subtitle={embedded ? sources[0]?.targets[0]?.name : undefined}>
+        <ConversationContactActions>{(close) => <>
+          <ConversationContactAction label="刷新会话" onClick={() => { sources.forEach((source) => void read(source)); close(); }}>
+            <RefreshCw size={16} aria-hidden="true" />
+          </ConversationContactAction>
+          <ConversationContactAction label={directoryState === "open" ? "显示已关闭会话" : "返回开放会话"}
+            onClick={() => { setDirectoryState((value) => value === "open" ? "closed" : "open"); close(); }}>
+            <Archive size={16} aria-hidden="true" />
+          </ConversationContactAction>
+        </>}</ConversationContactActions>
+      </ConversationSidebarHeader>
+      <label className="conversation-module__search">
+        <Search size={15} aria-hidden="true" />
+        <span className="visually-hidden">搜索会话</span>
+        <input type="search" placeholder="搜索会话" value={query} onChange={(event) => setQuery(event.currentTarget.value)} />
+        {query !== "" && <button type="button" aria-label="清除搜索" title="清除搜索" onClick={() => setQuery("")}><X size={13} aria-hidden="true" /></button>}
+      </label>
       <div className="unified-conversation__list">
+        {renderShared && <ConversationSidebarLink label="公屏、群组与联系人" icon={<Users size={16} aria-hidden="true" />} onClick={() => setShared(true)} />}
         {sourceStatus ? <p className="unified-conversation__status" role="status">{sourceStatus}</p> : null}
         {pending !== null && <button type="button" className="unified-conversation__link" disabled={pending.running || !pendingSource} onClick={resumeMutation}>{pending.running ? "正在提交会话操作" : "核对未确认的会话操作"}</button>}
-        {directoryState === "closed" ? <p className="unified-conversation__status">已关闭会话</p> : null}
         {sources.map((source) => {
           const page = directories[source.id] ?? emptyDirectory;
           const workbench = source.authority === "workbench";
           return <section className="unified-conversation__group" key={source.id}>
-            <h3>{workbench ? <Layers size={15} /> : <Bot size={15} />}{source.label}</h3>
+            {!embedded && <h3>{workbench ? <Layers size={15} /> : <Bot size={15} />}{source.label}</h3>}
             {source.targets.map(({ target, name, context }) => {
               const targetKey = conversationTargetKey(target);
               const key = `${source.id}:${targetKey}`;
-              const open = !expanded.has(key);
-              const sessions = page.sessions.filter((entry) => conversationTargetKey(entry.target) === targetKey);
+              const open = embedded || !expanded.has(key);
+              const sessions = page.sessions.filter((entry) => conversationTargetKey(entry.target) === targetKey &&
+                `${entry.title} ${name}`.toLocaleLowerCase().includes(search));
               return <div key={key}>
-                <div className="unified-conversation__target">
+                {!embedded ? <div className="unified-conversation__target">
                   <button type="button" aria-expanded={open} title={name} onClick={() => setExpanded((current) => {
                     const next = new Set(current); if (open) next.add(key); else next.delete(key); return next;
                   })}>{open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}<span>{name}</span>{context && <small>{context}</small>}</button>
                   {directoryState === "open" ? <button type="button" disabled={pending !== null} title={`新建会话：${name}`} aria-label={`新建会话：${name}`} onClick={() => openModal({ kind: "create", source, target })}><Plus size={16} /></button> : null}
-                </div>
+                </div> : directoryState === "open" && <div className="unified-conversation__target">
+                  <button type="button" title={`新建会话：${name}`} disabled={pending !== null}
+                    onClick={() => openModal({ kind: "create", source, target })}><Plus size={16} aria-hidden="true" />新建会话</button>
+                </div>}
                 {open ? <div className="unified-conversation__rows">
                   {sessions.map((entry) => {
                     const key = conversationSessionKey(entry.session);
-                    const row = <button type="button" key={key} title={entry.title} aria-current={selectedKey === key && !shared ? "true" : undefined}
+                    const row = <button type="button" key={key} title={entry.title} aria-current={selectedKey === key ? "true" : undefined}
                       onClick={() => select(entry)}><MessageSquare size={14} /><span>{entry.title}</span></button>;
                     if (!embedded) return row;
                     return <div className="unified-conversation__session-row" key={key}>
@@ -265,7 +313,7 @@ export function UnifiedConversation({
                         onClick={() => openModal({ kind: "close", source, target, summary: entry })}><Archive size={14} /></button>}
                     </div>;
                   })}
-                  {!page.loading && !page.error && sessions.length === 0 ? <p className="unified-conversation__status">暂无会话</p> : null}
+                  {!page.loading && !page.error && sessions.length === 0 ? <p className="unified-conversation__status">{search ? "没有匹配的会话" : "暂无会话"}</p> : null}
                 </div> : null}
               </div>;
             })}
@@ -274,24 +322,27 @@ export function UnifiedConversation({
             {page.cursor !== null ? <button type="button" className="unified-conversation__link" disabled={page.loading} onClick={() => void read(source, page.cursor)}>加载更多</button> : null}
           </section>;
         })}
-        {renderShared && <button type="button" className="unified-conversation__link" onClick={() => setShared(true)}>公屏、群组与联系人</button>}
       </div>
     </nav>
     <DetailPanel className="unified-conversation__main">
-      {embedded ? <header className="unified-conversation__bar unified-conversation__session-header">{back}</header> :
+      {embedded ? <header className="unified-conversation__bar unified-conversation__session-header">
+        <div className="unified-conversation__leading">{back}<div className="unified-conversation__heading"><h2 title={summary?.title}>
+          {summary?.title ?? "北辰会话"}
+        </h2></div></div>
+      </header> :
         <header className="unified-conversation__bar">
         <div className="unified-conversation__leading">{back}
-          <div className="unified-conversation__heading"><h2 title={summary?.title}>{shared ? "工作区对话" : summary?.title ?? "AI 对话"}</h2>
-            {!shared && summary && <small>{selectedSource?.targets.find((entry) => conversationTargetKey(entry.target) === conversationTargetKey(summary.target))?.name ?? selectedSource?.label}{summary.state === "closed" ? " · 已关闭" : ""}</small>}</div>
+          <div className="unified-conversation__heading"><h2 title={summary?.title}>{summary?.title ?? "AI 对话"}</h2>
+            {summary && <small>{selectedSource?.targets.find((entry) => conversationTargetKey(entry.target) === conversationTargetKey(summary.target))?.name ?? selectedSource?.label}{summary.state === "closed" ? " · 已关闭" : ""}</small>}</div>
         </div>
         <div className="unified-conversation__actions">
-          {!shared && selectedSource && summary && summary.capabilities.rename && <button type="button" disabled={pending !== null} onClick={() => openModal({ kind: "rename", source: selectedSource, target: summary.target, summary })}>重命名</button>}
-          {!shared && selectedSource && summary && summary.capabilities.close && <button type="button" disabled={pending !== null} title="关闭会话" aria-label="关闭会话" onClick={() => openModal({ kind: "close", source: selectedSource, target: summary.target, summary })}><Archive size={16} /></button>}
-          {fullPage && !shared && <button type="button" title="会话侧栏" aria-label="会话侧栏" aria-pressed={inspector.open} onClick={inspector.toggle}><PanelRight size={17} /></button>}
+          {selectedSource && summary && summary.capabilities.rename && <button type="button" disabled={pending !== null} onClick={() => openModal({ kind: "rename", source: selectedSource, target: summary.target, summary })}>重命名</button>}
+          {selectedSource && summary && summary.capabilities.close && <button type="button" disabled={pending !== null} title="关闭会话" aria-label="关闭会话" onClick={() => openModal({ kind: "close", source: selectedSource, target: summary.target, summary })}><Archive size={16} /></button>}
+          {fullPage && <button type="button" title="会话侧栏" aria-label="会话侧栏" aria-pressed={inspector.open} onClick={inspector.toggle}><PanelRight size={17} /></button>}
         </div>
       </header>}
       <div className="unified-conversation__body">
-        {shared ? renderShared?.(active) : summary && (!embedded || (active && showDetail)) ? renderSession(summary, active && showDetail) : <p className="unified-conversation__empty">选择一个会话</p>}
+        {summary && (!embedded || (active && showDetail)) ? renderSession(summary, active && showDetail) : <p className="unified-conversation__empty">选择一个会话</p>}
       </div>
     </DetailPanel>
     {fullPage ? <ConversationInspector root={root} layout={inspector} visible={showInspector} render={(view) =>

@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.test.json",
+  "include": [
+    "../src/env.d.ts",
+    "../src/ui/desktop-shell.tsx",
+    "browser/project-plugin-pages-entry.tsx",
+    "interactive-project-plugins.test.tsx",
+    "project-plugin-skill-management.test.tsx"
+  ]
+}

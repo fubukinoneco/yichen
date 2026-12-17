@@ -110,7 +110,8 @@ def _row(channel, *, model="m", endpoint="https://old.example/v1", api_key="old-
                                   "capabilities": {"structured_output", "streaming", "vision_input", "tool_calling"}}])
 
 
-def _setup(tmp_path, monkeypatch, channels, *, stub=True, worker_threads=1, process_observer=None, ocr_owner=None):
+def _setup(tmp_path, monkeypatch, channels, *, stub=True, worker_threads=1, process_observer=None, ocr_owner=None,
+           read_model_roles=None):
     config_dir = tmp_path / "data" / "configuration" / "model"
     config_dir.mkdir(parents=True)
     config = ChannelsConfig(channels=channels)
@@ -131,7 +132,7 @@ def _setup(tmp_path, monkeypatch, channels, *, stub=True, worker_threads=1, proc
     gateway.start()
     checkpoint = _Checkpoint()
     owner = FurnacePrivateOwner(core, gateway, checkpoint, person=lambda: "person-id", ready=lambda: True,
-                                catalog_ready=lambda: True)
+                                catalog_ready=lambda: True, read_model_roles=read_model_roles)
     return owner, core, gateway, checkpoint, calls, release
 
 

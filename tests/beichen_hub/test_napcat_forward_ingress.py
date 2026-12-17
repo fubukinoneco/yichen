@@ -16,6 +16,7 @@ from core.beichen_hub.connectors import (
     OneBotReverseWebSocketServer,
 )
 from core.beichen_hub.connectors import onebot_server
+from core.beichen_hub.connectors.interaction_text import interaction_code
 from core.beichen_hub.contracts import (
     AttachmentContentPart,
     AttachmentLocatorKind,
@@ -26,6 +27,7 @@ from core.beichen_hub.contracts import (
     SubmissionResult,
     TextContentPart,
     new_run_id,
+    new_wait_id,
 )
 from core.beichen_hub.information_control.adapters import LegacyInboundEventAdapter
 from core.beichen_hub.prompting.content_adapter import CurrentContentAdapter
@@ -281,23 +283,17 @@ def test_quoted_yes_is_not_a_confirmation(tmp_path):
         server, submitted = _server(tmp_path)
         socket = _Socket(server, {"get_forward_msg": lambda _: _ok({"messages": [_child(_text("yes"))]})})
         _activate(server, socket)
+        interaction_id = new_wait_id()
         server._pending_interactions[f"qq:private:{OUTER_ACTOR}"] = [{
             "actor_id": str(OUTER_ACTOR), "kind": "confirmation",
-            "run_id": "run-confirmation", "interaction_id": "interaction-test",
+            "run_id": new_run_id(), "interaction_id": interaction_id, "account_id": str(SELF_ID),
         }]
         server._get_run = lambda _: SimpleNamespace(
             status=HubRunStatus.WAITING_FOR_CONFIRMATION,
-            pending_interaction=SimpleNamespace(interaction_id="interaction-test", expires_at=None),
+            pending_interaction=SimpleNamespace(interaction_id=interaction_id, expires_at=None),
         )
-        clarified = []
-
-        async def clarify(_, event):
-            clarified.append(event.event_id)
-
-        server._send_confirmation_clarification = clarify
-        assert await server._process_event(socket, _event([_forward()]))
+        assert await server._process_event(socket, _event([_text(f"#{interaction_code(interaction_id)} A"), _forward()]))
         event, = submitted
-        assert clarified == [event.event_id]
         assert isinstance(event.payload, MessagePayload)
         assert event.execution is None
         assert _quotes(event)[0]["messages"][0]["content"][0]["text"] == "yes"

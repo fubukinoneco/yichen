@@ -65,6 +65,19 @@ class AdditionalDirectories:
                          if not item.revoked and item.subject_id == context.actor.subject_id
                          and (access == "read" or item.access == "write"))
 
+    def file_grant_refs(self, context, *, access):
+        """Ordinary file authority only; a command, attachment or limited read scope is not a directory grant."""
+        return tuple(dict.fromkeys((*context.scope.directory_grant_refs, *self.refs(context, access=access))))
+
+    def require_new_access(self, context, path, *, access):
+        authority = self._host.directory_authority
+        for ref in self.file_grant_refs(context, access=access):
+            recorded = authority.grant_identity(context.actor, ref)
+            if path.is_relative_to(recorded[0]):
+                if authority.inspect_directory(recorded[0]) != recorded:
+                    raise FrameworkError("directory_selection_changed")
+                raise FrameworkError("engineering_directory_already_granted")
+
     def scoped_roots(self, context, *, action):
         """Only direct local conversation turns may borrow these particular read capabilities."""
         host = self._host
@@ -159,6 +172,7 @@ class AdditionalDirectories:
                 if host.directory_authority.grant_identity(actor, grant_ref) != target:
                     raise FrameworkError("directory_selection_changed")
                 return self._result(grant_ref, target[0], access)
+            self.require_new_access(context, target[0], access=access)
             if len(session.additional_directories) >= 64:
                 raise FrameworkError("directory_access_capacity")
         if not self._picker.acquire(blocking=False):
@@ -188,6 +202,7 @@ class AdditionalDirectories:
                 project, session = self._request_scope(context)
                 if self._active_turn(context) != active_turn or self._target(actor, project, path) != selected:
                     raise FrameworkError("directory_selection_changed")
+                self.require_new_access(context, selected[0], access=access)
                 if grant_ref in session.additional_directories or len(session.additional_directories) >= 64:
                     raise FrameworkError("directory_access_conflict")
                 if is_current() is not True:

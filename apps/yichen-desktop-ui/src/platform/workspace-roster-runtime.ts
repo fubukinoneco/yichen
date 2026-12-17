@@ -1,3 +1,4 @@
+import { DesktopRuntimeError } from "../core/desktop-runtime-error.js";
 import { createCompletionDrivenPoller } from "./completion-driven-poller.js";
 import type {
   PdiPersonalRosterV1,
@@ -13,6 +14,12 @@ export type WorkspaceRosterSource = Readonly<{
 export type WorkspaceRosterRow = Readonly<{
   key: string;
   label: string;
+  personalActor?: Readonly<{
+    actor_id: string;
+    source_device_id: string;
+    source_workspace_id: string;
+    accepting: boolean;
+  }>;
   assistants: readonly Readonly<{ name: string; accepting: boolean }>[];
   state:
     | "connected"
@@ -37,6 +44,7 @@ export interface WorkspaceRosterRuntime {
 }
 type Readers = Readonly<{
   personal(workspaceId: string): Promise<PdiPersonalRosterV1>;
+  subscribeLocalPersonalHosting?(workspaceId: string, listener: () => void): () => void;
   server(
     workspaceId: string,
     localHost: boolean,
@@ -315,6 +323,14 @@ export function personalRosterRows(
       key,
       label:
         entry.device_name ?? entry.workspace_display_name ?? "设备名称未知",
+      ...(entry.authorization === "authorized" && entry.beichen !== null
+        ? { personalActor: {
+            actor_id: entry.beichen.actor_id,
+            source_device_id: entry.source_ref.device_id,
+            source_workspace_id: entry.source_ref.source_workspace_id,
+            accepting: entry.beichen.accepting,
+          } }
+        : {}),
       assistants:
         entry.beichen === null
           ? []
@@ -406,9 +422,13 @@ export function createWorkspaceRosterRuntime(
 ): WorkspaceRosterRuntime {
   const scopes = new Map<string, ReturnType<typeof createScope>>();
   const createScope = (source: WorkspaceRosterSource) => {
+    const localPersonal = source.kind === "personal" && source.localHost;
     const listeners = new Set<() => void>();
     const deadlines = new Map<string, ContactDeadline>();
     let generation = 0;
+    let hostingRevision = 0;
+    let hostingRequired = false;
+    let notifyPolling: (() => void) | undefined;
     let flight: Promise<void> | null = null;
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
     let snapshot: WorkspaceRosterSnapshot = {
@@ -419,6 +439,11 @@ export function createWorkspaceRosterRuntime(
     };
     const emit = () => {
       for (const listener of listeners) listener();
+    };
+    const setHostingRequired = (required: boolean) => {
+      if (hostingRequired === required) return;
+      hostingRequired = required;
+      notifyPolling?.();
     };
     const expire = () => {
       clearTimeout(expiryTimer);
@@ -447,6 +472,7 @@ export function createWorkspaceRosterRuntime(
     const refresh = (): Promise<void> => {
       if (flight !== null) return flight;
       const ticket = generation;
+      const hostingAtRead = hostingRevision;
       const started = clock();
       const work = async () => {
         try {
@@ -520,8 +546,14 @@ export function createWorkspaceRosterRuntime(
           for (const key of deadlines.keys())
             if (!liveKeys.has(key)) deadlines.delete(key);
           snapshot = { rows, coverage, loading: false, error: null };
-        } catch {
+          setHostingRequired(false);
+        } catch (cause) {
           if (ticket !== generation) return;
+          // An inactive listener alone does not preclude reading owner history.
+          setHostingRequired(
+            localPersonal && hostingAtRead === hostingRevision &&
+            cause instanceof DesktopRuntimeError && cause.code === "personal.hosting_required",
+          );
           snapshot = {
             ...snapshot,
             rows: [],
@@ -538,7 +570,20 @@ export function createWorkspaceRosterRuntime(
       flight = pending;
       return pending;
     };
-    const poller = createCompletionDrivenPoller(refresh, 8_000);
+    const poller = createCompletionDrivenPoller(refresh, 8_000, undefined, localPersonal ? {
+      enabled: () => !hostingRequired,
+      subscribe(listener) {
+        notifyPolling = listener;
+        const releaseHosting = readers.subscribeLocalPersonalHosting?.(source.workspaceId, () => {
+          hostingRevision += 1;
+          setHostingRequired(false);
+        });
+        return () => {
+          notifyPolling = undefined;
+          releaseHosting?.();
+        };
+      },
+    } : undefined);
     return {
       snapshot: () => snapshot,
       refresh,
@@ -546,6 +591,7 @@ export function createWorkspaceRosterRuntime(
         listeners.add(listener);
         if (listeners.size === 1) {
           expire();
+          hostingRequired = false;
           poller.start();
         }
         return () => {

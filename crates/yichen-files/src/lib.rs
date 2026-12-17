@@ -1408,12 +1408,24 @@ fn capabilities(
 
 fn public_reference(
     reference_id: String,
-    display_name: String,
+    mut display_name: String,
     kind: FileReferenceKind,
     root_kind: FileReferenceRootKind,
     capabilities: Vec<FileReferenceCapability>,
     expires_at_unix_ms: Option<u64>,
 ) -> Result<FileReference, FileError> {
+    if kind == FileReferenceKind::Directory && display_name.len() > 255 {
+        // Bound only the directory label. The stored path and file names used
+        // by file readers and save targets are unchanged.
+        let mut end = 255;
+        while !display_name.is_char_boundary(end) {
+            end -= 1;
+        }
+        display_name.truncate(end);
+        if display_name.trim().is_empty() {
+            display_name = "Selected folder".to_owned();
+        }
+    }
     let reference = FileReference {
         reference_id,
         display_name,

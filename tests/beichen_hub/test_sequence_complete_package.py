@@ -4,6 +4,7 @@ import io
 import json
 import stat
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 from dataclasses import replace
 from types import SimpleNamespace
@@ -71,6 +72,37 @@ def save_complete(store, *, files=None, required=None):
     return store.save_portable_candidate(complete_protocol(), materials=materials() if files is None else files,
         references=references(), required_paths=list(materials()) if required is None else required,
         requirements=[PackageRequirement(requirement_id="synthetic_secret_setup", kind="secret", reason="Destination must configure its own credential; no credential bytes are carried.")])
+
+
+@pytest.mark.parametrize("content", [b"", b"short material"])
+def test_owned_material_read_scales_with_file_and_detects_growth(tmp_path, monkeypatch, content):
+    from core.beichen_hub.sequence_protocol import package_archive
+
+    path = tmp_path / "note.md"
+    path.write_bytes(content)
+    fdopen = package_archive.os.fdopen
+    requested = []
+
+    @contextmanager
+    def observe(fd, mode):
+        with fdopen(fd, mode) as stream:
+            def read(size):
+                requested.append(size)
+                if len(requested) == 2:
+                    with path.open("ab") as writer:
+                        writer.write(b"more")
+                return stream.read(size)
+
+            yield SimpleNamespace(fileno=stream.fileno, read=read)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(package_archive.os, "fdopen", observe)
+        assert package_archive.read_owned_file(path) == content
+        with pytest.raises(ValueError, match="changed during read"):
+            package_archive.read_owned_file(path)
+        with pytest.raises(ValueError, match="bounded"):
+            package_archive.read_owned_file(path, max_bytes=len(content) + 1)
+    assert requested == [len(content) + 1] * 2
 
 
 def test_complete_roundtrip_without_registration_restart_and_every_byte(tmp_path):

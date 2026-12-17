@@ -1,0 +1,14 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-conversation-presentation-tests" },
+  "include": [
+    "../src/env.d.ts",
+    "personal-conversation.test.tsx",
+    "server-conversation-runtime.test.ts",
+    "framework-conversation-state.test.tsx",
+    "conversation-history-window.test.ts",
+    "conversation-markdown.test.tsx",
+    "fixtures/conversation-markdown-input-browser.tsx",
+    "../../../.tmp/yichen-contracts/**/*.ts"
+  ]
+}

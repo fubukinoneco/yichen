@@ -1,10 +1,4 @@
-.conversation-module__contact-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 2px;
-  max-width: 100px;
-}
+.conversation-contact-action__label { display: none; }
 
 .conversation-group-dialog {
   box-sizing: border-box;
@@ -162,10 +156,3 @@
   overflow-wrap: anywhere;
 }
 
-@container (width > 620px) {
-  .conversation-module[data-contacts-compact="true"]
-    .conversation-module__contact-actions {
-    justify-content: center;
-    max-width: 62px;
-  }
-}

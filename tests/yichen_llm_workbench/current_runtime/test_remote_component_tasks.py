@@ -198,13 +198,20 @@ def test_remote_terminal_history_keeps_member_audit_without_execution_authority(
         assert detail.task.lifecycle_state.value == "terminal"
         stored = history.sessions()[0]
         assert stored.owner is None and stored.spec.caller.remote_provenance == caller.remote_provenance
+        historical_report = CurrentTaskPortService.report(stored)
+        assert historical_report.result_summary == "Original member result"
         pulled = fixture.port.dispatch({"schema_version": "2.0", "operation": "llm.task.terminal-report.pull",
             "execution_ref": admitted.execution_ref, "limit": 1}, caller=fixture.caller)
-        assert pulled.reports[0].result_summary == "Original member result"
+        assert pulled.reports == ()
         acked = fixture.port.dispatch({"schema_version": "2.0", "operation": "llm.task.terminal-report.ack",
-            "caller_idempotency_key": "member-ack", "report_ref": pulled.reports[0].report_ref,
+            "caller_idempotency_key": "member-ack", "report_ref": historical_report.report_ref,
             "disposition": "accepted"}, caller=fixture.caller)
-        assert acked.acknowledged and fixture.coordinator.sessions() == ()
+        assert not acked.acknowledged and acked.acknowledged_at_unix_ms is None
+        assert acked.error.code == "terminal_report_not_found"
+        audit = journal.read(stored.spec.root_execution_id)
+        assert audit.next_offset is None and not audit.diagnostics
+        assert all(event.location.kind != "terminal_report_ack" for event in audit.events)
+        assert fixture.coordinator.sessions() == ()
         assert fixture.coordinator._main_workers.submitted == []
 
 

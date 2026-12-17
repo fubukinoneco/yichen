@@ -1,4 +1,3 @@
-export type VisionControlMode = "vision_only" | "full_control";
 export type VisionResolution = "720p" | "1080p" | "2k" | "4k";
 export type VisionControlExitReason =
   | "target_unavailable"
@@ -7,7 +6,7 @@ export type VisionControlExitReason =
 
 export type VisionControlSettings = Readonly<{
   enabled: boolean;
-  modeName: VisionControlMode;
+  modeName: "vision_only";
   captureObject: "display" | "window";
   captureDisplayId: string | null;
   captureDisplayTitle: string | null;
@@ -96,7 +95,8 @@ export function normalizeVisionControlSettings(
   );
   return {
     enabled: Boolean(base.enabled),
-    modeName: base.modeName === "full_control" ? "full_control" : "vision_only",
+    // Stored settings describe observation, never permission to send input.
+    modeName: "vision_only",
     captureObject: base.captureObject === "window" ? "window" : "display",
     captureDisplayId: normalizeTargetId(base.captureDisplayId, "display:"),
     captureDisplayTitle: normalizeOptionalText(base.captureDisplayTitle, 512),

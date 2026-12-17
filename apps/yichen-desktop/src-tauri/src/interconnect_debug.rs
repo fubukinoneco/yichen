@@ -15,10 +15,18 @@ use yichen_interconnect::{RemoteTransportDiagnostic, RemoteTransportErrorKind};
 
 use crate::auth::DesktopIdentityState;
 
+#[path = "interconnect_debug_conversation.rs"]
+mod conversation;
+pub(crate) use conversation::{
+    record_server_conversation_result, record_server_receiver_confirmation, record_server_upload_confirmation,
+    verified_conversation_test_scope,
+};
+
 const MAX_RECORDS: usize = 512;
 const MAX_BYTES: usize = 512 * 1024;
 const FILE_NAME: &str = "connection-debug-v1.jsonl";
 static WRITER: OnceLock<SyncSender<Message>> = OnceLock::new();
+static CONVERSATION_EVIDENCE_ENABLED: OnceLock<()> = OnceLock::new();
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static NEXT_OPERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
@@ -75,6 +83,8 @@ struct Record {
     policy_generation: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     close_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conversation_evidence: Option<conversation::Evidence>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +154,7 @@ enum Message {
 }
 
 /// Logging is best effort and uses a bounded queue; network threads never wait for disk I/O.
-pub fn initialize(logs_directory: &Path) {
+pub fn initialize(logs_directory: &Path, conversation_evidence: bool) {
     if WRITER.get().is_some() {
         return;
     }
@@ -156,7 +166,7 @@ pub fn initialize(logs_directory: &Path) {
             if let Some(parent) = path.parent() {
                 let _ = fs::create_dir_all(parent);
             }
-            let mut records = load(&path);
+            let mut records = load(&path, conversation_evidence);
             let mut storage_error = None;
             while let Ok(message) = receiver.recv() {
                 match message {
@@ -188,6 +198,9 @@ pub fn initialize(logs_directory: &Path) {
         .is_ok()
     {
         let _ = WRITER.set(sender);
+        if conversation_evidence {
+            let _ = CONVERSATION_EVIDENCE_ENABLED.set(());
+        }
         yichen_interconnect::install_transport_observer(transport_event);
         record("debug.started", None, 0, None, None);
     }
@@ -496,7 +509,25 @@ fn allowlisted_action(action: &str) -> Option<&'static str> {
         "transfer.prepare_receiver_commit",
         "transfer.receiver_receipt",
         "pdi.directory",
+        "pdi.session_list",
+        "pdi.scope_status",
+        "pdi.content_capabilities",
+        "pdi.content_history_v1",
+        "pdi.content_receipt_v1",
+        "pdi.content_event_source_v1",
+        "pdi.file_capabilities_v1",
+        "pdi.file_prepare_v1",
+        "pdi.file_receipt_v1",
+        "pdi.file_metadata_v1",
+        "pdi.session_create",
+        "pdi.session_rename",
+        "pdi.session_close",
+        "pdi.content_publish_v1",
+        "pdi.content_ai_publish_v1",
+        "pdi.file_publish_v1",
         "pdi.history",
+        "pdi.presentation_capabilities_v1",
+        "pdi.presentation_history_v1",
         "pdi.receipt",
         "pdi.profile",
         "pdi.pull",
@@ -751,7 +782,7 @@ fn safe_file(path: &Path) -> bool {
     }
 }
 
-fn load(path: &Path) -> VecDeque<Record> {
+fn load(path: &Path, conversation_evidence: bool) -> VecDeque<Record> {
     let mut records = VecDeque::new();
     if !safe_file(path) || fs::metadata(path).map_or(true, |m| m.len() > MAX_BYTES as u64) {
         return records;
@@ -763,7 +794,11 @@ fn load(path: &Path) -> VecDeque<Record> {
             .map_while(Result::ok)
         {
             if let Ok(record) = serde_json::from_str::<Record>(&line) {
-                if stable_code(&record.stage)
+                let accepted = match &record.conversation_evidence {
+                    Some(evidence) => conversation_evidence && record.stage == conversation::STAGE && evidence.valid(),
+                    None => record.stage != conversation::STAGE,
+                };
+                if accepted && stable_code(&record.stage)
                     && record
                         .action
                         .as_deref()
@@ -956,7 +991,25 @@ mod tests {
         for operation in [
             yichen_interconnect::client::KEEPALIVE_OPERATION,
             "pdi.directory",
+            "pdi.session_list",
+            "pdi.scope_status",
+            "pdi.content_capabilities",
+            "pdi.content_history_v1",
+            "pdi.content_receipt_v1",
+            "pdi.content_event_source_v1",
+            "pdi.file_capabilities_v1",
+            "pdi.file_prepare_v1",
+            "pdi.file_receipt_v1",
+            "pdi.file_metadata_v1",
+            "pdi.session_create",
+            "pdi.session_rename",
+            "pdi.session_close",
+            "pdi.content_publish_v1",
+            "pdi.content_ai_publish_v1",
+            "pdi.file_publish_v1",
             "pdi.history",
+            "pdi.presentation_capabilities_v1",
+            "pdi.presentation_history_v1",
             "pdi.receipt",
             "pdi.profile",
             "pdi.pull",
@@ -980,7 +1033,8 @@ mod tests {
         ] {
             let request = diagnostic_session_request(operation, serde_json::json!({
                 "body": "private-pdi-message", "event_id": "private-event-id",
-                "source_ref": "private-source-ref", "password": "private-password"
+                "source_ref": "private-source-ref", "password": "private-password",
+                "reply_to_message_id": "private-anchor-id"
             }));
             let diagnostic = request_diagnostic(&request);
             assert_eq!(diagnostic.stage, "session.request");
@@ -988,11 +1042,17 @@ mod tests {
             let mut record = diagnostic_record(diagnostic.stage, None, 0, None, None, None, Some("personal_host"));
             record.action = diagnostic.action.map(str::to_owned);
             let output = encode_export(&VecDeque::from([record]), None).expect("safe PDI export");
-            for secret in ["private-pdi-message", "private-event-id", "private-source-ref", "private-password", "never-export-session-token"] {
+            for secret in ["private-pdi-message", "private-event-id", "private-source-ref", "private-password", "private-anchor-id", "never-export-session-token"] {
                 assert!(!output.contains(secret));
             }
         }
-        for unknown in ["pdi.private-secret", "pdi.history.private-secret", "workspace.connection.keepalive.private-secret"] {
+        for unknown in [
+            "pdi.private-secret",
+            "pdi.history.private-secret",
+            "pdi.session_create.private-secret",
+            "pdi.file_publish_v1.private-secret",
+            "workspace.connection.keepalive.private-secret",
+        ] {
             assert!(request_diagnostic(&diagnostic_session_request(unknown, serde_json::json!({}))).action.is_none());
         }
     }
@@ -1144,7 +1204,7 @@ mod tests {
             ..Record::default()
         }]);
         persist(&path, &records).expect("persist diagnostic records");
-        let loaded = load(&path);
+        let loaded = load(&path, false);
         assert_eq!(loaded.len(), 1);
         assert_eq!(
             loaded[0].code.as_deref(),
@@ -1158,9 +1218,9 @@ mod tests {
             serde_json::to_vec(&injected).expect("injected record bytes"),
         )
         .expect("write invalid record fixture");
-        assert!(load(&path).is_empty());
+        assert!(load(&path, false).is_empty());
         fs::write(&path, vec![b'x'; MAX_BYTES + 1]).expect("write oversized diagnostic fixture");
-        assert!(load(&path).is_empty());
+        assert!(load(&path, false).is_empty());
         fs::remove_file(path).expect("remove diagnostic fixture file");
         fs::remove_dir(directory).expect("remove diagnostic fixture directory");
     }

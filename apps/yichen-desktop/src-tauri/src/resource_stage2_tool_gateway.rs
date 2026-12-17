@@ -3,7 +3,7 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, CONTENT_LENGTH, CONTENT_TYPE, LOCATION};
+use reqwest::header::{ACCEPT, CONTENT_TYPE, LOCATION};
 use reqwest::{Client, StatusCode, Url, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -865,30 +865,17 @@ async fn research_json_response(
 }
 
 async fn response_bytes_limited(
-    mut response: reqwest::Response,
+    response: reqwest::Response,
     maximum_bytes: usize,
 ) -> Result<Vec<u8>, &'static str> {
-    if response
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .is_some_and(|length| length > maximum_bytes as u64)
-    {
-        return Err(RESEARCH_RESPONSE_TOO_LARGE);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
+    use crate::anonymous_web_transport::{self, BodyReadError};
+
+    anonymous_web_transport::response_bytes_limited(response, maximum_bytes)
         .await
-        .map_err(|_| RESEARCH_NETWORK_FAILED)?
-    {
-        if bytes.len().saturating_add(chunk.len()) > maximum_bytes {
-            return Err(RESEARCH_RESPONSE_TOO_LARGE);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
+        .map_err(|error| match error {
+            BodyReadError::TooLarge => RESEARCH_RESPONSE_TOO_LARGE,
+            BodyReadError::NetworkFailed => RESEARCH_NETWORK_FAILED,
+        })
 }
 
 async fn read_web_page_full(
@@ -1001,15 +988,10 @@ async fn pinned_web_page_client(url: &Url) -> Result<Client, &'static str> {
         .into_iter()
         .map(|address| SocketAddr::new(address.ip(), port))
         .collect::<Vec<_>>();
-    Client::builder()
-        .no_proxy()
-        .redirect(Policy::none())
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(40))
-        .user_agent(RESEARCH_USER_AGENT)
-        .resolve_to_addrs(&host, &resolved)
-        .build()
-        .map_err(|_| RESEARCH_CLIENT_UNAVAILABLE)
+    crate::anonymous_web_transport::pinned_client(
+        &host, &resolved, Duration::from_secs(10), Duration::from_secs(40), RESEARCH_USER_AGENT,
+    )
+    .map_err(|_| RESEARCH_CLIENT_UNAVAILABLE)
 }
 
 fn supported_web_page_content_type(value: &str) -> bool {

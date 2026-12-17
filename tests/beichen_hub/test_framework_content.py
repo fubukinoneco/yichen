@@ -308,9 +308,9 @@ def test_native_sticker_input_preserves_issued_route_and_real_image(tmp_path, pe
     path = tmp_path / "owned.gif"
     path.write_bytes(b"x" * 1024)
     metadata = content["parts"][0]["attachment"]["metadata"]
-    raw = {"attachment_id": "att_" + "b" * 32, "transfer_id": "c" * 32,
+    raw = {"attachment_id": "att_" + "b" * 32, "transfer_id": "transfer-" + "b" * 32,
            "display_name": "happy.gif", "media_kind": "image", "mime_type": "image/gif",
-           "size_bytes": 1024, "temporary": False, "local_path": str(path), "metadata": metadata}
+           "size_bytes": 1024, "temporary": True, "local_path": str(path), "metadata": metadata}
     bundle = {"version": 1, "content": content, "attachments": [raw]}
     enriched = attach_native_content(original, bundle, allowed_root=tmp_path)
     assert native_content_text_event(enriched) == original
@@ -318,6 +318,7 @@ def test_native_sticker_input_preserves_issued_route_and_real_image(tmp_path, pe
     assert admission_ack_for(enriched) == admission_ack_for(original)
     attachment = enriched.payload.content[1].attachment
     assert attachment.locators[0].value == str(path.resolve())
+    assert attachment.locators[0].temporary is True
     assert attachment.metadata["sticker"] == metadata["sticker"]
     assert enriched.payload.content[0].text == "[表情包：赞同]"
     changed = deepcopy(bundle)
@@ -337,9 +338,9 @@ def test_server_member_sticker_uses_original_member_identity_and_real_attachment
     path = service._data_root / "owned.gif"
     path.write_bytes(b"x" * 1024)
     bundle = {"version": 1, "content": content, "attachments": [{
-        "attachment_id": "att_" + "e" * 32, "transfer_id": "f" * 32,
+        "attachment_id": "att_" + "e" * 32, "transfer_id": "transfer-" + "e" * 32,
         "display_name": "happy.gif", "media_kind": "image", "mime_type": "image/gif",
-        "size_bytes": 1024, "temporary": False, "local_path": str(path),
+        "size_bytes": 1024, "temporary": True, "local_path": str(path),
         "metadata": content["parts"][0]["attachment"]["metadata"],
     }]}
     result = service.handle("framework.message.submit", {
@@ -351,6 +352,7 @@ def test_server_member_sticker_uses_original_member_identity_and_real_attachment
     assert "authenticated_server_origin" not in event.metadata["standard_information"]["metadata"]
     assert event.payload.content[0].text == "[表情包：hello]"
     assert event.payload.content[1].attachment.locators[0].value == str(path.resolve())
+    assert event.payload.content[1].attachment.locators[0].temporary is True
     from core.beichen_hub.contracts import HubRunStatus
     wait_for(lambda: service.application.runtime.get_run(result["run_id"]).status == HubRunStatus.COMPLETED)
     retention = {"run_id": result["run_id"], "attachment_id": bundle["attachments"][0]["attachment_id"],

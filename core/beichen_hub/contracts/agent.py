@@ -107,6 +107,30 @@ class AgentPendingModelConfirmation(ContractModel):
         return self
 
 
+class AgentApprovedToolFollowup(ContractModel):
+    """Runtime-owned one-shot continuation for an authenticated annotated approval."""
+
+    response_event_id: EventId
+    interaction_id: WaitId
+    original_tool_call_id: ToolCallId
+    capability_id: str
+    llm_name: str
+    arguments_hashes: tuple[str, ...] = Field(min_length=1, max_length=2)
+    catalog_generation: int
+    catalog_hash: str
+    work_mode_id: int
+    control_mode: ControlMode
+    runtime_generation: int
+    run_revision: int
+    expires_at: datetime
+    host_command_plan_sha256: str | None = None
+
+    @field_validator("expires_at")
+    @classmethod
+    def validate_expiry(cls, value: datetime) -> datetime:
+        return ensure_utc(value)
+
+
 class AgentReadBudget(ContractModel):
     """Host-only byte allowance frozen from the actual model request budget."""
     run_id: RunId
@@ -342,6 +366,7 @@ class AgentSession(ContractModel):
         default_factory=list
     )
     pending: AgentPendingState | None = None
+    approved_tool_followup: AgentApprovedToolFollowup | None = None
     model_result_recovery_required: bool = False
     formal_material_checkpoint_required: bool = False
     formal_seal_ready_invocation_id: InvocationId | None = None

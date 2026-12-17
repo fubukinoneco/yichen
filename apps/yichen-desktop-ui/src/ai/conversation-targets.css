@@ -12,5 +12,5 @@
   cursor: pointer;
 }
 
-.conversation-file-target { min-width: 0; }
+.conversation-file-target { min-width: 0; max-width: 100%; }
 .conversation-target-error { display: block; font-size: .8em; }

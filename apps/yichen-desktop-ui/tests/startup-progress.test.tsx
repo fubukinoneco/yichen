@@ -40,6 +40,11 @@ const background: BackgroundStartupSnapshot = {
   },
 };
 
+const configurationOnly: BackgroundStartupSnapshot = {
+  ...background,
+  stages: { ...background.stages, workbench: "configuration_only" },
+};
+
 function observeSnapshot(snapshot: BackgroundStartupSnapshot, delayed = false): BackgroundStartupObservation {
   return { snapshot, tracking: true, delayed };
 }
@@ -134,6 +139,16 @@ test("a desktop may be usable while a real background failure remains unresolved
   assert.doesNotMatch(unread, /<progress|正在加载|剩余约/);
 });
 
+test("configuration-only workbench shows the settings path, not failed or unfinished loading", () => {
+  const html = renderToStaticMarkup(<DesktopStartupStatusView
+    observation={observeSnapshot(configurationOnly)} refresh={() => {}} />);
+  assert.match(html, /工作台已启动，待配置对话模型/);
+  assert.match(html, /仅配置模式/);
+  assert.match(html, /设置 → 对话工作台 → 默认模型设置 → 对话模型/);
+  assert.match(html, /已就绪 3 \/ 4 项 · 1 项待配置/);
+  assert.doesNotMatch(html, /加载失败|正在加载|剩余约|已完成加载/);
+});
+
 test("background rows describe the observed serial branch without implying that parallel branches wait", () => {
   const observation = observeSnapshot({
     ...background,
@@ -178,6 +193,17 @@ test("the completion overlay holds once per generation and rejects unconfirmed r
   });
   const tick = (ms: number) => act(async () => { context.mock.timers.tick(ms); });
   try {
+    await render(observeSnapshot(configurationOnly));
+    const closeHint = '[aria-label="关闭配置提示"]';
+    assert.equal(panel()?.querySelector("details")?.open, false);
+    await act(async () => panel().querySelector(closeHint).click());
+    await render(observeSnapshot({ ...configurationOnly }));
+    assert.equal(panel(), null);
+    for (const beichen of ["failed", "repair", "loading", "unknown"] as const) {
+      await render(observeSnapshot({ ...configurationOnly, stages: { ...configurationOnly.stages, beichen } }));
+      assert.ok(panel());
+      assert.equal(panel().querySelector(closeHint), null);
+    }
     await render(observeSnapshot(ready));
     assert.equal(panel()?.textContent, "已完成加载");
     await tick(1_000);
@@ -196,6 +222,8 @@ test("the completion overlay holds once per generation and rejects unconfirmed r
     await render(observeSnapshot(ready));
     assert.equal(panel(), null);
     const nextGeneration = ready.generation + 1;
+    await render(observeSnapshot({ ...configurationOnly, generation: nextGeneration }));
+    assert.ok(panel()?.querySelector(closeHint));
     await render(observeSnapshot({ ...background, generation: nextGeneration }));
     await tick(2_400);
     assert.match(panel()?.textContent ?? "", /加载失败/);
@@ -227,11 +255,45 @@ test("the completion overlay holds once per generation and rejects unconfirmed r
 
 test("the native summary rejects extra or incorrectly shaped fields", () => {
   assert.deepEqual(parseBackgroundStartupSnapshot(background), background);
+  assert.deepEqual(parseBackgroundStartupSnapshot(configurationOnly), configurationOnly);
+  assert.equal(parseBackgroundStartupSnapshot({
+    ...configurationOnly, stages: { ...configurationOnly.stages, beichen: "configuration_only" },
+  }), null);
   assert.equal(parseBackgroundStartupSnapshot({ ...background, person_id: "not a visible field" }), null);
   assert.equal(parseBackgroundStartupSnapshot({
     ...background, stages: { ...background.stages, workbench: false },
   }), null);
   assert.equal(parseBackgroundStartupSnapshot({ ...background, generation: 0 }), null);
+});
+
+test("native events can finish the same startup after retry and configuration-only readiness", async () => {
+  let current: BackgroundStartupSnapshot = {
+    ...background, stages: { ...background.stages, workbench: "loading" },
+  };
+  let changed: (() => void) | undefined;
+  const reports: BackgroundStartupObservation[] = [];
+  const watch = observeBackgroundStartup({
+    read: async () => parseBackgroundStartupSnapshot(current),
+    subscribe: async (listener) => { changed = listener; return () => {}; },
+    publish: (observation) => reports.push(observation),
+    readWaitMs: 1_000,
+  });
+  const workbenchStatus = () => reports.at(-1)?.snapshot?.stages.workbench;
+  try {
+    await nextTurn();
+    assert.equal(workbenchStatus(), "loading");
+    current = configurationOnly;
+    changed?.();
+    await nextTurn();
+    assert.equal(workbenchStatus(), "configuration_only");
+    current = { ...configurationOnly, stages: { ...configurationOnly.stages, workbench: "ready" } };
+    changed?.();
+    await nextTurn();
+    assert.equal(workbenchStatus(), "ready");
+    assert.equal(reports.at(-1)?.snapshot?.generation, background.generation);
+  } finally {
+    watch.dispose();
+  }
 });
 
 test("observation timeout reports unknown without starting another read or completing work", async () => {

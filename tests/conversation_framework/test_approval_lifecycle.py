@@ -84,8 +84,10 @@ def test_abandoned_approval_releases_capacity_and_only_exact_proof_gets_reason(t
 
         for decision in ("approve", "deny"):
             with pytest.raises(FrameworkError, match=rf"\.{reason}$"):
-                resolve(host, row, original, decision=decision)
+                resolve(host, row, original, decision=decision,
+                        **({"denial_feedback": "No longer current."} if decision == "deny" else {}))
         assert approval.decision.result(timeout=1) is False and not approval.consume()
+        assert approval.denial_feedback() is None
         assert pending.timer is None and timer.finished.is_set()
         assert original["approval_id"] not in host.owner._approvals
         assert host.owner._history.pending_approval_events(scope(row)["conversation_id"]) == ()

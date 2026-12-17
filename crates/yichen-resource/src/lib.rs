@@ -24,6 +24,9 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 mod associated_output;
 mod boundary_review_fact_transition;
 mod credential_authority;
+pub mod content_fields;
+pub mod content_catalogue;
+pub mod content_index;
 mod database_index_authority;
 pub mod external_collection;
 mod fact_patch;
@@ -130,12 +133,13 @@ pub use database_index_authority::{
     ResourceDatabaseCommitRequest, ResourceDatabaseCommitResult,
     ResourceDatabaseCompletionInspection, ResourceDatabaseGateItem, ResourceDatabasePublishRequest,
     ResourceDatabasePublishedDocument, ResourceDatabaseRelativePaths,
-    commit_resource_database_index, database_index_relative_paths,
+    commit_resource_database_index, commit_resource_database_index_with_admission, database_index_relative_paths,
     inspect_resource_database_completion, publish_resource_database_index,
     read_all_resource_database_documents, read_resource_database_document,
     read_resource_database_formal_items, read_resource_database_gate_items,
+    read_resource_database_publication_head, read_resource_database_publication_heads,
     read_resource_database_published_document, resolve_current_resource_database_source,
-    resource_database_item_projection_sha256,
+    resource_database_item_projection_sha256, resource_database_single_file_ref,
 };
 pub use fact_patch::{
     ResourceIndexFactPatchCommitError, ResourceIndexFactPatchCommitErrorKind,
@@ -346,6 +350,7 @@ pub use review_only_commit::{
     inspect_resource_index_reviewed_fact_publication, project_resource_index_review_commit,
 };
 pub use stage1_structure_commit::{
+    Stage1StructureLoadError, build_stage1_structure_load_result,
     Stage1StructureCommitError, Stage1StructureCommitErrorKind, Stage1StructureCommitRequest,
     Stage1StructureCommitResult, commit_stage1_structure_selection,
 };
@@ -381,7 +386,9 @@ pub use storage::{
     ResourceManagerCatalogRuntimeRecord, ResourceManagerCatalogTryLoadError,
     ResourceManagerIndexBatchRecord, ResourceManagerIndexClaim, ResourceManagerIndexClaimSource,
     ResourceManagerRecoverableIndexRun, ResourceManagerRecoverableIndexRunOrigin,
-    ResourceStructureTaskRecord, SavePendingReviewDraftRequest, SavePendingReviewDraftResult,
+    ResourceStructureRunReceipt, ResourceStructureTaskDiagnostic, ResourceStructureTaskPhase,
+    ResourceStructureTaskRecord, SavePendingReviewDraftRequest,
+    SavePendingReviewDraftResult,
     Stage1DirectBindingRevisionHead, Stage1DirectParentRuntimeDiagnostic,
     Stage1DirectPublicationClaim, Stage1DirectPublicationSessionDisposition,
     Stage1DirectPublicationSessionReconcileResult, Stage1DirectReviewLoadResult,
@@ -786,17 +793,14 @@ fn write_new_package(
     target: &Path,
     package: &ResourceCredentialPackage,
 ) -> Result<(), ResourceCredentialError> {
-    let temporary = temporary_sibling(target, "temporary")?;
-    let result = write_and_verify(&temporary, package).and_then(|()| {
-        if target.exists() {
-            return Err(error(ResourceCredentialErrorKind::CommitFailed));
-        }
-        fs::rename(&temporary, target).map_err(|_| error(ResourceCredentialErrorKind::CommitFailed))
-    });
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+    let target = canonical_credential_parent_path(target)?;
+    let target = target.as_path();
+    if existing_backup_path(target)?.is_some() {
+        return Err(error(ResourceCredentialErrorKind::CommitFailed));
     }
-    result
+    write_and_verify(target, package)?
+        .persist_noclobber(target)
+        .map_err(|_| error(ResourceCredentialErrorKind::CommitFailed))
 }
 
 struct CredentialFileLock {
@@ -994,23 +998,21 @@ pub(crate) fn begin_replace_package(
     target: &Path,
     package: &ResourceCredentialPackage,
 ) -> Result<PendingPackageReplacement, ResourceCredentialError> {
-    let temporary = temporary_sibling(target, "temporary")?;
-    if let Err(failure) = write_and_verify(&temporary, package) {
-        let _ = fs::remove_file(&temporary);
-        return Err(failure);
+    let target = canonical_credential_parent_path(target)?;
+    let target = target.as_path();
+    if existing_backup_path(target)?.is_some() {
+        return Err(error(ResourceCredentialErrorKind::CommitFailed));
     }
+    let temporary = write_and_verify(target, package)?;
     let backup = backup_path(target)?;
-    if backup.exists() {
-        let _ = fs::remove_file(&temporary);
+    if existing_backup_path(target)?.is_some() || fs::rename(target, &backup).is_err() {
         return Err(error(ResourceCredentialErrorKind::CommitFailed));
     }
-    if fs::rename(target, &backup).is_err() {
-        let _ = fs::remove_file(&temporary);
-        return Err(error(ResourceCredentialErrorKind::CommitFailed));
-    }
-    if fs::rename(&temporary, target).is_err() {
-        let _ = fs::rename(&backup, target);
-        let _ = fs::remove_file(&temporary);
+    if temporary.persist_noclobber(target).is_err() {
+        // Leave the journal intact if another writer installed an entry.
+        if matches!(entry_exists(target), Ok(false)) {
+            let _ = fs::rename(&backup, target);
+        }
         return Err(error(ResourceCredentialErrorKind::CommitFailed));
     }
     if read_package(target).is_err() {
@@ -1026,10 +1028,9 @@ pub(crate) fn begin_replace_package(
 }
 
 fn recover_backup(target: &Path) -> Result<(), ResourceCredentialError> {
-    let backup = backup_path(target)?;
-    if !backup.exists() {
+    let Some(backup) = existing_backup_path(target)? else {
         return Ok(());
-    }
+    };
     if target.exists() && read_package(target).is_ok() {
         fs::remove_file(backup).map_err(|_| error(ResourceCredentialErrorKind::IoFailure))?;
         return Ok(());
@@ -1048,10 +1049,9 @@ pub(crate) fn recover_backup_for_credential_revision(
     target: &Path,
     expected_revision: u64,
 ) -> Result<(), ResourceCredentialError> {
-    let backup = backup_path(target)?;
-    if !backup.exists() {
+    let Some(backup) = existing_backup_path(target)? else {
         return Ok(());
-    }
+    };
     let revision = |path: &Path| {
         read_package(path).ok().and_then(|package| {
             (package.credential.credential_revision == package.manifest.credential_revision)
@@ -1072,20 +1072,27 @@ pub(crate) fn recover_backup_for_credential_revision(
 }
 
 fn write_and_verify(
-    path: &Path,
+    target: &Path,
     package: &ResourceCredentialPackage,
-) -> Result<(), ResourceCredentialError> {
+) -> Result<tempfile::TempPath, ResourceCredentialError> {
     let bytes = package_archive_bytes(package)?;
+    let mut stage = tempfile::TempPath::try_from_path(temporary_sibling(target)?)
+        .map_err(|_| error(ResourceCredentialErrorKind::IoFailure))?;
+    // A failed exclusive create must not remove somebody else's file.
+    stage.disable_cleanup(true);
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(path)
+        .open(&stage)
         .map_err(|_| error(ResourceCredentialErrorKind::IoFailure))?;
+    stage.disable_cleanup(false);
     file.write_all(&bytes)
         .map_err(|_| error(ResourceCredentialErrorKind::IoFailure))?;
     file.sync_all()
         .map_err(|_| error(ResourceCredentialErrorKind::IoFailure))?;
-    read_package(path).map(|_| ())
+    drop(file);
+    read_package(&stage)?;
+    Ok(stage)
 }
 
 pub(crate) fn package_archive_bytes(
@@ -1301,7 +1308,19 @@ fn require_ycr_file(path: &Path, kind: FileReferenceKind) -> Result<(), Resource
     Ok(())
 }
 
-fn temporary_sibling(target: &Path, role: &str) -> Result<PathBuf, ResourceCredentialError> {
+fn canonical_credential_parent_path(target: &Path) -> Result<PathBuf, ResourceCredentialError> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| error(ResourceCredentialErrorKind::IoFailure))?;
+    let name = target
+        .file_name()
+        .ok_or_else(|| error(ResourceCredentialErrorKind::IoFailure))?;
+    fs::canonicalize(parent)
+        .map(|parent| parent.join(name))
+        .map_err(|_| error(ResourceCredentialErrorKind::IoFailure))
+}
+
+fn temporary_sibling(target: &Path) -> Result<PathBuf, ResourceCredentialError> {
     let parent = target
         .parent()
         .ok_or_else(|| error(ResourceCredentialErrorKind::IoFailure))?;
@@ -1311,15 +1330,65 @@ fn temporary_sibling(target: &Path, role: &str) -> Result<PathBuf, ResourceCrede
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
-    Ok(parent.join(format!(".yichen-resource-{role}-{suffix}.partial")))
+    Ok(parent.join(format!(".yc-{suffix}.tmp")))
 }
 
 fn backup_path(target: &Path) -> Result<PathBuf, ResourceCredentialError> {
-    let name = target
+    let name = credential_file_label(target)?;
+    if name.len() <= 24 {
+        return Ok(target.with_file_name(format!(".{name}.bak")));
+    }
+    let digest = sha256_hex(name.as_bytes());
+    Ok(target.with_file_name(format!(".yb-{}.bak", &digest[..32])))
+}
+
+fn credential_file_label(target: &Path) -> Result<&str, ResourceCredentialError> {
+    target
         .file_name()
         .and_then(|value| value.to_str())
-        .ok_or_else(|| error(ResourceCredentialErrorKind::IoFailure))?;
-    Ok(target.with_file_name(format!(".{name}.yichen-backup")))
+        .ok_or_else(|| error(ResourceCredentialErrorKind::IoFailure))
+}
+
+fn legacy_backup_path(target: &Path) -> Result<PathBuf, ResourceCredentialError> {
+    let name = credential_file_label(target)?;
+    let backup_name = format!(".{name}.yichen-backup");
+    #[cfg(windows)]
+    let backup_name_units = backup_name.encode_utf16().count();
+    #[cfg(not(windows))]
+    let backup_name_units = backup_name.len();
+    if backup_name_units <= 255 {
+        return Ok(target.with_file_name(backup_name));
+    }
+    let digest = sha256_hex(name.as_bytes());
+    Ok(target.with_file_name(format!(".yichen-resource-{digest}.yichen-backup")))
+}
+
+fn entry_exists(path: &Path) -> Result<bool, ResourceCredentialError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(error(ResourceCredentialErrorKind::IoFailure)),
+    }
+}
+
+fn existing_backup_path(target: &Path) -> Result<Option<PathBuf>, ResourceCredentialError> {
+    let mut existing = None;
+    for path in [backup_path(target)?, legacy_backup_path(target)?] {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() && !metadata_is_link_like(&metadata)
+                && existing.is_none() => existing = Some(path),
+            Ok(_) => return Err(error(ResourceCredentialErrorKind::CommitFailed)),
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(error(ResourceCredentialErrorKind::IoFailure)),
+        }
+    }
+    Ok(existing)
+}
+
+fn credential_destination_is_reserved(target: &Path) -> Result<bool, ResourceCredentialError> {
+    Ok(entry_exists(target)?
+        || entry_exists(&backup_path(target)?)?
+        || entry_exists(&legacy_backup_path(target)?)?)
 }
 
 fn lock_path(target: &Path) -> Result<PathBuf, ResourceCredentialError> {
@@ -1888,20 +1957,68 @@ mod tests {
 
     #[test]
     fn interrupted_replace_restores_the_registered_file_from_backup() {
-        let (root, scope, registry, reference_id) = fixture();
-        let service = ResourceCredentialService::new(&registry);
-        service
-            .create(&reference_id, &scope, &package(1), 2)
-            .expect("create credential");
-        let target = root.join("paper.ycr");
-        let backup = backup_path(&target).expect("backup path");
-        fs::rename(&target, &backup).expect("simulate interrupted replacement");
-        let report = service
-            .read(&reference_id, &scope, 3)
-            .expect("recover backup");
-        assert_eq!(report.status, ResourceCredentialReadStatus::Valid);
-        assert!(target.exists());
-        assert!(!backup.exists());
+        for journal_name in [".paper.ycr.bak", ".paper.ycr.yichen-backup"] {
+            let (root, scope, registry, reference_id) = fixture();
+            let service = ResourceCredentialService::new(&registry);
+            service
+                .create(&reference_id, &scope, &package(1), 2)
+                .expect("create credential");
+            let target = root.join("paper.ycr");
+            let backup = root.join(journal_name);
+            fs::rename(&target, &backup).expect("simulate interrupted replacement");
+            let report = service
+                .read(&reference_id, &scope, 3)
+                .expect("recover backup");
+            assert_eq!(report.status, ResourceCredentialReadStatus::Valid);
+            assert!(target.exists());
+            assert!(!backup.exists());
+            fs::remove_dir_all(root).expect("cleanup");
+        }
+    }
+
+    #[test]
+    fn long_credential_backup_is_distinct_in_one_directory_and_recoverable() {
+        let (root, _, _, _) = fixture();
+        let target = root.join(format!("{}-A.ycr", "x".repeat(245)));
+        let near_name = root.join(format!("{}-a.ycr", "x".repeat(245)));
+        let backup = backup_path(&target).expect("long name backup path");
+        assert_ne!(backup, backup_path(&near_name).expect("distinct backup path"));
+        assert_eq!(backup.parent(), target.parent());
+        assert!(backup.file_name().unwrap().len() <= 40);
+
+        write_new_package(&target, &package(1)).expect("original");
+        for backup in [backup, legacy_backup_path(&target).expect("historical hashed path")] {
+            fs::rename(&target, &backup).expect("simulate interrupted replacement");
+            recover_backup(&target).expect("recover using the same exact credential filename");
+            assert_eq!(read_package(&target).expect("restored credential").credential.resource_id, 1);
+            assert!(!backup.exists());
+        }
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn credential_publication_preserves_occupied_targets_and_ambiguous_journals() {
+        let (root, _, _, _) = fixture();
+        let target = root.join("42.ycr");
+        fs::write(&target, b"user file").expect("occupied target");
+        assert_eq!(
+            write_new_package(&target, &package(1)).expect_err("no overwrite").kind(),
+            ResourceCredentialErrorKind::CommitFailed,
+        );
+        assert_eq!(fs::read(&target).expect("untouched target"), b"user file");
+        assert_no_transaction_files(&root);
+
+        let new_backup = backup_path(&target).expect("new journal path");
+        assert_eq!(new_backup, root.join(".42.ycr.bak"));
+        let legacy_backup = legacy_backup_path(&target).expect("legacy journal path");
+        write_new_package(&new_backup, &package(1)).expect("new journal");
+        write_new_package(&legacy_backup, &package(2)).expect("old journal");
+        assert_eq!(
+            recover_backup(&target).expect_err("do not guess which journal is authoritative").kind(),
+            ResourceCredentialErrorKind::CommitFailed,
+        );
+        assert_eq!(fs::read(&target).expect("unchanged target"), b"user file");
+        assert!(new_backup.exists() && legacy_backup.exists());
         fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -2026,6 +2143,8 @@ mod tests {
             !name.ends_with(".partial")
                 && !name.ends_with(".yichen-backup")
                 && !name.ends_with(".yichen-lock")
+                && !name.ends_with(".bak")
+                && !name.ends_with(".tmp")
         }));
     }
 

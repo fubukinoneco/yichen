@@ -85,11 +85,7 @@ function promptData(request: WorkbenchTaskRequest): PromptData {
   return request.context?.task_input as unknown as PromptData;
 }
 
-function resultFor(request: WorkbenchTaskRequest): string {
-  return resultForIdea(request, "测试创意");
-}
-
-function resultForIdea(request: WorkbenchTaskRequest, idea: string): string {
+function resultFor(request: WorkbenchTaskRequest, idea?: string): string {
   const data = promptData(request);
   const candidate = data.response_schema.properties.candidate_revision as
     | { enum?: number[] }
@@ -101,7 +97,7 @@ function resultForIdea(request: WorkbenchTaskRequest, idea: string): string {
       round_id: data.round_id,
       row_entry_id: data.row_axis.entries[0]?.row_entry_id,
       candidate_revision: candidate.enum?.[0],
-      values: { idea: "重生创意" },
+      values: { idea: idea ?? "重生创意" },
     });
   }
   return JSON.stringify({
@@ -109,7 +105,7 @@ function resultForIdea(request: WorkbenchTaskRequest, idea: string): string {
     generation_session_id: data.generation_session_id,
     round_id: data.round_id,
     round_index: data.round_index,
-    rows: [{ row_entry_id: "row_1", values: { idea } }],
+    rows: [{ row_entry_id: "row_1", values: { idea: idea ?? "测试创意" } }],
   });
 }
 
@@ -187,7 +183,6 @@ class MockWorkbench implements WorkbenchTaskPort {
     disposition: string;
   }> = [];
   runningPolls = 0;
-  invalidOutput = false;
   readonly submitGates: Array<ReturnType<typeof deferred>> = [];
   readonly getGates: Array<ReturnType<typeof deferred>> = [];
   readonly pullGates: Array<ReturnType<typeof deferred>> = [];
@@ -201,6 +196,8 @@ class MockWorkbench implements WorkbenchTaskPort {
   ackRetryable = true;
   readonly acknowledgementKeys: string[] = [];
   readonly cancellationKeys: string[] = [];
+
+  constructor(private readonly invalidOutputFor?: (request: WorkbenchTaskRequest) => boolean) {}
 
   async taskSubmit(request: WorkbenchTaskRequest) {
     this.submissions.push(request);
@@ -353,12 +350,9 @@ class MockWorkbench implements WorkbenchTaskPort {
           this.cancelled.includes(executionRef) && !this.completeAfterCancel
             ? "cancelled"
             : "completed",
-          this.invalidOutput
+          this.invalidOutputFor?.(request)
             ? "{}"
-            : resultForIdea(
-                request,
-                this.resultOverrides.get(executionRef) ?? "测试创意",
-              ),
+            : resultFor(request, this.resultOverrides.get(executionRef)),
         ),
       );
     return {
@@ -413,10 +407,11 @@ function controller(
   });
 }
 
-test("durable Get and Pull uncertainty keep the same task until original settlement or explicit Stop", async () => {
+test("durable Get and Pull uncertainty keep the original task and save an aligned blank result", async () => {
   type Port = InspirationSessionPort<SharedInspirationDraft, ComponentSnapshot>;
   for (const scenario of ["get", "pull", "explicit-stop"] as const) {
     const workbench = new MockWorkbench();
+    workbench.resultTexts.push("");
     if (scenario === "pull") workbench.pullFailuresRemaining = 3;
     else workbench.getFailuresRemaining = 3;
     let state: Awaited<ReturnType<Port["read"]>> = { revision: 0, result_revision: 0, draft_revision: 0,
@@ -440,7 +435,8 @@ test("durable Get and Pull uncertainty keep the same task until original settlem
         } else {
           assert.equal(request.kind, "consume");
           assert.equal(request.execution_ref, state.pending?.execution_ref);
-          state = { ...state, revision: 3, result_revision: 2, result: request.result, pending: null,
+          assert.equal(workbench.acknowledgements.length, 0);
+          state = { ...state, revision: 3, result_revision: 2, result: JSON.parse(JSON.stringify(request.result)), pending: null,
             last_ack: { report_ref: request.report_ref, caller_key: `ack:${request.report_ref.slice(-64)}`,
               disposition: request.disposition, reason: request.reason, confirmed: false } };
         }
@@ -481,6 +477,16 @@ test("durable Get and Pull uncertainty keep the same task until original settlem
     assert.equal(durable.snapshot().last_ack?.confirmed, true);
     assert.equal(subject.getSnapshot().session?.rounds.at(0)?.attempts.at(0)?.status,
       scenario === "explicit-stop" ? "cancelled" : "succeeded");
+    if (scenario !== "explicit-stop") {
+      const { result, last_ack } = await port.read();
+      assert.ok(result);
+      assert.equal(last_ack?.disposition, "accepted");
+      const reopened = controller(workbench);
+      reopened.restore(result);
+      assert.deepEqual(reopened.getValidRows().map(({ row_entry_id, values, combined_text }) =>
+        ({ row_entry_id, values, combined_text })), [{ row_entry_id: "row_1", values: { idea: "" }, combined_text: "" }]);
+      assert.equal(workbench.submissions.length, 1);
+    }
   }
 });
 
@@ -495,8 +501,7 @@ test("submits one complete V2 task and ACKs only after accepting the table", asy
   assert.equal("channel_id" in request, false);
   assert.equal("model_id" in request, false);
   assert.equal("messages" in (request.context ?? {}), false);
-  assert.match(request.goal, /完整灵感表/u);
-  assert.equal(request.acceptance_contract.criteria.length, 3);
+  assert.match(request.goal, /灵感表/u);
   assert.equal(subject.getSnapshot().session?.phase, "completed");
   assert.equal(subject.getSnapshot().session?.rounds[0]?.attempts.length, 1);
   assert.equal(subject.getSnapshot().active_execution_ref, null);
@@ -548,19 +553,24 @@ test("the owner stores accepted rows before ACK and a failed store does not cons
 });
 
 test("does not create an external repair loop for invalid structured output", async () => {
-  const workbench = new MockWorkbench();
-  workbench.invalidOutput = true;
+  const workbench = new MockWorkbench(() => true);
   const subject = controller(workbench);
   await subject.generate(1);
 
   const snapshot = subject.getSnapshot();
   assert.equal(workbench.submissions.length, 1);
   assert.equal(snapshot.session?.phase, "completed_with_failures");
-  assert.deepEqual(snapshot.session?.rounds, []);
+  assert.equal(snapshot.session?.rounds[0]?.status, "validation_failed");
+  assert.deepEqual(snapshot.session?.rounds[0]?.rows, []);
+  assert.deepEqual(subject.getValidRows(), []);
   assert.ok(snapshot.session?.last_error);
+  const [executionRef] = [...workbench.byExecution.keys()];
+  assert.ok(executionRef);
+  assert.deepEqual(workbench.getCalls, [executionRef]);
+  assert.deepEqual(workbench.pullCalls, [executionRef]);
   assert.deepEqual(
-    workbench.acknowledgements.map((item) => item.disposition),
-    ["dropped"],
+    workbench.acknowledgements.map(({ disposition, report_ref }) => ({ disposition, report_ref })),
+    [{ disposition: "dropped", report_ref: `terminal-report:${executionRef.slice(-64)}` }],
   );
   assert.equal(snapshot.delivery_timing?.validation_outcome, "invalid");
   assert.equal(snapshot.delivery_timing?.result_state_committed_at, null);
@@ -637,20 +647,26 @@ test("exhausted or non-retryable ACK warns honestly and does not block a fresh q
   }
 });
 
-test("failed polling is bounded, preserves its cause, and does not resubmit", async () => {
+test("unconfirmed polling preserves the original task without cancellation or resubmission", async () => {
   const workbench = new MockWorkbench();
   workbench.getFailuresRemaining = 10;
   const subject = controller(workbench);
   await subject.generate(1);
-  assert.equal(workbench.getCalls.length, 3);
   assert.equal(workbench.submissions.length, 1);
+  const [executionRef] = [...workbench.byExecution.keys()];
+  assert.ok(executionRef);
+  assert.deepEqual(workbench.getCalls, [executionRef, executionRef, executionRef]);
+  const snapshot = subject.getSnapshot();
   assert.match(
-    subject.getSnapshot().session?.last_error ?? "",
+    snapshot.session?.last_error ?? "",
     /llm\.transport_unavailable/u,
   );
-  assert.deepEqual(subject.getSnapshot().session?.rounds, []);
+  assert.equal(snapshot.session?.rounds[0]?.status, "failed");
+  assert.equal(snapshot.session?.rounds[0]?.attempts[0]?.execution_ref, executionRef);
+  assert.deepEqual(subject.getValidRows(), []);
+  assert.deepEqual(workbench.acknowledgements, []);
+  assert.deepEqual(workbench.cancellationAttempts, []);
   assert.equal(subject.isBusy(), false);
-  await waitFor(() => workbench.cancelled.length === 1);
 });
 
 test("cancellation retries are bounded and never hold the reset generation", async () => {
@@ -679,36 +695,45 @@ test("cancellation retries are bounded and never hold the reset generation", asy
   }
 });
 
-test("a failed generation clears all rounds but keeps only a retryable session error", async () => {
-  const workbench = new MockWorkbench();
-  workbench.invalidOutput = true;
+test("a later damaged table stops the sequence without discarding an accepted round", async () => {
+  const workbench = new MockWorkbench((request) => promptData(request).round_index === 2);
   const subject = controller(workbench);
-  await subject.generate(2);
+  await subject.generate(3);
 
   const failed = subject.getSnapshot().session;
   assert.ok(failed);
   assert.equal(failed.phase, "completed_with_failures");
-  assert.deepEqual(failed.rounds, []);
-  const failureMessage = failed.last_error;
-  assert.ok(failureMessage);
-  assert.ok(failureMessage.length > 0);
+  assert.deepEqual(failed.rounds.map(({ status }) => status), ["accepted", "validation_failed"]);
+  assert.deepEqual(failed.rounds[1]?.rows, []);
+  assert.deepEqual(subject.getValidRows().map(({ combined_text }) => combined_text), ["测试创意"]);
+  assert.ok(failed.last_error);
+  assert.equal(workbench.submissions.length, 2);
+  assert.deepEqual(workbench.acknowledgements.map(({ disposition }) => disposition), ["accepted", "dropped"]);
 
-  workbench.invalidOutput = false;
   await subject.generate(1);
   const retried = subject.getSnapshot().session;
   assert.ok(retried);
   assert.equal(retried.phase, "completed");
+  assert.notEqual(retried.generation_session_id, failed.generation_session_id);
+  assert.equal(workbench.submissions.length, 3);
   assert.equal(retried.rounds.length, 1);
   assert.equal(retried.last_error, undefined);
   assert.equal(retried.rounds[0]?.rows[0]?.combined_text, "测试创意");
 });
 
-test("user rejection starts one fresh single-row task", async () => {
+test("only user rejection replaces a valid blank row and preserves both candidates", async () => {
   const workbench = new MockWorkbench();
+  const text = `  ${"new text ".repeat(10)}\r\nnext\tline  `;
+  workbench.resultTexts.push("", text);
   const subject = controller(workbench);
   await subject.generate(1);
   const round = subject.getSnapshot().session?.rounds[0];
   assert.ok(round);
+  const original = round.rows[0];
+  assert.equal(workbench.submissions.length, 1);
+  assert.ok(original);
+  assert.equal(original.status, "valid");
+  assert.equal(original.combined_text, "");
 
   await subject.rejectAndRegenerateRow(round.round_id, "row_1", "换一个方向");
 
@@ -717,11 +742,19 @@ test("user rejection starts one fresh single-row task", async () => {
     workbench.submissions[0]?.external_task_ref,
     workbench.submissions[1]?.external_task_ref,
   );
-  assert.equal(
-    subject.getSnapshot().session?.rounds[0]?.rows[0]?.combined_text,
-    "重生创意",
-  );
-  assert.equal(workbench.acknowledgements.length, 2);
+  const replacement = subject.getValidRows()[0];
+  assert.ok(replacement);
+  assert.equal(replacement.row_entry_id, "row_1");
+  assert.equal(replacement.candidate_revision, original.candidate_revision + 1);
+  assert.deepEqual(replacement.values, { idea: text });
+  assert.equal(replacement.combined_text, text);
+  assert.deepEqual(replacement.rejected_history, [{
+    candidate_revision: original.candidate_revision,
+    values: { idea: "" },
+    combined_text: "",
+    reason: "换一个方向",
+  }]);
+  assert.deepEqual(workbench.acknowledgements.map(({ disposition }) => disposition), ["accepted", "accepted"]);
 });
 
 test("single-row regeneration drops its report if the target identity is no longer present", async () => {

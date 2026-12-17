@@ -47,14 +47,20 @@ _UNDO_MIGRATION = {
 }
 
 
-@contextmanager
-def legacy_runtime_database(path: Path, *, version: int) -> Iterator[sqlite3.Connection]:
+def reverse_runtime_migrations_sql(version: int) -> str:
     if not min(_UNDO_MIGRATION) <= version < RUNTIME_STATE_SCHEMA_VERSION:
         raise ValueError(f"No legacy runtime fixture for schema version {version}")
-    reversals = [_UNDO_MIGRATION[source] for source in range(RUNTIME_STATE_SCHEMA_VERSION - 1, version - 1, -1)]
+    return "\n".join(
+        _UNDO_MIGRATION[source] for source in range(RUNTIME_STATE_SCHEMA_VERSION - 1, version - 1, -1)
+    )
+
+
+@contextmanager
+def legacy_runtime_database(path: Path, *, version: int) -> Iterator[sqlite3.Connection]:
+    reversals = reverse_runtime_migrations_sql(version)
     with closing(sqlite3.connect(path)) as connection, connection:
         connection.row_factory = sqlite3.Row
-        connection.executescript("\n".join(("BEGIN;", RUNTIME_STATE_SCHEMA, *reversals)))
+        connection.executescript("\n".join(("BEGIN;", RUNTIME_STATE_SCHEMA, reversals)))
         connection.execute(
             "INSERT INTO schema_meta(key, value) VALUES('schema_version', ?)",
             (str(version),),

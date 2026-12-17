@@ -97,6 +97,34 @@ pub fn mobile_server_member_operation(action: &str) -> Option<MobileServerMember
     MobileServerMemberOperation::from_action(action).map(MobileServerMemberOperation::spec)
 }
 
+pub const CONVERSATION_GUEST_AI_REGISTER_ACTION: &str = "conversation.guest_ai_register";
+pub const CONVERSATION_GUEST_AI_PULL_ACTION: &str = "conversation.guest_ai_pull";
+pub const CONVERSATION_GUEST_AI_ACK_ACTION: &str = "conversation.guest_ai_ack";
+
+/// Optional Server guest relay, discovered with the guest-media.v1 probe.
+/// Keeping this separate leaves the Human baseline and its grants unchanged.
+#[must_use]
+pub fn mobile_server_guest_operation(action: &str) -> Option<MobileServerMemberOperationSpec> {
+    let (action, effect) = match action {
+        CONVERSATION_GUEST_AI_REGISTER_ACTION => (CONVERSATION_GUEST_AI_REGISTER_ACTION, RemoteRequestEffect::Mutation),
+        CONVERSATION_GUEST_AI_PULL_ACTION => (CONVERSATION_GUEST_AI_PULL_ACTION, RemoteRequestEffect::ReadOnly),
+        CONVERSATION_GUEST_AI_ACK_ACTION => (CONVERSATION_GUEST_AI_ACK_ACTION, RemoteRequestEffect::Mutation),
+        _ => return crate::server_conversation_guest_media_operation(action),
+    };
+    let (required_capability, recovery) = match effect {
+        RemoteRequestEffect::ReadOnly => ("conversation.read", MobileOperationRecovery::ReadOnlyOnce),
+        RemoteRequestEffect::Mutation => ("conversation.write", MobileOperationRecovery::NeverReplay),
+    };
+    Some(MobileServerMemberOperationSpec {
+        action,
+        content_id: "server.conversation",
+        kind: MobileOperationKind::Capability,
+        effect,
+        required_capability,
+        recovery,
+    })
+}
+
 /// Only the native Human projection, normal keepalive and current appearance
 /// publication request capabilities. Host support does not add optional callers.
 #[must_use]
@@ -161,6 +189,7 @@ mod tests {
             assert_eq!(spec.recovery == MobileOperationRecovery::ReadOnlyOnce,
                 spec.effect == RemoteRequestEffect::ReadOnly);
         }
+        assert_eq!(actions.len(), 25);
         assert_eq!(mobile_server_member_capabilities(), [
             "conversation.presence", "conversation.read", "conversation.write",
             "pixel_room.appearance.write", "pixel_room.read", "workspace.read",
@@ -179,5 +208,43 @@ mod tests {
         assert_eq!(source.len(), 64);
         assert_ne!(source, session);
         assert!(source.bytes().all(|value| value.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn mobile_server_guest_extension_uses_only_existing_chat_grants() {
+        let actions = [
+            (CONVERSATION_GUEST_AI_REGISTER_ACTION, RemoteRequestEffect::Mutation),
+            (CONVERSATION_GUEST_AI_PULL_ACTION, RemoteRequestEffect::ReadOnly),
+            (CONVERSATION_GUEST_AI_ACK_ACTION, RemoteRequestEffect::Mutation),
+            (crate::CONVERSATION_GUEST_MEDIA_CAPABILITIES_ACTION, RemoteRequestEffect::ReadOnly),
+            (crate::CONVERSATION_GUEST_MEDIA_SOURCE_ACTION, RemoteRequestEffect::ReadOnly),
+            (crate::CONVERSATION_GUEST_MEDIA_PUBLISH_ACTION, RemoteRequestEffect::Mutation),
+            (crate::CONVERSATION_GUEST_MEDIA_RECEIPT_ACTION, RemoteRequestEffect::ReadOnly),
+        ];
+        for (action, effect) in actions {
+            assert!(mobile_server_member_operation(action).is_none(), "{action}");
+            let spec = mobile_server_guest_operation(action).unwrap();
+            assert_eq!(spec.action, action);
+            assert_eq!(spec.kind, MobileOperationKind::Capability);
+            assert_eq!(spec.content_id, "server.conversation");
+            assert_eq!(spec.effect, effect);
+            let (capability, recovery) = match effect {
+                RemoteRequestEffect::ReadOnly => ("conversation.read", MobileOperationRecovery::ReadOnlyOnce),
+                RemoteRequestEffect::Mutation => ("conversation.write", MobileOperationRecovery::NeverReplay),
+            };
+            assert_eq!(spec.required_capability, capability);
+            assert_eq!(spec.recovery, recovery);
+        }
+        for action in [
+            "conversation.guest_ai_publish",
+            "conversation.guest_ai_status",
+            "conversation.group_create",
+            "conversation.group_dissolve",
+            "conversation.group_manage_list",
+            "conversation.group_manage_dissolve",
+            "pdi.ai_publish",
+        ] {
+            assert!(mobile_server_guest_operation(action).is_none(), "{action}");
+        }
     }
 }

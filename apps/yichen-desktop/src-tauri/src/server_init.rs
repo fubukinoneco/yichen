@@ -192,14 +192,15 @@ pub fn start(
         Ok(lease) => lease,
         Err(code) => return failed_response(trace, request.command_id, code),
     };
-    network.with_ports(|ports| {
+    network.with_stable_listen_settings(|settings| {
+        let server_port = settings.ports.circle_server_port;
         let current = readiness_data(identity, mode, server)?;
         if !current.can_initialize {
             return failed_response(trace, request.command_id, readiness_error_code(&current));
         }
         if !network_addresses::https_candidates_use_port(
             &request.payload.candidate_addresses,
-            ports.circle_server_port,
+            server_port,
         ) {
             return failed_response(
                 trace,
@@ -221,8 +222,9 @@ pub fn start(
         }
         let initialization_request = ServerInitializationRequest {
             display_name: request.payload.display_name.clone(),
-            candidate_addresses: network_addresses::merge_https_candidates(
-                ports.circle_server_port,
+            candidate_addresses: network_addresses::scoped_https_candidates(
+                settings.scope,
+                server_port,
                 &request.payload.candidate_addresses,
             ),
             // IPC time is advisory only. Durable identity and database timestamps

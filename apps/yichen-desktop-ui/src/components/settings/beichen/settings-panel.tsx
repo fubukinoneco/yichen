@@ -78,10 +78,10 @@ const governanceBridge = {
   busyCode: "beichen.governance.bridge.request_in_flight",
 };
 
-function chatChannelSettingsUrl(frontendUrl: string): string {
+function forgeSettingsUrl(frontendUrl: string, view: "model-chat" | "model-external-cli"): string {
   const url = new URL(frontendUrl);
   url.pathname = "/channels";
-  url.searchParams.set("v3", "model-chat");
+  url.searchParams.set("v3", view);
   return url.href;
 }
 
@@ -95,6 +95,7 @@ export function BeichenSettingsPanel({
   onRegisterLeaveGuard,
   pluginRuntime,
   openChatChannels = false,
+  openExternalCli = false,
 }: Readonly<{
   personId: string | null;
   personalWorkspaceId: string | null;
@@ -105,6 +106,7 @@ export function BeichenSettingsPanel({
   onRegisterLeaveGuard?: RegisterBeichenSettingsLeaveGuard;
   pluginRuntime?: InteractivePluginRuntime;
   openChatChannels?: boolean;
+  openExternalCli?: boolean;
 }>) {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<BeichenSettingsState>({
@@ -138,13 +140,13 @@ export function BeichenSettingsPanel({
     try {
       await beichenRuntime.restart();
       setRestartState("completed");
-      setAttempt((value) => value + 1);
     } catch (error: unknown) {
       setRestartState("failed");
       setRestartErrorCode(
         stableBeichenErrorCode(error, "beichen.restart_failed"),
       );
     } finally {
+      setAttempt((value) => value + 1);
       finishBeichenOperation();
     }
   }
@@ -205,7 +207,8 @@ export function BeichenSettingsPanel({
   const readyStatus = state.kind === "ready" && state.status.person_id === personId
     && personId !== null && personalWorkspaceId !== null
     && readinessScope.current.personId === personId && readinessScope.current.personalWorkspaceId === personalWorkspaceId ? state : null;
-  const bridgeUrl = readyStatus === null ? null : openChatChannels ? chatChannelSettingsUrl(readyStatus.url) : readyStatus.url;
+  const bridgeUrl = readyStatus === null ? null : openExternalCli ? forgeSettingsUrl(readyStatus.url, "model-external-cli")
+    : openChatChannels ? forgeSettingsUrl(readyStatus.url, "model-chat") : readyStatus.url;
   const publishAppearance = useBeichenAppearanceSync(
     iframeRef,
     bridgeUrl,

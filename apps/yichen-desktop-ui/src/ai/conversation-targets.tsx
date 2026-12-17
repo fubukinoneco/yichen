@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   conversationWebAddress, openConversationExternalUrl, type ConversationAttachmentTarget, type ConversationFileAction,
@@ -6,19 +6,36 @@ import {
 } from "../platform/conversation-desktop-targets.js";
 import { ContextMenuLayer, type ContextMenuCommand } from "../ui/context-menu-layer.js";
 import "./conversation-targets.css";
-import { parseWorkbenchConversationLink, type WorkbenchConversationLink } from "../platform/workbench-conversation-link.js";
+import { looksLikeWorkbenchConversationLink, parseWorkbenchConversationLink, WORKBENCH_LINK_LIMIT,
+  type WorkbenchConversationLink } from "../platform/workbench-conversation-link.js";
 
-export const ConversationTargets = createContext<Readonly<{
+type ConversationTargetActions = Readonly<{
   openLink?: (url: string) => Promise<void>;
-  openConversation?: (target: WorkbenchConversationLink) => Promise<void>;
+  openConversation?: (target: WorkbenchConversationLink, link: string) => Promise<void>;
+  openNewConversation?: () => void;
   openAttachment?: (attachment: NativeAttachmentTarget, save?: () => Promise<unknown>) => void;
   fileAction?: (attachment: ConversationAttachmentTarget, action: ConversationFileAction) => Promise<void>;
-}> | null>(null);
+}>;
 
-type TextLink = Readonly<{ label: string; url: string; address: string; start: number; end: number; conversation?: WorkbenchConversationLink }>;
+export const ConversationTargets = createContext<ConversationTargetActions | null>(null);
+
+type LinkTarget = Readonly<{ url: string; address: string; conversation?: WorkbenchConversationLink;
+  conversationProblem?: "invalid" | "too_long" }>;
+type TextLink = LinkTarget & Readonly<{ label: string; start: number; end: number }>;
 const linkPattern = /\[([^\]\n]{1,300})\]\((?=(?:https?|yichen):\/\/)|(?:https?|yichen):\/\/[^\s<>\x00-\x1f\x7f\u3000-\u303f\uff01\uff0c\uff1b\uff1f]+/giu;
 
+function linkTarget(url: string): LinkTarget | null {
+  if (looksLikeWorkbenchConversationLink(url)) {
+    if (url.length > WORKBENCH_LINK_LIMIT) return { url: "", address: "", conversationProblem: "too_long" };
+    const conversation = parseWorkbenchConversationLink(url);
+    return conversation === null ? { url, address: url, conversationProblem: "invalid" } : { url, address: url, conversation };
+  }
+  const address = conversationWebAddress(url);
+  return address === null ? null : { url, address };
+}
+
 function bareUrl(value: string): string {
+  if (value.length > WORKBENCH_LINK_LIMIT) return value;
   let result = value.replace(/[.,!?;:'"`\u2019\u201d]+$/u, "");
   const pairs = new Map<string, string>([[")", "("], ["]", "["], ["}", "{"]]);
   const balance = new Map<string, number>();
@@ -59,10 +76,8 @@ export function conversationTextLinks(text: string): readonly TextLink[] {
     } else {
       url = bareUrl(match[0]);
     }
-    const conversation = parseWorkbenchConversationLink(url);
-    const address = conversation === null ? conversationWebAddress(url) : url;
-    if (address !== null) links.push({ label: match[1] ?? url, url, address, start,
-      ...(conversation === null ? {} : { conversation }),
+    const target = linkTarget(url);
+    if (target !== null) links.push({ ...target, label: match[1] ?? (target.conversationProblem === "too_long" ? "过长的对话链接" : url), start,
       end: match[1] === undefined ? start + url.length : scan.lastIndex });
   }
   return links;
@@ -83,25 +98,48 @@ export function ConversationText({ text }: Readonly<{ text: string }>) {
   const parts: ReactNode[] = [];
   for (const link of links) {
     parts.push(text.slice(offset, link.start));
-    if (link.conversation && targets.openConversation) {
-      parts.push(<InternalConversationLink key={link.start} link={link} target={link.conversation} open={targets.openConversation} />);
-    } else if (!link.conversation && targets.openLink) {
-      parts.push(<ConversationLink key={link.start} link={link} open={targets.openLink} />);
-    } else parts.push(text.slice(link.start, link.end));
+    parts.push(<Fragment key={link.start}>{renderTarget(link, link.label, targets) ?? text.slice(link.start, link.end)}</Fragment>);
     offset = link.end;
   }
   parts.push(text.slice(offset));
   return <>{parts}</>;
 }
 
-function InternalConversationLink({ link, target, open }: Readonly<{ link: TextLink; target: WorkbenchConversationLink;
-  open: (value: WorkbenchConversationLink) => Promise<void> }>) {
-  const menu = useTargetMenu(link.url);
-  return <><button type="button" role="link" className="conversation-target-link" title={link.url}
-    onClick={() => menu.run(() => open(target), "无法打开该对话：目标不存在、已变更或当前无权访问。")}>{link.label}</button>{menu.overlay}</>;
+export function ConversationTextLink({ url, children, fallback }: Readonly<{ url: string; children: ReactNode; fallback: string }>) {
+  const targets = useContext(ConversationTargets);
+  if (!targets?.openLink && !targets?.openConversation) return fallback;
+  const link = linkTarget(url);
+  return (link === null ? null : renderTarget(link, children, targets)) ?? fallback;
 }
 
-function ConversationLink({ link, open }: Readonly<{ link: TextLink; open: (url: string) => Promise<void> }>) {
+function renderTarget(link: LinkTarget, label: ReactNode, targets: ConversationTargetActions): ReactNode {
+  if (link.conversation !== undefined || link.conversationProblem !== undefined) return targets.openConversation === undefined ? null :
+    <InternalConversationLink link={link} open={targets.openConversation} openNew={targets.openNewConversation}>{label}</InternalConversationLink>;
+  return targets.openLink === undefined ? null : <ConversationLink link={link} open={targets.openLink}>{label}</ConversationLink>;
+}
+
+function InternalConversationLink({ link, open, openNew, children }: Readonly<{ link: LinkTarget;
+  open: NonNullable<ConversationTargetActions["openConversation"]>; openNew: (() => void) | undefined; children: ReactNode }>) {
+  const menu = useTargetMenu(link.url);
+  const failure = link.conversationProblem === "too_long" ? "此对话链接过长，未打开。可以新建对话继续。"
+    : link.conversationProblem === "invalid" ? "此对话链接不完整或已损坏，未打开。可以新建对话继续。"
+    : "未能打开该对话。链接可能已失效，或当前无法读取该会话。可以新建对话继续。";
+  const follow = () => menu.run(async () => {
+    if (link.conversation === undefined) throw new Error("invalid_workbench_conversation_reference");
+    await open(link.conversation, link.url);
+  }, failure);
+  const commands = link.conversation === undefined ? [] : [
+    { commandId: "open-conversation", label: "打开对话", run: follow },
+    { commandId: "copy-conversation-link", label: "复制对话链接", run: () =>
+      menu.run(() => navigator.clipboard.writeText(link.url), "无法复制对话链接") },
+  ];
+  return <><button type="button" role="link" className="conversation-target-link" title={link.url || undefined}
+    onClick={follow} onContextMenu={(event) => menu.onContextMenu(event, commands)}
+    onKeyDown={(event) => menu.onKeyDown(event, commands)}>{children}</button>{menu.renderOverlay(commands)}
+    {menu.error !== null && openNew !== undefined ? <button type="button" className="conversation-target-link" onClick={openNew}>新建对话</button> : null}</>;
+}
+
+function ConversationLink({ link, open, children }: Readonly<{ link: LinkTarget; open: (url: string) => Promise<void>; children: ReactNode }>) {
   const target = useTargetMenu(link.url);
   const inSidebar = () => target.run(() => open(link.address), "无法在侧栏打开网址");
   const commands = [
@@ -114,8 +152,8 @@ function ConversationLink({ link, open }: Readonly<{ link: TextLink; open: (url:
   return <>
     <button type="button" role="link" className="conversation-target-link" title={link.url}
       onClick={inSidebar} onContextMenu={(event) => target.onContextMenu(event, commands)}
-      onKeyDown={(event) => target.onKeyDown(event, commands)}>{link.label}</button>
-    {target.overlay}
+      onKeyDown={(event) => target.onKeyDown(event, commands)}>{children}</button>
+    {target.renderOverlay(commands)}
   </>;
 }
 
@@ -125,57 +163,95 @@ const attachmentCommands = [
   ["reveal", "在资源管理器中显示", "无法在资源管理器中显示此文件"],
 ] as const;
 
-export function ConversationFileTarget({ attachment, name, children }: Readonly<{
-  attachment: ConversationAttachmentTarget;
+export function ConversationFileTarget({ attachment, name, children, save, open, reveal, preview, previewLabel = "预览",
+  previewOriginal }: Readonly<{
+  attachment?: ConversationAttachmentTarget | undefined;
+  save?: (() => Promise<unknown>) | undefined;
+  open?: (() => Promise<void>) | undefined;
+  reveal?: (() => Promise<void>) | undefined;
+  preview?: (() => void) | undefined;
+  previewLabel?: string;
+  previewOriginal?: (() => void) | undefined;
   name: string;
   children: ReactNode;
 }>) {
   const act = useContext(ConversationTargets)?.fileAction;
-  const target = useTargetMenu(name);
-  if (act === undefined) return children;
-  const commands = attachmentCommands.map(([action, label, failure]) => ({
+  const identity = JSON.stringify([name, attachment?.kind, attachment?.id, attachment?.kind === "native" ? attachment.requestId : null,
+    act !== undefined, open !== undefined, reveal !== undefined, save !== undefined, preview !== undefined, previewOriginal !== undefined]);
+  const target = useTargetMenu(name, identity);
+  const commands: ContextMenuCommand[] = act === undefined || attachment === undefined ? [] : attachmentCommands.map(([action, label, failure]) => ({
     commandId: action, label, run: () => target.run(() => act(attachment, action), failure),
   }));
-  return <div className="conversation-file-target" onContextMenu={(event) => target.onContextMenu(event, commands)}
+  if (open && !attachment) commands.push({ commandId: "open", label: "用系统默认应用打开",
+    run: () => target.run(open, "无法用系统默认应用打开此文件") });
+  if (preview) commands.push({ commandId: "preview", label: previewLabel, run: preview });
+  if (previewOriginal) commands.push({ commandId: "preview-original", label: "查看完整原件", run: previewOriginal });
+  if (save) commands.push({ commandId: "save-as", label: "另存为",
+    run: () => target.run(async () => { await save(); }, "未能确认保存结果，请先核对目标位置") });
+  if (reveal && !attachment) commands.push({ commandId: "reveal", label: "在资源管理器中显示",
+    run: () => target.run(reveal, "未能定位原件") });
+  if (!commands.length) return children;
+  return <div className="conversation-file-target" tabIndex={-1} onContextMenu={(event) => target.onContextMenu(event, commands)}
     onKeyDown={(event) => target.onKeyDown(event, commands)}>
-    {children}{target.overlay}
+    {children}{target.renderOverlay(commands)}
   </div>;
 }
 
-function useTargetMenu(label: string) {
+const menuAnchorSelector = "button:not(:disabled), [href], audio[controls], video[controls], [tabindex]";
+
+export function useTargetMenu(label: string, identity = label) {
   const [menu, setMenu] = useState<Readonly<{
-    anchor: HTMLElement; x: number; y: number; commands: readonly ContextMenuCommand[];
+    identity: string; anchor: HTMLElement; x: number; y: number; commands: readonly ContextMenuCommand[];
   }> | null>(null);
   const close = useCallback(() => setMenu(null), []);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Readonly<{ identity: string; message: string }> | null>(null);
+  const error = failure?.identity === identity ? failure.message : null;
   const running = useRef(false);
-  async function run(operation: () => Promise<void>, failure: string) {
+  useEffect(() => {
+    if (menu !== null && menu.identity !== identity) close();
+  }, [close, identity, menu]);
+  async function run(operation: () => Promise<void>, message: string) {
     if (running.current) return;
     running.current = true;
-    setError(null);
+    setFailure(null);
     try { await operation(); }
-    catch { setError(failure); }
+    catch { setFailure({ identity, message }); }
     finally { running.current = false; }
   }
   function open(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>, commands: readonly ContextMenuCommand[], point?: { x: number; y: number }) {
-    if (event.defaultPrevented) return;
+    if (event.defaultPrevented || commands.length === 0) return;
+    const { currentTarget, target } = event;
+    const ElementClass = currentTarget.ownerDocument.defaultView?.Element;
+    // A menu item can bubble here through React's portal tree, but is not the target.
+    if (ElementClass === undefined || !(target instanceof ElementClass) || !currentTarget.contains(target)) return;
     event.preventDefault();
     event.stopPropagation();
-    const ElementClass = event.currentTarget.ownerDocument.defaultView?.Element;
-    const anchor = ElementClass !== undefined && event.target instanceof ElementClass
-      ? event.target.closest<HTMLElement>("button, [href], [tabindex]") ?? event.currentTarget : event.currentTarget;
+    const closest = target.closest<HTMLElement>(menuAnchorSelector);
+    const anchor = closest !== null && currentTarget.contains(closest) ? closest : currentTarget;
     const rect = anchor.getBoundingClientRect();
-    setMenu({ anchor, x: point?.x ?? rect.left, y: point?.y ?? rect.bottom, commands });
+    setMenu({ identity, anchor, x: point?.x ?? rect.left, y: point?.y ?? rect.bottom, commands });
+  }
+  function renderOverlay(commands = menu?.commands ?? []): ReactNode {
+    const active = menu?.identity === identity && menu.anchor.isConnected && commands.length > 0 ? menu : null;
+    return <>{active === null ? null : createPortal(<ContextMenuLayer keyboardAnchor={active.anchor} onClose={close}
+      state={{ x: active.x, y: active.y, label, commands: commands.map((command) => ({
+        ...command,
+        run: () => {
+          active.anchor.focus({ preventScroll: true });
+          command.run();
+        },
+      })) }} />, active.anchor.ownerDocument.body)}
+      {error === null ? null : <span className="conversation-target-error" role="status">{error}</span>}</>;
   }
   return {
+    error,
     run: (operation: () => Promise<void>, failure: string) => { void run(operation, failure); },
     onContextMenu: (event: MouseEvent<HTMLElement>, commands: readonly ContextMenuCommand[]) =>
       open(event, commands, event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : undefined),
     onKeyDown: (event: KeyboardEvent<HTMLElement>, commands: readonly ContextMenuCommand[]) => {
       if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") open(event, commands);
     },
-    overlay: <>{menu === null ? null : createPortal(<ContextMenuLayer keyboardAnchor={menu.anchor} onClose={close}
-      state={{ x: menu.x, y: menu.y, commands: menu.commands, label }} />, menu.anchor.ownerDocument.body)}
-      {error === null ? null : <span className="conversation-target-error" role="status">{error}</span>}</>,
+    get overlay() { return renderOverlay(); },
+    renderOverlay,
   };
 }

@@ -24,6 +24,7 @@ from .contracts import (
     HubRunStatus,
     InboundEvent,
     EventType,
+    InteractionResponsePayload,
     ResponseConfirmationRequestItem,
     ResponseErrorItem,
     ResponseDeliveryResult,
@@ -654,7 +655,9 @@ class BeichenHubRuntime:
         _trusted_workbench_feedback=None,
         _admitted_model_snapshot: RunModelSnapshot | None = None,
     ) -> SubmissionResult:
-        if (_admitted_model_snapshot is None and self._capture_model_snapshot is not None
+        if isinstance(event.payload, InteractionResponsePayload) and self._capture_model_snapshot is not None:
+            self.admitted_model_snapshot(event.payload.run_id, interaction_id=event.payload.interaction_id)
+        elif (_admitted_model_snapshot is None and self._capture_model_snapshot is not None
                 and event.execution is not None and _trusted_managed_child is None
                 and event.event_type != EventType.INTERACTION_RESPONSE):
             # Personality switching holds its selector lock while asking the
@@ -695,10 +698,12 @@ class BeichenHubRuntime:
                 admitted_model_snapshot=_admitted_model_snapshot,
             )
 
-    def admitted_model_snapshot(self, run_id: RunId) -> RunModelSnapshot | None:
+    def admitted_model_snapshot(
+        self, run_id: RunId, *, interaction_id: str | None = None,
+    ) -> RunModelSnapshot | None:
         with self._lock:
             coordinator = self._coordinator
-        return coordinator.admitted_model_snapshot(run_id) if coordinator is not None else None
+        return coordinator.admitted_model_snapshot(run_id, interaction_id=interaction_id) if coordinator is not None else None
 
     def submit_formal_event(
         self,
@@ -1285,6 +1290,7 @@ class BeichenHubRuntime:
                         interaction_id=pending.interaction_id,
                         prompt=pending.prompt,
                         expected_format=pending.expected_format,
+                        options=pending.options,
                         expires_at=pending.expires_at,
                         metadata=pending.metadata,
                     )

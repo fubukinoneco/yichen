@@ -18,6 +18,7 @@ from .common import (
     utc_now,
 )
 from .content import ContentPart
+from .interaction import InteractionDecisionFeedback, InteractionReplyText
 from .run import InteractionKind
 
 
@@ -177,19 +178,23 @@ class InteractionResponsePayload(ContractModel):
     interaction_kind: InteractionKind
     content: list[ContentPart] = Field(default_factory=list)
     decision: InteractionDecision | None = None
+    decision_feedback: InteractionDecisionFeedback | None = None
+    reply_text: InteractionReplyText | None = None
 
     @model_validator(mode="after")
     def validate_response(self) -> "InteractionResponsePayload":
         if self.interaction_kind == InteractionKind.INPUT:
             if not self.content:
                 raise ValueError("input response requires content")
-            if self.decision is not None:
+            if self.decision is not None or self.decision_feedback is not None:
                 raise ValueError("input response cannot include decision")
         else:
             if self.decision is None:
                 raise ValueError("confirmation response requires decision")
             if self.content:
                 raise ValueError("confirmation response cannot include content")
+            if self.decision == InteractionDecision.CANCELLED and self.decision_feedback is not None:
+                raise ValueError("cancelled confirmation cannot include decision feedback")
         return self
 
 

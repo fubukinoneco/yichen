@@ -11,16 +11,19 @@ import { useApplicationStyleSheet } from "../../src/design/application-style.js"
 import { DesktopRuntimeError } from "../../src/platform/ipc-client.js";
 
 const parameters = new URLSearchParams(window.location.search);
-const firstRegistration = parameters.get("first") !== "0";
+const backup = parameters.get("backup") === "1";
+const firstRegistration = !backup && parameters.get("first") !== "0";
 const identity = {
   person_id: "synthetic-layout-person",
   account_name: "synthetic-layout-account",
   display_name: "Synthetic Layout",
-  package_path: "synthetic/layout-only.yid",
+  package_path: backup
+    ? `C:\\synthetic-layout-only\\${"long-unbroken-folder-name".repeat(6)}\\测试身份.yid`
+    : "synthetic/layout-only.yid",
   device_name: "Synthetic Device",
 };
 const status: IdentityAuthStatus = {
-  phase: "locked",
+  phase: backup ? "backup_confirmation_required" : "locked",
   setup_state: firstRegistration ? "first_registration_required" : "ready",
   identity_count: firstRegistration ? 0 : 1,
   default_identity: firstRegistration ? null : identity,
@@ -32,7 +35,7 @@ const status: IdentityAuthStatus = {
   personal_workspace_id: null,
 };
 
-const calls = { create: 0, import: 0, login: 0, selectPackage: 0, recover: 0 };
+const calls = { create: 0, import: 0, login: 0, selectPackage: 0, recover: 0, backup: 0 };
 Object.assign(window, { identityLayoutFixture: { calls } });
 
 function rejectSyntheticOperation(): never {
@@ -45,7 +48,7 @@ function rejectSyntheticOperation(): never {
 function IdentityLayoutFixture() {
   useApplicationStyleSheet();
   return (
-    <main className="auth-shell" data-private-systems-loaded="false">
+    <main className="auth-shell auth-ui-v2" data-private-systems-loaded="false">
       <SystemHeader onExit={() => {}} exitBusy={false} />
       <AuthAnnouncementRail announcements={authAnnouncements} />
       <IdentityGate
@@ -71,8 +74,10 @@ function IdentityLayoutFixture() {
           return { status: "unavailable" };
         }}
         confirmBackup={async () => {
-          throw new Error(
-            "layout fixture cannot confirm a real identity package",
+          calls.backup += 1;
+          throw new DesktopRuntimeError(
+            "identity.package_storage_unavailable",
+            "Synthetic layout fixture; no backup status was changed",
           );
         }}
         selectFormalPackage={async () => {

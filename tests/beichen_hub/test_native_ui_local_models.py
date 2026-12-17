@@ -227,7 +227,7 @@ const sovits=(base=false)=>({channel_id:'gpt_sovits_minimal',provider_id:'local'
   assert.equal(prepareCalls().length,1);assert.equal(ui.byId('sovitsPrepareStart').disabled,true,'both files must be selected before import');
   ui.errors.runtimeMissing=true;await ui.byId('sovitsPrepareRefresh').onclick();
   assert.equal(ui.byId('sovitsPrepareStart').disabled,true);
-  assert.match(ui.byId('sovitsPrepareAvailability').textContent,/推理环境未安装.*update-deps\.bat/);
+  assert.match(ui.byId('sovitsPrepareAvailability').textContent,/推理环境未安装.*设置的“依赖”页补全.*重启/);
   const beforeBlocked=prepareCalls().length;
   await ui.byId('sovitsPrepareStart').onclick();
   assert.equal(prepareCalls().length,beforeBlocked);assert.equal(ui.reads,0,'missing runtime must never upload or read files');
@@ -291,7 +291,7 @@ const sovits=(base=false)=>({channel_id:'gpt_sovits_minimal',provider_id:'local'
   ui=setup([sovits(),external],{schema_version:1,available:false,modes:[],missing:['sovits-environment'],code:'runtime_environment_missing'});
   ui.setHealth({status:'runtime_missing',last_error:'SOVITS-INFERENCE'});await ui.load();
   assert.match(ui.byId('sovitsRuntimeState').textContent,/依赖检查未通过/);
-  assert.match(ui.byId('sovitsDependencyIssue').textContent,/独立运行环境.*update-deps\.bat/);
+  assert.match(ui.byId('sovitsDependencyIssue').textContent,/独立运行环境.*设置的“依赖”页补全.*重启/);
   assert.match(ui.byId('sovitsAvailability').textContent,/两权重已安装/);
   assert.match(ui.byId('sovitsReferenceState').textContent,/使用声库自带参考/);
   ui=setup([sovits(true),external]);ui.setHealth({status:'reference_missing',last_error:'SOVITS-MODEL-MISSING'});await ui.load();
@@ -383,7 +383,7 @@ const sovits=(base=false)=>({channel_id:'gpt_sovits_minimal',provider_id:'local'
 })().catch(error=>{console.error(error);process.exitCode=1});
 """
     root = Path(native_frontend.__file__).with_name("native_ui")
-    model_source = "\n".join((root / name).read_text(encoding="utf-8") for name in ("model-connection.js", "model-local-speech.js", "model.js"))
+    model_source = "\n".join((root / name).read_text(encoding="utf-8") for name in ("model-connection.js", "model-local-speech.js", "model-channel-editor.js", "model.js"))
     harness = tmp_path / "local-model-settings.cjs"
     harness.write_text("const MODEL_SOURCE=" + json.dumps(model_source) + ";\n" + source, encoding="utf-8")
     completed = subprocess.run(["node", str(harness)], capture_output=True, text=True,

@@ -6,6 +6,7 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
+from .capture_evidence import VISION_OBSERVER_SCOPE_KEY
 from .contracts import (
     ActorKind,
     ActorReference,
@@ -181,7 +182,7 @@ class OutboundMessagingController:
         self._live_created, self._live_settled = created, settled
 
     def _observe_live(self, observer, intent) -> None:
-        if observer is not None:
+        if observer is not None and intent.physical_target.get(VISION_OBSERVER_SCOPE_KEY) is not True:
             try:
                 observer(intent)
             except Exception:
@@ -219,20 +220,8 @@ class OutboundMessagingController:
         routes = []
         if self._desktop_sender is not None and workspace_id:
             routes.append(
-                stable_outbound_route(
-                    owner_id=owner_id,
-                    principal_id=principal_id,
-                    connector_id="native.interaction.main",
-                    connector_instance="native-default",
-                    display_label="当前易辰桌面",
-                    channel_kind="desktop_conversation",
-                    physical_target={
-                        "session_id": desktop_session_id or session_id,
-                        "workspace_id": workspace_id,
-                        "origin_session_id": session_id,
-                    },
-                    route_revision=1,
-                )
+                _desktop_route(owner_id=owner_id, principal_id=principal_id, session_id=desktop_session_id or session_id,
+                               workspace_id=workspace_id, origin_session_id=session_id)
             )
         for target in qq_targets:
             if not getattr(target, "enabled", False):
@@ -271,6 +260,15 @@ class OutboundMessagingController:
         )
         return self.list_routes(owner_id, principal_id, query=query)
 
+    def project_vision_observer_routes(
+        self, *, owner_id: str, principal_id: str, session_id: str, workspace_id: str, query: str | None = None,
+    ) -> tuple[dict[str, Any], ...]:
+        if self._desktop_sender is None:
+            return ()
+        route = _desktop_route(owner_id=owner_id, principal_id=principal_id, session_id=session_id,
+                               workspace_id=workspace_id, origin_session_id=session_id, vision_observer=True)
+        return (route.public_projection(),) if _route_matches_query(route, _normalize_route_query(query)) else ()
+
     def request_send(
         self,
         *,
@@ -280,11 +278,28 @@ class OutboundMessagingController:
         origin_run_id: str | None = None,
     ) -> OutboundIntent:
         route = self._routes.resolve(owner_id, principal_id, request.route_id)
+        return self._request_send(route, request, origin_run_id=origin_run_id)
+
+    def request_vision_observer_send(
+        self, *, owner_id: str, principal_id: str, session_id: str, workspace_id: str,
+        request: OutboundSendRequest, origin_run_id: str,
+    ) -> OutboundIntent:
+        # Never consult or replace the ordinary, concurrently shared outbound routes.
+        route = _desktop_route(owner_id=owner_id, principal_id=principal_id, session_id=session_id,
+                               workspace_id=workspace_id, origin_session_id=session_id, vision_observer=True)
+        if self._desktop_sender is None or request.route_id != route.route_id:
+            raise HubRuntimeError(OUTBOUND_ROUTE_CHANGED, "The local vision observer alert route is unavailable.")
+        # A second model-issued key must not repeat a possibly published alert from this observation.
+        request = request.model_copy(update={"idempotency_key": f"vision-observer:{origin_run_id}"})
+        return self._request_send(route, request, origin_run_id=origin_run_id)
+
+    def _request_send(self, route: OutboundRouteProjection, request: OutboundSendRequest, *,
+                      origin_run_id: str | None) -> OutboundIntent:
         prepared = self._repository.prepare(
             route=route,
             request=request,
-            owner_id=owner_id,
-            principal_id=principal_id,
+            owner_id=route.owner_id,
+            principal_id=route.principal_id,
             origin_run_id=origin_run_id,
         )
         if prepared.status != OutboundIntentStatus.PREPARED:
@@ -505,7 +520,16 @@ class OutboundMessagingController:
         return settled
 
     def _notify_failure(self, intent: OutboundIntent) -> bool:
-        if self._terminal_event_sink is None or intent.terminal_revision is None:
+        if intent.terminal_revision is None:
+            return False
+        if intent.physical_target.get(VISION_OBSERVER_SCOPE_KEY) is True:
+            # A poll may not spawn a new unscoped Run to retry on another route.
+            try:
+                self._repository.mark_terminal_event_submitted(intent.intent_id, terminal_revision=intent.terminal_revision)
+            except Exception:
+                pass  # Startup repeats only this bookkeeping, never a notification.
+            return False
+        if self._terminal_event_sink is None:
             return False
         try:
             current = self._repository.inspect(intent.intent_id)
@@ -653,6 +677,25 @@ def _route_matches_query(
             searchable_values += (target_id,)
     normalized_query = query.casefold()
     return any(normalized_query in value.casefold() for value in searchable_values)
+
+
+def _desktop_route(*, owner_id: str, principal_id: str, session_id: str, workspace_id: str,
+                   origin_session_id: str, vision_observer: bool = False) -> OutboundRouteProjection:
+    return stable_outbound_route(
+        owner_id=owner_id,
+        principal_id=principal_id,
+        connector_id="native.interaction.main",
+        connector_instance="native-default",
+        display_label="当前易辰桌面",
+        channel_kind="desktop_conversation",
+        physical_target={
+            "session_id": session_id,
+            "workspace_id": workspace_id,
+            "origin_session_id": origin_session_id,
+            **({VISION_OBSERVER_SCOPE_KEY: True} if vision_observer else {}),
+        },
+        route_revision=1,
+    )
 
 
 def stable_outbound_route(

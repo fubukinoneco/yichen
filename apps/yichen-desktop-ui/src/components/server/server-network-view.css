@@ -71,7 +71,7 @@
   font-size: 11px;
 }
 
-.interconnect-port-field input {
+.interconnect-port-field :is(input, select) {
   width: 112px;
   height: 32px;
   box-sizing: border-box;
@@ -168,7 +168,7 @@
     padding: 10px 0;
   }
 
-  .interconnect-port-field input {
+  .interconnect-port-field :is(input, select) {
     width: 100%;
     text-align: left;
   }

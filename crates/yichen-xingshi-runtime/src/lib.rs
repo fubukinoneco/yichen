@@ -27,6 +27,7 @@ mod governance;
 mod history_maintenance;
 mod jobs;
 mod journal_availability;
+mod knowledge;
 mod migration;
 mod migration_capture;
 mod migration_authorization;
@@ -67,6 +68,12 @@ pub use business_mutation::{
     BusinessMutationReceipt, BusinessMutationRequest, FORMAL_BUSINESS_SAVE_REAUTH_PURPOSE,
     FormalBusinessSaveRequest, FormalBusinessSaveResult, VerifiedFormalBusinessSaveReauth,
     formal_business_save_candidate_sha256,
+};
+pub use knowledge::{
+    KnowledgeCustomFields, KnowledgeEntry, KnowledgeFieldKind, KnowledgeFieldSchema,
+    KnowledgeInternalizeRequest, KnowledgeListRequest, KnowledgePage,
+    KnowledgeReadRequest, KnowledgeReadResult, KnowledgeRecord, KnowledgeRevision, KnowledgeScope,
+    KnowledgeWriteRequest, KnowledgeWriteResult,
 };
 pub use channel_identities::{
     ChannelAccountIdentity, ChannelIdentities, ChannelIdentityDetails, channel_identity_group_key,
@@ -206,7 +213,8 @@ pub use store::{
     FORMAL_TARGET_ARTIFACT_MAX_BYTES, FormalRelationshipAccountFreezeRequest,
     FormalRelationshipSnapshotEntry, formal_target_artifact_json_size,
     CommitReceipt, DailySelfReflectionEvidenceKind, DailySelfReflectionEvidenceSnapshot,
-    DailySelfReflectionSupportingRecord, FormalExecutionLeaseFence, FormalRunSourceActivation,
+    DailySelfReflectionSupportingRecord, FormalExecutionLeaseFence, FormalMemoryRecallSourcePath,
+    FormalRunSourceActivation,
     OFFLINE_REPAIR_FORMAL_CANCELLATION_REASON, OfflineRepairCancelledFormalJob,
     OfflineRepairFormalSettlement, OfflineRepairFormalSettlementRequest,
     PostgresXingshiFormalClientHealth, PostgresXingshiFormalStore, RelationshipCandidateMatches,

@@ -15,6 +15,7 @@ from .capabilities.policy import CapabilityPolicy
 from .capabilities.provider import GovernanceCallerBinding, ToolExecutionContext
 from .capabilities.execution_evidence import ToolExecutionOriginKind
 from .automation_event_policy import (
+    REGISTERED_AUTOMATION_SOURCE_INSTANCE,
     is_trusted_automation_system_event,
     is_trusted_automation_trigger_event,
 )
@@ -51,12 +52,15 @@ class BeichenAuthorizationCapabilityPolicy:
         | None = None,
         requester_revalidator: Callable[[GovernanceCallerBinding], bool]
         | None = None,
+        scheduled_effect_policy: Callable[[ToolExecutionContext, HardPermission | None], CapabilityPolicyDecision | None]
+        | None = None,
         recovery_state_provider: RecoveryStateProvider | None = None,
     ) -> None:
         self._delegate = delegate
         self._effect_authorizer = effect_authorizer
         self._beichen_effect_authorizer = beichen_effect_authorizer
         self._requester_revalidator = requester_revalidator
+        self._scheduled_effect_policy = scheduled_effect_policy
         self._recovery_state_provider = recovery_state_provider
 
     def evaluate(
@@ -105,6 +109,23 @@ class BeichenAuthorizationCapabilityPolicy:
                 "Personality changes require the immutable proposal and vote workflow.",
             )
         hard_permission = _hard_permission(definition)
+        event = getattr(context, "root_event", None)
+        registered_origin = (
+            isinstance(event, InboundEvent) and event.source.instance_id == REGISTERED_AUTOMATION_SOURCE_INSTANCE
+        )
+        if registered_origin:
+            scheduled_decision = (
+                self._scheduled_effect_policy(context, hard_permission)
+                if self._scheduled_effect_policy is not None else None
+            )
+            if scheduled_decision is not None:
+                if scheduled_decision.outcome == CapabilityPolicyOutcome.ALLOW and self._delegate is not None:
+                    return self._delegate.evaluate(request, definition, context)
+                return scheduled_decision
+            return _deny(
+                "beichen_automation_registration_not_current",
+                "The plan's registered authority could not be verified.",
+            )
         if hard_permission is not None:
             plan_management = (
                 definition.capability_id in BEICHEN_OWNED_AUTOMATION_CAPABILITIES

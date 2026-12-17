@@ -26,6 +26,7 @@ INFORMATION_NOT_FOUND = "beichen.information_control.not_found"
 INFORMATION_STATE_CONFLICT = "beichen.information_control.state_conflict"
 INFORMATION_IDEMPOTENCY_CONFLICT = "beichen.information_control.idempotency_conflict"
 INFORMATION_PAYLOAD_CORRUPT = "beichen.information_control.payload_corrupt"
+_DIALOGUE_RECORD_BYTES = 256 * 1024
 
 
 _SELECT_RECORD = """
@@ -467,6 +468,32 @@ class SQLiteInformationControlRepository:
             return self._decode(row)
         except Exception as exc:
             return self._isolate_corrupt_row(str(row["information_id"]), exc)
+
+    def recent_dialogue_before(
+        self, *, path_key: str, experience_order: int, limit: int,
+    ) -> list[InformationRecord]:
+        """Read only prior, journaled dialogue candidates on one exact path."""
+        if not 1 <= limit <= 50:
+            raise ValueError("dialogue candidate limit is invalid")
+        rows = self._database.read_all(
+            _SELECT_RECORD + """
+            WHERE r.path_key = ?1 AND r.experience_order < ?2 AND r.status = 'journaled'
+              AND r.direction IN ('inbound', 'outbound')
+              AND r.channel_payload_bytes BETWEEN 1 AND ?3 AND length(r.channel_payload) <= ?3
+              AND r.final_payload_bytes BETWEEN 1 AND ?3 AND length(r.final_payload) <= ?3
+              AND r.journal_receipt_bytes BETWEEN 1 AND ?3 AND length(r.journal_receipt) <= ?3
+            ORDER BY r.created_at DESC, r.information_id DESC LIMIT ?4
+            """,
+            (path_key, experience_order, _DIALOGUE_RECORD_BYTES, limit),
+        )
+        records: list[InformationRecord] = []
+        for row in rows:
+            try:
+                records.append(self._decode(row))
+            except (HubRuntimeError, TypeError, ValueError):
+                # This projection never repairs or replaces a damaged record.
+                continue
+        return sorted(records, key=lambda record: record.experience_order or 0, reverse=True)
 
     def audit_archive_source(self, information_id: str) -> dict[str, Any] | None:
         """Passive copy source; unlike query(), never isolates or rewrites damage."""

@@ -7,6 +7,7 @@ import {requireStandardDocumentReaderTool} from '../tools/standard-tools/documen
 import {isSourceTextFormat, sourceExtension} from '../tools/document-capabilities/document-capabilities.js';
 import type {NotebookNativePort} from '../modules/notebook/repository.js';
 import {invokeDesktopCommand} from './ipc-client.js';
+import {createNotebookFileImportPort, type NotebookFileImportPort} from './notebook-import.js';
 
 const CHUNK_BYTES = 1_048_576;
 export const NOTEBOOK_SOURCE_LIMIT_BYTES = 67_108_864;
@@ -24,6 +25,7 @@ export interface NotebookSelectedSource {
 export interface NotebookHostRuntime {
   native: NotebookNativePort;
   source: NotebookSourcePort;
+  fileImport?: NotebookFileImportPort;
   exportBytes(bytes: Uint8Array, name: string, mime: string, extension: string): Promise<'saved' | 'cancelled'>;
   chooseNativeImport(): Promise<NativeImportSelection | null>;
   chooseOriginalSource(): Promise<NotebookSelectedSource | null>;
@@ -174,6 +176,7 @@ export function createNotebookHostRuntime(): NotebookHostRuntime {
   return {
     native: {invoke: (command, payload) => invokeDesktopCommand('notebook_native_command', command, payload)},
     source,
+    ...(isTauri() ? { fileImport: createNotebookFileImportPort() } : {}),
     async chooseOriginalSource() {
       if (!isTauri()) throw new Error('notebook.desktop_source_required');
       const picker = requireStandardFilePickerTool();

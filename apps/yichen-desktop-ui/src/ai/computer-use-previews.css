@@ -1,0 +1,107 @@
+.computer-use-previews {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  max-inline-size: 100%;
+  gap: 4px;
+  vertical-align: middle;
+}
+
+.computer-use-previews:empty {
+  display: none;
+}
+
+.computer-use-preview-slot {
+  display: inline-flex;
+  inline-size: 104px;
+  max-inline-size: 100%;
+  min-block-size: 30px;
+}
+
+.computer-use-preview-button {
+  display: inline-grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  justify-items: start;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  inline-size: 100%;
+  padding: 2px 5px;
+  border: 1px solid var(--color-border-subtle, #bbc5c0);
+  border-radius: 5px;
+  color: var(--color-text-primary, #17231e);
+  background: var(--color-surface-control, #fff);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.25;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.computer-use-preview-button img {
+  display: block;
+  inline-size: 34px;
+  block-size: 24px;
+  border-radius: 2px;
+  object-fit: contain;
+  background: var(--color-surface-panel, #ecf0ee);
+  user-select: none;
+}
+
+.computer-use-preview-button:hover,
+.computer-use-preview-close:hover {
+  background: var(--color-surface-control-hover, #e8efec);
+}
+
+.computer-use-preview-button:focus-visible,
+.computer-use-preview-close:focus-visible {
+  outline: 2px solid var(--color-accent-focus, #247c74);
+  outline-offset: 2px;
+}
+
+.computer-use-preview-dialog {
+  box-sizing: border-box;
+  max-inline-size: min(960px, calc(100vw - 24px));
+  max-block-size: calc(100dvh - 24px);
+  overflow: auto;
+  padding: 0;
+  border: 1px solid var(--color-border-subtle, #bbc5c0);
+  border-radius: 8px;
+  color: var(--color-text-primary, #17231e);
+  background: var(--color-surface-content, #fff);
+}
+
+.computer-use-preview-dialog::backdrop {
+  background: rgb(8 18 14 / 60%);
+}
+
+.computer-use-preview-dialog-content {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  min-inline-size: min(220px, calc(100vw - 26px));
+  padding: 8px;
+}
+
+.computer-use-preview-close {
+  display: grid;
+  place-items: center;
+  justify-self: end;
+  inline-size: 32px;
+  block-size: 32px;
+  padding: 0;
+  border: 1px solid var(--color-border-subtle, #bbc5c0);
+  border-radius: 5px;
+  color: inherit;
+  background: var(--color-surface-control, #fff);
+  cursor: pointer;
+}
+
+.computer-use-preview-dialog img {
+  display: block;
+  max-inline-size: min(920px, calc(100vw - 42px));
+  max-block-size: calc(100dvh - 94px);
+  object-fit: contain;
+  user-select: none;
+}

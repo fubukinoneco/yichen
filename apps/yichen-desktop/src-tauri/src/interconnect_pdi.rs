@@ -20,6 +20,7 @@ use yichen_contracts::{
 };
 use yichen_server::{
     PersonalConversationAdmission, PersonalConversationAiPublish, PersonalConversationHostBinding,
+    PersonalConversationPresentationCapabilitiesV1,
     PersonalConversationPrincipal, PersonalConversationProfilePublish, PersonalConversationPublish,
     PersonalConversationGroupCreate, PersonalConversationGroupDissolve, PersonalConversationGroupAuthority,
     ServerConversationError, ServerConversationErrorKind,
@@ -850,7 +851,11 @@ fn session_matches_prepared_snapshot(current: Option<&PeerSession>, snapshot: &P
 struct Page { cursor: Option<String>, limit: u16 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct History { conversation_id: String, cursor: Option<String>, limit: u16 }
+pub(super) struct History {
+    pub(super) conversation_id: String,
+    pub(super) cursor: Option<String>,
+    pub(super) limit: u16,
+}
 #[derive(Deserialize,Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LivePoll { pub(crate) conversation_id:String, pub(crate) epoch:String }
@@ -915,7 +920,10 @@ pub(super) fn validate_business_request(request: &RemoteRequestEnvelope<Value>) 
         yichen_interconnect::client::KEEPALIVE_OPERATION => { let _: PdiConnectionKeepaliveRequestV1 = parse(&request.payload)?; }
         "pdi.roster" => { let _: PdiPersonalRosterRequestV1 = parse(&request.payload)?; }
         "pdi.scope_status" => { let _: PdiRelayScopeStatusRequestV1 = parse(&request.payload)?; }
-        "pdi.content_capabilities"=>{let _:PdiRelayScopesRequestV1=parse(&request.payload)?;}
+        "pdi.content_capabilities" | "pdi.presentation_capabilities_v1" => {
+            let _: PdiRelayScopesRequestV1 = parse(&request.payload)?;
+        }
+        "pdi.presentation_history_v1" => { let _: History = parse(&request.payload)?; }
         "pdi.live_poll" => { let value:LivePoll=parse(&request.payload)?; value.validate()?; }
         _ => {},
     }
@@ -924,6 +932,7 @@ pub(super) fn validate_business_request(request: &RemoteRequestEnvelope<Value>) 
         | "pdi.participants" | "pdi.groups" | "pdi.group_members" | "pdi.group_receipt"
         | "pdi.event_source" | "pdi.relay_scopes" | "pdi.scope_status" | "pdi.roster" | "pdi.live_poll"
         | "pdi.content_capabilities" | "pdi.content_history_v1" | "pdi.content_receipt_v1"
+        | "pdi.presentation_capabilities_v1" | "pdi.presentation_history_v1"
         | "pdi.content_event_source_v1"
         | "pdi.file_capabilities_v1" | "pdi.file_prepare_v1" | "pdi.file_receipt_v1" | "pdi.file_metadata_v1"
         | yichen_interconnect::client::KEEPALIVE_OPERATION => false,
@@ -1005,6 +1014,11 @@ fn dispatch_session_request(
         .map_err(|_|known("workspace.incompatible"))?;
     let prepared = context.trust.prepare_personal_session_authorization(authority).map_err(known)?;
     let authority = prepared.current_authority().clone();
+    if request.operation == "pdi.group_create"
+        && matches!(authority.device_type(), DeviceType::Phone | DeviceType::Tablet)
+    {
+        return Err(known("remote.capability_forbidden"));
+    }
     let app = context.app_handle.as_ref().ok_or(known("personal.link_runtime_unavailable"))?;
     let identity = app.state::<DesktopIdentityState>();
     let principal = conversation_principal(context,&authority)?;
@@ -1026,8 +1040,19 @@ fn dispatch_session_request(
         refresh_session_after_result(context,session_id,&snapshot,now);
         return serialize(ack).map(|data| (data, None));
     }
+    let reply_to = match request.operation.as_str() {
+        "pdi.publish" => request.payload.get("reply_to_message_id"),
+        "pdi.file_publish_v1" => request.payload.pointer("/request/reply_to_message_id"),
+        _ => None,
+    };
+    if client_version != PDI_CLIENT_V3_VERSION
+        && (request.operation.starts_with("pdi.content_")
+            || matches!(request.operation.as_str(), "pdi.presentation_capabilities_v1" | "pdi.presentation_history_v1")
+            || reply_to.is_some_and(|value| !value.is_null()))
+    {
+        return Err(known("remote.unsupported_operation"));
+    }
     let store = conversation_store(context, stop).map_err(known)?;
-    if request.operation.starts_with("pdi.content_") && client_version!=PDI_CLIENT_V3_VERSION {return Err(known("remote.unsupported_operation"));}
     let mut origin = None;
     let data = if client_version==PDI_CLIENT_V3_VERSION
         && let Some(value)=dispatch_v3_relay(request,context,&app,&principal,&admission,&store,now)? {value}
@@ -1080,6 +1105,16 @@ fn dispatch_session_request(
         "pdi.content_history_v1"=>{
             let page:History=parse(&request.payload).map_err(known)?;
             serialize_relay_read(store.personal_content_history(&principal,&admission,&page.conversation_id,page.cursor.as_deref(),page.limit,now).map_err(conversation_read_failure)?)?
+        }
+        "pdi.presentation_capabilities_v1" => {
+            let _guard = admission.enter(&principal).map_err(conversation_read_failure)?;
+            serialize_relay_read(PersonalConversationPresentationCapabilitiesV1::supported())?
+        }
+        "pdi.presentation_history_v1" => {
+            let page: History = parse(&request.payload).map_err(known)?;
+            serialize_relay_read(store.personal_presentation_history(
+                &principal, &admission, &page.conversation_id, page.cursor.as_deref(), page.limit, now,
+            ).map_err(conversation_read_failure)?)?
         }
         "pdi.file_capabilities_v1"=>{
             let _:PdiRelayScopesRequestV1=parse(&request.payload).map_err(known)?;
@@ -1551,8 +1586,8 @@ mod tests {
     }
 
     #[test]
-    fn pdi_keepalive_and_roster_are_empty_readonly_requests_without_idempotency() {
-        for operation in [yichen_interconnect::client::KEEPALIVE_OPERATION,"pdi.roster"] {
+    fn pdi_keepalive_roster_and_presentation_probe_are_empty_readonly_requests() {
+        for operation in [yichen_interconnect::client::KEEPALIVE_OPERATION,"pdi.roster","pdi.presentation_capabilities_v1"] {
             let mut request=mutation(operation,json!({}),"{}");
             request.effect=RemoteRequestEffect::ReadOnly;
             request.idempotency=None;
@@ -1564,6 +1599,17 @@ mod tests {
             let mut changed=request; changed.idempotency=mutation(operation,json!({}),"{}").idempotency;
             assert!(validate_business_request(&changed).is_err());
         }
+    }
+
+    #[test]
+    fn pdi_presentation_history_has_an_exact_readonly_request_shape() {
+        let mut request = mutation("pdi.presentation_history_v1", json!({"conversation_id":"a".repeat(32),"cursor":null,"limit":40}), "0");
+        assert!(validate_business_request(&request).is_err());
+        request.effect = RemoteRequestEffect::ReadOnly;
+        request.idempotency = None;
+        validate_business_request(&request).unwrap();
+        request.payload["workspace_id"] = json!("not-an-authority");
+        assert!(validate_business_request(&request).is_err());
     }
 
     #[test]

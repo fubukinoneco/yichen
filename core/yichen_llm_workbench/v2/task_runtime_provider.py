@@ -51,10 +51,12 @@ _CURRENT_PROVIDER_FAILURE_CODES = frozenset({
     "llm.streaming_not_supported", "llm.asset_runtime_unavailable",
     "llm.asset_manifest_missing", "llm.asset_input_unsupported", "llm.local.runtime_missing",
     "llm.interactive.attachment_unavailable", "llm.interactive.attachment_media_unsupported",
+    "llm.interactive.history_read_scope_changed",
     "llm.interactive.browser_capture_unavailable",
     "llm.interactive.agent_context_changed",
     "llm.interactive.sequence_catalog_changed", "llm.interactive.plugin_material_changed",
     "llm.task.sequence_catalog_changed",
+    "llm.task.tool_image_unavailable",
     "llm.interactive.provider_protocol_unavailable",
     "llm.interactive.sequence_skill_unavailable",
     "llm.workbench.channels.recovering", "llm.workbench.channels.unavailable",
@@ -139,6 +141,13 @@ claim must already name that kernel. No unclaimed execution path exists here.
         return self._host._managed_input_materializer.materialize_interactive_copies(
             execution_id=execution_id, attachments=attachments,
         )
+
+    def materialize_tool_image(self, *, execution_id: str, image) -> MaterializedProviderInputs:
+        return self._host._managed_input_materializer.materialize_tool_image(execution_id=execution_id, image=image)
+
+    def release_tool_image(self, *, execution_id: str, originating_execution_id: str, image) -> None:
+        self._host._managed_input_materializer.release_tool_image(execution_id=execution_id,
+            originating_execution_id=originating_execution_id, image=image)
 
     def materialize_voice_copy(self, *, execution_id: str, wav: bytes) -> MaterializedProviderInputs:
         if not self._bound:

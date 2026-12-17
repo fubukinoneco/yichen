@@ -60,9 +60,11 @@ use crate::ipc;
 use crate::llm_workbench::{DesktopLlmWorkbenchRuntimeBridge, DesktopLlmWorkbenchState};
 use crate::postgres::DesktopPostgresState;
 use crate::resource_manager::{
-    DesktopResourceManagerState, Stage3KnowledgeLocalPackage, Stage3KnowledgeLocalSource,
+    DesktopResourceManagerState, LOCAL_INDEX_LATER_STAGES_ENABLED, STAGE3_EXECUTION_DISABLED,
+    Stage3KnowledgeLocalPackage, Stage3KnowledgeLocalSource,
     authentication_required, failed, identity_unavailable, read_stage3_knowledge_local_source,
-    resolve_stage3_knowledge_local_package, runtime_unavailable, validate_request,
+    resolve_stage3_knowledge_local_package, resource_index_execution_disabled, runtime_unavailable,
+    validate_request,
 };
 use crate::resource_stage3_classification_runtime::DesktopResourceStage3ClassificationState;
 use crate::resource_stage3_ocr_checkpoint::{
@@ -1490,6 +1492,9 @@ pub async fn resource_manager_stage3_knowledge_batch_start(
         Ok(None) => return authentication_required(trace, request.command_id),
         Err(_) => return identity_unavailable(trace, request.command_id),
     };
+    if !LOCAL_INDEX_LATER_STAGES_ENABLED {
+        return resource_index_execution_disabled(trace, request.command_id, STAGE3_EXECUTION_DISABLED);
+    }
     let workspace_id = match identity.authenticated_workspace_id() {
         Ok(Some(workspace_id)) => workspace_id,
         Ok(None) => return authentication_required(trace, request.command_id),
@@ -1751,6 +1756,9 @@ pub(crate) fn schedule_stage3_knowledge_resumable_pump(
     material_ocr_runtime_root: PathBuf,
     material_input_root: PathBuf,
 ) -> Result<(), &'static str> {
+    if !LOCAL_INDEX_LATER_STAGES_ENABLED {
+        return Err(STAGE3_EXECUTION_DISABLED);
+    }
     let runtime_session_id = manager.runtime_session_id();
     let key = (
         owner_id.clone(),
@@ -1834,6 +1842,38 @@ pub(crate) fn schedule_stage3_knowledge_resumable_pump(
         }
     }
     Err("resource.stage3.knowledge_runtime_unavailable")
+}
+
+pub(crate) fn consume_stage3_knowledge_cancellation_once(
+    manager: &DesktopResourceManagerState,
+    store: &Arc<PostgresResourceIdentityStore>,
+    owner_id: &str,
+    workspace_id: &str,
+    worker_id: &str,
+) -> Result<bool, &'static str> {
+    let fence = manager.capture_epoch_fence(owner_id.to_owned())
+        .map_err(|_| "resource.index_session_interrupted")?;
+    let runtime_session_id = manager.runtime_session_id();
+    let lease_token = format!("stage3-knowledge-lease-{}", ipc::random_hex(16)?);
+    let now = ipc::unix_time_ms()?.max(1);
+    manager.ensure_epoch_fence(&fence).map_err(|_| "resource.index_session_interrupted")?;
+    let claim = store.claim_cancelling_stage3_knowledge_task(
+        owner_id, workspace_id, worker_id, &runtime_session_id, &lease_token, now,
+    ).map_err(|error| error.code())?;
+    manager.ensure_epoch_fence(&fence).map_err(|_| "resource.index_session_interrupted")?;
+    let Some(claim) = claim else {
+        return store.reconcile_terminal_stage3_knowledge_cancellations(owner_id, workspace_id, now)
+            .map(|reconciled| reconciled > 0)
+            .map_err(|error| error.code());
+    };
+    if store.stage3_knowledge_control_gate(owner_id, &claim, now).map_err(|error| error.code())?
+        != Stage3KnowledgeControlGate::Cancel
+    {
+        return Err("resource.stage3.knowledge_authority_lost");
+    }
+    reconcile_and_cancel_stage3_knowledge_claim(owner_id, &claim, store, now)
+        .map_err(|error| error.code())?;
+    Ok(true)
 }
 
 #[allow(clippy::too_many_arguments)]

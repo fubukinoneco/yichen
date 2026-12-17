@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationInfo, field_validator
 
-from core.yichen_llm_workbench.v2.agent_runtime.contracts import ObjectId
+from core.yichen_llm_workbench.v2.agent_runtime.contracts import APPROVAL_TEXT_LIMIT, ObjectId, bounded_approval_text
 from core.yichen_llm_workbench.v2.plugins.catalog import MAX_SELECTED_PLUGINS
 from core.yichen_llm_workbench.v2.plugins.interactive_page import MAX_SAFE_INTEGER, PageChange
 from core.yichen_llm_workbench.v2.plugins.manifest import Identifier
@@ -83,6 +83,7 @@ ProjectPluginAccess = Literal["read", "read_write"]
 class ProjectPluginCreate(Title):
     purpose: str = Field(min_length=1, max_length=1024)
     directory_selections: dict[ObjectId, ProjectPluginAccess] = Field(min_length=1, max_length=MAX_PROJECT_DIRECTORIES)
+    directory_order: list[ObjectId] | None = Field(default=None, min_length=2, max_length=MAX_PROJECT_DIRECTORIES)
 
     @field_validator("purpose")
     @classmethod
@@ -91,6 +92,15 @@ class ProjectPluginCreate(Title):
         if not value or "\0" in value:
             raise ValueError("invalid purpose")
         value.encode("utf-8")
+        return value
+
+    @field_validator("directory_order")
+    @classmethod
+    def exact_selection_order(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        selections = info.data.get("directory_selections")
+        if value is not None and selections is not None and (
+                len(value) != len(selections) or set(value) != selections.keys()):
+            raise ValueError("directory order must match the selected directories")
         return value
 
 
@@ -198,6 +208,23 @@ class ApprovalResolve(StrictModel):
     action_sha256: Digest
     permission_revision: Digest
     decision: Literal["approve", "deny"]
+    denial_feedback: str | None = Field(default=None, max_length=APPROVAL_TEXT_LIMIT, repr=False)
+    approval_feedback: str | None = Field(default=None, max_length=APPROVAL_TEXT_LIMIT, repr=False)
+
+    @field_validator("denial_feedback", "approval_feedback")
+    @classmethod
+    def normalize_decision_feedback(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        expected = "approve" if info.field_name == "approval_feedback" else "deny"
+        if info.data.get("decision") != expected:
+            raise ValueError("feedback must match the decision")
+        if not value or value.isspace() and all(ord(char) >= 32 or char in "\t\r\n" for char in value):
+            return None
+        text = bounded_approval_text(value)
+        if text is None:
+            raise ValueError("invalid decision feedback")
+        return text
 
 
 class PluginList(StrictModel):

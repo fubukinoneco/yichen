@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import re
+import unicodedata
 from datetime import datetime
 from enum import StrEnum
 from hashlib import sha256
 from typing import Annotated, Any, Literal
 from uuid import uuid4
 
-from pydantic import Field, StringConstraints, field_validator, model_validator
+from pydantic import AfterValidator, Field, StringConstraints, field_validator, model_validator
 
 from .common import ContractModel, ensure_json_serializable, ensure_utc, utc_now
 
@@ -19,6 +21,40 @@ OutboundIntentId = Annotated[
     str,
     StringConstraints(pattern=r"^out_[0-9a-f]{32}$"),
 ]
+OUTBOUND_TEXT_LIMIT = 16_000
+_EVERYONE_NAMES = {"all", "everyone", "全体", "全体成员", "所有人", "所有成员"}
+
+
+def _single_mention_target(value: str) -> str:
+    if any(unicodedata.category(character) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for character in value):
+        raise ValueError("outbound mention target must not contain control characters or line breaks")
+    value = value.strip()
+    normalized = unicodedata.normalize("NFKC", value).casefold()
+    if not value or "@" in normalized or normalized in _EVERYONE_NAMES:
+        raise ValueError("outbound mention requires a single target, not an @ expression or everyone")
+    return value
+
+
+OutboundMentionTarget = Annotated[
+    str,
+    StringConstraints(strict=True, min_length=1, max_length=128),
+    AfterValidator(_single_mention_target),
+]
+
+
+def validate_outbound_mention_route(
+    *, connector_id: str, physical_target: dict[str, Any], mention_target: str, text: str,
+) -> Literal["qq_group", "framework_group"]:
+    if physical_target.get("scope") == "group":
+        if connector_id == "napcat.qq.main" and physical_target.get("group_id"):
+            if not re.fullmatch(r"[1-9][0-9]{0,19}", mention_target):
+                raise ValueError("QQ group mention requires a numeric member QQ account")
+            return "qq_group"
+        if connector_id == "yichen.framework.main" and physical_target.get("conversation_id"):
+            if len(text) + len(mention_target) + 2 > OUTBOUND_TEXT_LIMIT:
+                raise ValueError("Framework group text including its mention exceeds the outbound text limit")
+            return "framework_group"
+    raise ValueError("outbound mentions are only supported on QQ and Yichen group routes")
 
 
 def new_outbound_route_id() -> OutboundRouteId:
@@ -105,7 +141,14 @@ class OutboundRouteProjection(ContractModel):
 class OutboundSendRequest(ContractModel):
     route_id: OutboundRouteId
     expected_route_revision: int = Field(ge=1)
-    text: str = Field(min_length=1, max_length=16_000)
+    text: str = Field(min_length=1, max_length=OUTBOUND_TEXT_LIMIT)
+    mention_target: OutboundMentionTarget | None = Field(
+        default=None,
+        description=(
+            "仅群聊，可选，单个明确成员。qq_group 填已知成员的数字 QQ 号，framework_group 填群内准确显示名；"
+            "不加 @，禁止全体和换行。不确定成员时省略，不把正文中的 @ 当作通知。"
+        ),
+    )
     idempotency_key: str = Field(min_length=1, max_length=128)
     reason: str = Field(min_length=1, max_length=512)
 
@@ -149,7 +192,8 @@ class OutboundIntent(ContractModel):
     connector_instance: str = Field(min_length=1, max_length=256)
     route_label: str = Field(min_length=1, max_length=128)
     physical_target: dict[str, Any] = Field(repr=False)
-    text: str = Field(min_length=1, max_length=16_000)
+    text: str = Field(min_length=1, max_length=OUTBOUND_TEXT_LIMIT)
+    mention_target: OutboundMentionTarget | None = None
     text_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     message_summary: str = Field(min_length=1, max_length=256)
     idempotency_key: str = Field(min_length=1, max_length=128)
@@ -189,6 +233,13 @@ class OutboundIntent(ContractModel):
     def validate_terminal(self) -> "OutboundIntent":
         if self.text_digest != outbound_text_digest(self.text):
             raise ValueError("outbound intent text digest does not match")
+        if self.mention_target is not None:
+            validate_outbound_mention_route(
+                connector_id=self.connector_id,
+                physical_target=self.physical_target,
+                mention_target=self.mention_target,
+                text=self.text,
+            )
         if self.status.terminal != (self.terminal_revision is not None):
             raise ValueError("outbound terminal state and revision must agree")
         leased = self.status == OutboundIntentStatus.LEASED

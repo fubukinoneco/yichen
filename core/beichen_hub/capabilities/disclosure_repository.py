@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -24,7 +25,8 @@ from ..contracts import (
 )
 from ..contracts.capability import ProtocolVersionPin, build_protocol_invocation_projection
 from ..errors import HubRuntimeError
-from ..xingshi_graph.sqlite_database import SQLiteDatabase
+if TYPE_CHECKING:
+    from ..xingshi_graph.sqlite_database import SQLiteDatabase
 
 
 _DISCLOSURE_INVALID = "beichen.capability_disclosure_invalid"

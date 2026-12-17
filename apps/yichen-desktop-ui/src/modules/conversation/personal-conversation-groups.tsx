@@ -21,6 +21,7 @@ import {
   personalParticipantKey,
 } from "../../platform/personal-conversation-runtime.js";
 import { conversationThreadAuthority } from "./conversation-authority.js";
+import { ConversationContactAction } from "./conversation-contact-actions.js";
 import { GroupDialog } from "./conversation-group-controls.js";
 
 export function PersonalGroupPendingList({
@@ -198,24 +199,17 @@ export function PersonalGroupToolbar({
   const [dialog, setDialog] = useState<"create" | "manage" | null>(null);
   return (
     <>
-      <button
-        type="button"
-        title="创建群聊"
-        aria-label="创建群聊"
+      <ConversationContactAction
+        label="创建群聊"
         disabled={self === null}
         onClick={() => setDialog("create")}
       >
         <Plus size={16} />
-      </button>
+      </ConversationContactAction>
       {canManage ? (
-        <button
-          type="button"
-          title="管理群聊"
-          aria-label="管理群聊"
-          onClick={() => setDialog("manage")}
-        >
+        <ConversationContactAction label="管理群聊" onClick={() => setDialog("manage")}>
           <Settings2 size={16} />
-        </button>
+        </ConversationContactAction>
       ) : null}
       {dialog === "create" && self !== null ? (
         <PersonalCreateGroup
@@ -501,22 +495,21 @@ export function PersonalGroupDissolveButton({
   const [error, setError] = useState<string | null>(null);
   return (
     <div className="conversation-group-dissolve">
-      <button
-        type="button"
-        title="解散群聊"
+      <ConversationContactAction
+        label="解散群聊"
         aria-label={`解散群聊 ${group.display_name}`}
         disabled={busy}
         onClick={() => setConfirming(true)}
       >
         <Trash2 size={15} />
-      </button>
+      </ConversationContactAction>
       {confirming ? (
         <div role="alertdialog" aria-label={`确认解散${group.display_name}`}>
           <p>解散“{group.display_name}”？</p>
           <button
             type="button"
             disabled={busy}
-            onClick={() => setConfirming(false)}
+            onClick={() => { setConfirming(false); setError(null); }}
           >
             取消
           </button>
@@ -566,9 +559,9 @@ export function PersonalGroupDissolveButton({
             {busy ? <LoaderCircle size={15} className="spin" /> : null}
             {busy ? "正在解散" : "确认解散"}
           </button>
+          {error === null ? null : <small role="alert">{error}</small>}
         </div>
       ) : null}
-      {error === null ? null : <small role="alert">{error}</small>}
     </div>
   );
 }
@@ -639,14 +632,9 @@ export function PersonalGroupMembersMenu({
   }, [open, runtime, workspaceId, group.conversation_id]);
   return (
     <>
-      <button
-        type="button"
-        title="群聊成员"
-        aria-label="群聊成员"
-        onClick={() => setOpen(true)}
-      >
+      <ConversationContactAction label="群聊成员" onClick={() => setOpen(true)}>
         <Users size={16} />
-      </button>
+      </ConversationContactAction>
       {open ? (
         <GroupDialog
           title="群聊成员"

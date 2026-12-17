@@ -13,7 +13,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Value, json};
@@ -33,11 +33,11 @@ use yichen_contracts::{
     ResourceAttentionDisposition, ResourceControlPlaneCursor, ResourceControlPlaneDetailRequest,
     ResourceControlPlaneListFilter, ResourceControlPlaneListRequest,
     ResourceControlPlaneTaskCursor, ResourceControlPlaneTaskListRequest,
-    ResourceIndexExecutionBindingLoadRequest, ResourceIndexExecutionBindingLoadResult,
+    ResourceIndexBatchEngineSelector, ResourceIndexExecutionSnapshot,
     ResourceIndexReviewLoadRequest, ResourceIndexReviewLoadResult, ResourceIndexReviewSaveRequest,
     ResourceIndexReviewUnitView, ResourceIndexSchemeLoadRequest, ResourceIndexSchemeLoadResult,
     ResourceManagerCatalogLoadRequest, ResourceManagerCatalogLoadResult,
-    ResourceManagerForceUpdateRequest, ResourceManagerForceUpdateSelection,
+    ResourceManagerForceUpdateResult, ResourceManagerForceUpdateSelection,
     ResourceManagerIndexActivityLoadRequest, ResourceManagerIndexActivityLoadResult,
     ResourceManagerIndexBatchActivity, ResourceManagerIndexControlAction,
     ResourceManagerIndexControlRequest, ResourceManagerIndexRequest,
@@ -63,7 +63,7 @@ use yichen_resource::stage3::{
 };
 use yichen_runtime::{DataDirectory, DataRootLayout};
 
-use crate::auth::DesktopIdentityState;
+use crate::auth::{AuthenticatedInterconnectScope, DesktopIdentityState};
 use crate::beichen::DesktopBeichenState;
 use crate::component_host::DesktopComponentState;
 use crate::file_picker::DesktopFilePickerState;
@@ -84,7 +84,6 @@ use crate::resource_control_plane::{
 use crate::resource_manager::resource_manager_register_test_directory;
 use crate::resource_manager::{
     DesktopResourceManagerState, RESOURCE_MANAGER_CATALOG_LOAD_COMMAND,
-    RESOURCE_MANAGER_EXECUTION_BINDING_LOAD_COMMAND,
     RESOURCE_MANAGER_EXTERNAL_V2_LOGIN_CANCEL_COMMAND,
     RESOURCE_MANAGER_EXTERNAL_V2_LOGIN_POLL_COMMAND,
     RESOURCE_MANAGER_EXTERNAL_V2_LOGIN_START_COMMAND,
@@ -111,10 +110,10 @@ use crate::resource_manager::{
     ResourceManagerReviewReconcileRequest, ResourceManagerReviewReleaseRequest,
     ResourceManagerStage3OcrCapabilitiesRequest, ResourceManagerStage3SettingsRequest,
     ResourceManagerStage3TargetsRequest, authenticated_resource_store,
-    resource_manager_catalog_load, resource_manager_execution_binding_load,
+    resource_manager_catalog_load,
     resource_manager_external_v2_login_cancel, resource_manager_external_v2_login_poll,
     resource_manager_external_v2_login_start, resource_manager_external_v2_login_status,
-    resource_manager_force_update, resource_manager_index, resource_manager_index_activity_load,
+    resource_manager_index, resource_manager_index_activity_load,
     resource_manager_index_control, resource_manager_index_review_load,
     resource_manager_index_review_save, resource_manager_index_scheme_load,
     resource_manager_register_file, resource_manager_review_batch_execute,
@@ -275,10 +274,12 @@ const AGENT_REVIEW_BATCH_PLAN_TTL_MS: u64 = 15 * 60 * 1_000;
 pub const VISION_SESSION_APPLY_COMMAND: &str = "beichen.vision_session_apply";
 pub const VISION_SESSION_STATUS_COMMAND: &str = "beichen.vision_session_status";
 pub const VISION_SESSION_STOP_COMMAND: &str = "beichen.vision_session_stop";
+pub const VISION_SESSION_SET_INPUT_AUTHORIZED_COMMAND: &str = "beichen.vision_session_set_input_authorized";
+pub const VISION_SESSION_EXIT_INPUT_COMMAND: &str = "beichen.vision_session_exit_input";
 const VISION_CONTROL_TARGET_ID_MAX_BYTES: usize = 256;
-const VISION_CONTROL_INPUT_RESULT_MAX_BYTES: usize = 16_384;
 const MAX_STAGED_VISION_CAPTURES: usize = 128;
-pub(crate) const VISION_CAPTURE_PERMISSION: &str = "vision_control.session.capture";
+pub(crate) const COMPUTER_USE_GRANT_TTL: Duration = Duration::from_secs(10 * 60);
+const COMPUTER_USE_AUTHORITY_RECHECK: Duration = Duration::from_secs(10);
 pub(crate) const VISION_INPUT_PERMISSION: &str = "vision_control.session.input";
 
 #[derive(Debug, Clone)]
@@ -291,8 +292,36 @@ pub(crate) struct VisionSession {
     pub(crate) resolution: String,
     pub(crate) session_id: String,
     pub(crate) generation: u64,
-    snapshot: Option<VisionCaptureSnapshot>,
-    staged_captures: VecDeque<String>,
+    identity_epoch: String,
+    native_principal_id: String,
+    #[cfg(windows)]
+    control_target: Option<Arc<yichen_webview_native::computer_use::VisibleWindowTarget>>,
+    input_revision: u64,
+    input_grant: Option<VisionInputGrant>,
+    staged_captures: VecDeque<StagedVisionCapture>,
+}
+
+#[derive(Debug, Clone)]
+struct StagedVisionCapture {
+    attachment_id: String,
+    poll_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VisionInputGrant {
+    governance_revision: u64,
+    granted_at: Instant,
+    checked_at: Instant,
+}
+
+impl VisionInputGrant {
+    fn unexpired_at(self, now: Instant) -> bool {
+        now.saturating_duration_since(self.granted_at) < COMPUTER_USE_GRANT_TTL
+    }
+
+    fn authority_fresh_at(self, now: Instant) -> bool {
+        now.saturating_duration_since(self.checked_at) < COMPUTER_USE_AUTHORITY_RECHECK
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -345,11 +374,53 @@ pub(crate) struct VisionCaptureSnapshot {
     frame_height: u32,
 }
 
+#[cfg(windows)]
+impl VisionCaptureSnapshot {
+    pub(crate) fn visible_frame(
+        &self,
+        target: &yichen_webview_native::computer_use::VisibleWindowTarget,
+    ) -> Result<yichen_webview_native::computer_use::VisibleDeliveredFrame, &'static str> {
+        use yichen_webview_native::computer_use::{PhysicalScreenRect, VisibleCaptureRegion, VisibleDeliveredFrame};
+        const ERROR: &str = "computer_use.capture_binding_invalid";
+        if !self.target.process_id.is_some_and(|pid| target.matches_capture_identity(self.target.native_handle, pid)) {
+            return Err(ERROR);
+        }
+        let rect = |bounds: &VisionTargetBounds| -> Result<PhysicalScreenRect, &'static str> {
+            Ok(PhysicalScreenRect {
+                x: i32::try_from(bounds.x).map_err(|_| ERROR)?,
+                y: i32::try_from(bounds.y).map_err(|_| ERROR)?,
+                width: bounds.width,
+                height: bounds.height,
+            })
+        };
+        let region = match &self.target.frame_geometry {
+            VisionFrameGeometry::Bounds => VisibleCaptureRegion::WholeWindow,
+            VisionFrameGeometry::Client { bounds } => VisibleCaptureRegion::Client(rect(bounds)?),
+        };
+        Ok(VisibleDeliveredFrame { window: rect(&self.target.bounds)?, region,
+            width: self.frame_width, height: self.frame_height })
+    }
+
+    pub(crate) fn verify_display_identity(
+        &self, identity: &yichen_webview_native::VisionDisplayCaptureIdentity,
+    ) -> Result<(), &'static str> {
+        let bounds = &self.target.bounds;
+        (self.target.kind == "display"
+            && self.target.process_id.is_none()
+            && identity.matches_snapshot(self.target.native_handle, bounds.x, bounds.y, bounds.width, bounds.height))
+            .then_some(())
+            .ok_or("computer_use.capture_binding_invalid")
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DesktopVisionControlState {
     session: Arc<Mutex<Option<VisionSession>>>,
     apply_revision: Arc<AtomicU64>,
+    pending_apply: Arc<AtomicU64>,
     operation: Arc<Mutex<()>>,
+    input_authority_probe: Arc<Mutex<()>>,
+    pub(crate) computer_use: crate::beichen_computer_use::ComputerUseCoordinator,
 }
 
 impl PartialEq for DesktopVisionControlState {
@@ -373,10 +444,12 @@ impl DesktopVisionControlState {
             .session
             .lock()
             .map_err(|_| "vision_control.session_state_unavailable")?;
+        self.computer_use.invalidate_observation("computer_use.observation_changed");
         let revision = self
             .apply_revision
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1);
+        self.pending_apply.store(revision, Ordering::Release);
         *session = None;
         Ok(revision)
     }
@@ -389,8 +462,14 @@ impl DesktopVisionControlState {
         if self.apply_revision.load(Ordering::Acquire) != revision {
             return Err("vision_control.session_ended");
         }
+        self.computer_use.invalidate_observation("computer_use.observation_changed");
         *session = Some(next);
+        self.pending_apply.store(0, Ordering::Release);
         Ok(())
+    }
+
+    fn abort_apply(&self, revision: u64) {
+        let _ = self.pending_apply.compare_exchange(revision, 0, Ordering::AcqRel, Ordering::Acquire);
     }
 
     #[cfg(test)]
@@ -419,7 +498,12 @@ impl DesktopVisionControlState {
             resolution: "720p".to_owned(),
             session_id: session_id.to_owned(),
             generation: 1,
-            snapshot: None,
+            identity_epoch: "test-epoch".to_owned(),
+            native_principal_id: "test-native".to_owned(),
+            #[cfg(windows)]
+            control_target: None,
+            input_revision: 0,
+            input_grant: None,
             staged_captures: VecDeque::new(),
         };
         self.replace(session.clone())
@@ -427,16 +511,27 @@ impl DesktopVisionControlState {
         session
     }
 
-    fn stop_for(&self, person_id: &str, workspace_id: &str) -> Result<bool, &'static str> {
+    fn stop_for(
+        &self,
+        person_id: &str,
+        workspace_id: &str,
+        observation_id: Option<&str>,
+    ) -> Result<bool, &'static str> {
         let mut session = self
             .session
             .lock()
             .map_err(|_| "vision_control.session_state_unavailable")?;
         let matched = session.as_ref().is_some_and(|active| {
-            active.person_id == person_id && active.workspace_id == workspace_id
+            active.person_id == person_id
+                && active.workspace_id == workspace_id
+                && observation_id.is_none_or(|id| active.session_id == id)
         });
-        if matched || session.is_none() {
+        if matched {
+            self.computer_use.invalidate_observation("computer_use.observation_changed");
+        }
+        if matched || (observation_id.is_none() && session.is_none()) {
             self.apply_revision.fetch_add(1, Ordering::AcqRel);
+            self.pending_apply.store(0, Ordering::Release);
         }
         if matched {
             *session = None;
@@ -464,7 +559,9 @@ impl DesktopVisionControlState {
             .session
             .lock()
             .map_err(|_| "vision_control.session_state_unavailable")?;
+        self.computer_use.invalidate("computer_use.identity_changed");
         self.apply_revision.fetch_add(1, Ordering::AcqRel);
+        self.pending_apply.store(0, Ordering::Release);
         *session = None;
         Ok(())
     }
@@ -480,12 +577,7 @@ impl DesktopVisionControlState {
 
     pub(crate) fn session_is_current(&self, expected: &VisionSession) -> bool {
         self.session.lock().ok().is_some_and(|session| {
-            session.as_ref().is_some_and(|current| {
-                current.person_id == expected.person_id
-                    && current.workspace_id == expected.workspace_id
-                    && current.session_id == expected.session_id
-                    && current.generation == expected.generation
-            })
+            session.as_ref().is_some_and(|current| current.matches_session(expected))
         })
     }
 
@@ -496,37 +588,157 @@ impl DesktopVisionControlState {
             .map_err(|_| "vision_control.session_state_unavailable")?;
         if session
             .as_ref()
-            .is_some_and(|value| value.session_id == expected.session_id)
+            .is_some_and(|value| value.matches_session(expected))
         {
+            self.computer_use.invalidate_observation("computer_use.observation_changed");
             *session = None;
         }
         Ok(())
     }
 
-    pub(crate) fn record_snapshot(
+    fn latest_matching_session(&self, expected: &VisionSession) -> Result<VisionSession, &'static str> {
+        self.authorized_session(&expected.person_id, &expected.workspace_id)
+            .and_then(|current| {
+                current.matches_session(expected).then_some(current)
+                    .ok_or("vision_control.session_ended")
+            })
+    }
+
+    fn change_input_grant(
         &self,
         expected: &VisionSession,
-        snapshot: VisionCaptureSnapshot,
-        staged_attachment_id: Option<&str>,
-    ) -> Result<(), &'static str> {
-        let mut session = self
-            .session
-            .lock()
-            .map_err(|_| "vision_control.session_state_unavailable")?;
-        let current = session
-            .as_mut()
-            .filter(|value| {
-                value.session_id == expected.session_id && value.generation == expected.generation
-            })
+        next: Option<VisionInputGrant>,
+        require_same_revision: bool,
+    ) -> Result<VisionSession, &'static str> {
+        let mut state = self.session.lock().map_err(|_| "vision_control.session_state_unavailable")?;
+        let current = state.as_mut().filter(|session| session.matches_session(expected))
             .ok_or("vision_control.session_ended")?;
-        current.snapshot = Some(snapshot);
-        if let Some(attachment_id) = staged_attachment_id {
-            if current.staged_captures.len() == MAX_STAGED_VISION_CAPTURES {
-                current.staged_captures.pop_front();
-            }
-            current.staged_captures.push_back(attachment_id.to_owned());
+        if require_same_revision && (current.input_revision != expected.input_revision
+            || current.input_grant.map(|g| g.granted_at) != expected.input_grant.map(|g| g.granted_at)) {
+            return Err("computer_use.authorization_stale");
         }
+        let same_grant = current.input_grant.zip(next).is_some_and(|(old, new)| {
+            old.governance_revision == new.governance_revision && old.granted_at == new.granted_at
+        });
+        if !same_grant {
+            let revision = current.input_revision.checked_add(1)
+                .ok_or("vision_control.session_state_unavailable")?;
+            self.computer_use.invalidate_observation("computer_use.observation_authorization_changed");
+            current.input_revision = revision;
+        }
+        current.input_grant = next;
+        Ok(current.clone())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn claim_computer_use(
+        &self,
+        scope: &AuthenticatedInterconnectScope,
+        target: &yichen_webview_native::computer_use::VisibleWindowTarget,
+        run: &Arc<crate::beichen_computer_use::RunLease>,
+        after_read_only: bool,
+    ) -> Result<Option<ObservedComputerUseGrant>, &'static str> {
+        let state = self.session.lock()
+            .map_err(|_| "vision_control.session_state_unavailable")?;
+        if self.pending_apply.load(Ordering::Acquire) != 0 {
+            return Err("computer_use.observation_changing");
+        }
+        let observed = match state.as_ref() {
+            Some(current) if !current.matches_scope(scope) || current.target_kind == "display" => {
+                return Err("computer_use.observation_blocks_control");
+            }
+            Some(current) if target.still_bound(&current.target_id) => {
+                let grant = current.input_grant.filter(|grant| grant.unexpired_at(Instant::now()))
+                    .filter(|_| current.input_grant_supported())
+                    .ok_or("computer_use.observation_approval_required")?;
+                Some(ObservedComputerUseGrant {
+                    observation_id: current.session_id.clone(),
+                    input_revision: current.input_revision,
+                    governance_revision: grant.governance_revision,
+                    granted_at: grant.granted_at,
+                })
+            }
+            _ => None,
+        };
+        if after_read_only {
+            self.computer_use.claim_input_after_read(run)?;
+        } else {
+            self.computer_use.claim(run)?;
+        }
+        Ok(observed)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn renew_observed_computer_use(
+        &self,
+        expected: &ObservedComputerUseGrant,
+        effect_at: Instant,
+        renew_run: impl FnOnce() -> bool,
+    ) -> bool {
+        let Ok(mut state) = self.session.lock() else { return false; };
+        let Some(current) = state.as_mut().filter(|session| {
+            session.session_id == expected.observation_id && session.input_revision == expected.input_revision
+        }) else { return false; };
+        let Some(grant) = current.input_grant.as_mut().filter(|grant| {
+            grant.governance_revision == expected.governance_revision && grant.unexpired_at(effect_at)
+        }) else { return false; };
+        if !renew_run() { return false; }
+        grant.granted_at = effect_at;
+        grant.checked_at = effect_at;
+        true
+    }
+
+    pub(crate) fn record_staged_capture(
+        &self,
+        expected: &VisionSession,
+        attachment_id: &str,
+        poll_request_id: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let mut session = self.session.lock()
+            .map_err(|_| "vision_control.session_state_unavailable")?;
+        let current = session.as_mut().filter(|value| value.matches_session(expected))
+            .ok_or("vision_control.session_ended")?;
+        if current.staged_captures.len() == MAX_STAGED_VISION_CAPTURES {
+            current.staged_captures.pop_front();
+        }
+        current.staged_captures.push_back(StagedVisionCapture {
+            attachment_id: attachment_id.to_owned(),
+            poll_request_id: poll_request_id.map(str::to_owned),
+        });
         Ok(())
+    }
+
+    pub(crate) fn admit_staged_poll_capture<T>(
+        &self,
+        expected: &VisionSession,
+        request_id: &str,
+        attachment_id: &str,
+        admit: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let mut session = self.session.lock()
+            .map_err(|_| "vision_control.session_state_unavailable")?;
+        let current = session.as_mut().filter(|value| value.matches_session(expected))
+            .ok_or("vision_control.session_ended")?;
+        let index = current.staged_captures.iter().position(|staged| {
+            staged.attachment_id == attachment_id && staged.poll_request_id.as_deref() == Some(request_id)
+        })
+            .ok_or("vision_control.poll_snapshot_unverified")?;
+        let result = admit()?;
+        current.staged_captures.remove(index);
+        Ok(result)
+    }
+
+    pub(crate) fn with_current_observation<T>(
+        &self,
+        expected: &VisionSession,
+        effect: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let session = self.session.lock()
+            .map_err(|_| "vision_control.session_state_unavailable")?;
+        if !session.as_ref().is_some_and(|current| current.matches_session(expected)) {
+            return Err("vision_control.session_ended");
+        }
+        effect()
     }
 
     pub(crate) fn staged_capture_modes<'a>(
@@ -549,56 +761,22 @@ impl DesktopVisionControlState {
         };
         // UI attachments carry no mode; only native staging may register a capture.
         Ok(attachment_ids
-            .filter(|id| current.staged_captures.iter().any(|staged| staged == *id))
-            .map(|id| (id.to_owned(), current.mode_name.clone()))
+            .filter(|id| current.staged_captures.iter().any(|staged| {
+                staged.attachment_id == *id && staged.poll_request_id.is_none()
+            }))
+            .map(|id| (id.to_owned(), "vision_only".to_owned()))
             .collect())
     }
 
-    fn clear_snapshot(&self, expected: &VisionSession) -> Result<(), &'static str> {
-        let mut session = self
-            .session
-            .lock()
-            .map_err(|_| "vision_control.session_state_unavailable")?;
-        if let Some(current) = session
-            .as_mut()
-            .filter(|value| value.session_id == expected.session_id)
-        {
-            current.snapshot = None;
-        }
-        Ok(())
-    }
+}
 
-    pub(crate) fn apply_visibility(
-        &self,
-        visibility: &mut yichen_tool_registry::YichenToolVisibilityContext,
-    ) {
-        visibility
-            .granted_permissions
-            .remove(VISION_CAPTURE_PERMISSION);
-        visibility
-            .granted_permissions
-            .remove(VISION_INPUT_PERMISSION);
-        visibility
-            .granted_permissions
-            .retain(|permission| !permission.starts_with("vision_control.binding."));
-        if visibility.workspace_scope != yichen_contracts::YichenToolWorkspaceScope::Personal {
-            return;
-        }
-        if let Ok(Some(session)) = self.session_for(&visibility.actor_id, &visibility.workspace_id)
-        {
-            visibility
-                .granted_permissions
-                .insert(VISION_CAPTURE_PERMISSION.to_owned());
-            visibility
-                .granted_permissions
-                .insert(format!("vision_control.binding.s{}", session.session_id));
-            if session.mode_name == "full_control" {
-                visibility
-                    .granted_permissions
-                    .insert(VISION_INPUT_PERMISSION.to_owned());
-            }
-        }
-    }
+#[cfg(windows)]
+#[derive(Debug, Clone)]
+pub(crate) struct ObservedComputerUseGrant {
+    pub(crate) observation_id: String,
+    input_revision: u64,
+    pub(crate) governance_revision: u64,
+    pub(crate) granted_at: Instant,
 }
 
 #[derive(Debug, Deserialize)]
@@ -616,7 +794,26 @@ pub struct VisionSessionStatusPayload {}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct VisionSessionStopPayload {}
+pub struct VisionSessionStopPayload {
+    observation_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisionInputAuthorizationPayload {
+    observation_id: String,
+    target_kind: String,
+    target_id: String,
+    enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VisionInputTargetPayload {
+    observation_id: String,
+    target_kind: String,
+    target_id: String,
+}
 
 #[derive(Debug, Serialize)]
 pub struct VisionSessionResult {
@@ -625,15 +822,13 @@ pub struct VisionSessionResult {
     resolution: Option<String>,
     target_kind: Option<String>,
     target_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VisionControlInputRequest {
-    owner_person_id: String,
-    workspace_id: String,
-    trace_id: String,
-    arguments: Value,
+    observation_id: Option<String>,
+    input_grant_supported: bool,
+    input_supported: bool,
+    input_authorized: bool,
+    input_active: bool,
+    input_unavailable_reason: Option<&'static str>,
+    input_stop_reason: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -1046,15 +1241,12 @@ struct CancelIndexBody {
 
 #[derive(Deserialize)]
 struct ForceIndexBody {
-    selections: Vec<ForceSelection>,
-    execution_mode: String,
-    prompt: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ForceSelection {
-    entry_id: String,
-    expected_revision: u64,
+    #[serde(rename = "selections")]
+    _selections: Vec<ResourceManagerForceUpdateSelection>,
+    #[serde(rename = "execution_mode")]
+    _execution_mode: String,
+    #[serde(rename = "prompt")]
+    _prompt: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1597,14 +1789,6 @@ struct PageCaptureRequest {
     trace_id: String,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VisionCaptureRequest {
-    owner_person_id: String,
-    workspace_id: String,
-    trace_id: String,
-}
-
 fn validate_vision_control_target(target_kind: &str, target_id: &str) -> Result<(), &'static str> {
     let prefix_valid = match target_kind {
         "display" => target_id.starts_with("display:"),
@@ -1645,6 +1829,59 @@ impl VisionSession {
             && self.target_kind == target_kind
             && target_id == Some(self.target_id.as_str())
     }
+
+    fn input_unavailable_reason(&self) -> &'static str {
+        if self.target_kind != "window" {
+            "vision_control.input_window_required"
+        } else if !cfg!(windows) {
+            "vision_control.input_platform_unsupported"
+        } else if !crate::beichen_computer_use::NATIVE_DRIVER_QUALIFIED {
+            "vision_control.input_native_qualification_required"
+        } else {
+            "computer_use.native_conversation_required"
+        }
+    }
+
+    fn input_grant_supported(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.mode_name == "vision_only" && self.target_kind == "window"
+                && self.control_target.as_ref().is_some_and(|target| target.still_bound(&self.target_id))
+        }
+        #[cfg(not(windows))]
+        false
+    }
+
+    fn matches_session(&self, expected: &Self) -> bool {
+        self.session_id == expected.session_id
+            && self.person_id == expected.person_id
+            && self.workspace_id == expected.workspace_id
+            && self.identity_epoch == expected.identity_epoch
+            && self.native_principal_id == expected.native_principal_id
+            && self.generation == expected.generation
+            && self.target_kind == expected.target_kind
+            && self.target_id == expected.target_id
+    }
+
+    pub(crate) fn matches_scope(&self, scope: &AuthenticatedInterconnectScope) -> bool {
+        scope.epoch == self.identity_epoch
+            && scope.native.owner_person_id == self.person_id
+            && scope.native.personal_workspace_id == self.workspace_id
+            && scope.native.native_principal_id == self.native_principal_id
+    }
+
+    fn matches_input_target(&self, observation_id: &str, target_kind: &str, target_id: &str) -> bool {
+        self.session_id == observation_id
+            && self.target_kind == target_kind
+            && self.target_id == target_id
+    }
+}
+
+pub(crate) fn valid_vision_frame_ref(value: &str) -> bool {
+    value.strip_prefix("frame:").is_some_and(|suffix| {
+        suffix.len() == 32
+            && suffix.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
 }
 
 impl DesktopVisionControlState {
@@ -1653,6 +1890,16 @@ impl DesktopVisionControlState {
         stdout: &[u8],
         png: &[u8],
     ) -> Result<VisionCaptureSnapshot, &'static str> {
+        validate_selected_vision_capture(&session.target_kind, &session.target_id, stdout, png)
+    }
+}
+
+fn validate_selected_vision_capture(
+    target_kind: &str,
+    target_id: &str,
+    stdout: &[u8],
+    png: &[u8],
+) -> Result<VisionCaptureSnapshot, &'static str> {
         let snapshot: VisionCaptureSnapshot = serde_json::from_slice(stdout)
             .map_err(|_| "vision_control.capture_response_invalid")?;
         let frame_bounds = match &snapshot.target.frame_geometry {
@@ -1665,14 +1912,14 @@ impl DesktopVisionControlState {
             _ => return Err("vision_control.capture_response_invalid"),
         };
         if !snapshot.ok
-            || snapshot.target.kind != session.target_kind
-            || snapshot.target.target_id != session.target_id
+            || snapshot.target.kind != target_kind
+            || snapshot.target.target_id != target_id
             || snapshot.target.native_handle == 0
             || snapshot.target.bounds.width == 0
             || snapshot.target.bounds.height == 0
             || snapshot.target.bounds.width > 1_000_000
             || snapshot.target.bounds.height > 1_000_000
-            || (session.target_kind == "window"
+            || (target_kind == "window"
                 && snapshot.target.process_id.is_none_or(|id| id == 0))
             || snapshot.frame_width == 0
             || snapshot.frame_height == 0
@@ -1697,25 +1944,101 @@ impl DesktopVisionControlState {
             return Err("vision_control.capture_response_invalid");
         }
         Ok(snapshot)
+}
+
+fn vision_observation_status(state: &DesktopVisionControlState, session: Option<&VisionSession>) -> VisionSessionResult {
+    let input_grant_supported = session.is_some_and(VisionSession::input_grant_supported);
+    let input_supported = input_grant_supported && crate::beichen_computer_use::NATIVE_DRIVER_QUALIFIED;
+    let input_authorized = input_grant_supported
+        && session.and_then(|session| session.input_grant).is_some_and(|grant| {
+            let now = Instant::now();
+            grant.unexpired_at(now) && grant.authority_fresh_at(now)
+        });
+    let (input_active, input_stop_reason) = session.map(|value| state.computer_use.observation_status(&value.session_id))
+        .unwrap_or((false, None));
+    VisionSessionResult {
+        enabled: session.is_some(),
+        mode_name: session.map(|value| value.mode_name.clone()),
+        resolution: session.map(|value| value.resolution.clone()),
+        target_kind: session.map(|value| value.target_kind.clone()),
+        target_id: session.map(|value| value.target_id.clone()),
+        observation_id: session.map(|value| value.session_id.clone()),
+        input_grant_supported,
+        input_supported,
+        input_authorized,
+        input_active: input_authorized && input_active,
+        input_unavailable_reason: session.filter(|_| !input_supported).map(VisionSession::input_unavailable_reason),
+        input_stop_reason,
     }
 }
 
-fn ensure_vision_session_current(app: &AppHandle, session: &VisionSession) -> Result<(), String> {
-    let current_scope = app
-        .state::<DesktopIdentityState>()
-        .authenticated_component_context()
-        .map_err(str::to_owned)?;
-    if current_scope.as_ref() != Some(&(session.person_id.clone(), session.workspace_id.clone()))
-        || !app
-            .state::<DesktopVisionControlState>()
-            .session_is_current(session)
-        || vision_runtime_generation(&app.state::<DesktopBeichenState>(), &session.person_id)
-            .map_err(str::to_owned)?
-            != session.generation
-    {
-        return Err("vision_control.session_ended".to_owned());
+fn reconcile_vision_input_grant(
+    identity: &DesktopIdentityState,
+    beichen: &DesktopBeichenState,
+    state: &DesktopVisionControlState,
+    scope: &AuthenticatedInterconnectScope,
+    session: VisionSession,
+) -> Result<VisionSession, &'static str> {
+    let change_known_grant = |expected: &VisionSession, next| {
+        match state.change_input_grant(expected, next, true) {
+            Err("computer_use.authorization_stale") => state.latest_matching_session(expected),
+            result => result,
+        }
+    };
+    let Some(grant) = session.input_grant else { return Ok(session); };
+    let now = Instant::now();
+    if !grant.unexpired_at(now) || !session.input_grant_supported() {
+        return change_known_grant(&session, None);
+    }
+    if grant.authority_fresh_at(now) {
+        return Ok(session);
+    }
+    // Validate the live identity/window on every read, but debounce the formal
+    // governance read on active grants. Without a fresh stamp, status cannot
+    // claim authorization; entering or dispatching may not use this cache.
+    let _probe = match state.input_authority_probe.try_lock() {
+        Ok(probe) => probe,
+        Err(TryLockError::WouldBlock) => return state.latest_matching_session(&session),
+        Err(TryLockError::Poisoned(_)) => return change_known_grant(&session, None),
+    };
+    let current = state.latest_matching_session(&session)?;
+    if current.input_revision != session.input_revision {
+        return Ok(current);
+    }
+    let revision = beichen.computer_use_native_core_authority(scope);
+    let checked_at = Instant::now();
+    let still_authorized = revision == Ok(grant.governance_revision)
+        && grant.unexpired_at(checked_at)
+        && current.input_grant_supported()
+        && identity.check_interconnect_scope(scope).is_ok()
+        && vision_runtime_generation(beichen, &current.person_id) == Ok(current.generation);
+    change_known_grant(&current, still_authorized.then_some(VisionInputGrant { checked_at, ..grant }))
+}
+
+fn require_main_vision_window(window: &tauri::Webview) -> Result<(), &'static str> {
+    if !is_main_renderer(window) {
+        return Err("vision_control.native_panel_required");
     }
     Ok(())
+}
+
+fn bound_vision_input_session(
+    identity: &DesktopIdentityState,
+    state: &DesktopVisionControlState,
+    observation_id: &str,
+    target_kind: &str,
+    target_id: &str,
+) -> Result<(AuthenticatedInterconnectScope, VisionSession), &'static str> {
+    validate_vision_control_target(target_kind, target_id)?;
+    let scope = identity.authenticated_interconnect_scope()?
+        .ok_or("identity.authentication_required")?;
+    let session = state.authorized_session(
+        &scope.native.owner_person_id, &scope.native.personal_workspace_id,
+    )?;
+    if !session.matches_scope(&scope) || !session.matches_input_target(observation_id, target_kind, target_id) {
+        return Err("vision_control.session_ended");
+    }
+    Ok((scope, session))
 }
 
 fn validate_live_vision_control_target(target_kind: &str, target_id: &str) -> Result<(), &'static str> {
@@ -1730,11 +2053,13 @@ fn validate_live_vision_control_target(target_kind: &str, target_id: &str) -> Re
 
 #[tauri::command]
 pub fn beichen_vision_session_apply(
+    window: tauri::Webview,
     identity: State<'_, DesktopIdentityState>,
     beichen: State<'_, DesktopBeichenState>,
     vision_control: State<'_, DesktopVisionControlState>,
     request: CommandEnvelope<VisionSessionApplyPayload>,
 ) -> Result<CommandResponseEnvelope<VisionSessionResult>, &'static str> {
+    require_main_vision_window(&window)?;
     request
         .validate()
         .map_err(|_| "desktop.invalid_command_envelope")?;
@@ -1742,20 +2067,20 @@ pub fn beichen_vision_session_apply(
         return Err("desktop.invalid_command_name");
     }
     validate_vision_control_target(&request.payload.target_kind, &request.payload.target_id)?;
-    if !matches!(
-        request.payload.mode_name.as_str(),
-        "vision_only" | "full_control"
-    ) || !matches!(
+    if request.payload.mode_name == "full_control" {
+        return Err("vision_control.legacy_full_control_retired");
+    }
+    if request.payload.mode_name != "vision_only" || !matches!(
         request.payload.resolution.as_str(),
         "720p" | "1080p" | "2k" | "4k"
     ) {
         return Err("vision_control.session_request_invalid");
     }
-    let (person_id, workspace_id) = identity
-        .authenticated_component_context()?
+    let scope = identity.authenticated_interconnect_scope()?
         .ok_or("identity.authentication_required")?;
-    let _profile = beichen.try_normal_profile_read(&person_id)?;
-    let generation = vision_runtime_generation(&beichen, &person_id)?;
+    let person_id = &scope.native.owner_person_id;
+    let _profile = beichen.try_normal_profile_read(person_id)?;
+    let generation = vision_runtime_generation(&beichen, person_id)?;
     let response_trace = request
         .trace
         .child(crate::ipc::random_hex(8)?)
@@ -1765,82 +2090,98 @@ pub fn beichen_vision_session_apply(
     let mode_name = request.payload.mode_name;
     let resolution = request.payload.resolution;
     let revision = vision_control.begin_apply()?;
-    validate_live_vision_control_target(&target_kind, &target_id)?;
-    if identity.authenticated_component_context()?.as_ref()
-        != Some(&(person_id.clone(), workspace_id.clone()))
-        || vision_runtime_generation(&beichen, &person_id)? != generation
-    {
-        return Err("vision_control.session_ended");
-    }
-    vision_control.commit_apply(
-        revision,
-        VisionSession {
-            person_id,
-            workspace_id,
-            target_kind: target_kind.clone(),
-            target_id: target_id.clone(),
-            mode_name: mode_name.clone(),
-            resolution: resolution.clone(),
+    let applied = (|| {
+        validate_live_vision_control_target(&target_kind, &target_id)?;
+        identity.check_interconnect_scope(&scope)?;
+        if vision_runtime_generation(&beichen, person_id)? != generation {
+            return Err("vision_control.session_ended");
+        }
+        let session = VisionSession {
+            person_id: person_id.clone(),
+            workspace_id: scope.native.personal_workspace_id.clone(),
+            #[cfg(windows)]
+            control_target: (target_kind == "window").then(|| {
+                yichen_webview_native::computer_use::VisibleWindowTarget::bind(&target_id).ok()
+            }).flatten(),
+            target_kind,
+            target_id,
+            mode_name,
+            resolution,
             session_id: crate::ipc::random_hex(16)?,
             generation,
-            snapshot: None,
+            identity_epoch: scope.epoch.clone(),
+            native_principal_id: scope.native.native_principal_id.clone(),
+            input_revision: 0,
+            input_grant: None,
             staged_captures: VecDeque::new(),
-        },
-    )?;
+        };
+        let status = vision_observation_status(&vision_control, Some(&session));
+        vision_control.commit_apply(revision, session)?;
+        Ok(status)
+    })();
+    if applied.is_err() {
+        vision_control.abort_apply(revision);
+    }
+    let status = applied?;
     CommandResponseEnvelope::succeeded(
         response_trace,
         request.command_id,
-        VisionSessionResult {
-            enabled: true,
-            mode_name: Some(mode_name),
-            resolution: Some(resolution),
-            target_kind: Some(target_kind),
-            target_id: Some(target_id),
-        },
+        status,
     )
     .map_err(|_| "desktop.response_envelope_unavailable")
 }
 
 #[tauri::command]
 pub fn beichen_vision_session_status(
+    window: tauri::Webview,
     identity: State<'_, DesktopIdentityState>,
+    beichen: State<'_, DesktopBeichenState>,
     vision_control: State<'_, DesktopVisionControlState>,
     request: CommandEnvelope<VisionSessionStatusPayload>,
 ) -> Result<CommandResponseEnvelope<VisionSessionResult>, &'static str> {
+    require_main_vision_window(&window)?;
     request
         .validate()
         .map_err(|_| "desktop.invalid_command_envelope")?;
     if request.command != VISION_SESSION_STATUS_COMMAND {
         return Err("desktop.invalid_command_name");
     }
-    let (person_id, workspace_id) = identity
-        .authenticated_component_context()?
+    let scope = identity.authenticated_interconnect_scope()?
         .ok_or("identity.authentication_required")?;
     let response_trace = request
         .trace
         .child(crate::ipc::random_hex(8)?)
         .map_err(|_| "desktop.trace_unavailable")?;
-    let session = vision_control.session_for(&person_id, &workspace_id)?;
+    let person_id = &scope.native.owner_person_id;
+    let session = vision_control.session_for(person_id, &scope.native.personal_workspace_id)?;
+    let session = if let Some(session) = session {
+        if session.matches_scope(&scope)
+            && vision_runtime_generation(&beichen, person_id) == Ok(session.generation)
+        {
+            Some(reconcile_vision_input_grant(&identity, &beichen, &vision_control, &scope, session)?)
+        } else {
+            vision_control.stop_session(&session)?;
+            None
+        }
+    } else {
+        None
+    };
     CommandResponseEnvelope::succeeded(
         response_trace,
         request.command_id,
-        VisionSessionResult {
-            enabled: session.is_some(),
-            mode_name: session.as_ref().map(|value| value.mode_name.clone()),
-            resolution: session.as_ref().map(|value| value.resolution.clone()),
-            target_kind: session.as_ref().map(|value| value.target_kind.clone()),
-            target_id: session.map(|value| value.target_id),
-        },
+        vision_observation_status(&vision_control, session.as_ref()),
     )
     .map_err(|_| "desktop.response_envelope_unavailable")
 }
 
 #[tauri::command]
 pub fn beichen_vision_session_stop(
+    window: tauri::Webview,
     identity: State<'_, DesktopIdentityState>,
     vision_control: State<'_, DesktopVisionControlState>,
     request: CommandEnvelope<VisionSessionStopPayload>,
 ) -> Result<CommandResponseEnvelope<VisionSessionResult>, &'static str> {
+    require_main_vision_window(&window)?;
     request
         .validate()
         .map_err(|_| "desktop.invalid_command_envelope")?;
@@ -1854,19 +2195,97 @@ pub fn beichen_vision_session_stop(
         .trace
         .child(crate::ipc::random_hex(8)?)
         .map_err(|_| "desktop.trace_unavailable")?;
-    let _ = vision_control.stop_for(&person_id, &workspace_id)?;
+    let stopped = vision_control.stop_for(
+        &person_id, &workspace_id, request.payload.observation_id.as_deref(),
+    )?;
+    let remaining = if stopped || request.payload.observation_id.is_none() {
+        None
+    } else {
+        vision_control.session_for(&person_id, &workspace_id)?
+    };
     CommandResponseEnvelope::succeeded(
         response_trace,
         request.command_id,
-        VisionSessionResult {
-            enabled: false,
-            mode_name: None,
-            resolution: None,
-            target_kind: None,
-            target_id: None,
-        },
+        vision_observation_status(&vision_control, remaining.as_ref()),
     )
     .map_err(|_| "desktop.response_envelope_unavailable")
+}
+
+#[tauri::command]
+pub fn beichen_vision_session_set_input_authorized(
+    window: tauri::Webview,
+    identity: State<'_, DesktopIdentityState>,
+    beichen: State<'_, DesktopBeichenState>,
+    vision_control: State<'_, DesktopVisionControlState>,
+    request: CommandEnvelope<VisionInputAuthorizationPayload>,
+) -> Result<CommandResponseEnvelope<VisionSessionResult>, &'static str> {
+    require_main_vision_window(&window)?;
+    request.validate().map_err(|_| "desktop.invalid_command_envelope")?;
+    if request.command != VISION_SESSION_SET_INPUT_AUTHORIZED_COMMAND {
+        return Err("desktop.invalid_command_name");
+    }
+    let (scope, session) = bound_vision_input_session(
+        &identity, &vision_control, &request.payload.observation_id,
+        &request.payload.target_kind, &request.payload.target_id,
+    )?;
+    let trace = request.trace.child(crate::ipc::random_hex(8)?)
+        .map_err(|_| "desktop.trace_unavailable")?;
+    let session = if request.payload.enabled {
+        if !session.input_grant_supported() {
+            return Err("computer_use.external_window_required");
+        }
+        let governance_revision = match beichen.computer_use_native_core_authority(&scope) {
+            Ok(revision) => revision,
+            Err(error) => {
+                let _ = vision_control.change_input_grant(&session, None, true);
+                return Err(error);
+            }
+        };
+        identity.check_interconnect_scope(&scope)?;
+        if !session.input_grant_supported()
+            || vision_runtime_generation(&beichen, &session.person_id)? != session.generation
+        {
+            return Err("vision_control.session_ended");
+        }
+        let checked_at = Instant::now();
+        let granted_at = session.input_grant.filter(|grant| {
+            grant.governance_revision == governance_revision && grant.unexpired_at(checked_at)
+        }).map_or(checked_at, |grant| grant.granted_at);
+        vision_control.change_input_grant(&session, Some(VisionInputGrant {
+            governance_revision, granted_at, checked_at,
+        }), true)?
+    } else {
+        // Revocation wins against pending approvals, and does not depend on
+        // governance, foreground, or the lock used by an in-flight operation.
+        vision_control.change_input_grant(&session, None, false)?
+    };
+    CommandResponseEnvelope::succeeded(trace, request.command_id, vision_observation_status(&vision_control, Some(&session)))
+        .map_err(|_| "desktop.response_envelope_unavailable")
+}
+
+#[tauri::command]
+pub fn beichen_vision_session_exit_input(
+    window: tauri::Webview,
+    identity: State<'_, DesktopIdentityState>,
+    beichen: State<'_, DesktopBeichenState>,
+    vision_control: State<'_, DesktopVisionControlState>,
+    request: CommandEnvelope<VisionInputTargetPayload>,
+) -> Result<CommandResponseEnvelope<VisionSessionResult>, &'static str> {
+    require_main_vision_window(&window)?;
+    request.validate().map_err(|_| "desktop.invalid_command_envelope")?;
+    if request.command != VISION_SESSION_EXIT_INPUT_COMMAND {
+        return Err("desktop.invalid_command_name");
+    }
+    let (scope, session) = bound_vision_input_session(
+        &identity, &vision_control, &request.payload.observation_id,
+        &request.payload.target_kind, &request.payload.target_id,
+    )?;
+    vision_control.computer_use.stop_observation(&session.session_id);
+    let session = reconcile_vision_input_grant(&identity, &beichen, &vision_control, &scope, session)?;
+    let trace = request.trace.child(crate::ipc::random_hex(8)?)
+        .map_err(|_| "desktop.trace_unavailable")?;
+    CommandResponseEnvelope::succeeded(trace, request.command_id, vision_observation_status(&vision_control, Some(&session)))
+        .map_err(|_| "desktop.response_envelope_unavailable")
 }
 
 fn visible_page_capture_renderer<R: Runtime>(
@@ -2026,121 +2445,143 @@ async fn handle_page_capture(
     }))
 }
 
-fn handle_vision_capture(app: &AppHandle, request: VisionCaptureRequest) -> Result<Value, String> {
-    if request.workspace_id.is_empty()
-        || request.workspace_id.len() > 256
-        || request.trace_id.is_empty()
-        || request.trace_id.len() > 256
-    {
-        return Err("vision_control.capture_request_invalid".to_owned());
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub(crate) enum VisionCaptureSource<'a> {
+    /// The native input host reserved a guard frame for this capture.
+    ComputerUseFrame(&'a str),
+    ComputerUseReadOnly {
+        selection: &'a crate::beichen_computer_use::DesktopCaptureTargetSelection,
+        target: &'a crate::beichen_computer_use::BoundComputerUseCaptureTarget,
+    },
+}
+
+#[cfg(windows)]
+pub(crate) struct VisionCaptureBinding<'a> {
+    pub(crate) person_id: &'a str,
+    pub(crate) workspace_id: &'a str,
+    pub(crate) generation: u64,
+    pub(crate) target_kind: &'a str,
+    pub(crate) target_id: &'a str,
+    pub(crate) resolution: &'a str,
+    pub(crate) session_id: &'a str,
+    pub(crate) source: VisionCaptureSource<'a>,
+}
+
+#[cfg(windows)]
+pub(crate) fn capture_selected_vision_frame(
+    app: &AppHandle,
+    binding: &VisionCaptureBinding<'_>,
+    check_current: impl Fn() -> Result<(), &'static str>,
+) -> Result<(VisionCaptureSnapshot, Value, Vec<u8>), &'static str> {
+    let VisionCaptureBinding { person_id, workspace_id, generation, target_kind,
+        target_id, resolution, session_id, source } = *binding;
+    const INVALID_BINDING: &str = "computer_use.capture_binding_invalid";
+    if session_id.len() != 32 || !session_id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+        return Err(INVALID_BINDING);
     }
-    let identity = app.state::<DesktopIdentityState>();
-    let (person_id, workspace_id) = identity
-        .authenticated_component_context()
-        .map_err(|_| "vision_control.identity_unavailable".to_owned())?
-        .ok_or_else(|| "vision_control.authentication_required".to_owned())?;
-    if workspace_id != request.workspace_id || person_id != request.owner_person_id {
-        return Err("vision_control.scope_mismatch".to_owned());
+    let source_prefix = match source {
+        VisionCaptureSource::ComputerUseFrame(frame) if target_kind == "window" && valid_vision_frame_ref(frame) => "cu",
+        VisionCaptureSource::ComputerUseReadOnly { selection, target }
+            if target.matches_selection(selection) && target.kind() == target_kind && target.target_id() == target_id => {
+            target.check()?;
+            "cu-observe"
+        }
+        _ => return Err(INVALID_BINDING),
+    };
+    if target_id.is_empty() {
+        return Err("computer_use.capture_binding_invalid");
     }
-    let state = app.state::<DesktopVisionControlState>();
-    let _operation = state.try_operation().map_err(str::to_owned)?;
-    let session = state
-        .authorized_session(&person_id, &workspace_id)
-        .map_err(str::to_owned)?;
-    ensure_vision_session_current(app, &session)?;
+    check_current()?;
     let beichen = app.state::<DesktopBeichenState>();
-    let _profile = beichen
-        .try_normal_profile_read(&person_id)
-        .map_err(str::to_owned)?;
-    let generation = session.generation;
+    let _profile = beichen.try_normal_profile_read(person_id)?;
     let capture_state = app.state::<DesktopPageCaptureState>();
-    let nonce = generate_token()?;
-    let nonce = &nonce[..32];
-    let pending_path = capture_state
-        .pending_path(&person_id, generation, nonce)
-        .map_err(str::to_owned)?;
-    let output = crate::vision_utility::run(
+    let nonce = crate::ipc::random_hex(16)?;
+    let pending_path = capture_state.pending_path(person_id, generation, &nonce)?;
+    let output = crate::vision_utility::run_guarded(
         &beichen,
         "quick-capture",
         [
             std::ffi::OsString::from("--output"),
             pending_path.as_os_str().to_owned(),
             std::ffi::OsString::from("--resolution"),
-            std::ffi::OsString::from(&session.resolution),
+            std::ffi::OsString::from(resolution),
             std::ffi::OsString::from("--target-kind"),
-            std::ffi::OsString::from(&session.target_kind),
+            std::ffi::OsString::from(target_kind),
             std::ffi::OsString::from("--target-id"),
-            std::ffi::OsString::from(&session.target_id),
+            std::ffi::OsString::from(target_id),
             std::ffi::OsString::from("--metadata-json"),
         ],
         Duration::from_secs(20),
         4_096,
+        &|| check_current().is_ok(),
     )
     .map_err(|error| {
         let _ = std::fs::remove_file(&pending_path);
         match error {
             crate::vision_utility::VisionUtilityError::PlatformUnsupported => {
-                "vision_control.capture_platform_unsupported".to_owned()
+                "vision_control.capture_platform_unsupported"
             }
             crate::vision_utility::VisionUtilityError::RuntimeUnavailable => {
-                "vision_control.module_unavailable".to_owned()
+                "vision_control.module_unavailable"
             }
             crate::vision_utility::VisionUtilityError::TimedOut => {
-                "vision_control.capture_timeout".to_owned()
+                "vision_control.capture_timeout"
             }
-            _ => "vision_control.capture_failed".to_owned(),
+            crate::vision_utility::VisionUtilityError::Cancelled => {
+                check_current().err().unwrap_or("computer_use.capture_cancelled")
+            }
+            _ => "vision_control.capture_failed",
         }
     })?;
     if !output.status.success() {
         let _ = std::fs::remove_file(&pending_path);
         if output.status.code() == Some(5) {
-            let _ = state.stop_session(&session);
-            return Err("vision_control.capture_target_unavailable".to_owned());
+            return Err("vision_control.capture_target_unavailable");
         }
-        return Err("vision_control.capture_failed".to_owned());
+        return Err("vision_control.capture_failed");
     }
     let captured = (|| {
-        ensure_vision_session_current(app, &session)?;
+        check_current()?;
         let png =
-            std::fs::read(&pending_path).map_err(|_| "vision_control.capture_failed".to_owned())?;
-        DesktopVisionControlState::validate_capture(&session, &output.stdout, &png)
-            .map_err(str::to_owned)
+            std::fs::read(&pending_path).map_err(|_| "vision_control.capture_failed")?;
+        let snapshot = validate_selected_vision_capture(target_kind, target_id, &output.stdout, &png)?;
+        if let VisionCaptureSource::ComputerUseReadOnly { target, .. } = source {
+            target.verify_snapshot(&snapshot)?;
+            target.check()?;
+        }
+        Ok((snapshot, png))
     })();
-    let snapshot = match captured {
+    let (snapshot, png) = match captured {
         Ok(snapshot) => snapshot,
         Err(error) => {
             let _ = std::fs::remove_file(&pending_path);
             return Err(error);
         }
     };
-    let captured_view_id = format!("vision-{}", session.session_id);
+    let captured_view_id = format!("{source_prefix}-{session_id}");
     let artifact = capture_state
         .commit(
-            &person_id,
-            &workspace_id,
+            person_id,
+            workspace_id,
             &captured_view_id,
             generation,
             &pending_path,
             now_unix_ms(),
-        )
-        .map_err(str::to_owned)?;
-    ensure_vision_session_current(app, &session)?;
+        )?;
+    check_current()?;
     let path = capture_state
         .consume(
             &artifact.artifact_ref,
             &artifact.content_digest,
-            &person_id,
-            &workspace_id,
+            person_id,
+            workspace_id,
             generation,
             now_unix_ms(),
-        )
-        .map_err(str::to_owned)?;
-    ensure_vision_session_current(app, &session)?;
-    state
-        .record_snapshot(&session, snapshot.clone(), None)
-        .map_err(str::to_owned)?;
+        )?;
+    check_current()?;
     let attachment_id = format!("att_{}", &artifact.content_digest[..32]);
-    Ok(json!({
+    let mut receipt = json!({
         "artifact": artifact,
         "_response_attachments": [{
                 "attachment_id": attachment_id,
@@ -2154,13 +2595,12 @@ fn handle_vision_capture(app: &AppHandle, request: VisionCaptureRequest) -> Resu
                     "temporary": true
                 }],
                 "metadata": {
-                    "yichen_vision_capture": true,
                     "artifact_ref": artifact.artifact_ref,
                     "owner_person_id": person_id,
                     "workspace_id": workspace_id,
                     "captured_view_id": artifact.captured_view_id,
-                    "mode_name": session.mode_name,
-                    "resolution": session.resolution,
+                    "mode_name": "vision_only",
+                    "resolution": resolution,
                     "frame_width": snapshot.frame_width,
                     "frame_height": snapshot.frame_height,
                     "captured_at_unix_ms": artifact.captured_at_unix_ms,
@@ -2169,206 +2609,25 @@ fn handle_vision_capture(app: &AppHandle, request: VisionCaptureRequest) -> Resu
                     "generation": artifact.generation
                 }
         }]
-    }))
-}
-
-fn handle_vision_control_input(
-    app: &AppHandle,
-    operation: &str,
-    request: VisionControlInputRequest,
-) -> Result<Value, String> {
-    if !matches!(
-        operation,
-        "pointer_click" | "pointer_move" | "scroll" | "text_input" | "hotkey"
-    ) || request.workspace_id.is_empty()
-        || request.workspace_id.len() > 256
-        || request.trace_id.is_empty()
-        || request.trace_id.len() > 256
-        || !request.arguments.is_object()
-    {
-        return Err("vision_control.input_request_invalid".to_owned());
-    }
-    let (person_id, workspace_id) = app
-        .state::<DesktopIdentityState>()
-        .authenticated_component_context()
-        .map_err(|_| "vision_control.identity_unavailable".to_owned())?
-        .ok_or_else(|| "vision_control.authentication_required".to_owned())?;
-    if workspace_id != request.workspace_id || person_id != request.owner_person_id {
-        return Err("vision_control.scope_mismatch".to_owned());
-    }
-    let state = app.state::<DesktopVisionControlState>();
-    let _operation = state.try_operation().map_err(str::to_owned)?;
-    let session = state
-        .authorized_session(&person_id, &workspace_id)
-        .map_err(str::to_owned)?;
-    if session.mode_name != "full_control" {
-        return Err("vision_control.full_control_not_enabled".to_owned());
-    }
-    ensure_vision_session_current(app, &session)?;
-    let snapshot = session
-        .snapshot
-        .as_ref()
-        .ok_or_else(|| "vision_control.snapshot_required".to_owned())?;
-    if matches!(operation, "pointer_click" | "pointer_move" | "scroll") {
-        let width = request.arguments.get("frame_width").and_then(Value::as_u64);
-        let height = request
-            .arguments
-            .get("frame_height")
-            .and_then(Value::as_u64);
-        if (width, height)
-            != (
-                Some(snapshot.frame_width as u64),
-                Some(snapshot.frame_height as u64),
-            )
-            && (width, height) != (Some(1000), Some(1000))
-        {
-            return Err("vision_control.snapshot_dimensions_mismatch".to_owned());
+    });
+    match source {
+        VisionCaptureSource::ComputerUseFrame(frame_ref) => {
+            receipt["frame_ref"] = json!(frame_ref);
+            let attachment = &mut receipt["_response_attachments"][0];
+            attachment["attachment_id"] = json!(format!("att_{}", &frame_ref["frame:".len()..]));
+            let metadata = &mut attachment["metadata"];
+            metadata["yichen_computer_use_capture"] = json!(true);
+            metadata["frame_ref"] = json!(frame_ref);
+        }
+        VisionCaptureSource::ComputerUseReadOnly { selection, .. } => {
+            let selector = json!(selection);
+            receipt["observation_target"] = selector.clone();
+            let metadata = &mut receipt["_response_attachments"][0]["metadata"];
+            metadata["yichen_computer_use_read_only_capture"] = json!(true);
+            metadata["observation_target"] = selector;
         }
     }
-    let expected_target = serde_json::to_string(&snapshot.target)
-        .map_err(|_| "vision_control.input_request_invalid".to_owned())?;
-    let arguments = serde_json::to_string(&request.arguments)
-        .map_err(|_| "vision_control.input_request_invalid".to_owned())?;
-    let beichen = app.state::<DesktopBeichenState>();
-    let _profile = beichen
-        .try_normal_profile_read(&person_id)
-        .map_err(str::to_owned)?;
-    let output = crate::vision_utility::run_guarded(
-        &beichen,
-        "input-control",
-        [
-            std::ffi::OsString::from("--target-kind"),
-            std::ffi::OsString::from(&session.target_kind),
-            std::ffi::OsString::from("--target-id"),
-            std::ffi::OsString::from(&session.target_id),
-            std::ffi::OsString::from("--operation"),
-            std::ffi::OsString::from(operation),
-            std::ffi::OsString::from("--arguments-json"),
-            std::ffi::OsString::from(arguments),
-            std::ffi::OsString::from("--expected-target-json"),
-            std::ffi::OsString::from(expected_target),
-            std::ffi::OsString::from("--session-guard-stdin"),
-        ],
-        Duration::from_secs(8),
-        VISION_CONTROL_INPUT_RESULT_MAX_BYTES as u64,
-        &|| state.session_is_current(&session),
-    )
-    .map_err(|error| match error {
-        crate::vision_utility::VisionUtilityError::PlatformUnsupported => {
-            "vision_control.input_platform_unsupported".to_owned()
-        }
-        crate::vision_utility::VisionUtilityError::RuntimeUnavailable => {
-            "vision_control.module_unavailable".to_owned()
-        }
-        crate::vision_utility::VisionUtilityError::OutputTooLarge => {
-            "vision_control.input_response_invalid".to_owned()
-        }
-        crate::vision_utility::VisionUtilityError::Cancelled => {
-            "vision_control.session_ended".to_owned()
-        }
-        _ => "vision_control.input_execution_failed".to_owned(),
-    })?;
-    if !output.status.success() {
-        return match output.status.code() {
-            Some(4) => Err("vision_control.input_request_invalid".to_owned()),
-            Some(5) => {
-                let _ = state.stop_session(&session);
-                Err("vision_control.capture_target_unavailable".to_owned())
-            }
-            Some(6) => Err("vision_control.target_not_focused".to_owned()),
-            Some(8) => {
-                let result = project_vision_control_partial_result(
-                    &output.stdout,
-                    operation,
-                    &session.target_kind,
-                )?;
-                if result["cause"] == "vision_control.capture_target_unavailable" {
-                    let _ = state.stop_session(&session);
-                } else if result["cause"] == "vision_control.capture_target_changed" {
-                    let _ = state.clear_snapshot(&session);
-                }
-                Ok(result)
-            }
-            Some(9) => {
-                let _ = state.clear_snapshot(&session);
-                Err("vision_control.capture_target_changed".to_owned())
-            }
-            Some(10) => Err("vision_control.session_ended".to_owned()),
-            _ => Err("vision_control.input_execution_failed".to_owned()),
-        };
-    }
-    let result = serde_json::from_slice::<Value>(&output.stdout)
-        .map_err(|_| "vision_control.input_response_invalid".to_owned())?;
-    if result.get("ok").and_then(Value::as_bool) != Some(true)
-        || result.get("operation").and_then(Value::as_str) != Some(operation)
-        || result.get("target_kind").and_then(Value::as_str) != Some(session.target_kind.as_str())
-    {
-        return Err("vision_control.input_response_invalid".to_owned());
-    }
-    let events = result
-        .get("executed_input_events")
-        .and_then(Value::as_u64)
-        .filter(|count| (1..=8192).contains(count))
-        .ok_or_else(|| "vision_control.input_response_invalid".to_owned())?;
-    if ensure_vision_session_current(app, &session).is_err() {
-        return Ok(json!({
-            "ok": false,
-            "operation": operation,
-            "target_kind": session.target_kind,
-            "status": "partially_executed",
-            "error": "vision_control.input_partially_executed",
-            "cause": "vision_control.session_ended",
-            "executed_input_events": events,
-        }));
-    }
-    Ok(
-        json!({"ok": true, "operation": operation, "target_kind": session.target_kind,
-        "executed_input_events": events}),
-    )
-}
-
-fn project_vision_control_partial_result(
-    stdout: &[u8],
-    operation: &str,
-    target_kind: &str,
-) -> Result<Value, String> {
-    let invalid = || "vision_control.input_response_invalid".to_owned();
-    let result = serde_json::from_slice::<Value>(stdout).map_err(|_| invalid())?;
-    let cause = result
-        .get("cause")
-        .and_then(Value::as_str)
-        .ok_or_else(invalid)?;
-    let executed_input_events = result
-        .get("executed_input_events")
-        .and_then(Value::as_u64)
-        .filter(|count| (1..=8192).contains(count))
-        .ok_or_else(invalid)?;
-    if result.get("ok").and_then(Value::as_bool) != Some(false)
-        || result.get("operation").and_then(Value::as_str) != Some(operation)
-        || result.get("target_kind").and_then(Value::as_str) != Some(target_kind)
-        || result.get("status").and_then(Value::as_str) != Some("partially_executed")
-        || result.get("error").and_then(Value::as_str)
-            != Some("vision_control.input_partially_executed")
-        || !matches!(
-            cause,
-            "vision_control.target_not_focused"
-                | "vision_control.capture_target_unavailable"
-                | "vision_control.capture_target_changed"
-                | "vision_control.session_ended"
-                | "vision_control.input_execution_failed"
-        )
-    {
-        return Err(invalid());
-    }
-    Ok(json!({
-        "ok": false,
-        "operation": operation,
-        "target_kind": target_kind,
-        "status": "partially_executed",
-        "error": "vision_control.input_partially_executed",
-        "cause": cause,
-        "executed_input_events": executed_input_events,
-    }))
+    Ok((snapshot, receipt, png))
 }
 
 pub fn start(app: AppHandle, data_root: &DataRootLayout) -> Result<(), String> {
@@ -2860,19 +3119,6 @@ async fn handle_connection(
                 Err(error) => Err(error),
             }
         }
-        ("POST", "/api/agent/v1/vision/capture") => {
-            match parse_body::<VisionCaptureRequest>(&request.body) {
-                Ok(body) => handle_vision_capture(app, body),
-                Err(error) => Err(error),
-            }
-        }
-        ("POST", path) if path.starts_with("/api/agent/v1/vision/control/") => {
-            let operation = path.trim_start_matches("/api/agent/v1/vision/control/");
-            match parse_body::<VisionControlInputRequest>(&request.body) {
-                Ok(body) => handle_vision_control_input(app, operation, body),
-                Err(_) => Err("vision_control.input_request_invalid".to_owned()),
-            }
-        }
         ("GET", path) if path.starts_with("/api/agent/v1/resource/use/") => {
             handle_resource_use_status(app, path.trim_start_matches("/api/agent/v1/resource/use/"))
                 .await
@@ -3228,7 +3474,7 @@ fn handle_control() -> Value {
             {"method": "GET", "path": "/api/agent/v1/workbench/transcript-diagnostics?execution_ref=...", "summary": "Read one task-bound transcript availability and safe structural failure only; no transcript text"},
             {"method": "GET", "path": "/api/agent/v1/workbench/task-failures?execution_ref=...", "summary": "Read task-bound in-memory primary/closure failure coordinates only; no error messages or inputs"},
             {"method": "GET", "path": "/api/agent/v1/resource/index/activity", "summary": "Resource index activity"},
-            {"method": "GET", "path": "/api/agent/v1/resource/index/ready", "summary": "Catalog scope, scheme and binding revisions for building index requests"},
+            {"method": "GET", "path": "/api/agent/v1/resource/index/ready", "summary": "Catalog and revision inputs for Workbench-managed structure judgment, not a model readiness check"},
             {"method": "POST", "path": "/api/agent/v1/resource/control-plane/list", "summary": "Bounded identity-bound three-stage resource control-plane summaries"},
             {"method": "GET", "path": "/api/agent/v1/resource/control-plane/detail?resource_id=...", "summary": "One identity-bound three-stage resource control-plane detail"},
             {"method": "POST", "path": "/api/agent/v1/resource/control-plane/tasks", "summary": "Bounded identity-bound cross-resource task projections"},
@@ -3246,8 +3492,8 @@ fn handle_control() -> Value {
             {"method": "POST", "path": "/api/agent/v1/resource/external/login/poll", "summary": "Poll an identity-bound QR login session"},
             {"method": "POST", "path": "/api/agent/v1/resource/external/login/cancel", "summary": "Cancel an identity-bound QR login session"},
             {"method": "POST", "path": "/api/agent/v1/resource/file/import", "summary": "Import one fenced text file from the private agent inbox into the authenticated resource catalog"},
-            {"method": "POST", "path": "/api/agent/v1/resource/index/start", "summary": "Start a resource index run"},
-            {"method": "POST", "path": "/api/agent/v1/resource/index/force", "summary": "Force-reindex selected resources"},
+            {"method": "POST", "path": "/api/agent/v1/resource/index/start", "summary": "Submit structure judgment via the Workbench V2 Task port (stage1_structure_only=true); force=true rejudges structure"},
+            {"method": "POST", "path": "/api/agent/v1/resource/index/force", "summary": "Disabled legacy reindex; use index/start for explicit structure-only judgment"},
             {"method": "POST", "path": "/api/agent/v1/resource/index/cancel", "summary": "Cancel a resource index batch"},
             {"method": "POST", "path": "/api/agent/v1/resource/review/list", "summary": "List a bounded identity-bound unified review page"},
             {"method": "POST", "path": "/api/agent/v1/resource/review/batch/plan", "summary": "Freeze a bounded owner-authenticated claim or release plan"},
@@ -3261,22 +3507,22 @@ fn handle_control() -> Value {
             {"method": "POST", "path": "/api/agent/v1/resource/review/draft-save", "summary": "Save one bounded structured review draft"}
         ]),
         json!([
-            {"method": "POST", "path": "/api/agent/v1/resource/review/return", "summary": "Return one review using a full header revision fence"},
+            {"method": "POST", "path": "/api/agent/v1/resource/review/return", "summary": "Return a review only where this would not restart a disabled pipeline"},
             {"method": "POST", "path": "/api/agent/v1/resource/review/reject", "summary": "Reject one review using a full header revision fence"},
             {"method": "POST", "path": "/api/agent/v1/resource/review/publish", "summary": "Publish one review using a full header revision fence"},
             {"method": "POST", "path": "/api/agent/v1/resource/review/reconcile", "summary": "Reconcile one review using a full header revision fence"},
             {"method": "POST", "path": "/api/agent/v1/resource/review/quarantine", "summary": "Explicitly quarantine one exact invalid review row"},
-            {"method": "POST", "path": "/api/agent/v1/resource/stage2/start", "summary": "Start Stage 2 for explicitly revision-fenced package selections"},
+            {"method": "POST", "path": "/api/agent/v1/resource/stage2/start", "summary": "Disabled: no new information indexing"},
             {"method": "GET", "path": "/api/agent/v1/resource/stage2/status?session_id=...", "summary": "Read a redacted Stage 2 session and review by session ID"},
             {"method": "POST", "path": "/api/agent/v1/resource/stage2/cancel", "summary": "Request cancellation of one Stage 2 session"},
             {"method": "POST", "path": "/api/agent/v1/resource/stage2/pause", "summary": "Pause one running Stage 2 session with revision CAS"},
-            {"method": "POST", "path": "/api/agent/v1/resource/stage2/resume", "summary": "Resume one paused Stage 2 session with revision CAS"},
-            {"method": "POST", "path": "/api/agent/v1/resource/stage2/retry", "summary": "Retry one exact failed Stage 2 node with revision CAS"},
+            {"method": "POST", "path": "/api/agent/v1/resource/stage2/resume", "summary": "Disabled: historical information indexing cannot be resumed"},
+            {"method": "POST", "path": "/api/agent/v1/resource/stage2/retry", "summary": "Disabled: historical information indexing cannot be retried"},
             {"method": "GET", "path": "/api/agent/v1/resource/stage3/settings", "summary": "Read the frozen Stage 3 parser and knowledge-pipeline selector catalog"},
             {"method": "GET", "path": "/api/agent/v1/resource/stage3/classifications", "summary": "List the current identity's active Stage 3 knowledge-slice classifications"},
             {"method": "GET", "path": "/api/agent/v1/resource/stage3/classification-bindings", "summary": "List the current identity's redacted per-item Stage 3 classification bindings"},
             {"method": "POST", "path": "/api/agent/v1/resource/stage3/classification-bindings", "summary": "Set or clear one per-item Stage 3 classification binding with desktop-injected identity and time"},
-            {"method": "POST", "path": "/api/agent/v1/resource/stage3/knowledge-batch/start", "summary": "Admit the current formal Stage 3 knowledge batch; observe and cancel it through the unified resource index endpoints"},
+            {"method": "POST", "path": "/api/agent/v1/resource/stage3/knowledge-batch/start", "summary": "Disabled: no new resource database builds"},
             {"method": "GET", "path": "/api/agent/v1/resource/stage3/targets?entry_id=...", "summary": "List Stage 3-eligible Stage 1-published items and stable per-item skip reasons"},
             {"method": "GET", "path": "/api/agent/v1/resource/stage3/ocr-capabilities", "summary": "Inspect bounded local Stage 3 OCR capabilities"}
         ]),
@@ -6122,6 +6368,14 @@ fn workbench_error_chain(snapshot: &LlmWorkbenchRunSnapshot) -> Value {
     })
 }
 
+// A structure parent is a resource run, not the public ID of its Workbench child.
+// Only the owner-bound parent lookup may use it; never submit it to Run diagnostics.
+fn has_stage1_parent_diagnostic(engine: ResourceIndexBatchEngineSelector, run_id: &str) -> bool {
+    run_id.starts_with("stage1_run_")
+        || (engine == ResourceIndexBatchEngineSelector::Stage1DirectV1
+            && run_id.starts_with("resource-index-run-"))
+}
+
 fn activity_observability_run(
     activity: &ResourceManagerIndexBatchActivity,
 ) -> Option<(&ResourceManagerIndexRunProgress, &'static str)> {
@@ -6229,11 +6483,14 @@ fn safe_stage1_parent_runtime_diagnostic(
     current_runtime_session_id: &str,
 ) -> Value {
     let binding = |binding: &yichen_contracts::ResourceStage1RunBinding| {
+        let expose_legacy_ref = diagnostic.structure_task.is_none()
+            && !binding.public_run_id.starts_with("structure_task_")
+            && !binding.public_run_id.starts_with("task:");
         json!({
-            "binding_id": binding.binding_id,
+            "binding_id": expose_legacy_ref.then_some(&binding.binding_id),
             "stage": binding.stage,
             "semantic_revision": binding.semantic_revision,
-            "public_run_id": binding.public_run_id,
+            "public_run_id": expose_legacy_ref.then_some(&binding.public_run_id),
             "state": binding.state,
             "agent_finalized": binding.agent_finalize_sha256.is_some(),
             "workbench_terminal_state": binding.workbench_terminal_state,
@@ -6251,7 +6508,7 @@ fn safe_stage1_parent_runtime_diagnostic(
             "updated_at_unix_ms": session.updated_at_unix_ms,
         })
     });
-    json!({
+    let mut projection = json!({
         "status": if diagnostic.session.is_some() {
             "session_available"
         } else {
@@ -6269,7 +6526,11 @@ fn safe_stage1_parent_runtime_diagnostic(
         "session": session,
         "live_bindings": diagnostic.live_bindings.iter().map(binding).collect::<Vec<_>>(),
         "last_binding": diagnostic.last_binding.as_ref().map(binding),
-    })
+    });
+    if let Some(structure_task) = &diagnostic.structure_task {
+        projection["structure_task"] = json!(structure_task);
+    }
+    projection
 }
 
 async fn handle_index_activity(app: &AppHandle) -> Result<Value, String> {
@@ -6281,6 +6542,7 @@ async fn handle_index_activity(app: &AppHandle) -> Result<Value, String> {
         },
     )?;
     let identity = app.state::<DesktopIdentityState>();
+    let original_scope = identity.authenticated_interconnect_scope().map_err(str::to_owned)?;
     let manager = app.state::<DesktopResourceManagerState>();
     let result = resource_manager_index_activity_load(app.clone(), identity, manager, envelope)
         .await
@@ -6291,9 +6553,7 @@ async fn handle_index_activity(app: &AppHandle) -> Result<Value, String> {
             .iter()
             .filter_map(|activity| {
                 activity_observability_run(activity).and_then(|(progress, _)| {
-                    progress
-                        .run_id
-                        .starts_with("stage1_run_")
+                    has_stage1_parent_diagnostic(activity.batch.engine_selector, &progress.run_id)
                         .then(|| (activity.batch.batch_id.clone(), progress.run_id.clone()))
                 })
             })
@@ -6318,18 +6578,14 @@ async fn handle_index_activity(app: &AppHandle) -> Result<Value, String> {
     let current_runtime_session_id = app
         .state::<DesktopResourceManagerState>()
         .runtime_session_id();
-    let person_id = if diagnostic_keys.is_empty() && workbench_failure_run_ids.is_empty() {
+    let diagnostic_scope = if diagnostic_keys.is_empty() && workbench_failure_run_ids.is_empty() {
         None
     } else {
-        Some(authenticated_person_id(app)?)
+        Some(original_scope.as_ref().ok_or_else(|| "agent.authentication_required".to_owned())?)
     };
-    let stage1_diagnostics = if diagnostic_keys.is_empty() {
-        BTreeMap::new()
-    } else {
-        let person_id = person_id
-            .as_ref()
-            .ok_or_else(|| "agent.authentication_required".to_owned())?
-            .clone();
+    let stage1_diagnostics = if let Some(scope) = diagnostic_scope.filter(|_| !diagnostic_keys.is_empty()) {
+        let person_id = scope.native.owner_person_id.clone();
+        let workspace_id = scope.native.personal_workspace_id.clone();
         let identities = authenticated_resource_store(app, &person_id)
             .await
             .map_err(str::to_owned)?;
@@ -6339,7 +6595,7 @@ async fn handle_index_activity(app: &AppHandle) -> Result<Value, String> {
                 .into_iter()
                 .map(|(batch_id, run_id)| {
                     let value = match identities.load_stage1_direct_parent_runtime_diagnostic(
-                        &person_id, &batch_id, &run_id,
+                        &person_id, &workspace_id, &batch_id, &run_id,
                     ) {
                         Ok(Some(diagnostic)) => {
                             safe_stage1_parent_runtime_diagnostic(&diagnostic, &runtime_session_id)
@@ -6353,21 +6609,33 @@ async fn handle_index_activity(app: &AppHandle) -> Result<Value, String> {
         })
         .await
         .map_err(|_| "agent.stage1_diagnostic_worker_failed".to_owned())?
+    } else {
+        BTreeMap::new()
     };
-    let workbench_failures = person_id
-        .as_deref()
-        .map(|person_id| {
+    let workbench_failures = diagnostic_scope
+        .map(|scope| {
             workbench_failure_run_ids
                 .iter()
                 .map(|run_id| {
                     (
                         run_id.clone(),
-                        load_workbench_failure_projection(app, person_id, run_id),
+                        load_workbench_failure_projection(app, &scope.native.owner_person_id, run_id),
                     )
                 })
                 .collect::<BTreeMap<_, _>>()
         })
         .unwrap_or_default();
+    if let Some(scope) = diagnostic_scope {
+        let current = app.state::<DesktopIdentityState>()
+            .authenticated_interconnect_scope().map_err(str::to_owned)?;
+        if !current.is_some_and(|current| {
+            current.epoch == scope.epoch
+                && current.native.owner_person_id == scope.native.owner_person_id
+                && current.native.personal_workspace_id == scope.native.personal_workspace_id
+        }) {
+            return Err("agent.identity_changed".to_owned());
+        }
+    }
     let observability = match &result.outcome {
         CommandOutcome::Succeeded { data } => data
             .activities
@@ -9518,27 +9786,7 @@ async fn handle_index_ready(app: &AppHandle) -> Result<Value, String> {
         CommandOutcome::Failed { error } => return Err(agent_error_detail(&error)),
     };
 
-    let identity = app.state::<DesktopIdentityState>();
-    let manager = app.state::<DesktopResourceManagerState>();
-    let llm = app.state::<DesktopLlmWorkbenchState>();
-    let binding_envelope = build_envelope(
-        RESOURCE_MANAGER_EXECUTION_BINDING_LOAD_COMMAND,
-        ResourceIndexExecutionBindingLoadRequest {},
-    )?;
-    let binding_response = resource_manager_execution_binding_load(
-        app.clone(),
-        identity,
-        manager,
-        llm,
-        binding_envelope,
-    )
-    .await
-    .map_err(|code| code.to_owned())?;
-    let binding: ResourceIndexExecutionBindingLoadResult = match binding_response.outcome {
-        CommandOutcome::Succeeded { data } => data,
-        CommandOutcome::Failed { error } => return Err(error.code.clone()),
-    };
-
+    let execution = ResourceIndexExecutionSnapshot::workbench_managed();
     let resources: Vec<IndexReadyResourceProjection> = catalog
         .resources
         .iter()
@@ -9550,7 +9798,9 @@ async fn handle_index_ready(app: &AppHandle) -> Result<Value, String> {
             "generation": catalog.scope.generation,
         },
         "scheme_revision": scheme.scheme.revision,
-        "binding_revision": binding.binding.revision,
+        "binding_revision": execution.binding_revision,
+        "execution_route_state": execution.route_state,
+        "stage1_structure_only": true,
         "resources": resources,
     }))
 }
@@ -9570,40 +9820,17 @@ async fn handle_index_start(
 }
 
 async fn handle_index_force(app: &AppHandle, body: ForceIndexBody) -> Result<Value, String> {
-    let ready = handle_index_ready(app).await?;
-    let scheme_revision = ready
-        .get("scheme_revision")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "agent.ready_state_invalid".to_owned())?;
-    let binding_revision = ready
-        .get("binding_revision")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| "agent.ready_state_invalid".to_owned())?;
-    let execution_mode = serde_json::from_value(Value::String(body.execution_mode))
-        .map_err(|_| "agent.request_invalid".to_owned())?;
-    let selections = body
-        .selections
-        .into_iter()
-        .map(|selection| ResourceManagerForceUpdateSelection {
-            entry_id: selection.entry_id,
-            expected_revision: selection.expected_revision,
-        })
-        .collect();
-    let request = ResourceManagerForceUpdateRequest {
-        selections,
-        prompt: body.prompt.unwrap_or_default(),
-        execution_mode,
-        force: true,
-        expected_scheme_revision: scheme_revision,
-        expected_binding_revision: binding_revision,
-    };
-    let envelope = build_envelope(RESOURCE_MANAGER_FORCE_UPDATE_COMMAND, request)?;
-    let identity = app.state::<DesktopIdentityState>();
-    let manager = app.state::<DesktopResourceManagerState>();
-    let llm = app.state::<DesktopLlmWorkbenchState>();
-    let result = resource_manager_force_update(app.clone(), identity, manager, llm, envelope)
-        .await
-        .map_err(|code| code.to_owned())?;
+    // The retired request has no structure flag. Do not look up a legacy
+    // binding, fabricate a revision or silently turn it into a V2 rebuild.
+    let envelope = build_envelope(RESOURCE_MANAGER_FORCE_UPDATE_COMMAND, body)?;
+    let result: CommandResponseEnvelope<ResourceManagerForceUpdateResult> =
+        match app.state::<DesktopIdentityState>().authenticated_person_id() {
+            Ok(Some(_)) => crate::resource_manager::resource_index_execution_disabled(
+                envelope.trace, envelope.command_id, crate::resource_manager::INDEX_LEGACY_EXECUTION_DISABLED,
+            ),
+            Ok(None) => crate::resource_manager::authentication_required(envelope.trace, envelope.command_id),
+            Err(_) => crate::resource_manager::identity_unavailable(envelope.trace, envelope.command_id),
+        }.map_err(str::to_owned)?;
     serde_json::to_value(result).map_err(|error| error.to_string())
 }
 
@@ -12369,6 +12596,76 @@ mod tests {
     }
 
     #[test]
+    fn activity_observability_recognizes_structure_parents_without_reclassifying_legacy_runs() {
+        use ResourceIndexBatchEngineSelector::{Legacy, Stage1DirectV1, Stage3KnowledgeV1};
+        let parent = "resource-index-run-76dff6602f6957f83ae9e60974d287e7";
+        assert!(has_stage1_parent_diagnostic(Stage1DirectV1, parent));
+        assert!(has_stage1_parent_diagnostic(Stage1DirectV1, "stage1_run_old"));
+        assert!(!has_stage1_parent_diagnostic(Legacy, parent));
+        assert!(!has_stage1_parent_diagnostic(Stage3KnowledgeV1, parent));
+        assert!(!has_stage1_parent_diagnostic(Stage1DirectV1, "structure_task_child"));
+    }
+
+    #[test]
+    fn activity_observability_projects_structure_phase_without_task_identifiers() {
+        use yichen_contracts::{
+            ResourceStage1RunBinding, ResourceStage1RunBindingStage, ResourceStage1RunBindingState,
+        };
+        use yichen_resource::{ResourceStructureTaskDiagnostic, ResourceStructureTaskPhase};
+
+        let binding = ResourceStage1RunBinding {
+            binding_id: "structure-binding-sensitive".to_owned(),
+            session_id: "stage1-session-synthetic".to_owned(),
+            target_id: "package-root".to_owned(),
+            stage: ResourceStage1RunBindingStage::Boundary,
+            semantic_revision: 1,
+            public_run_id: "structure_task_sensitive".to_owned(),
+            internal_job_id: format!("task:{}", "1".repeat(64)),
+            input_sha256: "2".repeat(64),
+            prompt_sha256: "3".repeat(64),
+            private_token_sha256: "4".repeat(64),
+            expires_at_unix_ms: 100,
+            state: ResourceStage1RunBindingState::Submitted,
+            agent_finalize_sha256: None,
+            workbench_terminal_state: None,
+            workbench_error_code: None,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+        };
+        let mut diagnostic = Stage1DirectParentRuntimeDiagnostic {
+            batch_runtime_session_id: Some("runtime-1".to_owned()),
+            parent_run_status: ResourceManagerIndexRunStatus::Running,
+            parent_attempt_count: 1,
+            parent_worker_id: None,
+            parent_lease_expires_at_unix_ms: None,
+            parent_run_updated_at_unix_ms: 1,
+            session: None,
+            live_bindings: vec![binding.clone()],
+            last_binding: Some(binding.clone()),
+            structure_task: Some(ResourceStructureTaskDiagnostic {
+                phase: ResourceStructureTaskPhase::DispatchStartedAcceptanceUnknown,
+                ack_recorded: None,
+                publication_recorded: Some(false),
+            }),
+        };
+        let safe = safe_stage1_parent_runtime_diagnostic(&diagnostic, "runtime-1");
+        assert_eq!(safe["structure_task"], json!({
+            "phase":"dispatch_started_acceptance_unknown","ack_recorded":null,"publication_recorded":false
+        }));
+        assert_eq!(safe["last_binding"]["state"], "submitted");
+        for hidden in [&binding.binding_id, &binding.public_run_id, &binding.internal_job_id,
+            &binding.private_token_sha256, &binding.prompt_sha256] {
+            assert!(!safe.to_string().contains(hidden.as_str()));
+        }
+
+        diagnostic.structure_task = None;
+        diagnostic.last_binding.as_mut().unwrap().public_run_id = "stage1_run_legacy".to_owned();
+        let legacy = safe_stage1_parent_runtime_diagnostic(&diagnostic, "runtime-1");
+        assert!(legacy.get("structure_task").is_none());
+        assert_eq!(legacy["last_binding"]["public_run_id"], "stage1_run_legacy");
+    }
+
+    #[test]
     fn activity_observability_selects_current_or_first_terminal_failure() {
         let progress =
             |run_id: &str, status: ResourceManagerIndexRunStatus, updated_at_unix_ms: u64| {
@@ -13265,7 +13562,12 @@ mod tests {
                 resolution: "720p".to_owned(),
                 session_id: "1".repeat(32),
                 generation: 1,
-                snapshot: None,
+                identity_epoch: "test-epoch".to_owned(),
+                native_principal_id: "test-native".to_owned(),
+                #[cfg(windows)]
+                control_target: None,
+                input_revision: 0,
+                input_grant: None,
                 staged_captures: VecDeque::new(),
             })
             .expect("activate session");
@@ -13276,8 +13578,8 @@ mod tests {
             .expect("active session");
         assert_eq!(status.target_id, "display:one");
         assert!(state.authorized_session("person-b", "workspace-a").is_err());
-        assert!(!state.stop_for("person-a", "workspace-b").expect("stop"));
-        assert!(state.stop_for("person-a", "workspace-a").expect("stop"));
+        assert!(!state.stop_for("person-a", "workspace-b", None).expect("stop"));
+        assert!(state.stop_for("person-a", "workspace-a", None).expect("stop"));
         assert!(state.authorized_session("person-a", "workspace-a").is_err());
         state
             .replace(VisionSession {
@@ -13289,7 +13591,12 @@ mod tests {
                 resolution: "1080p".to_owned(),
                 session_id: "2".repeat(32),
                 generation: 1,
-                snapshot: None,
+                identity_epoch: "test-epoch".to_owned(),
+                native_principal_id: "test-native".to_owned(),
+                #[cfg(windows)]
+                control_target: None,
+                input_revision: 0,
+                input_grant: None,
                 staged_captures: VecDeque::new(),
             })
             .expect("reactivate session");
@@ -13320,7 +13627,7 @@ mod tests {
         let next = state.test_activate("person-a", "workspace-a", "vision_only", &"1".repeat(32));
         let pending = state.begin_apply().expect("begin enable");
         state
-            .stop_for("person-a", "workspace-a")
+            .stop_for("person-a", "workspace-a", None)
             .expect("stop pending enable");
         assert_eq!(
             state.commit_apply(pending, next.clone()),
@@ -13335,6 +13642,80 @@ mod tests {
         state
             .commit_apply(second, next)
             .expect("only latest enable commits");
+    }
+
+    #[test]
+    fn vision_poll_uses_only_single_use_evidence_from_the_exact_observation() {
+        let state = DesktopVisionControlState::default();
+        let first = state.test_activate("person-a", "workspace-a", "vision_only", "old-observation");
+        state.record_staged_capture(&first, "passive", None).unwrap();
+        state.record_staged_capture(&first, "staged", Some("request-one")).unwrap();
+        let deny = |attachment, request| {
+            state.admit_staged_poll_capture::<()>(&first, request, attachment, || panic!("invalid poll evidence"))
+        };
+        assert_eq!(deny("passive", "request-one"), Err("vision_control.poll_snapshot_unverified"));
+        assert_eq!(deny("staged", "request-two"), Err("vision_control.poll_snapshot_unverified"));
+        assert_eq!(deny("other", "request-one"),
+            Err("vision_control.poll_snapshot_unverified"));
+        assert_eq!(state.admit_staged_poll_capture::<()>(&first, "request-one", "staged", || Err("not admitted")),
+            Err("not admitted"));
+        assert_eq!(state.admit_staged_poll_capture(&first, "request-one", "staged", || Ok("admitted")), Ok("admitted"));
+        assert_eq!(deny("staged", "request-one"),
+            Err("vision_control.poll_snapshot_unverified"));
+        state.record_staged_capture(&first, "old-frame", Some("request-three")).unwrap();
+        let next = state.test_activate("person-a", "workspace-a", "vision_only", "new-observation");
+        assert_eq!(state.admit_staged_poll_capture::<()>(&first, "request-three", "old-frame", || panic!("old target")),
+            Err("vision_control.session_ended"));
+        assert_eq!(state.admit_staged_poll_capture::<()>(&next, "request-three", "old-frame", || panic!("old evidence")),
+            Err("vision_control.poll_snapshot_unverified"));
+        assert!(!state.stop_for("person-a", "workspace-a", Some(&first.session_id)).unwrap());
+        assert!(state.session_is_current(&next));
+        assert!(state.stop_for("person-a", "workspace-a", Some(&next.session_id)).unwrap());
+        assert_eq!(state.with_current_observation(&next, || Ok(())), Err("vision_control.session_ended"));
+    }
+
+    #[test]
+    fn unqualified_native_input_never_inherits_legacy_full_control() {
+        let state = DesktopVisionControlState::default();
+        let legacy = state.test_activate("person-a", "workspace-a", "full_control", &"1".repeat(32));
+        let result = vision_observation_status(&state, Some(&legacy));
+        assert!(result.enabled);
+        assert_eq!(result.observation_id.as_deref(), Some(legacy.session_id.as_str()));
+        assert!(!result.input_grant_supported && !result.input_supported && !result.input_authorized && !result.input_active);
+        assert_eq!(result.input_unavailable_reason, Some("vision_control.input_window_required"));
+        let replacement = state.test_activate("person-a", "workspace-a", "vision_only", &"2".repeat(32));
+        assert!(!replacement.matches_input_target(&legacy.session_id, "display", "display:one"));
+        assert!(replacement.matches_input_target(&replacement.session_id, "display", "display:one"));
+        assert!(!state.session_is_current(&legacy));
+    }
+
+    #[test]
+    fn computer_use_grant_status_checks_are_not_renewals_and_revocation_fences_async_checks() {
+        let state = DesktopVisionControlState::default();
+        let initial = state.test_activate("person-a", "workspace-a", "vision_only", &"1".repeat(32));
+        let granted_at = Instant::now();
+        let checked_at = granted_at + COMPUTER_USE_GRANT_TTL - Duration::from_secs(1);
+        let grant = VisionInputGrant { governance_revision: 3, granted_at, checked_at };
+        assert!(grant.authority_fresh_at(granted_at + COMPUTER_USE_GRANT_TTL));
+        assert!(grant.unexpired_at(checked_at));
+        assert!(!grant.unexpired_at(granted_at + COMPUTER_USE_GRANT_TTL));
+
+        let approved = state.change_input_grant(&initial, Some(grant), true).expect("grant");
+        assert!(approved.input_grant.is_some());
+        assert!(!vision_observation_status(&state, Some(&approved)).input_active,
+            "an approval cannot activate unaudited input");
+        let revoked = state.change_input_grant(&approved, None, false).expect("revoke");
+        assert!(revoked.input_grant.is_none());
+        assert_eq!(
+            state.change_input_grant(&approved, Some(grant), true).unwrap_err(),
+            "computer_use.authorization_stale"
+        );
+        let replacement = state.test_activate("person-a", "workspace-a", "vision_only", &"2".repeat(32));
+        assert_eq!(
+            state.change_input_grant(&revoked, Some(grant), true).unwrap_err(),
+            "vision_control.session_ended"
+        );
+        assert!(replacement.input_grant.is_none());
     }
 
     #[test]
@@ -13369,16 +13750,8 @@ mod tests {
             &png,
         )
         .expect("bound snapshot");
-        assert!(
-            state
-                .authorized_session("person-a", "workspace-a")
-                .expect("session")
-                .snapshot
-                .is_none()
-        );
-        state
-            .record_snapshot(&session, snapshot, None)
-            .expect("committed capture snapshot");
+        assert_eq!((snapshot.frame_width, snapshot.frame_height), (100, 80));
+        assert!(state.session_is_current(&session));
         for (pointer, value) in [
             ("/target/target_id", json!("display:other")),
             ("/target/native_handle", json!(0)),
@@ -13399,20 +13772,13 @@ mod tests {
             );
         }
         state.test_activate("person-a", "workspace-a", "vision_only", &"2".repeat(32));
-        let old_snapshot = DesktopVisionControlState::validate_capture(
+        DesktopVisionControlState::validate_capture(
             &session,
             metadata.to_string().as_bytes(),
             &png,
         )
         .expect("validation alone does not authorize commit");
-        assert_eq!(
-            state.record_snapshot(&session, old_snapshot, None),
-            Err("vision_control.session_ended")
-        );
-        let current = state
-            .authorized_session("person-a", "workspace-a")
-            .expect("new session");
-        assert!(current.snapshot.is_none());
+        assert!(!state.session_is_current(&session));
     }
 
     #[test]
@@ -13420,23 +13786,7 @@ mod tests {
         let state = DesktopVisionControlState::default();
         let session =
             state.test_activate("person-a", "workspace-a", "full_control", &"1".repeat(32));
-        let snapshot = VisionCaptureSnapshot {
-            ok: true,
-            target: serde_json::from_value(json!({
-                "kind": "display", "target_id": "display:one", "native_handle": 10,
-                "bounds": {"x": 0, "y": 0, "width": 100, "height": 80},
-                "frame_geometry": {"kind": "bounds"},
-            }))
-            .expect("display target fixture"),
-            frame_width: 100,
-            frame_height: 80,
-        };
-        state
-            .record_snapshot(&session, snapshot.clone(), Some("att-native"))
-            .expect("native capture staged");
-        state
-            .record_snapshot(&session, snapshot, None)
-            .expect("tool capture recorded");
+        state.record_staged_capture(&session, "att-native", None).expect("native capture staged");
         let modes = |owner, workspace, generation| {
             state
                 .staged_capture_modes(owner, workspace, generation, ["att-native", "att-user"].into_iter())
@@ -13444,7 +13794,7 @@ mod tests {
         };
         assert_eq!(
             modes("person-a", "workspace-a", 1),
-            BTreeMap::from([("att-native".to_owned(), "full_control".to_owned())]),
+            BTreeMap::from([("att-native".to_owned(), "vision_only".to_owned())]),
         );
         assert!(modes("person-b", "workspace-a", 1).is_empty());
         assert!(modes("person-a", "workspace-b", 1).is_empty());
@@ -13517,53 +13867,6 @@ mod tests {
         assert!(matches!(shared.try_operation(), Err("vision_control.busy")));
         drop(operation);
         assert!(shared.try_operation().is_ok());
-    }
-
-    #[test]
-    fn vision_partial_input_result_is_explicit_and_drops_untrusted_private_fields() {
-        let payload = json!({
-            "ok": false,
-            "operation": "pointer_click",
-            "target_kind": "window",
-            "status": "partially_executed",
-            "error": "vision_control.input_partially_executed",
-            "cause": "vision_control.target_not_focused",
-            "executed_input_events": 3,
-            "text": "private",
-            "native_handle": 100,
-        });
-        let projected = project_vision_control_partial_result(
-            payload.to_string().as_bytes(),
-            "pointer_click",
-            "window",
-        )
-        .expect("valid bounded partial result");
-        assert_eq!(projected["status"], "partially_executed");
-        assert_eq!(projected["executed_input_events"], 3);
-        assert_eq!(projected.as_object().expect("partial object").len(), 7);
-        assert!(projected.get("text").is_none());
-        assert!(projected.get("native_handle").is_none());
-        for (key, value) in [
-            ("ok", json!(true)),
-            ("operation", json!("text_input")),
-            ("target_kind", json!("display")),
-            ("cause", json!("private arbitrary error")),
-            ("status", json!("complete")),
-            ("executed_input_events", json!(0)),
-            ("executed_input_events", json!(8193)),
-            ("executed_input_events", json!(true)),
-        ] {
-            let mut invalid = payload.clone();
-            invalid[key] = value;
-            assert!(
-                project_vision_control_partial_result(
-                    invalid.to_string().as_bytes(),
-                    "pointer_click",
-                    "window",
-                )
-                .is_err()
-            );
-        }
     }
 
     #[test]

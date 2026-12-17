@@ -1,4 +1,4 @@
-import { type CSSProperties, type KeyboardEvent, type PointerEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type PointerEvent, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 
 const DEFAULT_WIDTH = 224;
 const MIN_WIDTH = 76;
@@ -8,60 +8,94 @@ const KEYBOARD_STEP = 16;
 const CHAT_MIN_WIDTH = 360;
 const SPLITTER_WIDTH = 6;
 export const CONVERSATION_MOBILE_MAX_WIDTH = 620;
+const SPLIT_WIDTH = CONVERSATION_MOBILE_MAX_WIDTH + 1;
 
-export function conversationContactsWidthBounds(containerWidth: number) {
+export function conversationContactsWidthBounds(containerWidth: number, chatWidth = CHAT_MIN_WIDTH) {
   const safeWidth = Number.isFinite(containerWidth) ? Math.max(0, containerWidth) : 0;
-  return { min: MIN_WIDTH, max: Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, safeWidth - SPLITTER_WIDTH - CHAT_MIN_WIDTH)) };
+  return { min: MIN_WIDTH, max: Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, safeWidth - SPLITTER_WIDTH - chatWidth)) };
 }
 
-export function clampConversationContactsWidth(width: number, containerWidth: number): number {
-  const { min, max } = conversationContactsWidthBounds(containerWidth);
+export function clampConversationContactsWidth(width: number, containerWidth: number, chatWidth = CHAT_MIN_WIDTH): number {
+  const { min, max } = conversationContactsWidthBounds(containerWidth, chatWidth);
   return Math.round(Math.min(max, Math.max(min, Number.isFinite(width) ? width : DEFAULT_WIDTH)));
 }
 
-export function conversationContactsWidthForKey(width: number, key: string, containerWidth: number): number | null {
+export function conversationContactsWidthForKey(width: number, key: string, containerWidth: number, chatWidth = CHAT_MIN_WIDTH): number | null {
   switch (key) {
-    case "ArrowLeft": return clampConversationContactsWidth(width - KEYBOARD_STEP, containerWidth);
-    case "ArrowRight": return clampConversationContactsWidth(width + KEYBOARD_STEP, containerWidth);
+    case "ArrowLeft": return clampConversationContactsWidth(width - KEYBOARD_STEP, containerWidth, chatWidth);
+    case "ArrowRight": return clampConversationContactsWidth(width + KEYBOARD_STEP, containerWidth, chatWidth);
     case "Home": return MIN_WIDTH;
-    case "End": return conversationContactsWidthBounds(containerWidth).max;
+    case "End": return conversationContactsWidthBounds(containerWidth, chatWidth).max;
     default: return null;
   }
 }
 
-export function useConversationContactsResize(enabled: boolean) {
+type ConversationPane = "contacts" | "chat";
+
+export function useConversationContactsResize(enabled: boolean, presentation: "split" | "contacts") {
   const surfaceRef = useRef<HTMLElement>(null);
+  const backRef = useRef<HTMLButtonElement>(null);
   const contactsId = useId();
-  const [width, setWidth] = useState(DEFAULT_WIDTH);
-  const [max, setMax] = useState(MAX_WIDTH);
+  const [wantedWidth, setWantedWidth] = useState(DEFAULT_WIDTH);
+  const [measured, setMeasured] = useState<Readonly<{ width: number; height: number }> | null>(null);
+  const [mobilePane, setMobilePane] = useState<ConversationPane>("contacts");
   const [resizing, setResizing] = useState(false);
+  const focusPane = useRef<ConversationPane | null>(null);
   const drag = useRef<{ handle: HTMLHRElement; pointerId: number; x: number; width: number; scale: number } | null>(null);
+  const singlePane = presentation === "contacts" || (measured !== null && measured.width < SPLIT_WIDTH);
+  const containerWidth = measured?.width ?? CHAT_MIN_WIDTH + SPLITTER_WIDTH + MAX_WIDTH;
+  const width = clampConversationContactsWidth(wantedWidth, containerWidth);
+  const { max } = conversationContactsWidthBounds(containerWidth);
+
+  function releaseDrag() {
+    const pointer = drag.current;
+    drag.current = null;
+    if (pointer?.handle.hasPointerCapture(pointer.pointerId)) pointer.handle.releasePointerCapture(pointer.pointerId);
+  }
 
   useLayoutEffect(() => {
     const surface = surfaceRef.current;
     setResizing(false);
     if (!enabled || surface === null) return;
     const measure = () => {
-      const containerWidth = surface.clientWidth;
-      if (containerWidth <= CONVERSATION_MOBILE_MAX_WIDTH) return;
-      setMax(conversationContactsWidthBounds(containerWidth).max);
-      setWidth((current) => clampConversationContactsWidth(current, containerWidth));
+      const { clientWidth: width, clientHeight: height } = surface;
+      if (width <= 0) return;
+      setMeasured((current) => current?.width === width && current.height === height ? current : { width, height });
     };
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(surface);
     return () => {
       observer?.disconnect();
-      const pointer = drag.current;
-      drag.current = null;
-      if (pointer?.handle.hasPointerCapture(pointer.pointerId)) pointer.handle.releasePointerCapture(pointer.pointerId);
+      releaseDrag();
     };
   }, [enabled]);
+
+  useLayoutEffect(() => {
+    if (!singlePane) return;
+    releaseDrag();
+    setResizing(false);
+  }, [singlePane]);
+
+  const showPane = useCallback((next: ConversationPane) => {
+    if (surfaceRef.current?.contains(document.activeElement)) focusPane.current = next;
+    setMobilePane(next);
+  }, []);
+
+  useLayoutEffect(() => {
+    const next = focusPane.current;
+    focusPane.current = null;
+    if (!singlePane || next !== mobilePane) return;
+    const list = document.getElementById(contactsId);
+    const target = next === "chat" ? backRef.current : list?.querySelector<HTMLElement>('button[aria-current="page"]') ??
+      list?.querySelector<HTMLElement>('.conversation-sidebar__back, .conversation-module__settings-trigger, input[type="search"]');
+    target?.focus({ preventScroll: true });
+  });
 
   function onPointerDown(event: PointerEvent<HTMLHRElement>) {
     const surface = surfaceRef.current;
     if (!enabled || event.button !== 0 || !event.isPrimary || drag.current !== null ||
-      surface === null || surface.clientWidth <= CONVERSATION_MOBILE_MAX_WIDTH) return;
+      singlePane || surface === null || surface.clientWidth < SPLIT_WIDTH) return;
     const handle = event.currentTarget;
     const scale = surface.getBoundingClientRect().width / surface.clientWidth;
     if (scale <= 0) return;
@@ -75,8 +109,8 @@ export function useConversationContactsResize(enabled: boolean) {
   function onPointerMove(event: PointerEvent<HTMLHRElement>) {
     const pointer = drag.current;
     const containerWidth = surfaceRef.current?.clientWidth ?? 0;
-    if (pointer?.pointerId !== event.pointerId || containerWidth <= CONVERSATION_MOBILE_MAX_WIDTH) return;
-    setWidth(clampConversationContactsWidth(pointer.width + (event.clientX - pointer.x) / pointer.scale, containerWidth));
+    if (pointer?.pointerId !== event.pointerId || singlePane || containerWidth < SPLIT_WIDTH) return;
+    setWantedWidth(clampConversationContactsWidth(pointer.width + (event.clientX - pointer.x) / pointer.scale, containerWidth));
   }
 
   function onLostPointerCapture(event: PointerEvent<HTMLHRElement>) {
@@ -92,20 +126,27 @@ export function useConversationContactsResize(enabled: boolean) {
 
   function onKeyDown(event: KeyboardEvent<HTMLHRElement>) {
     const containerWidth = surfaceRef.current?.clientWidth ?? 0;
-    if (!enabled || containerWidth <= CONVERSATION_MOBILE_MAX_WIDTH) return;
+    if (!enabled || singlePane || containerWidth < SPLIT_WIDTH) return;
     const next = conversationContactsWidthForKey(width, event.key, containerWidth);
     if (next === null) return;
     event.preventDefault();
-    setWidth(next);
+    setWantedWidth(next);
   }
 
-  const compact = width <= COMPACT_WIDTH;
+  const compact = !singlePane && width <= COMPACT_WIDTH;
   return {
     surfaceRef,
+    backRef,
     contactsId,
     compact,
+    singlePane,
+    mobilePane,
+    showPane,
     resizing: enabled && resizing,
-    style: { "--conversation-contacts-width": `${width}px` } as CSSProperties,
+    style: {
+      "--conversation-contacts-width": `${width}px`,
+      "--conversation-contact-actions-max-height": measured ? `${Math.max(32, measured.height - 102)}px` : undefined,
+    } as CSSProperties,
     separator: {
       tabIndex: 0, "aria-label": "调整联系人列表宽度", "aria-controls": contactsId, "aria-orientation": "vertical" as const,
       "aria-valuemin": MIN_WIDTH, "aria-valuemax": max, "aria-valuenow": width,

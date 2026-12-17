@@ -23,11 +23,15 @@ from ..contracts import (
     ConnectorSource,
     ConnectorTrustLevel,
     ConnectorType,
+    HubResponse,
+    HubResponseKind,
     InformationType,
     MemoryPolicy,
+    OutputType,
     PayloadPart,
     PayloadPartType,
     ReplyPolicy,
+    ReplyTarget,
     RoutingPolicy,
     StandardActor,
     StandardActorKind,
@@ -40,9 +44,30 @@ from ..contracts import (
 from ..contracts.common import ContractModel
 from ..contracts.connector import ReplyDecision, ReplyDecisionReason
 from .bridge import ConnectorRuntimeBridge
+from .interaction_text import render_interaction_notice
 
 
 NAPCAT_CONNECTOR_ID = "napcat.qq.main"
+QQ_REPLY_MENTION_ACTOR = "onebot_reply_mention_actor_v1"
+_QQ_MENTION_ACCOUNT = re.compile(r"[1-9][0-9]{0,19}")
+_QQ_REPLY_MENTION = re.compile(r"\A\[\[@qq:([1-9][0-9]{0,19})\]\][ \t]+")
+
+
+def qq_reply_mention_actor(target: ReplyTarget | None) -> str | None:
+    if target is None or target.adapter != NAPCAT_CONNECTOR_ID or target.address.get("scope") != "group":
+        return None
+    actor = target.metadata.get(QQ_REPLY_MENTION_ACTOR)
+    if isinstance(actor, str) and _QQ_MENTION_ACCOUNT.fullmatch(actor) and target.address.get("actor_id") == actor:
+        return actor
+    return None
+
+
+def qq_outbound_mention_part(account: str) -> PayloadPart:
+    return PayloadPart(
+        part_type=PayloadPartType.MENTION,
+        content=account,
+        metadata={"target_kind": "user", "external_id": account},
+    )
 
 
 class NapCatSettingsCorruptError(ValueError):
@@ -946,6 +971,20 @@ class NapCatQQConnector:
             },
         )
 
+    def reply_output_action(self, response: HubResponse) -> StandardOutputAction:
+        action = self.bridge.response_to_output_action(response)
+        actor = qq_reply_mention_actor(response.reply_target)
+        if response.kind != HubResponseKind.FINAL or actor is None or not action.payload_parts:
+            return action
+        first, *rest = action.payload_parts
+        if first.part_type != PayloadPartType.TEXT or first.content is None:
+            return action
+        match = _QQ_REPLY_MENTION.match(first.content)
+        if match is None or match[1] != actor or not self._meaningful_text(first.content[match.end():]):
+            return action
+        body = first.model_copy(update={"content": first.content[match.end():]})
+        return action.model_copy(update={"payload_parts": [qq_outbound_mention_part(actor), body, *rest]})
+
     def onebot_action_from_output(
         self,
         action: StandardOutputAction,
@@ -968,7 +1007,7 @@ class NapCatQQConnector:
             generated_tts_voice_parts
             if generated_tts_voice_parts
             and any(
-                part.part_type == PayloadPartType.TEXT
+                part.part_type in {PayloadPartType.TEXT, PayloadPartType.MENTION}
                 for part in action.payload_parts
             )
             else []
@@ -982,16 +1021,42 @@ class NapCatQQConnector:
             if part.part_id not in split_tts_voice_part_ids
         ]
         target = action.target.address
+        is_group = action.target.kind == StandardTargetKind.GROUP_SESSION
         upload_actions = [
             upload
             for part in message_parts
             for upload in self._file_upload_actions(action, target, part)
         ]
-        message = [
-            segment
-            for part in message_parts
-            for segment in self._output_part_segments(part)
-        ]
+        message = []
+        has_interaction_notice = False
+        mention_account: str | None = None
+        for part in message_parts:
+            if part.part_type == PayloadPartType.MENTION:
+                account = part.metadata.get("external_id")
+                if (not is_group or action.connector_id != self.connector_id
+                        or target.get("scope", "group") != "group"
+                        or not _QQ_MENTION_ACCOUNT.fullmatch(str(target.get("group_id") or ""))
+                        or part.metadata.get("target_kind") != "user"
+                        or not isinstance(account, str) or not _QQ_MENTION_ACCOUNT.fullmatch(account)
+                        or (part.content is not None and part.content != account)
+                        or (mention_account is not None and mention_account != account)):
+                    raise ValueError("beichen.qq.mention_target_invalid")
+                if mention_account is None:
+                    message.append({"type": "at", "data": {"qq": account}})
+                    mention_account = account
+                continue
+            message.extend(self._output_part_segments(part))
+            if action.output_type != OutputType.SHOW_UI_CARD or part.part_type != PayloadPartType.UI_EVENT:
+                continue
+            options = part.metadata.get("options")
+            notice = render_interaction_notice(
+                str(part.metadata.get("kind", "")),
+                str(part.metadata.get("interaction_id", "")),
+                options if isinstance(options, list) and all(isinstance(item, str) for item in options) else (),
+            )
+            if notice is not None:
+                has_interaction_notice = True
+                message.append({"type": "text", "data": {"text": notice}})
         if self.settings.reply.text_prefix:
             message.insert(
                 0,
@@ -1000,14 +1065,12 @@ class NapCatQQConnector:
                     "data": {"text": self.settings.reply.text_prefix},
                 },
             )
-        if (
-            self.settings.reply.at_sender_on_reply
-            and action.target.kind == StandardTargetKind.GROUP_SESSION
-            and target.get("actor_id")
-        ):
+        actor = str(target.get("actor_id") or "")
+        if (self.settings.reply.at_sender_on_reply and is_group
+                and mention_account is None and _QQ_MENTION_ACCOUNT.fullmatch(actor)):
             message.insert(
                 0,
-                {"type": "at", "data": {"qq": str(target["actor_id"])}},
+                {"type": "at", "data": {"qq": actor}},
             )
         if (
             self.settings.reply.quote_sender_on_reply
@@ -1023,12 +1086,13 @@ class NapCatQQConnector:
                     },
                 },
             )
+        # The persona's request and its controls share one platform receipt.
+        message_chunks = [message] if has_interaction_notice else self._split_message(
+            message, prefix_text=self.settings.reply.text_prefix or None,
+        )
         message_actions = [
             self._onebot_action_with_message(action, target, part)
-            for part in self._split_message(
-                message,
-                prefix_text=self.settings.reply.text_prefix or None,
-            )
+            for part in message_chunks
             if part
         ]
         tts_voice_actions = [
@@ -1749,6 +1813,8 @@ class NapCatQQConnector:
             return []
         if part.part_type == PayloadPartType.EMOJI:
             segment_type = str(part.metadata.get("segment_type") or "face")
+            if segment_type.strip().lower() == "at":
+                raise ValueError("beichen.qq.mention_requires_typed_payload")
             data = dict(part.metadata.get("data") or {})
             if part.content and "id" not in data:
                 data["id"] = part.content

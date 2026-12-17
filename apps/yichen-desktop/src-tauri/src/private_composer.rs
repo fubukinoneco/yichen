@@ -2,7 +2,7 @@
 //! never the private record. SQLite holds ciphertext; the OS key store holds its key.
 use std::path::Path;
 
-use crate::{DesktopIdentityState, DesktopLlmWorkbenchState};
+use crate::{DesktopIdentityState, DesktopLlmWorkbenchState, conversation_workbench::LocalSessionPin};
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, KeyInit, Payload},
@@ -30,6 +30,8 @@ pub(crate) struct Request {
     project: String,
     conversation: String,
     owner_epoch: u64,
+    #[serde(default)]
+    design: bool,
     action: Action,
 }
 #[derive(Deserialize)]
@@ -50,18 +52,20 @@ fn id(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+impl Request {
+    fn pin(&self) -> LocalSessionPin<'_> {
+        LocalSessionPin {
+            workspace: &self.workspace,
+            project: &self.project,
+            conversation: &self.conversation,
+            owner_epoch: self.owner_epoch,
+            design: self.design,
+        }
+    }
+}
+
 fn admitted(page: &Value, r: &Request) -> bool {
-    page["workspace_id"] == r.workspace
-        && page["pinned"].as_array().is_some_and(|rows| {
-            rows.len() == 1
-                && rows[0]["state"] == "open"
-                && rows[0]["capabilities"]["send"] == true
-                && rows[0]["session"]["authority"] == "workbench"
-                && rows[0]["session"]["source_workspace_id"] == r.workspace
-                && rows[0]["project_id"] == r.project
-                && rows[0]["session"]["conversation_id"] == r.conversation
-                && rows[0]["owner_epoch"] == r.owner_epoch
-        })
+    r.pin().verified(page).is_some_and(|row| row["capabilities"]["send"] == true)
 }
 
 fn cipher(
@@ -100,8 +104,9 @@ pub(crate) async fn desktop_private_composer(
         }
         let wb = app.state::<DesktopLlmWorkbenchState>();
         wb.ensure_person_active(&r.person)?;
-        let page = wb.native_conversation_request(&r.person, trace, crate::conversation_workbench::identity_payload(scope,
-            "conversation.framework.session.sidebar", json!({"pins":[{"project_id":r.project, "conversation_id":r.conversation, "owner_epoch":r.owner_epoch}]})))?;
+        let (operation, target) = r.pin().lookup();
+        let page = wb.native_conversation_request(&r.person, trace,
+            crate::conversation_workbench::identity_payload(scope, operation, target))?;
         if !admitted(&page, &r) { return Err(DENIED); }
         let identity = app.state::<DesktopIdentityState>();
         identity.check_interconnect_scope(scope)?;
@@ -279,6 +284,46 @@ mod tests {
     }
 
     #[test]
+    fn design_drafts_bind_the_exact_design_and_never_use_the_public_sidebar() {
+        let request = Request {
+            person: "owner".into(),
+            workspace: "w".into(),
+            project: "p".into(),
+            conversation: "c".into(),
+            owner_epoch: 2,
+            design: true,
+            action: Action::Read,
+        };
+        let (operation, query) = request.pin().lookup();
+        assert_eq!(operation, "conversation.framework.design.session");
+        assert_eq!(query, json!({"project_id":"p","conversation_id":"c","owner_epoch":2}));
+        let row = json!({
+            "logical_project":true, "target":{"kind":"workbench"}, "state":"open",
+            "capabilities":{"send":true}, "session":{"authority":"workbench","source_workspace_id":"w",
+                "conversation_id":"c"}, "project_id":"p", "owner_epoch":2
+        });
+        assert!(admitted(&row, &request));
+        assert!(!admitted(&json!({"workspace_id":"w","pinned":[row]}), &request));
+        for (path, value) in [
+            ("/logical_project", json!(false)),
+            ("/session/source_workspace_id", json!("elsewhere")),
+            ("/session/authority", json!("beichen")),
+            ("/project_id", json!("other")),
+            ("/session/conversation_id", json!("other")),
+            ("/owner_epoch", json!(3)),
+            ("/capabilities/send", json!(false)),
+            ("/state", json!("closed")),
+        ] {
+            let mut denied = row.clone();
+            *denied.pointer_mut(path).unwrap() = value;
+            assert!(!admitted(&denied, &request));
+        }
+        let ordinary = Request { design: false, ..request };
+        assert_eq!(ordinary.pin().lookup().0, "conversation.framework.session.sidebar");
+        assert!(!admitted(&row, &ordinary));
+    }
+
+    #[test]
     fn cold_ciphertext_revision_revoke_and_scoped_delete() {
         let scope = Request {
             person: "self".into(),
@@ -286,6 +331,7 @@ mod tests {
             project: "p".into(),
             conversation: "c".into(),
             owner_epoch: 4,
+            design: false,
             action: Action::Read,
         };
         let allowed = json!({"workspace_id":"w", "pinned":[{"state":"open","capabilities":{"send":true},

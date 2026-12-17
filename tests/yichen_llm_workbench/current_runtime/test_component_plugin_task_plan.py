@@ -3,13 +3,17 @@ from pathlib import Path
 from threading import Event
 from uuid import uuid4
 
-from core.conversation_framework.native_host import NATIVE_CALLBACK, NATIVE_INVOKE, NATIVE_ROUTE, PLUGIN_BUILTIN_PREVIEW
+import pytest
+
+from core.conversation_framework.native_host import NATIVE_CALLBACK, NATIVE_DIALOG_ROUTE, NATIVE_INVOKE, NATIVE_ROUTE, PLUGIN_BUILTIN_PREVIEW
 from core.conversation_framework.wire import FRAMEWORK_OPERATIONS
+from core.shared.official_cli_wire import OFFICIAL_CLI_PLUGIN_ID
 from core.yichen_llm_workbench.sidecar_protocol import SidecarHostGatewayError
 from core.yichen_llm_workbench.v2.plugins.manifest import MANIFEST_NAME
 
 from .current_kernel_fixture import current_kernel_fixture
 from .test_current_task_flow import proposal_response, response, task_state
+from .test_task_prepared_docking import PreparedNativePeer, native_draft_declaration
 from ..v2.test_plugin_extension_runtime import EXTENSION_ID, declaration, write_extension
 from ..v2.test_sidecar_runtime import _call
 
@@ -59,9 +63,12 @@ def test_builtin_inspiration_uses_normal_install_and_exact_native_first_open_wit
         assert _call(runtime, PLUGIN_BUILTIN_PREVIEW, {"request_id": uuid4().hex}).failure is not None
         assert native(PLUGIN_BUILTIN_PREVIEW, {"request_id": uuid4().hex, "path": "arbitrary"}).failure is not None
         assert not calls
+        catalog_before = plugin("list").completed
+        [default_plugin] = catalog_before["plugins"]
+        assert default_plugin["plugin_id"] == OFFICIAL_CLI_PLUGIN_ID and default_plugin["enabled"]
         preview = native(PLUGIN_BUILTIN_PREVIEW, {"request_id": uuid4().hex}).completed
         assert preview["plugin"]["install_source"] == "built_in" and not preview["plugin"]["enabled"]
-        assert plugin("list").completed["plugins"] == [], "preview cannot install"
+        assert plugin("list").completed == catalog_before, "preview cannot install"
         installed = plugin("import.commit", mutation_id=uuid4().hex, preview_id=preview["preview_id"],
                            expected_revision=preview["revision"]).completed
         assert installed["plugin"]["install_source"] == "built_in" and not installed["plugin"]["enabled"]
@@ -85,7 +92,8 @@ def test_builtin_inspiration_uses_normal_install_and_exact_native_first_open_wit
         reloaded.close()
 
 
-def test_component_task_uses_only_native_selected_material_and_original_report(tmp_path, monkeypatch):
+@pytest.mark.parametrize("with_task_draft", (False, True))
+def test_component_task_uses_only_native_selected_material_and_original_report(tmp_path, monkeypatch, with_task_draft):
     component = "yichen.inspiration_generator"
     surface = component + ".surface.main"
     mapping = None
@@ -97,13 +105,20 @@ def test_component_task_uses_only_native_selected_material_and_original_report(t
     seen = []
     observer_entered, release_observer = Event(), Event()
     delivered = []
+    draft_loan = draft_peer = draft_descriptor = None
+    draft_target = tmp_path / "inspiration-owner-draft.txt"
 
     def gateway(*, parent_request_id, operation, payload, timeout_seconds):
         nonlocal mapping
-        assert (parent_request_id, operation) == (NATIVE_ROUTE, NATIVE_CALLBACK)
+        if operation == "llm.workbench.private_tools.call":
+            assert draft_peer is not None
+            return draft_peer.request(parent_request_id=parent_request_id, operation=operation,
+                payload=payload, timeout_seconds=timeout_seconds)
         action = payload["action"]
         if action == "plugin.select-directory":
+            assert (parent_request_id, operation) == (NATIVE_DIALOG_ROUTE, NATIVE_CALLBACK)
             return {"path": str(sources)}
+        assert (parent_request_id, operation) == (NATIVE_ROUTE, NATIVE_CALLBACK)
         if action == "plugin.component-catalog":
             return {"components": {component: {"version": "0.1.9", "surfaces": [surface], "available": True, "generation": 1}}}
         if action == "plugin.component-open":
@@ -123,6 +138,10 @@ def test_component_task_uses_only_native_selected_material_and_original_report(t
     def respond(request):
         state = task_state(request)
         seen.append(state)
+        if draft_descriptor is not None and state["context"].get("yichen.plugin_material") and not state["history"]:
+            assert draft_descriptor in {tool["descriptor_ref"] for tool in state["tools"]}
+            return proposal_response({"kind": "progress", "proposal": {"summary": "Write the original Task draft",
+                "tool_call": {"descriptor_ref": draft_descriptor, "arguments": {"value": "original inspiration draft"}}}})
         return response("One original component result.")
 
     write_extension(sources, materials=True, dependencies=({"dependency_id": "component", "kind": "component",
@@ -172,7 +191,24 @@ def test_component_task_uses_only_native_selected_material_and_original_report(t
                                           "component_plugin_link": {**link, "instance_id": "other"}})
         assert stolen.failure is not None
         assert not seen
-        submitted = call(operation, {"caller_scope": caller, "task": task, "component_plugin_link": link})
+        envelope = {"caller_scope": caller, "task": task, "component_plugin_link": link}
+        if with_task_draft:
+            from core.yichen_llm_workbench.v2.task_tool_transport import NativeTaskToolLoan, PRIVATE_TOOL_REJECTED_BEFORE_ADOPTION
+            from ..v2.test_task_tool_prepare import declaration as legacy_private_declaration
+
+            def prepare_draft(declaration):
+                prepared = call("component.llm_workbench.private_tools.prepare",
+                    {"caller_scope": caller, "declaration": declaration})
+                return NativeTaskToolLoan.model_validate_json(json.dumps({"loan_id": "inspiration-draft",
+                    "declaration_sha256": prepared["declaration_sha256"], "packages": prepared["packages"]}))
+
+            legacy = prepare_draft(legacy_private_declaration()).model_dump(mode="json")
+            assert _call(runtime, operation, {**envelope, "tool_loan": legacy}).failure[0] == PRIVATE_TOOL_REJECTED_BEFORE_ADOPTION
+            draft_loan = prepare_draft(native_draft_declaration())
+            draft_descriptor = draft_loan.packages[0].profiles[0].descriptor_ref
+            draft_peer = PreparedNativePeer(draft_loan, draft_target)
+            envelope["tool_loan"] = draft_loan.model_dump(mode="json")
+        submitted = call(operation, envelope)
         original = fixture.kernel.coordinator.sessions()[0]
         assert submitted["admitted"] and original.done.wait(20)
         assert original.terminal_disposition.value == "completed", original.summary
@@ -184,6 +220,11 @@ def test_component_task_uses_only_native_selected_material_and_original_report(t
         assert delivered[0]["notices"][0]["label"] == "Original task settled"
         assert not release_observer.is_set(), "report pull cannot depend on a blocked observer"
         release_observer.set()
+        original.future.result(timeout=5)
+        if draft_peer is not None:
+            assert len(draft_peer.executions) == 1
+            assert draft_target.read_text(encoding="utf-8") == "original inspiration draft"
+            assert any(item["payload"]["kind"] == "release" for item in draft_peer.calls)
         assert EXTENSION_ID + "-material" in seen[0]["context"]["yichen.plugin_material"]
         assert "plugin_notices" not in fixture.kernel.journal.read(original.execution_id).events[-1].payload
         assert not any(EXTENSION_ID + "-material" in json.dumps(event.payload)
@@ -194,6 +235,7 @@ def test_component_task_uses_only_native_selected_material_and_original_report(t
         plain = next(item for item in fixture.kernel.coordinator.sessions() if item is not original)
         assert plain.done.wait(20)
         assert "yichen.plugin_material" not in seen[-1]["context"]
+        assert draft_descriptor not in {tool["descriptor_ref"] for tool in seen[-1]["tools"]}
         assert len(delivered) == 1
 
 

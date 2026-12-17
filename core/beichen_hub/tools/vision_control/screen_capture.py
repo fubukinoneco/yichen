@@ -12,7 +12,6 @@ from typing import Any
 from .targets import (
     VisionCaptureTargetUnavailableError,
     _user32 as _target_user32,
-    enumerate_capture_targets,
     physical_screen_coordinates,
     read_window_bounds,
     read_window_client_bounds,
@@ -35,7 +34,11 @@ BLACK_FRAME_SAMPLE_SIZE = (128, 128)
 BLACK_FRAME_PIXEL_MAX = 8
 BLACK_FRAME_DARK_RATIO = 0.995
 BLACK_FRAME_MEAN_MAX = 3.0
+MAX_WINDOW_CAPTURE_PIXELS = 32 * 1024 * 1024
 FIREFOX_WINDOW_CLASS = "MozillaWindowClass"
+MONITOR_DEFAULTTONULL = 0
+DWMWA_CLOAKED = 14
+WDA_NONE = 0
 PW_RENDERFULLCONTENT = 0x00000002
 DIB_RGB_COLORS = 0
 BI_RGB = 0
@@ -79,15 +82,20 @@ def available() -> bool:
     return SUPPORTED and Image is not None and ImageGrab is not None
 
 
-def _resize_scale(image: Any, target: tuple[int, int]) -> Any:
+def _fit_size(size: tuple[int, int], target: tuple[int, int]) -> tuple[int, int]:
     tw, th = target
-    ow, oh = image.size
+    ow, oh = size
     if ow <= 0 or oh <= 0:
-        return image
+        return size
     scale = min(tw / ow, th / oh, 1.0)
     if scale >= 1.0:
-        return image
-    return image.resize((max(1, round(ow * scale)), max(1, round(oh * scale))), Image.LANCZOS)
+        return size
+    return (max(1, round(ow * scale)), max(1, round(oh * scale)))
+
+
+def _resize_scale(image: Any, target: tuple[int, int]) -> Any:
+    size = _fit_size(image.size, target)
+    return image if size == image.size else image.resize(size, Image.LANCZOS)
 
 
 def _resolve_target(resolution: str) -> tuple[int, int]:
@@ -98,12 +106,11 @@ def _resolve_target(resolution: str) -> tuple[int, int]:
 
 def _is_pathological_black_frame(image: Any) -> bool:
     """Detect the near-zero native-window frames returned by broken backends."""
-    if image.size[0] <= 0 or image.size[1] <= 0:
-        return False
-    sample = image.convert("L")
+    size = _fit_size(image.size, BLACK_FRAME_SAMPLE_SIZE)
+    sample = image if size == image.size else image.resize(size, Image.BILINEAR, reducing_gap=2.0)
     try:
-        sample.thumbnail(BLACK_FRAME_SAMPLE_SIZE, Image.BILINEAR)
-        histogram = sample.histogram()
+        with sample.convert("L") as luminance:
+            histogram = luminance.histogram()
         total = sum(histogram)
         if total <= 0:
             return False
@@ -111,40 +118,42 @@ def _is_pathological_black_frame(image: Any) -> bool:
         mean = sum(value * count for value, count in enumerate(histogram)) / total
         return dark / total >= BLACK_FRAME_DARK_RATIO and mean <= BLACK_FRAME_MEAN_MAX
     finally:
-        sample.close()
+        if sample is not image:
+            sample.close()
 
 
-def _window_class_name(native_handle: int) -> str | None:
-    if MODULE_PLATFORM != "Windows":
-        return None
+def _window_class_name(native_handle: int, user32: Any) -> str | None:
     try:
-        user32 = ctypes.WinDLL("user32", use_last_error=True)
         get_class_name = user32.GetClassNameW
-        get_class_name.argtypes = [ctypes.c_void_p, wintypes.LPWSTR, ctypes.c_int]
-        get_class_name.restype = ctypes.c_int
         buffer = ctypes.create_unicode_buffer(256)
-        if get_class_name(ctypes.c_void_p(native_handle), buffer, len(buffer)) <= 0:
+        if get_class_name(native_handle, buffer, len(buffer)) <= 0:
             return None
         return buffer.value or None
     except (AttributeError, OSError, TypeError, ValueError):
         return None
 
 
-def _load_windows_capture_apis() -> tuple[Any, Any]:
-    return (
-        ctypes.WinDLL("user32", use_last_error=True),
-        ctypes.WinDLL("gdi32", use_last_error=True),
-    )
+def _load_dwm_window_attribute() -> Any:
+    read_attribute = ctypes.WinDLL("dwmapi").DwmGetWindowAttribute
+    read_attribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    read_attribute.restype = ctypes.c_long
+    return read_attribute
 
 
-def _configure_windows_capture_apis(user32: Any, gdi32: Any) -> None:
-    handle = ctypes.c_void_p
-    user32.GetDC.argtypes = [handle]
-    user32.GetDC.restype = handle
-    user32.ReleaseDC.argtypes = [handle, handle]
-    user32.ReleaseDC.restype = ctypes.c_int
-    user32.PrintWindow.argtypes = [handle, handle, wintypes.UINT]
+def _configure_window_capture_user32(user32: Any) -> None:
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    user32.MonitorFromWindow.restype = wintypes.HMONITOR
+    user32.GetWindowDisplayAffinity.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowDisplayAffinity.restype = wintypes.BOOL
+    user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
     user32.PrintWindow.restype = wintypes.BOOL
+
+
+def _load_window_capture_gdi32() -> Any:
+    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    handle = ctypes.c_void_p
     gdi32.CreateCompatibleDC.argtypes = [handle]
     gdi32.CreateCompatibleDC.restype = handle
     gdi32.CreateDIBSection.argtypes = [
@@ -158,18 +167,21 @@ def _configure_windows_capture_apis(user32: Any, gdi32: Any) -> None:
     gdi32.CreateDIBSection.restype = handle
     gdi32.SelectObject.argtypes = [handle, handle]
     gdi32.SelectObject.restype = handle
+    gdi32.GdiFlush.argtypes = []
+    gdi32.GdiFlush.restype = wintypes.BOOL
     gdi32.DeleteObject.argtypes = [handle]
     gdi32.DeleteObject.restype = wintypes.BOOL
     gdi32.DeleteDC.argtypes = [handle]
     gdi32.DeleteDC.restype = wintypes.BOOL
+    return gdi32
 
 
 def _handle_value(value: Any) -> int:
     return int(getattr(value, "value", value) or 0)
 
 
-def _capture_window_with_print_window(window_target: dict[str, Any]) -> Any | None:
-    """Capture Firefox's composited surface without changing its window state."""
+def _capture_window_with_print_window(window_target: dict[str, Any], user32: Any) -> Any | None:
+    """Render the selected HWND into a private bitmap, not a screen DC."""
     if MODULE_PLATFORM != "Windows" or Image is None:
         return None
     try:
@@ -179,21 +191,16 @@ def _capture_window_with_print_window(window_target: dict[str, Any]) -> Any | No
         height = int(bounds["height"])
     except (KeyError, TypeError, ValueError):
         return None
-    if native_handle <= 0 or width <= 0 or height <= 0:
+    if native_handle <= 0 or width <= 0 or height <= 0 or width * height > MAX_WINDOW_CAPTURE_PIXELS:
         return None
 
-    screen_dc: Any = None
     memory_dc: Any = None
     bitmap: Any = None
     previous_bitmap: Any = None
     selected = False
     try:
-        user32, gdi32 = _load_windows_capture_apis()
-        _configure_windows_capture_apis(user32, gdi32)
-        screen_dc = user32.GetDC(None)
-        if _handle_value(screen_dc) == 0:
-            return None
-        memory_dc = gdi32.CreateCompatibleDC(screen_dc)
+        gdi32 = _load_window_capture_gdi32()
+        memory_dc = gdi32.CreateCompatibleDC(None)
         if _handle_value(memory_dc) == 0:
             return None
 
@@ -219,11 +226,11 @@ def _capture_window_with_print_window(window_target: dict[str, Any]) -> Any | No
         if _handle_value(previous_bitmap) in (0, HGDI_ERROR):
             return None
         selected = True
-        if not user32.PrintWindow(
-            ctypes.c_void_p(native_handle), memory_dc, PW_RENDERFULLCONTENT
-        ):
+        raw_size = width * height * 4
+        ctypes.memset(bits, 0, raw_size)
+        if not user32.PrintWindow(native_handle, memory_dc, PW_RENDERFULLCONTENT) or not gdi32.GdiFlush():
             return None
-        raw = ctypes.string_at(bits, width * height * 4)
+        raw = ctypes.string_at(bits, raw_size)
         return Image.frombytes(
             "RGB", (width, height), raw, "raw", "BGRX", width * 4, 1
         )
@@ -245,79 +252,14 @@ def _capture_window_with_print_window(window_target: dict[str, Any]) -> Any | No
                 gdi32.DeleteDC(memory_dc)
             except (AttributeError, OSError, TypeError, ValueError):
                 pass
-        if _handle_value(screen_dc):
-            try:
-                user32.ReleaseDC(None, screen_dc)
-            except (AttributeError, OSError, TypeError, ValueError):
-                pass
 
 
-def _validated_window_target(
-    original: dict[str, Any],
-    target_id: str | None,
-) -> dict[str, Any]:
-    try:
-        current = resolve_capture_target("window", target_id)
-    except Exception as exc:
-        raise VisionCaptureUnavailableError("vision_control.capture_target_changed") from exc
-    if (
-        current.get("target_id") != original.get("target_id")
-        or current.get("native_handle") != original.get("native_handle")
-        or current.get("process_id") != original.get("process_id")
-    ):
-        raise VisionCaptureUnavailableError("vision_control.capture_target_changed")
-    return current
-
-
-def _virtual_display_bounds() -> dict[str, int]:
-    displays = enumerate_capture_targets(include_windows=False).get("displays", [])
-    valid = [
-        item["bounds"]
-        for item in displays
-        if isinstance(item.get("bounds"), dict)
-        and int(item["bounds"].get("width", 0)) > 0
-        and int(item["bounds"].get("height", 0)) > 0
-    ]
-    if not valid:
-        raise VisionCaptureUnavailableError("vision_control.capture_displays_unavailable")
-    left = min(int(bounds["x"]) for bounds in valid)
-    top = min(int(bounds["y"]) for bounds in valid)
-    right = max(int(bounds["x"]) + int(bounds["width"]) for bounds in valid)
-    bottom = max(int(bounds["y"]) + int(bounds["height"]) for bounds in valid)
-    return {"x": left, "y": top, "width": right - left, "height": bottom - top}
-
-
-def _intersection(
-    first: dict[str, int],
-    second: dict[str, int],
-) -> dict[str, int] | None:
-    left = max(int(first["x"]), int(second["x"]))
-    top = max(int(first["y"]), int(second["y"]))
-    right = min(
-        int(first["x"]) + int(first["width"]),
-        int(second["x"]) + int(second["width"]),
-    )
-    bottom = min(
-        int(first["y"]) + int(first["height"]),
-        int(second["y"]) + int(second["height"]),
-    )
-    if right <= left or bottom <= top:
-        return None
-    return {"x": left, "y": top, "width": right - left, "height": bottom - top}
-
-
-def _checked_window_geometry(
-    target: dict[str, Any], user32: Any, client_bounds: dict[str, int] | None = None,
-) -> None:
+def _checked_window_geometry(target: dict[str, Any], user32: Any) -> None:
     handle = target["native_handle"]
     try:
         unchanged = (
             read_window_process_id(handle, user32) == target["process_id"]
             and read_window_bounds(handle, user32) == target["bounds"]
-            and (
-                client_bounds is None
-                or read_window_client_bounds(handle, user32) == client_bounds
-            )
         )
     except VisionCaptureTargetUnavailableError:
         unchanged = False
@@ -325,47 +267,72 @@ def _checked_window_geometry(
         raise VisionCaptureUnavailableError("vision_control.capture_target_changed")
 
 
-def _client_capture_bounds(target: dict[str, Any], user32: Any) -> dict[str, int] | None:
+def _check_window_capture_access(handle: int, user32: Any, read_attribute: Any) -> None:
+    if not user32.MonitorFromWindow(handle, MONITOR_DEFAULTTONULL):
+        raise VisionCaptureUnavailableError("vision_control.capture_window_not_visible")
+    cloaked = wintypes.DWORD(0xFFFFFFFF)
+    if read_attribute(handle, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) != 0:
+        raise VisionCaptureUnavailableError("vision_control.capture_window_unavailable")
+    if cloaked.value:
+        raise VisionCaptureUnavailableError("vision_control.capture_window_not_visible")
+    # Unknown affinity is not permission to collect pixels via a different capture path.
+    affinity = wintypes.DWORD(0xFFFFFFFF)
+    if not user32.GetWindowDisplayAffinity(handle, ctypes.byref(affinity)):
+        raise VisionCaptureUnavailableError("vision_control.capture_window_unavailable")
+    if affinity.value != WDA_NONE:
+        raise VisionCaptureUnavailableError("vision_control.capture_window_protected")
+
+
+def _window_client_bounds(target: dict[str, Any], user32: Any) -> dict[str, int] | None:
     try:
-        bounds = read_window_client_bounds(target["native_handle"], user32)
+        return read_window_client_bounds(target["native_handle"], user32)
     except VisionCaptureTargetUnavailableError:
         return None
-    return bounds if _intersection(bounds, target["bounds"]) == bounds else None
 
 
-def _capture_window_bounds_fallback(window_target: dict[str, Any]) -> Any:
-    bounds = window_target["bounds"]
-    visible = _intersection(bounds, _virtual_display_bounds())
-    if visible is None:
-        raise VisionCaptureUnavailableError("vision_control.capture_window_not_visible")
-    visible_grab = ImageGrab.grab(
-        bbox=(
-            visible["x"],
-            visible["y"],
-            visible["x"] + visible["width"],
-            visible["y"] + visible["height"],
-        ),
-        all_screens=True,
-    )
+def _capture_bound_window(target: dict[str, Any]) -> tuple[Any, dict[str, int] | None]:
+    user32 = _target_user32()
+    _configure_window_capture_user32(user32)
+    read_attribute = _load_dwm_window_attribute()
+    handle = target["native_handle"]
+    bounds = target["bounds"]
+    _checked_window_geometry(target, user32)
+    _check_window_capture_access(handle, user32, read_attribute)
+    prefer_client = _window_class_name(handle, user32) != FIREFOX_WINDOW_CLASS
+    client = _window_client_bounds(target, user32) if prefer_client else None
+    crop_box = None
+    if client is not None:
+        left = client["x"] - bounds["x"]
+        top = client["y"] - bounds["y"]
+        right = left + client["width"]
+        bottom = top + client["height"]
+        if not (0 <= left < right <= bounds["width"] and 0 <= top < bottom <= bounds["height"]):
+            raise VisionCaptureUnavailableError("vision_control.capture_bounds_mismatch")
+        if client != bounds:
+            crop_box = (left, top, right, bottom)
+
+    # Pillow's HWND grab uses GetDC/BitBlt; only PrintWindow renders into this private bitmap.
+    grab = _capture_window_with_print_window(target, user32)
+    if grab is None:
+        raise VisionCaptureUnavailableError("vision_control.capture_window_unavailable")
     try:
-        frame = Image.new("RGB", (int(bounds["width"]), int(bounds["height"])), (0, 0, 0))
-        try:
-            visible_rgb = visible_grab.convert("RGB")
-            try:
-                if visible_rgb.size != (visible["width"], visible["height"]):
-                    raise VisionCaptureUnavailableError("vision_control.capture_bounds_mismatch")
-                frame.paste(
-                    visible_rgb,
-                    (visible["x"] - int(bounds["x"]), visible["y"] - int(bounds["y"])),
-                )
-                return frame
-            finally:
-                visible_rgb.close()
-        except Exception:
-            frame.close()
-            raise
+        _checked_window_geometry(target, user32)
+        if prefer_client and _window_client_bounds(target, user32) != client:
+            raise VisionCaptureUnavailableError("vision_control.capture_target_changed")
+        _check_window_capture_access(handle, user32, read_attribute)
+        if grab.size != (bounds["width"], bounds["height"]):
+            raise VisionCaptureUnavailableError("vision_control.capture_bounds_mismatch")
+        if crop_box is not None:
+            cropped = grab.crop(crop_box)
+            grab.close()
+            grab = cropped
+        if _is_pathological_black_frame(grab):
+            raise VisionCaptureUnavailableError("vision_control.capture_window_unavailable")
+        frame, grab = grab, None
+        return frame, client
     finally:
-        visible_grab.close()
+        if grab is not None:
+            grab.close()
 
 
 @physical_screen_coordinates()
@@ -385,36 +352,12 @@ def capture_target_png(
     target = _resolve_target(resolution) if resolution is not None else target
     capture_started = time.perf_counter() if timings is not None else None
     capture_target = resolve_capture_target(target_kind, target_id)
-    effective_target = capture_target
     grab = None
     scaled = None
     client_bounds = None
     try:
         if target_kind == "window":
-            user32 = _target_user32()
-            is_firefox = _window_class_name(capture_target["native_handle"]) == FIREFOX_WINDOW_CLASS
-            if is_firefox:
-                effective_target = _validated_window_target(capture_target, target_id)
-                grab = _capture_window_with_print_window(effective_target)
-            else:
-                _checked_window_geometry(capture_target, user32)
-                client_bounds = _client_capture_bounds(capture_target, user32)
-                if client_bounds is not None:
-                    grab = ImageGrab.grab(window=capture_target["native_handle"])
-                    # Pillow can size this grab in the target's own DPI context.
-                    # Do not assume a size mismatch is a uniform scale rather than a crop.
-                    if grab.size != (client_bounds["width"], client_bounds["height"]):
-                        grab.close()
-                        grab = None
-            if grab is None or _is_pathological_black_frame(grab):
-                if grab is not None:
-                    grab.close()
-                    grab = None
-                if not is_firefox:
-                    effective_target = _validated_window_target(capture_target, target_id)
-                client_bounds = None
-                grab = _capture_window_bounds_fallback(effective_target)
-            _checked_window_geometry(effective_target, user32, client_bounds)
+            grab, client_bounds = _capture_bound_window(capture_target)
         else:
             bounds = capture_target["bounds"]
             grab = ImageGrab.grab(
@@ -426,7 +369,7 @@ def capture_target_png(
                 ),
                 all_screens=True,
             )
-        frame_bounds = client_bounds if client_bounds is not None else effective_target["bounds"]
+        frame_bounds = client_bounds if client_bounds is not None else capture_target["bounds"]
         if grab.size != (frame_bounds["width"], frame_bounds["height"]):
             raise VisionCaptureUnavailableError("vision_control.capture_bounds_mismatch")
         encoding_started = time.perf_counter() if timings is not None else None
@@ -439,11 +382,11 @@ def capture_target_png(
         if metadata is not None:
             # Preserve the target used for these pixels, not a later enumeration.
             snapshot_target = {
-                key: effective_target[key]
+                key: capture_target[key]
                 for key in ("kind", "target_id", "native_handle", "process_id")
-                if key in effective_target
+                if key in capture_target
             }
-            snapshot_target["bounds"] = dict(effective_target["bounds"])
+            snapshot_target["bounds"] = dict(capture_target["bounds"])
             snapshot_target["frame_geometry"] = (
                 {"kind": "client", "bounds": client_bounds}
                 if client_bounds is not None else {"kind": "bounds"}

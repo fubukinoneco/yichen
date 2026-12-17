@@ -141,11 +141,12 @@ $forbiddenPersistentPath = @($contents | Where-Object {
         $nativeCpuDependencies.Files.Contains($_.FullName) -or $nativeCpuDependencies.Directories.Contains($_.FullName)
     )
     foreach ($segment in @($relative -split '[\\/]')) {
+        $normalized = $segment.TrimEnd([char[]]'. ')
         if (
-            $segment.Equals("runtime_state", [System.StringComparison]::OrdinalIgnoreCase) -or
-            $segment.TrimEnd([char[]]'. ').Equals("resource-data", [System.StringComparison]::OrdinalIgnoreCase) -or
+            $normalized -in @("runtime_state", "resource-data", ".secrets", ".minisign", ".ssh", ".gnupg") -or
+            $normalized -match '\.(key|pfx|p12|jks|keystore|yid)$' -or
             (
-                $segment.Equals("data", [System.StringComparison]::OrdinalIgnoreCase) -and
+                $normalized.Equals("data", [System.StringComparison]::OrdinalIgnoreCase) -and
                 -not ($isVerifiedOcrDependency -or $isVerifiedCpuDependency)
             )
         ) {
@@ -246,7 +247,7 @@ foreach ($forbiddenPackage in @("core\beichen_hub", "core\llm_core", "sherpa_onn
         throw "LLM workbench runtime contains a forbidden package: $forbiddenPackage"
     }
 }
-$textExtensions = @(".cfg", ".conf", ".ini", ".json", ".md", ".ps1", ".py", ".txt", ".toml", ".yaml", ".yml")
+$textExtensions = @(".cfg", ".conf", ".ini", ".json", ".md", ".ps1", ".py", ".txt", ".toml", ".yaml", ".yml", ".pem")
 $secretPatterns = @(
     '-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----',
     '(?i)\bsk-[A-Za-z0-9_-]{16,}\b',
@@ -256,19 +257,22 @@ $secretPatterns = @(
     '(?i)\b[A-Z]:\\yichen(?:\\|$)'
 )
 foreach ($file in $contents | Where-Object { -not $_.PSIsContainer }) {
+    if ($file.Extension -eq ".pem" -and $file.Length -gt 8MB) {
+        throw "Release certificate bundle exceeds the inspection limit: $($file.FullName.Substring($candidateRoot.Length + 1))"
+    }
     if ($file.Length -gt 8MB -or $textExtensions -notcontains $file.Extension.ToLowerInvariant()) {
         continue
     }
-    if (
+    if ($file.Extension -ne ".pem" -and (
         ($VerifiedOcrRuntime -and $file.FullName.StartsWith($verifiedPythonRuntimePrefix, [System.StringComparison]::OrdinalIgnoreCase)) -or
         ($null -ne $nativeCpuDependencies -and $nativeCpuDependencies.Files.Contains($file.FullName))
-    ) {
+    )) {
         continue
     }
     try {
         $content = [System.IO.File]::ReadAllText($file.FullName)
     } catch {
-        continue
+        throw "Release text could not be checked: $($file.FullName.Substring($candidateRoot.Length + 1))"
     }
     foreach ($pattern in $secretPatterns) {
         if ($content -match $pattern) {

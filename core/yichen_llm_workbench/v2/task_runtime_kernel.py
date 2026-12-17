@@ -467,11 +467,11 @@ class CurrentTaskProductionKernel:
     def discard_interactive_spec(self, spec):
         if spec.materialized_execution_id is not None:
             self._provider_runtime_host.release_managed_inputs(spec.materialized_execution_id)
-        if spec.parent_execution_id is None and spec.furnace_snapshot is not None:
+        if (spec.parent_execution_id is None or spec.cli_harness) and spec.furnace_snapshot is not None:
             self._furnace.release(spec.furnace_snapshot)
 
     def _bind_furnace(self, *, kind, scope_id, routes, parent_id=None, review_proof=None, review_deadline_ns=None,
-                      catalog_generation=None):
+                      catalog_generation=None, tool_image_research=False):
         if self._furnace is None:
             return None
         from .furnace_client import FurnaceTransportError
@@ -486,7 +486,8 @@ class CurrentTaskProductionKernel:
         return self._furnace.bind(kind=kind, scope_id=scope_id, parent_id=parent_id,
             catalog_generation=revision, furnace_generation=generation,
             routes=((values.private_route_binding.channel_id, values.private_route_binding.model_id, operation)
-                    for values, operation in routes), review_proof=review_proof, review_deadline_ns=review_deadline_ns)
+                    for values, operation in routes), review_proof=review_proof, review_deadline_ns=review_deadline_ns,
+            **({"tool_image_research": True} if tool_image_research else {}))
 
     def _release_furnace_snapshot(self, execution_id):
         with self._dispatch_lock:
@@ -566,6 +567,7 @@ class CurrentTaskProductionKernel:
         self.browser_sequence_transport = browser_transport
 
     def dispatch_interactive(self, binding, operation, request):
+        from core.shared.official_cli_wire import private_cli_option
         from .agent_runtime.contracts import ConversationRequest, InteractiveBinding, InteractiveError, MODEL_OPTIONS, TURN_OPERATIONS
         from .model_options import APPROVAL_REVIEW_ONLY
 
@@ -602,15 +604,85 @@ class CurrentTaskProductionKernel:
                                 "definition_fingerprint": route.definition_fingerprint,
                             })
                             item.update(limits.context_metadata())
-                allowed = {item["model_option_ref"] for item in options}
-                return {"options": options, "settings_revision": catalog.settings_revision,
-                    "catalog_revision": catalog.catalog_revision, "default_model_option_ref": (
-                        settings.default_main_model_ref if settings.default_main_model_ref in allowed else None)}
+            allowed = {item["model_option_ref"] for item in options}
+            options.extend(private_cli_option(cli_id, label) for cli_id, label in self._interactive_cli_options(binding).items())
+            return {"options": options, "settings_revision": catalog.settings_revision,
+                "catalog_revision": catalog.catalog_revision, "default_model_option_ref": (
+                    settings.default_main_model_ref if settings.default_main_model_ref in allowed else None)}
         action = operation.removeprefix("llm.interactive.")
         return runtime.dispatch(binding, action.removeprefix("turn."), request)
 
+    def _interactive_cli_options(self, binding):
+        from core.shared.official_cli_wire import CLI_MODEL_PREFIX, CLI_MODEL_REFS
+        from .furnace_client import FurnaceTransportError
+
+        if self._furnace is None or not any(ref in binding.model_refs for ref in CLI_MODEL_REFS):
+            return {}
+        try:
+            options, _ = self._furnace.cli_options()
+        except FurnaceTransportError:
+            return {}  # A disconnected optional harness must not hide ordinary models.
+        return {cli_id: label for cli_id, label in options.items()
+                if (ref := CLI_MODEL_PREFIX + cli_id) in binding.model_refs
+                and self._interactive_runtime.authorized(binding, "model_options", ref) is True}
+
+    def _freeze_interactive_cli(self, binding, model_ref, cli_id, turn_id, *, sponsor_spec, root_spec):
+        from core.shared.official_cli_wire import CLI_BRIDGE_SECONDS
+        from .agent_runtime.codec import InteractiveCodec
+        from .agent_runtime.contracts import InteractiveError
+        from .agent_runtime.runtime import InteractiveTurnSpec
+        from .contracts import BudgetVector
+        from .furnace_client import FurnaceTransportError
+        from .task_runtime_budget import RuntimeBudgetConflict, derive_child_policy
+
+        if (model_ref not in binding.model_refs
+                or self._interactive_runtime.authorized(binding, "model", model_ref) is not True):
+            raise InteractiveError("llm.interactive.model_denied")
+        if binding.child is not None and (sponsor_spec is None or root_spec is None or model_ref not in root_spec.child_model_refs):
+            raise InteractiveError("llm.interactive.model_denied")
+        if binding.open_sequence_skill is not None:
+            raise InteractiveError("llm.interactive.cli_child_inputs_unsupported")
+        if self._furnace is None:
+            raise InteractiveError("llm.interactive.model_unavailable")
+        execution_id = "interactive-" + turn_id
+        registry = self.configuration.tool_registry
+        policy = self.configuration.budget_policy
+        child_tranche = None
+        if root_spec is not None:
+            # One harness dispatch, not the provider/tool/provider child cycle.
+            # The extra ten seconds cover the bounded mailbox calls and cancellation proof.
+            lease_ms = (CLI_BRIDGE_SECONDS + 10) * 1000
+            child_tranche = BudgetVector(wall_time_ms=lease_ms, active_time_ms=lease_ms, child_lease_ms=lease_ms)
+            try:
+                policy = derive_child_policy(root_spec.budget_policy, child_tranche, allowed_tool_refs=())
+            except RuntimeBudgetConflict:
+                raise InteractiveError("llm.interactive.child_budget_unavailable") from None
+        envelope = registry.freeze_task_envelope(TaskToolEnvelopeRequest(
+            created_by_controller=True, execution_id=execution_id, generation=1,
+            management_registry_sha256=registry.management_snapshot.registry_sha256,
+            allowed_tool_refs=(), allowed_capability_refs=(), allowed_permission_refs=(),
+            policy_ref="policy:workbench.interactive", frozen_at_unix_ms=self._clock(),
+        ))
+        try:
+            options, generation = self._furnace.cli_options()
+            if cli_id not in options:
+                raise InteractiveError("llm.interactive.model_unavailable")
+            snapshot = self._furnace.bind_cli(cli_id=cli_id, scope_id=execution_id + "-" + uuid4().hex,
+                parent_id=binding.conversation_id, furnace_generation=generation)
+        except FurnaceTransportError:
+            raise InteractiveError("llm.interactive.model_unavailable") from None
+        return InteractiveTurnSpec(execution_id, model_ref, {}, None, None, policy, envelope, None, 0,
+            InteractiveCodec((), native=False, responses=False, structured=False),
+            parent_execution_id=None if sponsor_spec is None else sponsor_spec.execution_id,
+            child_slot_limit=0 if root_spec is None else root_spec.child_slot_limit, child_tranche=child_tranche,
+            without_plugins=True, furnace_snapshot=snapshot, cli_harness=True)
+
+    def execute_interactive_cli(self, spec, attempt_id, prompt, *, current):
+        return self._furnace.run_cli(spec.furnace_snapshot, attempt_id, prompt, current=current)
+
     def freeze_interactive_turn(self, binding, model_ref, turn_id, *, sponsor_spec=None, root_spec=None,
                                 without_plugins=False):
+        from core.shared.official_cli_wire import CLI_MODEL_PREFIX, cli_model_id
         from core.shared.sequence_skill_wire import SKILL_READ_DESCRIPTOR_REF
         from core.conversation_framework.tools import AGENT_DESCRIPTOR_REF, PLUGIN_SKILL_DESCRIPTOR_REF
         from .agent_runtime.browser_capture import is_conversation_browser_capture, supports_browser_capture
@@ -625,6 +697,9 @@ class CurrentTaskProductionKernel:
         from .task_runtime_budget import derive_child_policy
         from .tools.web import WEB_OPEN_DESCRIPTOR_REF
 
+        if (cli_id := cli_model_id(model_ref)) is not None:
+            return self._freeze_interactive_cli(binding, model_ref, cli_id, turn_id,
+                                                sponsor_spec=sponsor_spec, root_spec=root_spec)
         with self._provider_config_lock:
             if root_spec is None and self._provider_catalog_identity is not None:
                 self._provider_catalog_authority.require_published(self._provider_catalog_identity)
@@ -683,7 +758,7 @@ class CurrentTaskProductionKernel:
             plugin_material, plugin_snapshot = split_material(material)
             descriptors = tuple(item for item in eligible_tool_descriptors(catalog, policy)
                 if item.descriptor_ref in binding.tool_refs and (not is_conversation_browser_capture(item.descriptor_ref)
-                    or supports_browser_capture(channel, physical.model_id))
+                    or supports_browser_capture(channel, physical.model_id, furnace=self._furnace is not None))
                 and (item.descriptor_ref != PLUGIN_SKILL_DESCRIPTOR_REF or plugin_material[1]))
             web_body = self._current_tool_runtime._web_body_tool
             if (web_body is not None and WEB_OPEN_DESCRIPTOR_REF in {item.descriptor_ref for item in descriptors}
@@ -732,6 +807,13 @@ class CurrentTaskProductionKernel:
             children = ({ref: selectable[ref] for ref in settings.allowed_child_model_refs
                          if ref in selectable and ref in binding.model_refs} if root_spec is None else dict(root_spec.child_provider_routes))
             child_slots = settings.child_slots_per_main if root_spec is None else root_spec.child_slot_limit
+            child_refs = tuple(children) if root_spec is None else root_spec.child_model_refs
+            child_cli_options = ()
+            if (root_spec is None and child_slots > 0
+                    and any(item.descriptor_ref == AGENT_DESCRIPTOR_REF for item in model_descriptors)):
+                child_cli_options = tuple((CLI_MODEL_PREFIX + cli_id, label)
+                                          for cli_id, label in self._interactive_cli_options(binding).items())
+                child_refs += tuple(ref for ref, _ in child_cli_options)
             read_notes = binding.read_child_model_notes
             child_notes = ()
             if (read_notes is not None and binding.child is None and child_slots > 0 and children
@@ -756,13 +838,13 @@ class CurrentTaskProductionKernel:
                     role=role, plugin_material=plugin_material),
                 parent_execution_id=None if sponsor_spec is None else sponsor_spec.execution_id,
                 child_slot_limit=child_slots,
-                child_model_refs=tuple(children),
+                child_model_refs=child_refs,
                 child_tranche=child_tranche, plugin_mcp_bundle=plugin_mcp, context_limits=limits,
                 without_plugins=without_plugins, plugin_snapshot=plugin_snapshot,
                 furnace_snapshot=snapshot, child_provider_routes=tuple(children.items()),
                 material_owner=getattr(material, "loan", None),
                 budget_root_identity=None if root_spec is None else root_spec.agent_owner.identity.as_ref(),
-                child_model_notes=child_notes)
+                child_model_notes=child_notes, child_cli_options=child_cli_options)
 
     def admit_interactive_effects(self, turn):
         from .task_runtime_budget import RuntimeBudgetState
@@ -784,12 +866,13 @@ class CurrentTaskProductionKernel:
         owner.publish(expected=owner.snapshot().version, command_id="initialize", update=RuntimeTaskUpdate(
             budget=RuntimeValueRef("budget-0", RuntimeBudgetState.initial(spec.budget_policy))))
         with self._dispatch_lock:
-            self._admitted_routes[turn.execution_id] = tuple(spec.route.items())
-            self._admitted_provider_routes[turn.execution_id] = spec.provider_registration, spec.channel
+            if not spec.cli_harness:
+                self._admitted_routes[turn.execution_id] = tuple(spec.route.items())
+                self._admitted_provider_routes[turn.execution_id] = spec.provider_registration, spec.channel
             self._interactive_effect_bindings[turn.execution_id] = turn
             if spec.furnace_snapshot is not None:
                 self._admitted_furnace[turn.execution_id] = spec.furnace_snapshot
-                if turn.binding.child is None:
+                if turn.binding.child is None or spec.cli_harness:
                     self._owned_furnace[turn.execution_id] = spec.furnace_snapshot
         if spec.agent_owner is not None:
             self._current_tool_runtime.bind_task(owner=owner, envelope=spec.envelope, agent_owner=spec.agent_owner,
@@ -1021,6 +1104,30 @@ class CurrentTaskProductionKernel:
             return ""
         return attachment.monitor_alerts(session.execution_id)
 
+    def _current_task_image_loan(self, session):
+        if self.coordinator.get(session.execution_id) is not session:
+            return None
+        with self._dispatch_lock:
+            attachment = self._task_tool_attachments.get(session.spec.root_execution_id)
+        if (attachment is None or attachment.take_image is None or session.spec.caller != attachment.caller
+                or not session.owner.snapshot().accepts_successor_work):
+            return None
+        return attachment
+
+    def take_current_tool_image(self, session, attempt_ref):
+        attachment = self._current_task_image_loan(session)
+        return attachment.take_image(session.execution_id, attempt_ref) if attachment is not None else None
+
+    def record_current_tool_image_receipt(self, session, receipt):
+        attachment = self._current_task_image_loan(session)
+        if attachment is None or receipt["execution_id"] != session.execution_id:
+            raise ValueError("tool image receipt no longer belongs to an active task loan")
+        attachment.record_image_receipt(receipt)
+
+    def task_tool_image_uses_furnace(self, session):
+        snapshot = self._admitted_furnace.get(session.execution_id)
+        return snapshot is not None and getattr(snapshot, "tool_image_research", False)
+
     @contextmanager
     def _input_admission_scope(self, execution_id, origin, request):
         if getattr(self._input_admission, "binding", None) is not None:
@@ -1211,9 +1318,11 @@ class CurrentTaskProductionKernel:
                 model_options=child_refs, capability_options=capabilities) if maximum_children else None,
         )
         child_routes = {ref: current_routes[ref] for ref in child_refs if ref in current_routes} if parent is None else {}
+        native_tool_images_allowed = attachment is not None and attachment.take_image is not None
         if parent is None:
             snapshot = self._bind_furnace(kind="task", scope_id=execution_id,
-                routes=((row, Operation.CHAT) for row in (registration, *(item[0] for item in child_routes.values()))))
+                routes=((row, Operation.CHAT) for row in (registration, *(item[0] for item in child_routes.values()))),
+                **({"tool_image_research": True} if native_tool_images_allowed else {}))
             if snapshot is not None:
                 self._owned_furnace[execution_id] = snapshot
         else:
@@ -1233,6 +1342,7 @@ class CurrentTaskProductionKernel:
             tool_attachment_metadata=attachment.metadata if attachment is not None and parent is None else None,
             plugin_plan=plugin_plan,
             installed_sequence_skill=installed_skill if parent is None else None,
+            native_tool_images_allowed=native_tool_images_allowed,
             child_tranche=fixed_current_child_tranche(
                 policy or self.configuration.budget_policy,
                 allowed_tool_refs=envelope.descriptor_refs,

@@ -104,6 +104,26 @@ def test_cli_refuses_ambiguous_or_implicit_version_mutation(arguments):
     assert error.value.code == 2
 
 
+@pytest.mark.parametrize("mismatch", ["host", "component"])
+def test_source_version_gate_rejects_stale_bundled_inspiration(monkeypatch, mismatch):
+    version = source.read_json(ROOT / "package.json")["version"]
+    manifest = ROOT / "components/system/yichen.inspiration_generator/workbench-plugin/yichen-plugin.json"
+    original = source.read_json
+
+    def read_json(path):
+        data = original(path)
+        if path == manifest:
+            if mismatch == "host":
+                data["compatible_host_versions"] = [version, "0.0.0"]
+            else:
+                data["dependencies"][0]["version"] = "0.0.0"
+        return data
+
+    monkeypatch.setattr(source, "read_json", read_json)
+    with pytest.raises(ValueError, match="release.version_mismatch:.*workbench-plugin/yichen-plugin"):
+        source.check_version(ROOT, version)
+
+
 @pytest.mark.parametrize(("package", "label"), [
     ("beichen_hub", "beichen_sidecar"), ("yichen_llm_workbench", "llm_workbench_sidecar"),
 ])

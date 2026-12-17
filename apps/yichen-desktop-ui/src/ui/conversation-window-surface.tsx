@@ -9,6 +9,7 @@ import { PersonalConversationSurface, readDirectory } from "../modules/conversat
 import { NativeConversationBrowser } from "../modules/conversation/native-conversation-browser.js";
 import { RemoteBeichenConversation } from "../modules/conversation/remote-beichen-conversation.js";
 import { createSessionMutationLedger, UnifiedConversation, type RenderEmbeddedConversationSessions, type UnifiedConversationSource } from "../modules/conversation/unified-conversation.js";
+import type { ConversationSidebarParent } from "../modules/conversation/conversation-sidebar.js";
 import type { ConversationProjectionObserver } from "../modules/conversation/projection-target.js";
 import type {
   ConversationVisibleObserver,
@@ -97,9 +98,10 @@ function NormalConversationWindowSurface(props: ConversationWindowSurfaceProps) 
     assistantAvatar={aiConversation.state.assistantAvatar}
     onRefreshAiAppearance={aiConversation.onRefreshAppearance}
     beichenEnabled={nativeEnabled}
-    beichenConversation={(conversationActive) => workspacePage.kind === "trusted_device" ? renderEmbeddedSessions({
+    beichenHasSidebar={workspacePage.kind === "trusted_device" || (nativeEnabled && !aiConversation.repairMode)}
+    beichenConversation={(conversationActive, parent) => workspacePage.kind === "trusted_device" ? renderEmbeddedSessions({
       active: conversationActive, authority: "framework", workspaceId, target: beichenSessionTarget,
-      name: "北辰", port: trustedDirectory,
+      name: "北辰", port: trustedDirectory, parent,
       renderSession: (summary, detailActive) => <>
         <NativeProjectionTarget active={detailActive} session={summary.session} observer={onProjectionTarget} runtime={remoteCapability} />
         <RemoteBeichenConversation runtime={remoteCapability} workspaceId={workspaceId} conversationId={summary.session.conversation_id}
@@ -107,14 +109,16 @@ function NormalConversationWindowSurface(props: ConversationWindowSurfaceProps) 
       </>,
     }) : aiConversation.repairMode ? renderNative(props, conversationActive) : renderEmbeddedSessions({
       active: conversationActive, authority: "native", workspaceId, target: beichenSessionTarget,
-      name: aiConversation.state.assistantName, port: nativeConversationDirectory,
+      name: aiConversation.state.assistantName, port: nativeConversationDirectory, parent,
       renderSession: (summary, detailActive) => {
         const session = summary.session;
         if (session.authority !== "native" || session.source_workspace_id !== workspaceId || session.conversation_id !== nativeSessionId) return null;
-        const conversation = renderNative(props, detailActive, summary);
+        const scopedBrowser = nativeBrowser && detailActive && summary.state === "open" && summary.target.kind === "beichen";
+        const conversation = renderNative(props, detailActive, summary, scopedBrowser
+          ? JSON.stringify([serverRuntimes.runtimeScope, aiConversation.sessionDirectoryEpoch]) : undefined);
         return <>
           <NativeProjectionTarget active={detailActive} session={session} observer={onProjectionTarget} />
-          {nativeBrowser && detailActive && summary.state === "open" && summary.target.kind === "beichen"
+          {scopedBrowser
             ? <NativeConversationBrowser key={conversationSessionKey(session)} session={{ ...session, authority: "native" }}>
               {conversation}
             </NativeConversationBrowser> : conversation}
@@ -127,7 +131,7 @@ function NormalConversationWindowSurface(props: ConversationWindowSurfaceProps) 
 }
 
 function EmbeddedConversationSessions({
-  active, authority, workspaceId, target, name, port, renderSession, mutationLedger, directoryEpoch, nativeDirectoryReady, selected, onSelect,
+  active, authority, workspaceId, target, name, port, parent, renderSession, mutationLedger, directoryEpoch, nativeDirectoryReady, selected, onSelect,
 }: Parameters<RenderEmbeddedConversationSessions>[0] & Readonly<{
   mutationLedger: ReturnType<typeof createSessionMutationLedger>;
   directoryEpoch?: number | undefined;
@@ -139,22 +143,23 @@ function EmbeddedConversationSessions({
   const sources = useMemo<readonly UnifiedConversationSource[]>(() => [{
     id: authority, authority, workspaceId, label: "北辰对话", port, targets: [{ target, name }],
   }], [authority, workspaceId, port, target, name]);
-  return <UnifiedConversation active={active} fullPage={false} embedded sources={sources}
+  return <UnifiedConversation active={active} fullPage={false} embedded sources={sources} parent={parent}
     selected={selected === undefined ? localSelection : selected} onSelect={onSelect ?? setLocalSelection}
     directoryEpoch={directoryEpoch} nativeDirectoryReady={nativeDirectoryReady} mutationLedger={mutationLedger} renderSession={renderSession} />;
 }
 
 function renderNative(props: Pick<ConversationWindowSurfaceProps, "aiConversation" | "aiActivityContext" | "modeStatus" | "workspacePage" | "onVisibleMessages" | "visibleMessageOwnership">,
-  active: boolean, summary?: ConversationSessionSummary) {
+  active: boolean, summary?: ConversationSessionSummary, nativeCitationGeneration?: string) {
   const { aiConversation, modeStatus, workspacePage } = props;
   const session = summary?.session;
   // A read-only native session can still be read; send permission is not the grant for copying.
-  const copyNativeRequestId = workspacePage.kind === "local_personal" && modeStatus.capability_policy.personal_beichen
+  const nativeSessionVerified = workspacePage.kind === "local_personal" && modeStatus.capability_policy.personal_beichen
     && summary?.target.kind === "beichen" && session?.authority === "native"
     && session.source_workspace_id === workspacePage.workspace_id && session.conversation_id === aiConversation.state.activeSessionId
     && aiConversation.nativeDirectoryReadyWorkspaceId === workspacePage.workspace_id;
   return <AiConversationSurface {...aiConversation} active={active} readOnly={summary !== undefined && !summary.capabilities.send}
-    copyNativeRequestId={copyNativeRequestId}
+    copyNativeRequestId={nativeSessionVerified} nativeSessionVerified={nativeSessionVerified}
+    nativeCitationGeneration={nativeSessionVerified ? nativeCitationGeneration : undefined}
     activityContext={props.aiActivityContext} onVisibleMessages={props.onVisibleMessages}
     visibleConversationContext={{ workspaceId: props.workspacePage.workspace_id, ownership: props.visibleMessageOwnership }} />;
 }
@@ -221,12 +226,13 @@ function FullPageConversationWindowSurface({
   ], [nativeEnabled, workspaceId, scope, discovery, aiConversation.state.assistantName]);
 
   const nativeProps = { aiConversation, aiActivityContext, modeStatus, workspacePage, onVisibleMessages, visibleMessageOwnership };
-  function sharedConversation(conversationActive: boolean, managedSession?: ConversationSessionSummary) {
+  function sharedConversation(conversationActive: boolean, managedSession?: ConversationSessionSummary, sidebarParent?: ConversationSidebarParent) {
     return <ConversationSurface key={managedSession ? conversationSessionKey(managedSession.session) : "shared"}
       active={conversationActive} presentation={presentation === "contacts" ? "contacts" : "split"}
       onVisibleMessages={onVisibleMessages} visibleMessageOwnership={visibleMessageOwnership} onProjectionTarget={onProjectionTarget}
       serverRuntimes={serverRuntimes} assistantName={aiConversation.state.assistantName} assistantAvatar={aiConversation.state.assistantAvatar}
-      beichenConversation={null} beichenEnabled={false} workspacePage={workspacePage} managedSession={managedSession} hideAiContacts />;
+      beichenConversation={null} beichenEnabled={false} workspacePage={workspacePage} managedSession={managedSession}
+      sidebarParent={sidebarParent} hideAiContacts />;
   }
   function renderSession(summary: ConversationSessionSummary, conversationActive: boolean) {
     const ref = summary.session;
@@ -272,7 +278,7 @@ function FullPageConversationWindowSurface({
       }
     }} directoryEpoch={aiConversation.sessionDirectoryEpoch} renderSession={renderSession} renderBrowser={renderBrowser}
     nativeDirectoryReady={nativeEnabled && aiConversation.nativeDirectoryReadyWorkspaceId === workspaceId}
-    renderShared={sharedConversation} />;
+    renderShared={(conversationActive, parent) => sharedConversation(conversationActive, undefined, parent)} />;
 }
 
 function NativeProjectionTarget({ active, session, observer, runtime }: Readonly<{

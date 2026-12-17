@@ -9,8 +9,10 @@ const XINGSHI_DIRECT_BUSINESS_PERSON_V3_SQL: &str = include_str!("direct_busines
 const XINGSHI_MEMORY_MIGRATION_V4_SQL: &str = include_str!("migration_memory_v4.sql");
 const XINGSHI_MEMORY_PAYLOAD_V5_SQL: &str = include_str!("formal_memory_payload_v5.sql");
 const XINGSHI_CHAIN_CALIBRATION_V6_SQL: &str = include_str!("formal_chain_calibration_v6.sql");
+const XINGSHI_KNOWLEDGE_V7_SQL: &str = include_str!("knowledge_v7.sql");
+const XINGSHI_KNOWLEDGE_EXTENSIONS_V8_SQL: &str = include_str!("knowledge_v8.sql");
 
-pub const XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION: u32 = 6;
+pub const XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION: u32 = 8;
 
 pub fn xingshi_formal_migration_set() -> Result<MigrationSet, XingshiFormalError> {
     MigrationSet::new(
@@ -29,6 +31,10 @@ pub fn xingshi_formal_migration_set() -> Result<MigrationSet, XingshiFormalError
                 .map_err(|_| XingshiFormalError::new(XingshiFormalErrorKind::StorageIntegrity))?,
             MigrationDefinition::new(6, XINGSHI_CHAIN_CALIBRATION_V6_SQL)
                 .map_err(|_| XingshiFormalError::new(XingshiFormalErrorKind::StorageIntegrity))?,
+            MigrationDefinition::new(7, XINGSHI_KNOWLEDGE_V7_SQL)
+                .map_err(|_| XingshiFormalError::new(XingshiFormalErrorKind::StorageIntegrity))?,
+            MigrationDefinition::new(8, XINGSHI_KNOWLEDGE_EXTENSIONS_V8_SQL)
+                .map_err(|_| XingshiFormalError::new(XingshiFormalErrorKind::StorageIntegrity))?,
         ],
     )
     .map_err(|_| XingshiFormalError::new(XingshiFormalErrorKind::StorageIntegrity))
@@ -41,14 +47,16 @@ mod tests {
     #[test]
     fn exposes_fresh_schema_and_additive_channel_identity_migration() {
         let set = xingshi_formal_migration_set().expect("migration set");
-        assert_eq!(XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION, 6);
-        assert_eq!(set.migrations().len(), 6);
+        assert_eq!(XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION, 8);
+        assert_eq!(set.migrations().len(), 8);
         assert_eq!(set.migrations()[0].version(), 1);
         assert_eq!(set.migrations()[1].version(), 2);
         assert_eq!(set.migrations()[2].version(), 3);
         assert_eq!(set.migrations()[3].version(), 4);
         assert_eq!(set.migrations()[4].version(), 5);
         assert_eq!(set.migrations()[5].version(), 6);
+        assert_eq!(set.migrations()[6].version(), 7);
+        assert_eq!(set.migrations()[7].version(), 8);
         assert!(XINGSHI_DIRECT_BUSINESS_PERSON_V3_SQL.contains("'direct_business'"));
         assert!(XINGSHI_CHANNEL_IDENTITIES_V2_SQL.contains("ADD COLUMN channel_identities_json"));
         assert!(

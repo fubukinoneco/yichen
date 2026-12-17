@@ -3637,6 +3637,10 @@ mod tests {
         host
     }
 
+    fn retired_journal_test_host() -> DesktopComponentState {
+        with_retired_journal_test_catalog(DesktopComponentState::new().expect("component host"))
+    }
+
     fn historical_annotation_test_host() -> DesktopComponentState {
         let mut host = DesktopComponentState::new().expect("component host");
         assert!(host.authors.manifest("yichen.reader").is_none());
@@ -4309,44 +4313,54 @@ mod tests {
 
     #[test]
     fn optional_network_declaration_keeps_the_original_local_scope_and_owner_boundary() {
-        let host = DesktopComponentState::new().expect("component host");
-        let music = create_instance(&host, "yichen.music_player");
-        for slice in [
-            yichen_standard_tools::MUSIC_SLICE_SOURCE_LOCAL,
-            yichen_standard_tools::MUSIC_SLICE_SOURCE_NETWORK,
-        ] {
+        use yichen_contracts::{ComponentDependencyRequirement, ComponentToolRequirement};
+        use yichen_standard_tools::{
+            MUSIC_PACKAGE_ID, MUSIC_SLICE_SOURCE_LOCAL, MUSIC_SLICE_SOURCE_NETWORK, MUSIC_VERSION,
+        };
+
+        let mut author = embedded_author_manifests()
+            .expect("author manifests")
+            .into_iter()
+            .find(|author| author.component_id == "yichen.research_reader")
+            .expect("current built-in author");
+        author.content.tool_requirements.push(ComponentToolRequirement {
+            package_id: MUSIC_PACKAGE_ID.to_owned(),
+            version_requirement: format!("={MUSIC_VERSION}"),
+            requirement: ComponentDependencyRequirement::Required,
+            feature_slices: vec![MUSIC_SLICE_SOURCE_LOCAL.to_owned()],
+            optional_feature_slices: vec![MUSIC_SLICE_SOURCE_NETWORK.to_owned()],
+        });
+        let host = DesktopComponentState::with_test_local_catalog(vec![author.clone()])
+            .expect("isolated component catalog with the standard music declaration");
+        let instance = create_instance(&host, &author.component_id);
+        for slice in [MUSIC_SLICE_SOURCE_LOCAL, MUSIC_SLICE_SOURCE_NETWORK] {
             assert_eq!(
                 host.authorize_standard_tool_scope(
-                    "yichen.music_player",
-                    &music.instance_id,
+                    &instance.component_id,
+                    &instance.instance_id,
                     "person-01",
-                    yichen_standard_tools::MUSIC_PACKAGE_ID,
+                    MUSIC_PACKAGE_ID,
                     &[slice]
                 ),
                 Ok(())
             );
             assert_eq!(
                 host.authorize_standard_tool_scope(
-                    "yichen.music_player",
-                    &music.instance_id,
+                    &instance.component_id,
+                    &instance.instance_id,
                     "person-02",
-                    yichen_standard_tools::MUSIC_PACKAGE_ID,
+                    MUSIC_PACKAGE_ID,
                     &[slice]
                 ),
                 Err("component.standard_tool_scope_denied")
             );
         }
-        let mut author = embedded_author_manifests()
-            .expect("author manifests")
-            .into_iter()
-            .find(|author| author.component_id == "yichen.music_player")
-            .unwrap();
         let requirement = author
             .content
             .tool_requirements
             .iter_mut()
-            .find(|requirement| requirement.package_id == yichen_standard_tools::MUSIC_PACKAGE_ID)
-            .unwrap();
+            .find(|requirement| requirement.package_id == MUSIC_PACKAGE_ID)
+            .expect("fixture music declaration");
         requirement
             .optional_feature_slices
             .push("music.unknown".to_owned());
@@ -4646,7 +4660,7 @@ mod tests {
 
     #[test]
     fn stale_status_revision_has_a_stable_conflict_and_retry_succeeds_after_get() {
-        let host = DesktopComponentState::new().expect("component host");
+        let host = retired_journal_test_host();
         let instance = create_instance(&host, "yichen.journal");
         let context = Some(("person-01".to_owned(), "workspace-01".to_owned()));
         host.handle_status_publish(
@@ -4701,7 +4715,7 @@ mod tests {
 
     #[test]
     fn content_patch_rejection_command_is_exact_scoped_and_revision_preserving() {
-        let host = DesktopComponentState::new().expect("component host");
+        let host = retired_journal_test_host();
         let instance = create_instance(&host, "yichen.journal");
         let context = Some(("person-01".to_owned(), "workspace-01".to_owned()));
         let publish = CommandEnvelope::new(
@@ -4994,7 +5008,7 @@ mod tests {
         let fixture = PersistentHostFixture::new();
         let person_id = persistent_person('d');
         let (instance_id, labeled_revision, binding_id) = {
-            let host = fixture.host();
+            let host = fixture.host_with_retired_journal_test_catalog();
             let created = create_instance_for(&host, "yichen.journal", &person_id);
             let original_binding = activate_journal(&host, &created, &person_id);
             let labeled = update_instance_label(&host, &created, &person_id, Some("  私人日志  "))
@@ -5008,7 +5022,7 @@ mod tests {
             (labeled.instance_id, labeled.revision, rebound.binding_id)
         };
 
-        let restarted = fixture.host();
+        let restarted = fixture.host_with_retired_journal_test_catalog();
         let restored = list_instances_for(&restarted, &person_id)
             .expect("restart list")
             .into_iter()
@@ -5104,7 +5118,7 @@ mod tests {
 
     #[test]
     fn destroy_cleanup_failure_restores_content_commands_runtime_and_metadata() {
-        let host = DesktopComponentState::new().expect("component host");
+        let host = retired_journal_test_host();
         let instance = create_instance(&host, "yichen.journal");
         host.content
             .publish(
@@ -5382,9 +5396,7 @@ mod tests {
 
     #[test]
     fn host_composes_standard_tools_with_a_backend_owned_journal_instance_and_view() {
-        let host = with_retired_journal_test_catalog(
-            DesktopComponentState::new().expect("component host"),
-        );
+        let host = retired_journal_test_host();
         let catalog = host.catalog_snapshot().expect("catalog snapshot");
         let component_ids = catalog
             .components
@@ -5512,7 +5524,7 @@ mod tests {
 
     #[test]
     fn author_status_publish_enforces_component_field_namespace_and_allowlist() {
-        let host = DesktopComponentState::new().expect("component host");
+        let host = retired_journal_test_host();
         let instance = create_instance(&host, "yichen.journal");
         let context = Some(("person-01".to_owned(), "workspace-01".to_owned()));
 
@@ -5650,7 +5662,7 @@ mod tests {
 
     #[test]
     fn clear_person_removes_every_runtime_layer_without_affecting_other_people() {
-        let host = DesktopComponentState::new().expect("component host");
+        let host = retired_journal_test_host();
         let first = create_instance_for(&host, "yichen.journal", "person-01");
         let second = create_instance_for(&host, "yichen.journal", "person-02");
         let status = status_publish_request(
@@ -5824,7 +5836,7 @@ mod tests {
 
     #[test]
     fn clear_failure_is_reported_after_fail_closed_best_effort_teardown() {
-        let host = DesktopComponentState::new().expect("component host");
+        let host = retired_journal_test_host();
         let instance = create_instance(&host, "yichen.journal");
         activate_journal(&host, &instance, "person-01");
         host.content
@@ -5896,7 +5908,7 @@ mod tests {
 
     #[test]
     fn clear_waits_for_in_flight_reads_without_serializing_other_reads() {
-        let host = Arc::new(DesktopComponentState::new().expect("component host"));
+        let host = Arc::new(retired_journal_test_host());
         create_instance(&host, "yichen.journal");
         let held_read = host.component_operation.read().expect("read gate");
         let (read_tx, read_rx) = mpsc::channel();
@@ -5926,7 +5938,7 @@ mod tests {
 
     #[test]
     fn binding_release_and_diagnostic_lookup_are_owner_scoped() {
-        let host = DesktopComponentState::new().expect("component host");
+        let host = retired_journal_test_host();
         let first = create_instance_for(&host, "yichen.journal", "person-01");
         create_instance_for(&host, "yichen.journal", "person-02");
         let binding = activate_journal(&host, &first, "person-01");
@@ -6083,9 +6095,7 @@ mod tests {
 
     #[test]
     fn dormant_records_obey_current_policy_terminal_filter_and_person_cardinality() {
-        let mut host = with_retired_journal_test_catalog(
-            DesktopComponentState::new().expect("component host"),
-        );
+        let mut host = retired_journal_test_host();
         let person_id = "person-01";
         let instance = create_instance(&host, "yichen.journal");
         let oldest = host
@@ -6207,7 +6217,7 @@ mod tests {
 
     #[test]
     fn suspend_reconcile_revision_exhaustion_rolls_back_every_host_layer() {
-        let host = DesktopComponentState::new().expect("component host");
+        let host = retired_journal_test_host();
         let instance = create_instance(&host, "yichen.journal");
         let original = activate_journal(&host, &instance, "person-01");
         let mut released = host
@@ -6304,7 +6314,7 @@ mod tests {
 
     #[test]
     fn author_status_publish_rejects_the_manifest_specific_size_limit() {
-        let mut host = DesktopComponentState::new().expect("component host");
+        let mut host = retired_journal_test_host();
         let instance = create_instance(&host, "yichen.journal");
         let mut manifest = system_journal_author_manifest();
         manifest.instance_rules.status_summary.max_bytes = 128;

@@ -5,7 +5,9 @@ import base64
 import json
 import socket
 import threading
+from dataclasses import replace
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,15 +15,23 @@ import pytest
 import websockets
 
 from core.beichen_hub.contracts import (
+    AttachmentLocator,
+    AttachmentLocatorKind,
+    AttachmentMediaType,
+    AttachmentReference,
+    EventType,
     HubResponse,
     HubResponseKind,
     HubRunStatus,
+    InteractionDecision,
     InteractionKind,
     InteractionResponsePayload,
     OutboundIntentStatus,
     OutputDeliveryModality,
     OutboundSegmentStatus,
     ReplyTarget,
+    ResponseAttachmentItem,
+    ResponseConfirmationRequestItem,
     ResponseInputRequestItem,
     ResponseDelivery,
     ResponseDeliveryStatus,
@@ -30,6 +40,7 @@ from core.beichen_hub.contracts import (
     RunDirectiveKind,
     PendingInteraction,
     SubmissionResult,
+    new_attachment_id,
     new_event_id,
     new_response_id,
     new_run_id,
@@ -44,7 +55,11 @@ from core.beichen_hub.connectors import (
     NapCatSettingsStore,
     OneBotReverseWebSocketServer,
 )
+from core.beichen_hub.connectors.interaction_text import interaction_code
+from core.beichen_hub.connectors.napcat import NapCatSegmentationConfig
+from core.beichen_hub.connectors.napcat_reply import ReplyReader, private_reply_body_digest
 from core.beichen_hub.runtime import BeichenHubRuntime
+from core.beichen_hub.run_repository import RunRecord
 from core.beichen_hub.runtime_config import HubRuntimeConfig
 from core.beichen_hub.confirmation_policy import SameActorConfirmationPolicy
 from core.beichen_hub.coordinator import scheduling_key_for_event
@@ -52,6 +67,10 @@ from core.beichen_hub.delivery import (
     InMemoryResponseOutboxRepository,
     ResponseDeliveryService,
 )
+from core.beichen_hub.errors import HubRuntimeError
+from core.beichen_hub.information_control.adapters import LegacyInboundEventAdapter
+from core.beichen_hub.interaction_answers import parse_confirmation_reply
+from core.beichen_hub.public_media import PUBLIC_MEDIA_ATTACHMENT
 from core.beichen_hub.state_store import (
     ConnectorIngressStatus,
     RuntimeStateConfig,
@@ -72,6 +91,13 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
+
+
+def _verified_interaction_context():
+    async def verify_account():
+        return None
+
+    return SimpleNamespace(verify_account=verify_account, still_current=lambda: True)
 
 
 def _settings_store(tmp_path, *, port: int) -> NapCatSettingsStore:
@@ -1005,6 +1031,7 @@ def test_delivered_qq_input_request_converts_next_same_actor_message(tmp_path) -
                     "user_id": "20002",
                     "actor_id": "20002",
                 },
+                metadata={"onebot_account_id": "10001"},
             ),
             items=[
                 ResponseInputRequestItem(
@@ -1044,13 +1071,14 @@ def test_delivered_qq_input_request_converts_next_same_actor_message(tmp_path) -
         )
         inbound = connector.bridge.to_inbound_event(information)
 
-        typed = await server._interaction_response_event(object(), inbound)
+        typed = await server._interaction_response_event(object(), inbound, read_context=_verified_interaction_context())
 
         assert typed is not None
         assert isinstance(typed.payload, InteractionResponsePayload)
         assert typed.payload.run_id == run_id
         assert typed.payload.interaction_kind == InteractionKind.INPUT
         assert typed.payload.content[0].text == "报告.txt"
+        assert typed.payload.reply_text == "报告.txt"
         assert typed.execution is None
         server._forget_submitted_interaction(typed)
         assert server._pending_interactions == {}
@@ -1087,6 +1115,7 @@ def test_pending_group_interaction_response_is_direct_without_a_new_trigger(
                 "interaction_id": interaction_id,
                 "kind": "input",
                 "actor_id": "20002",
+                "account_id": "30003",
             }
         ]
         server._get_run = lambda actual_run_id: SimpleNamespace(
@@ -1094,6 +1123,7 @@ def test_pending_group_interaction_response_is_direct_without_a_new_trigger(
             pending_interaction=SimpleNamespace(
                 interaction_id=interaction_id,
                 expires_at=None,
+                options=["更新文档", "只报告"],
             ),
         )
         information = connector.information_from_onebot_event(
@@ -1105,16 +1135,18 @@ def test_pending_group_interaction_response_is_direct_without_a_new_trigger(
                 "user_id": 20002,
                 "self_id": 30003,
                 "sender": {"nickname": "tester"},
-                "message": [{"type": "text", "data": {"text": "报告.txt"}}],
+                "message": [{"type": "text", "data": {"text": f"#{interaction_code(interaction_id)} B"}}],
             }
         )
         inbound = connector.bridge.to_inbound_event(information)
         assert inbound.direct_user_interaction is False
 
-        typed = await server._interaction_response_event(object(), inbound)
+        typed = await server._interaction_response_event(object(), inbound, read_context=_verified_interaction_context())
 
         assert typed is not None
         assert isinstance(typed.payload, InteractionResponsePayload)
+        assert typed.payload.content[0].text == "只报告"
+        assert typed.payload.reply_text == f"#{interaction_code(interaction_id)} B"
         assert typed.direct_user_interaction is True
         assert typed.execution is None
 
@@ -1150,6 +1182,7 @@ def test_unclear_pending_group_confirmation_remains_direct_record_only(
                 "interaction_id": interaction_id,
                 "kind": "confirmation",
                 "actor_id": "20002",
+                "account_id": "30003",
             }
         ]
         server._get_run = lambda actual_run_id: SimpleNamespace(
@@ -1159,12 +1192,6 @@ def test_unclear_pending_group_confirmation_remains_direct_record_only(
                 expires_at=None,
             ),
         )
-        clarifications = []
-
-        async def clarify(_websocket, inbound):
-            clarifications.append(inbound.event_id)
-
-        server._send_confirmation_clarification = clarify
         information = connector.information_from_onebot_event(
             {
                 "post_type": "message",
@@ -1174,7 +1201,7 @@ def test_unclear_pending_group_confirmation_remains_direct_record_only(
                 "user_id": 20002,
                 "self_id": 30003,
                 "sender": {"nickname": "tester"},
-                "message": [{"type": "text", "data": {"text": "我再想想"}}],
+                "message": [{"type": "text", "data": {"text": f"#{interaction_code(interaction_id)} 我再想想"}}],
             }
         )
         inbound = connector.bridge.to_inbound_event(information)
@@ -1187,60 +1214,51 @@ def test_unclear_pending_group_confirmation_remains_direct_record_only(
         assert typed.direct_user_interaction is True
         assert typed.execution is None
         assert typed.reply_target is None
-        assert clarifications == [inbound.event_id]
 
     asyncio.run(run_case())
 
 
-def test_restart_restores_only_durably_delivered_qq_interaction(tmp_path) -> None:
-    connector = NapCatQQConnector(
-        settings=NapCatQQSettings(
-            channel_id="test-channel",
-            model_id="test-model",
-        )
-    )
+@pytest.mark.parametrize("continued, confirmation", [(False, False), (True, False), (True, True)])
+def test_restart_restores_only_durably_delivered_qq_interaction(tmp_path, continued, confirmation) -> None:
+    connector = _image_connector()
     run_id = new_run_id()
     interaction_id = new_wait_id()
-    reply_target = ReplyTarget(
-        adapter="napcat.qq.main",
-        instance_id="napcat-main",
-        address={
-            "scope": "direct",
-            "user_id": "20002",
-            "actor_id": "20002",
-        },
-    )
+
+    def incoming(number):
+        info = connector.information_from_onebot_event(_private_text_event(number, "Message"))
+        return connector.bridge.to_inbound_event(info)
+
+    root = incoming(331)
+    trigger = root
+    if continued:
+        answer = incoming(332)
+        trigger = answer.model_copy(update={
+            "event_type": EventType.INTERACTION_RESPONSE,
+            "execution": None,
+            "payload": InteractionResponsePayload(run_id=run_id, interaction_id=new_wait_id(),
+                interaction_kind=InteractionKind.INPUT, content=answer.payload.content),
+        })
+        assert trigger.reply_target != root.reply_target
+
+    item = (ResponseConfirmationRequestItem(interaction_id=interaction_id, subject="report", prompt="Proceed?")
+            if confirmation else ResponseInputRequestItem(interaction_id=interaction_id, prompt="Which file?"))
     response = HubResponse(
-        run_id=run_id,
-        inbound_event_id=new_event_id(),
-        sequence=1,
-        kind=HubResponseKind.INTERACTION,
-        reply_target=reply_target,
-        items=[
-            ResponseInputRequestItem(
-                interaction_id=interaction_id,
-                prompt="请提供文件名",
-            )
-        ],
+        run_id=run_id, inbound_event_id=trigger.event_id, sequence=2 if continued else 1,
+        kind=HubResponseKind.INTERACTION, reply_target=trigger.reply_target, items=[item],
     )
     pending = SimpleNamespace(
         interaction_id=interaction_id,
-        kind=InteractionKind.INPUT,
+        kind=InteractionKind.CONFIRMATION if confirmation else InteractionKind.INPUT,
         expires_at=utc_now() + timedelta(minutes=5),
     )
-    record = SimpleNamespace(
+    record = RunRecord(
         state=SimpleNamespace(
-            run_id=run_id,
-            status=HubRunStatus.WAITING_FOR_INPUT,
-            pending_interaction=pending,
+            run_id=run_id, pending_interaction=pending,
+            status=HubRunStatus.WAITING_FOR_CONFIRMATION if confirmation else HubRunStatus.WAITING_FOR_INPUT,
         ),
-        root_event=SimpleNamespace(
-            reply_target=reply_target,
-            session=SimpleNamespace(session_id="qq:private:20002"),
-            actor=SimpleNamespace(external_id="20002"),
-        ),
+        root_event=root, trigger_event=trigger, scheduling_key=scheduling_key_for_event(root),
     )
-    delivery_status = [ResponseDeliveryStatus.PENDING]
+    delivered = SimpleNamespace(status=ResponseDeliveryStatus.PENDING, response=response)
     server = OneBotReverseWebSocketServer(
         connector=connector,
         settings_store=_settings_store(tmp_path, port=_free_port()),
@@ -1248,32 +1266,44 @@ def test_restart_restores_only_durably_delivered_qq_interaction(tmp_path) -> Non
         ack_response=lambda response_id, **kwargs: None,
         nack_response=lambda response_id, **kwargs: None,
         list_waiting_runs=lambda: (record,),
-        inspect_run_responses=lambda actual_run_id: (
-            SimpleNamespace(
-                status=delivery_status[0],
-                response=response,
-            ),
-        ),
+        inspect_run_responses=lambda actual_run_id: (delivered,),
     )
 
     server._restore_delivered_interactions()
     assert server._pending_interactions == {}
-
-    delivery_status[0] = ResponseDeliveryStatus.DELIVERED
+    delivered.status = ResponseDeliveryStatus.DELIVERED
     server._restore_delivered_interactions()
     assert server._pending_interactions == {
-        "qq:private:20002": [
-            {
-                "run_id": run_id,
-                "interaction_id": interaction_id,
-                "kind": "input",
-                "actor_id": "20002",
-            }
-        ]
+        "qq:private:20002": [{
+            "run_id": run_id, "interaction_id": interaction_id, "kind": pending.kind.value,
+            "actor_id": "20002", "account_id": "30003",
+        }]
     }
+    # Old outboxes without onebot_account_id also have to follow the current trigger.
+    assert server._interaction_delivery_account(response) == "30003"
+    if continued:
+        for mismatch in ({"run_id": new_run_id()}, {"inbound_event_id": root.event_id},
+                         {"reply_target": root.reply_target}):
+            delivered.response = response.model_copy(update=mismatch)
+            server._restore_delivered_interactions()
+            assert not server._pending_interactions
+            assert server._interaction_delivery_account(delivered.response) is None
+        delivered.response = response
+        for raw_change in ({"self_id": 30004}, {"user_id": 20003}):
+            altered = trigger.model_copy(update={"raw_payload": {**trigger.raw_payload, **raw_change}})
+            record = replace(record, trigger_event=altered)
+            server._restore_delivered_interactions()
+            assert not server._pending_interactions
 
 
 def test_listener_restart_restores_pending_interaction_from_sqlite(tmp_path) -> None:
+    async def answer_login(websocket) -> None:
+        login = json.loads(await asyncio.wait_for(websocket.recv(), timeout=2))
+        assert login["action"] == "get_login_info"
+        await websocket.send(json.dumps({
+            "status": "ok", "retcode": 0, "data": {"user_id": 30003}, "echo": login["echo"],
+        }))
+
     async def run_case() -> None:
         state_root = tmp_path / "runtime-state"
         settings = _image_settings_store(tmp_path, port=_free_port())
@@ -1309,6 +1339,7 @@ def test_listener_restart_restores_pending_interaction_from_sqlite(tmp_path) -> 
             kind=InteractionKind.INPUT,
             requested_by_invocation_id=new_invocation_id(),
             prompt="请提供文件名",
+            options=["报告.txt", "会议纪要.txt"],
             expires_at=utc_now() + timedelta(minutes=5),
         )
         first_state.run_repository.replace_state(
@@ -1333,6 +1364,7 @@ def test_listener_restart_restores_pending_interaction_from_sqlite(tmp_path) -> 
                 ResponseInputRequestItem(
                     interaction_id=pending.interaction_id,
                     prompt=pending.prompt,
+                    options=pending.options,
                     expires_at=pending.expires_at,
                 )
             ],
@@ -1374,8 +1406,14 @@ def test_listener_restart_restores_pending_interaction_from_sqlite(tmp_path) -> 
         try:
             port = first_server.health()["bound_port"]
             async with websockets.connect(f"ws://127.0.0.1:{port}/ws") as ws:
+                await answer_login(ws)
                 action = json.loads(await asyncio.wait_for(ws.recv(), timeout=2))
                 assert action["action"] == "send_private_msg"
+                wire = action["params"]["message"]
+                assert wire[0]["data"]["text"] == pending.prompt
+                assert f"#{interaction_code(pending.interaction_id)}" in wire[1]["data"]["text"]
+                assert "B. 会议纪要.txt" in wire[1]["data"]["text"]
+                assert "系统提示" not in interaction_response.model_dump_json()
                 await ws.send(
                     json.dumps(
                         {
@@ -1416,6 +1454,9 @@ def test_listener_restart_restores_pending_interaction_from_sqlite(tmp_path) -> 
                 confirmation_policy=SameActorConfirmationPolicy(),
             )
 
+        def no_new_model_admission():
+            raise HubRuntimeError("test.no_new_model_admission", "Only the existing wait can accept this event")
+
         second_server = OneBotReverseWebSocketServer(
             connector=_image_connector(),
             settings_store=settings,
@@ -1428,6 +1469,7 @@ def test_listener_restart_restores_pending_interaction_from_sqlite(tmp_path) -> 
             ),
             list_waiting_runs=second_state.run_repository.list_waiting,
             inspect_run_responses=second_delivery.inspect_run,
+            capture_model_snapshot=no_new_model_admission,
             poll_interval_seconds=0.02,
         )
         second_server.start(
@@ -1447,11 +1489,12 @@ def test_listener_restart_restores_pending_interaction_from_sqlite(tmp_path) -> 
                             "self_id": 30003,
                             "sender": {"user_id": 20002, "nickname": "Tester"},
                             "message": [
-                                {"type": "text", "data": {"text": "报告.txt"}}
+                                {"type": "text", "data": {"text": f"#{interaction_code(pending.interaction_id)} A"}}
                             ],
                         }
                     )
                 )
+                await answer_login(ws)
                 deadline = asyncio.get_running_loop().time() + 2
                 while (
                     not submitted_events
@@ -1464,6 +1507,7 @@ def test_listener_restart_restores_pending_interaction_from_sqlite(tmp_path) -> 
             assert typed.payload.run_id == created.run_id
             assert typed.payload.interaction_id == pending.interaction_id
             assert typed.payload.content[0].text == "报告.txt"
+            assert typed.payload.reply_text == f"#{interaction_code(pending.interaction_id)} A"
             assert second_state.run_repository.get(created.run_id).state.status == (
                 HubRunStatus.QUEUED
             )
@@ -1475,28 +1519,113 @@ def test_listener_restart_restores_pending_interaction_from_sqlite(tmp_path) -> 
 
 
 def test_qq_confirmation_parser_requires_an_explicit_decision() -> None:
-    from core.beichen_hub.contracts import TextContentPart
+    assert parse_confirmation_reply("确认").decision == InteractionDecision.ACCEPTED
+    assert parse_confirmation_reply("取消").decision == InteractionDecision.CANCELLED
+    assert parse_confirmation_reply("我再想想") is None
 
-    assert (
-        OneBotReverseWebSocketServer._confirmation_decision(
-            [TextContentPart(text="确认")]
+
+def test_qq_interaction_controls_share_one_message_and_quote_checks_sent_body(tmp_path) -> None:
+    async def run_case() -> None:
+        connector = NapCatQQConnector(settings=NapCatQQSettings(
+            segmentation=NapCatSegmentationConfig(enabled=True, only_llm_result=False, text_threshold=3),
+        ))
+        server = OneBotReverseWebSocketServer(
+            connector=connector,
+            settings_store=_settings_store(tmp_path, port=_free_port()),
+            claim_responses=lambda **_: (), ack_response=lambda *_args, **_: None, nack_response=lambda *_args, **_: None,
         )
-        .value
-        == "accepted"
-    )
-    assert (
-        OneBotReverseWebSocketServer._confirmation_decision(
-            [TextContentPart(text="取消")]
+        first, second = new_wait_id(), new_wait_id()
+        first_run, second_run = new_run_id(), new_run_id()
+        server._get_run = lambda run_id: SimpleNamespace(
+            status=HubRunStatus.WAITING_FOR_CONFIRMATION,
+            pending_interaction=SimpleNamespace(interaction_id=first if run_id == first_run else second, expires_at=None),
         )
-        .value
-        == "cancelled"
-    )
-    assert (
-        OneBotReverseWebSocketServer._confirmation_decision(
-            [TextContentPart(text="我再想想")]
+        persona_text = "我想整理报告。\n我只会检查报告目录，因为需要确认哪些文件受影响。"
+        response = HubResponse(
+            run_id=second_run, inbound_event_id=new_event_id(), sequence=1,
+            kind=HubResponseKind.INTERACTION,
+            reply_target=ReplyTarget(
+                adapter=connector.connector_id, instance_id=connector.runtime_instance_id,
+                address={"scope": "group", "group_id": "10001", "actor_id": "20002"},
+                metadata={"onebot_account_id": "30003"},
+            ),
+            items=[ResponseConfirmationRequestItem(interaction_id=second, prompt=persona_text, subject="整理报告")],
         )
-        is None
-    )
+        action = connector.bridge.response_to_output_action(response)
+        platform_message, = connector.onebot_actions_from_output(action)
+        wire = platform_message["params"]["message"]
+        assert [segment["type"] for segment in wire] == ["text", "text"]
+        assert wire[0]["data"]["text"] == persona_text
+        assert "A. 同意" in wire[1]["data"]["text"] and "B. 拒绝" in wire[1]["data"]["text"]
+        assert "系统提示" not in response.model_dump_json() and "系统提示" not in action.model_dump_json()
+
+        delivery = ResponseDelivery(
+            response=response, emission_key="interaction:approval", status=ResponseDeliveryStatus.LEASED,
+            attempt_count=1, consumer_id="napcat.qq.main.onebot", lease_id="approval-wire",
+            lease_expires_at=utc_now() + timedelta(seconds=30),
+        )
+        server._pending_interactions["qq:group:10001"] = [{
+            "run_id": first_run, "interaction_id": first, "kind": "confirmation",
+            "actor_id": "20002", "account_id": "30003",
+        }]
+        server._remember_delivered_interaction(delivery, message_id=700, message_digest=private_reply_body_digest(wire))
+        code = interaction_code(second)
+
+        def event(message, *, user=20002, account=30003, group=10001):
+            return connector.bridge.to_inbound_event(connector.information_from_onebot_event({
+                "post_type": "message", "message_type": "group", "message_id": 701,
+                "user_id": user, "self_id": account, "group_id": group, "message": message,
+            }))
+
+        def text(value):
+            return {"type": "text", "data": {"text": value}}
+
+        context = _verified_interaction_context()
+        raw_quote = {"message_type": "group", "group_id": 10001, "user_id": 30003,
+                     "self_id": 30003, "message_id": 700, "message": wire}
+        requests = []
+
+        async def request(action, params, **_):
+            requests.append((action, params))
+            return raw_quote
+
+        context.request = request
+        for unrelated in (
+            event([text("好的")]),
+            event([text(f"#{code} A")], user=20004),
+            event([text(f"#{code} A")], account=30004),
+            event([text(f"#{code} A")], group=10002),
+            event([{"type": "reply", "data": {"id": "999"}}, text("好的")]),
+            event([{"type": "reply", "data": {"id": "700"}}, text(f"#{interaction_code(first)} A")]),
+        ):
+            assert await server._interaction_response_event(None, unrelated, read_context=context) is unrelated
+        assert requests == []
+
+        approved = await server._interaction_response_event(None, event([text(f"#{code} 同意：只检查一份")]), read_context=context)
+        assert approved.payload.run_id == second_run
+        assert approved.payload.decision == InteractionDecision.ACCEPTED
+        assert approved.payload.decision_feedback == "只检查一份"
+        assert approved.payload.reply_text == f"#{code} 同意：只检查一份"
+
+        reply = event([{"type": "reply", "data": {"id": "700"}}, text("B：先等报告完成")])
+        rejected = await server._interaction_response_event(None, reply, read_context=context)
+        assert rejected.payload.decision == InteractionDecision.REJECTED
+        assert rejected.payload.decision_feedback == "先等报告完成"
+        assert requests == [("get_msg", {"message_id": 700})]
+        assert "系统提示" not in rejected.model_dump_json()
+        memory_content = LegacyInboundEventAdapter().adapt(rejected).model_dump_json()
+        assert "B：先等报告完成" in memory_content and "系统提示" not in memory_content
+
+        raw_quote["message"] = [text("另一条消息")]
+        wrong_quote = await server._interaction_response_event(None, reply, read_context=context)
+        assert not isinstance(wrong_quote.payload, InteractionResponsePayload)
+        raw_quote["message"] = [text("".join(segment["data"]["text"] for segment in wire))]
+        reader = ReplyReader(materialize=None)
+        excerpt, quoted = await reader.read(raw_quote, 700, "30003", 701, authored_by_bot=True)
+        assert excerpt == persona_text
+        assert "系统提示" not in quoted[0].model_dump_json()
+
+    asyncio.run(run_case())
 
 
 def test_onebot_send_timeout_is_publication_uncertain(tmp_path) -> None:
@@ -1692,6 +1821,64 @@ def test_onebot_reply_settles_from_publication_evidence(tmp_path, onebot_result,
         )
         assert sent == ["send_private_msg"]
         assert server._pending_echo == {}
+
+    asyncio.run(run_case())
+
+
+@pytest.mark.parametrize(("mode", "expected"), [
+    ("ok", ResponseDeliveryStatus.DELIVERED),
+    ("changed", ResponseDeliveryStatus.DEAD_LETTER),
+    ("no_account", ResponseDeliveryStatus.DEAD_LETTER),
+    ("missing_echo_id", ResponseDeliveryStatus.PUBLICATION_UNCERTAIN),
+])
+def test_public_media_sends_only_owned_attachment_to_bound_qq_and_waits_for_actual_receipt(tmp_path, mode, expected):
+    async def run_case():
+        root = tmp_path.resolve()
+        intended = b"fixture-image-bytes"
+        attachment_id = new_attachment_id()
+        path = root / f"{attachment_id}.png"
+        path.write_bytes(b"?" * len(intended) if mode == "changed" else intended)
+        attachment = AttachmentReference(attachment_id=attachment_id, media_type=AttachmentMediaType.IMAGE,
+            mime_type="image/png", size_bytes=len(intended), filename="test.png",
+            locators=[AttachmentLocator(kind=AttachmentLocatorKind.LOCAL_PATH, value=str(path), temporary=True)],
+            metadata={PUBLIC_MEDIA_ATTACHMENT: sha256(intended).hexdigest()})
+        original = _delivery().response
+        source = original.model_copy(update={"items": [ResponseAttachmentItem(attachment=attachment)],
+            "reply_target": original.reply_target.model_copy(update={"metadata": {
+                **original.reply_target.metadata, "onebot_account_id": "55555" if mode != "no_account" else "",
+            }})})
+        outbox = ResponseDeliveryService(InMemoryResponseOutboxRepository())
+        outbox.publish(source, emission_key="progress:public-media")
+        delivery, = outbox.claim(adapter="napcat.qq.main", instance_id="napcat-main", consumer_id="napcat.qq.main.onebot")
+        server = OneBotReverseWebSocketServer(connector=NapCatQQConnector(),
+            settings_store=_settings_store(tmp_path, port=8765), artifact_dir=root, claim_responses=lambda **kwargs: (),
+            ack_response=outbox.ack, nack_response=outbox.nack,
+            mark_response_publication_started=outbox.mark_publication_started,
+            mark_response_publication_uncertain=outbox.mark_publication_uncertain)
+        verified = []
+
+        def live_account(socket, account):
+            verified.append(account)
+            return _verified_interaction_context()
+
+        server._quote_read_context = live_account
+        sent = []
+
+        class WebSocket:
+            async def send(self, raw):
+                payload = json.loads(raw)
+                sent.append(payload)
+                await server._handle_message(self, json.dumps({"status": "ok", "retcode": 0,
+                    "data": {} if mode == "missing_echo_id" else {"message_id": 19}, "echo": payload["echo"]}))
+
+        server._loop = asyncio.get_running_loop()
+        await server._deliver_response(WebSocket(), delivery)
+        assert outbox.inspect(source.response_id).status == expected
+        if mode in {"ok", "missing_echo_id"}:
+            assert verified == ["55555"] and len(sent) == 1 and sent[0]["action"] == "send_private_msg"
+            assert sent[0]["params"]["message"] == [{"type": "image", "data": {"file": str(path)}}]
+        else:
+            assert not verified and not sent
 
     asyncio.run(run_case())
 
@@ -3129,7 +3316,10 @@ def test_onebot_connection_recovers_pending_ingress_after_runtime_restart(
             port = server.health()["bound_port"]
             async with websockets.connect(f"ws://127.0.0.1:{port}/ws"):
                 deadline = asyncio.get_running_loop().time() + 2
-                while not submitted and asyncio.get_running_loop().time() < deadline:
+                while asyncio.get_running_loop().time() < deadline:
+                    receipt = second_state.connector_ingress.get_by_stable_event(stable_event_id)
+                    if receipt is not None and receipt.status == ConnectorIngressStatus.COMPLETED:
+                        break
                     await asyncio.sleep(0.02)
             record = second_state.connector_ingress.get_by_stable_event(
                 stable_event_id

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import monotonic, monotonic_ns, time_ns
 
 from core.browser_security.local_document import presentation_schema
+from core.shared.note_skill_contract import NOTE_TOOL_DESCRIPTIONS, NOTE_TOOL_NAMES, note_tool_schema
 from core.shared.sequence_tool_groups import BROWSER_PACKAGE_ID, BROWSER_PACKAGE_SHA256, BROWSER_PACKAGE_VERSION
 from core.yichen_llm_workbench.v2.agent_runtime.contracts import InteractiveBinding
 from core.yichen_llm_workbench.v2.contracts import (
@@ -17,10 +18,12 @@ from core.yichen_llm_workbench.v2.measurements import MeasuredBudgetVector
 from core.yichen_llm_workbench.v2.tools.descriptors import ToolEffectClass
 
 from .contracts import FrameworkError
+from .note_page_delivery import create_note_page_bundle, declare_note_page, NOTE_PAGE_TIMEOUT_MS
 
 
 _PREFIX = "workbench.common.conversation-engineering."
 READ_TEXT_REF = _PREFIX + "read-text.v1"
+WRITE_TEXT_REF = _PREFIX + "write-text.v1"
 _PATH = {"type": "string", "minLength": 1, "maxLength": 4096}
 _DIGEST = {"type": "string", "pattern": "^[a-f0-9]{64}$"}
 _TEXT = {"type": "string", "maxLength": 48 * 1024}
@@ -29,6 +32,9 @@ _OBJECT_ID = {"type": "string", "pattern": "^[a-f0-9]{32}$"}
 _BROWSER_REF = {"type": "string", "pattern": "^[A-Za-z0-9@._-]{1,128}$"}
 _MAX_BROWSER_GENERATION = 2**53 - 1
 _BROWSER_OFFER_WINDOW_MS = 6_000
+# The read-only scanner stops at a cooperative checkpoint, not on the timer tick.
+# Reserve the measured return tail without extending its execution deadline.
+_SEARCH_RESERVATION_TAIL_MS = 1_000
 _BACKUP_RULE = " Existing content is replaced only after a private original backup is saved and read back. Do not use commands to bypass it."
 _COMMAND_BACKUP_RULE = (
     " Prefer the revision-checked text tools for updates they support. When an approved command must overwrite an "
@@ -55,10 +61,11 @@ class EngineeringTool:
     schema: dict
     access: str = "read"
     timeout_ms: int = 10_000
+    package_ref: str | None = None
 
     @property
     def ref(self):
-        return f"{_PREFIX}{self.action.replace('_', '-')}.v1"
+        return self.package_ref or f"{_PREFIX}{self.action.replace('_', '-')}.v1"
 
 
 _TOOLS = (
@@ -134,8 +141,9 @@ _TOOLS = (
                              generation=_integer(1, _MAX_BROWSER_GENERATION)),
                 document_generation=_integer(1, _MAX_BROWSER_GENERATION)), "offer"),
     EngineeringTool("request_directory", "Request directory access",
-        "Ask the local user to approve and select this exact absolute directory for this conversation. Request only the "
-        "needed access. This does not grant command access or access to an unrelated project or protected path.",
+        "Only for missing directory access: ask the local user to approve and then select this exact absolute folder. "
+        "Use ordinary file tools directly inside the authorized project or an existing grant at the required access; "
+        "do not request those folders again. This grants no command, protected or unrelated-project access and bypasses no tool approval.",
         _schema(("path", "access", "reason"), path=_PATH, access={"enum": ["read", "write"]},
                 reason={"type": "string", "minLength": 1, "maxLength": 512}), "request", 100_000),
     EngineeringTool("run_command", "Run a sandboxed project command",
@@ -158,6 +166,29 @@ _TOOLS = (
                 timeout_ms=_integer(1000, 45_000)), "process", 65_000),
 )
 
+def _note_tool(operation):
+    schema = note_tool_schema(operation)
+    write = operation in {"convert", "export", "set_default"}
+    description = NOTE_TOOL_DESCRIPTIONS[operation]
+    if operation in {"inspect", "convert", "read_page"}:
+        description += (' 工作台材料若显示 material_ref=attachment:<id>，请在 attachment_id 字段填 <id> 本身，不带 attachment: 前缀；'
+                        '只能使用本会话已有的附件，子代理要由主对话通过 attachment_ids 显式传入。已授权本地文件才填写 path。')
+    if operation == "inspect":
+        description += ' 三星 SDOCX (.sdocx)、华为 HiNote (.hinote) 和经典 OneNote (.one) 用此工具识别，不按普通文本或 ZIP 读取。'
+    if operation in {"convert", "export"}:
+        schema = {**schema, "required": [*schema["required"], "output_path"]}
+        description += " 对话工作台不借用北辰工作目录；output_path 必须是用户指定且现有权限允许的新文件。"
+    timeout = {"convert": 200_000, "read_page": NOTE_PAGE_TIMEOUT_MS}.get(operation, 35_000)
+    return EngineeringTool(f"notes_{operation}", NOTE_TOOL_NAMES[operation], description, schema,
+                           "write" if write else "read", timeout)
+
+
+_NOTE_PAGE_TOOL = _note_tool("read_page")
+_NOTE_PAGE_DECLARATION = declare_note_page(_NOTE_PAGE_TOOL)
+_NOTE_TOOLS = tuple(replace(_NOTE_PAGE_TOOL, package_ref=_NOTE_PAGE_DECLARATION[2].descriptor_ref)
+                    if operation == "read_page" else _note_tool(operation) for operation in NOTE_TOOL_NAMES)
+NOTE_ENGINEERING_OPERATIONS = {item.ref: item.action.removeprefix("notes_") for item in _NOTE_TOOLS}
+_TOOLS += _NOTE_TOOLS
 ENGINEERING_TOOLS = {item.ref: item for item in _TOOLS}
 REQUEST_DIRECTORY_REF = next(item.ref for item in _TOOLS if item.action == "request_directory")
 RUN_COMMAND_REF = next(item.ref for item in _TOOLS if item.action == "run_command")
@@ -171,6 +202,11 @@ BROWSER_OBSERVE_REF = "tool-package:" + canonical_sha256([
 
 def is_engineering_tool_ref(ref):
     return isinstance(ref, str) and ref in ENGINEERING_TOOLS
+
+
+def note_page_descriptor(descriptor):
+    declared = _NOTE_PAGE_DECLARATION[2]
+    return descriptor.descriptor_ref == declared.descriptor_ref and descriptor.descriptor_sha256 == declared.descriptor_sha256
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +260,7 @@ class _Dispatch:
     host_command: HostCommandAuthorization | None = None
     browser_sequence_revision: int | None = None
     browser_offer_approval_expiry: tuple[float, int] | None = None
+    note_page_attempt: object | None = None
 
 
 _capturing: ContextVar[_Dispatch | None] = ContextVar("conversation_engineering_capturing", default=None)
@@ -328,7 +365,7 @@ class EngineeringRestored(FrameworkError):
 
 
 class EngineeringUncertain(FrameworkError):
-    def __init__(self, backup_ref):
+    def __init__(self, backup_ref=None):
         super().__init__("engineering_result_unknown")
         self.backup_ref = backup_ref
 
@@ -418,15 +455,17 @@ class _Backend:
                 "error": ErrorEnvelope(code=error.code, message="Write failed; the original was restored on the same file handle",
                                        retryable=False, details={})})
         except EngineeringUncertain as error:
-            known = outcome(payload={"status": "write_outcome_unknown", "backup_ref": error.backup_ref})
+            recovery = {"backup_ref": error.backup_ref} if error.backup_ref is not None else {}
+            known = outcome(payload={"status": "write_outcome_unknown", **recovery})
             values = known.model_dump(mode="python", exclude={"schema_version", "outcome_sha256"})
             return type(known).create(**{**values, "state": ToolAttemptState.OUTCOME_UNKNOWN,
                 "disposition": ToolExecutionDisposition.OUTCOME_UNKNOWN, "executed": None, "effect": None,
                 "outcome_known": False, "responsibility_receipt_ref": known.receipt_ref,
                 "measurement_responsibility_receipt_ref": known.receipt_ref,
                 "cumulative_usage": MeasuredBudgetVector.unknown_all(),
-                "error": ErrorEnvelope(code=error.code, message="Write outcome unknown; the original backup was verified",
-                                       retryable=False, details={"backup_ref": error.backup_ref})})
+                "error": ErrorEnvelope(code=error.code, message=(
+                    "Write outcome unknown; the original backup was verified" if recovery else "Write outcome unknown"
+                ), retryable=False, details=recovery)})
         finally:
             if group_started is not None:
                 observe('terminal', status)
@@ -438,10 +477,11 @@ def create_engineering_tool_bundle(*, checked_at_unix_ms, execute_effect, allow_
 
     from .tools import _tool_bundle
 
-    return _merge_managed_non_web_tool_bundles(*(
+    return _merge_managed_non_web_tool_bundles(create_note_page_bundle(_NOTE_PAGE_DECLARATION, execute_effect), *(
         _tool_bundle(checked_at_unix_ms=checked_at_unix_ms, backend=(backend := _Backend(item, execute_effect)),
             name=item.name, description=item.description, schema=item.schema, permission=item.ref,
             authority_ref=backend.authority_ref, reservation_bytes=32 * 1024, timeout_ms=item.timeout_ms,
+            reservation_tail_ms=_SEARCH_RESERVATION_TAIL_MS if item.action in {"search_paths", "search_text"} else 0,
             sandbox_ref=("conversation.engineering.no-sandbox.current-user.v1" if item.ref == RUN_UNSANDBOXED_COMMAND_REF
                          else "conversation.engineering.windows-codex-elevated.v1" if item.access == "process"
                          else "conversation.browser.ready-page-offer.v1" if item.ref == BROWSER_PAGE_OFFER_REF
@@ -450,6 +490,6 @@ def create_engineering_tool_bundle(*, checked_at_unix_ms, execute_effect, allow_
                          else "workbench.network.offline.v1"),
             effect_class=(ToolEffectClass.READ_ONLY if item.access == "read" and item.ref != PRESENT_HTML_REF
                           else ToolEffectClass.EXTERNAL_EFFECT))
-        for item in _TOOLS if (item.access != "process"
+        for item in _TOOLS if item.package_ref is None and (item.access != "process"
             or (allow_host_process if item.ref == RUN_UNSANDBOXED_COMMAND_REF else allow_process))
     ))

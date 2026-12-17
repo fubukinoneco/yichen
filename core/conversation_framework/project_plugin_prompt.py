@@ -44,6 +44,9 @@ def project_plugin_prompt(host, context, project):
     text = _MAINTENANCE_CONTEXT + json.dumps({
         "plugin_id": binding.plugin_id, "plugin_name": binding.name or root.title,
         "navigation_skill": navigation_skill,
+        **({"bound_skills": [{"name": item.name, "package_id": item.registration.skill.package_id,
+                              "status": "registered_reference_verify_before_use"} for item in binding.archive_skills]}
+           if binding.archive_skills else {}),
     }, ensure_ascii=False, separators=(",", ":"))
     # This namespace cannot be claimed by a generic package. Its digest is for
     # the local prompt snapshot, not an archive identity or a Skill use grant.

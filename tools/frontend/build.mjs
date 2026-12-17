@@ -14,6 +14,7 @@ await buildWithStableFrontendOutput(outputRoot, async (stagingRoot) => {
       entryPointNames: [
         "mobi-worker",
         "xlsx-worker",
+        "html-vm-worker",
         "office-exchange-worker",
         "office-writeback-worker",
       ],

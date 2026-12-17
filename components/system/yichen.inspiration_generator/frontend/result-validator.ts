@@ -3,10 +3,10 @@ import {
   renderCombinationBounded,
 } from "./combination-parser.js";
 import {
-  containsControlCharacter,
   type GeneratedRow,
   type RowEntry,
   recordValue,
+  SESSION_CACHE_LIMIT_BYTES,
   sortFields,
   sortRowEntries,
   type TemplateDefinition,
@@ -20,7 +20,6 @@ export interface BatchValidationContext {
   roundId: string;
   roundIndex: number;
   maxCombinedBytes?: number;
-  maxRawCharacters?: number;
   candidateRevisions?: Readonly<Record<string, number>>;
 }
 
@@ -41,37 +40,23 @@ function issue(
   return { code, message, ...extra };
 }
 
-function strictJson(
-  raw: unknown,
-  maxRawCharacters = 16_384,
-): { value?: Record<string, unknown>; issues: ValidationIssue[] } {
-  if (typeof raw === "string") {
-    if (raw.length > maxRawCharacters) {
-      return {
-        issues: [issue("result_too_large", "工作台返回内容超过组件结果上限。")],
-      };
-    }
-    const text = raw.trim();
-    if (!text || text.startsWith("```") || text.endsWith("```")) {
-      return {
-        issues: [issue("invalid_json", "工作台返回了空内容或 Markdown 围栏。")],
-      };
-    }
-    try {
-      const parsed: unknown = JSON.parse(text);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return {
-          issues: [issue("root_shape", "响应根节点必须是 JSON 对象。")],
-        };
-      }
-      return { value: parsed as Record<string, unknown>, issues: [] };
-    } catch {
-      return { issues: [issue("invalid_json", "响应不是严格 JSON。")] };
-    }
+function strictJson(raw: unknown): { value?: Record<string, unknown>; issues: ValidationIssue[] } {
+  if (typeof raw !== "string") {
+    return {
+      issues: [issue("root_shape", "工作台终态结果必须是严格 JSON 文本。")],
+    };
   }
-  return {
-    issues: [issue("root_shape", "工作台终态结果必须是严格 JSON 文本。")],
-  };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {
+        issues: [issue("root_shape", "响应根节点必须是 JSON 对象。")],
+      };
+    }
+    return { value: parsed as Record<string, unknown>, issues: [] };
+  } catch {
+    return { issues: [issue("invalid_json", "响应不是严格 JSON。")] };
+  }
 }
 
 function hasExactKeys(
@@ -99,7 +84,6 @@ function validateValues(
     };
   }
   const record = value as Record<string, unknown>;
-  const recordMap = new Map(Object.entries(record));
   const fields = sortFields(template.fields);
   const expected = fields.map((field) => field.field_id);
   if (!hasExactKeys(record, expected)) {
@@ -109,7 +93,7 @@ function validateValues(
       }),
     ];
     for (const field of fields) {
-      if (!(field.field_id in record))
+      if (!Object.hasOwn(record, field.field_id))
         issues.push(
           issue("missing_field", `缺少字段 ${field.field_id}。`, {
             row_entry_id: rowEntryId,
@@ -130,9 +114,10 @@ function validateValues(
     return { issues };
   }
   const values = new Map<string, string>();
+  const inputFields = new Map(Object.entries(record));
   const issues: ValidationIssue[] = [];
   for (const field of fields) {
-    const rawField = recordMap.get(field.field_id);
+    const rawField = inputFields.get(field.field_id);
     if (typeof rawField !== "string") {
       issues.push(
         issue("value_type", `字段“${field.label}”必须是字符串。`, {
@@ -142,82 +127,17 @@ function validateValues(
       );
       continue;
     }
-    const trimmedField = rawField.trim();
-    if (trimmedField === "暂无") {
-      if (rawField !== "暂无") {
-        issues.push(
-          issue(
-            "value_type",
-            `字段“${field.label}”的缺失值必须精确写为“暂无”，不要添加空格。`,
-            {
-              row_entry_id: rowEntryId,
-              field_id: field.field_id,
-            },
-          ),
-        );
-        continue;
-      }
-      if (field.required) {
-        issues.push(
-          issue(
-            "required_empty",
-            `必填字段“${field.label}”不能使用“暂无”，请填写实际内容。`,
-            {
-              row_entry_id: rowEntryId,
-              field_id: field.field_id,
-            },
-          ),
-        );
-        continue;
-      }
-      values.set(field.field_id, "");
-      continue;
-    }
-    if (trimmedField.toLowerCase() === "null") {
+    // JSON.parse admits escaped lone surrogates that the native UTF-8 store cannot read.
+    if (/[\uD800-\uDFFF]/u.test(rawField)) {
       issues.push(
-        issue(
-          "value_type",
-          `字段“${field.label}”不能使用 null；可选字段缺失时写“暂无”。`,
-          {
-            row_entry_id: rowEntryId,
-            field_id: field.field_id,
-          },
-        ),
-      );
-      continue;
-    }
-    if (!trimmedField) {
-      issues.push(
-        issue(
-          "required_empty",
-          field.required
-            ? `必填字段“${field.label}”不能为空。`
-            : `可选字段“${field.label}”没有内容时必须写“暂无”。`,
-          {
-            row_entry_id: rowEntryId,
-            field_id: field.field_id,
-          },
-        ),
-      );
-      continue;
-    }
-    if (rawField.length > field.max_length) {
-      issues.push(
-        issue("value_too_long", `字段“${field.label}”超过长度上限。`, {
+        issue("value_type", `字段“${field.label}”含有不可保存的 Unicode 字符。`, {
           row_entry_id: rowEntryId,
           field_id: field.field_id,
         }),
       );
+      continue;
     }
-    if (containsControlCharacter(rawField)) {
-      issues.push(
-        issue("control_character", `字段“${field.label}”含有控制字符。`, {
-          row_entry_id: rowEntryId,
-          field_id: field.field_id,
-        }),
-      );
-    }
-    values.set(field.field_id, trimmedField);
+    values.set(field.field_id, rawField);
   }
   return issues.length
     ? { issues }
@@ -236,7 +156,7 @@ function rowEntryMap(template: TemplateDefinition): Map<string, RowEntry> {
 export function validateBatchResponse(
   context: BatchValidationContext,
 ): BatchValidationResult {
-  const parsed = strictJson(context.raw, context.maxRawCharacters);
+  const parsed = strictJson(context.raw);
   if (!parsed.value) return { ok: false, issues: parsed.issues };
   const root = parsed.value;
   const rootKeys = [
@@ -291,7 +211,7 @@ export function validateBatchResponse(
         ),
       ],
     };
-  const combinedLimit = context.maxCombinedBytes ?? 1_048_576;
+  const combinedLimit = context.maxCombinedBytes ?? SESSION_CACHE_LIMIT_BYTES;
   let combinedBytes = 0;
 
   for (const item of root.rows) {
@@ -328,13 +248,12 @@ export function validateBatchResponse(
     if (!checked.values) continue;
     const entry = entryById.get(rowId);
     if (!entry) continue;
-    const separatorBytes = normalized.size > 0 ? 1 : 0;
     const rendered = renderCombinationBounded(
       compiled.value,
       context.template,
       entry,
       checked.values,
-      Math.max(0, combinedLimit - combinedBytes - separatorBytes),
+      combinedLimit - combinedBytes,
     );
     if (!rendered.ok) {
       issues.push(
@@ -344,14 +263,7 @@ export function validateBatchResponse(
       );
       continue;
     }
-    const combinedText = rendered.text;
-    combinedBytes += rendered.bytes + separatorBytes;
-    if (!combinedText)
-      issues.push(
-        issue("combination_invalid", `行 ${rowId} 组合后为空。`, {
-          row_entry_id: rowId,
-        }),
-      );
+    combinedBytes += rendered.bytes;
     normalized.set(rowId, {
       round_id: context.roundId,
       round_index: context.roundIndex,
@@ -360,7 +272,7 @@ export function validateBatchResponse(
         ? (recordValue(context.candidateRevisions, rowId) ?? 1)
         : 1,
       values: checked.values,
-      combined_text: combinedText,
+      combined_text: rendered.text,
       status: "valid",
     });
   }
@@ -382,7 +294,7 @@ export function validateBatchResponse(
 export function validateSingleRowResponse(
   context: SingleRowValidationContext,
 ): BatchValidationResult {
-  const parsed = strictJson(context.raw, context.maxRawCharacters);
+  const parsed = strictJson(context.raw);
   if (!parsed.value) return { ok: false, issues: parsed.issues };
   const root = parsed.value;
   const rootKeys = [
@@ -442,23 +354,13 @@ export function validateSingleRowResponse(
     context.template,
     entry,
     checked.values,
-    context.maxCombinedBytes ?? 1_048_576,
+    context.maxCombinedBytes ?? SESSION_CACHE_LIMIT_BYTES,
   );
   if (!rendered.ok)
     return {
       ok: false,
       issues: [
         issue("result_too_large", "单条组合结果超过组件结果上限。", {
-          row_entry_id: context.rowEntryId,
-        }),
-      ],
-    };
-  const combinedText = rendered.text;
-  if (!combinedText)
-    return {
-      ok: false,
-      issues: [
-        issue("combination_invalid", "单条结果组合后为空。", {
           row_entry_id: context.rowEntryId,
         }),
       ],
@@ -472,7 +374,7 @@ export function validateSingleRowResponse(
         row_entry_id: context.rowEntryId,
         candidate_revision: context.candidateRevision,
         values: checked.values,
-        combined_text: combinedText,
+        combined_text: rendered.text,
         status: "valid",
       },
     ],

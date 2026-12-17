@@ -46,7 +46,7 @@ const CURRENT_CAPABILITIES_TOOL_ID: &str = "yichen.capability_registry.current";
 
 const WORKBENCH_TIMEOUT_MS: u32 = 300_000;
 const WORKBENCH_RESULT_BYTES: u32 = 1_048_576;
-const BEICHEN_TASK_PORT_REF: &str = "port:llm-workbench-beichen-v2";
+pub(crate) const BEICHEN_TASK_PORT_REF: &str = "port:llm-workbench-beichen-v2";
 pub(crate) const BEICHEN_TASK_INSTANCE_ID: &str = "beichen-primary";
 
 pub(crate) fn delegated_task_cancel_request(execution_ref: &str, call_id: &str, reason: &str) -> Value {
@@ -469,6 +469,7 @@ impl WorkbenchToolService {
                 .as_ref()
                 .map(|(_, runtime_instance_ref)| runtime_instance_ref.as_str()),
             None,
+            None,
         )?;
         if let Some((binding, _)) = terminal_binding.filter(|_| {
             response
@@ -517,6 +518,7 @@ impl WorkbenchToolService {
             deadline,
             Some(instance),
             prepared.sequence_skill_scope(person_id, workspace_id),
+            None,
         )
     }
 

@@ -13,47 +13,22 @@ from core.beichen_hub.tools.vision_control.settings import (
 )
 
 
-def test_metadata_describes_the_actual_fallback_target_without_an_extra_capture(monkeypatch):
-    original = {
-        "kind": "window", "target_id": "window:0000000000000064:200",
-        "native_handle": 100, "process_id": 200, "label": "private title",
-        "bounds": {"x": 10, "y": 20, "width": 100, "height": 80},
-    }
-    current = {**original, "bounds": {**original["bounds"], "x": 25}}
-    resolved = []
-    captured = []
+def test_unavailable_window_cli_does_not_write_png_or_success_metadata(tmp_path, monkeypatch, capsys):
+    def capture(**arguments):
+        assert arguments["target_kind"] == "window"
+        assert arguments["target_id"] == "window:0000000000000064:200"
+        raise screen_capture.VisionCaptureUnavailableError("vision_control.capture_window_protected")
 
-    def resolve(*_args):
-        resolved.append(True)
-        return original if len(resolved) == 1 else current
-
-    def fallback(target):
-        captured.append(target)
-        return screen_capture.Image.new("RGB", (100, 80), (40, 80, 120))
-
-    monkeypatch.setattr(screen_capture, "available", lambda: True)
-    monkeypatch.setattr(screen_capture, "resolve_capture_target", resolve)
-    monkeypatch.setattr(screen_capture, "_window_class_name", lambda _handle: screen_capture.FIREFOX_WINDOW_CLASS)
-    monkeypatch.setattr(screen_capture, "_capture_window_with_print_window", lambda _target: None)
-    monkeypatch.setattr(screen_capture, "_capture_window_bounds_fallback", fallback)
-    monkeypatch.setattr(screen_capture, "_target_user32", lambda: object())
-    monkeypatch.setattr(screen_capture, "read_window_bounds", lambda *_: current["bounds"])
-    monkeypatch.setattr(screen_capture, "read_window_process_id", lambda *_: current["process_id"])
-    metadata = {}
-    data = screen_capture.capture_target_png(
-        target_kind="window", target_id=original["target_id"], metadata=metadata,
-    )
-    assert data.startswith(b"\x89PNG\r\n\x1a\n")
-    assert len(resolved) == 2
-    assert captured == [current]
-    assert metadata == {
-        "ok": True,
-        "target": {
-            **{key: value for key, value in current.items() if key != "label"},
-            "frame_geometry": {"kind": "bounds"},
-        },
-        "frame_width": 100, "frame_height": 80,
-    }
+    monkeypatch.setattr(quick_capture_cli, "capture_target_png", capture)
+    path = tmp_path / "pending.png"
+    assert quick_capture_cli.main([
+        "--output", str(path), "--metadata-json", "--target-kind", "window",
+        "--target-id", "window:0000000000000064:200",
+    ]) == 2
+    result = capsys.readouterr()
+    assert not path.exists()
+    assert result.out == ""
+    assert result.err.strip() == "vision_control.capture_window_protected"
 
 
 def test_metadata_cli_is_explicit_and_does_not_print_output_path(tmp_path, monkeypatch, capsys):

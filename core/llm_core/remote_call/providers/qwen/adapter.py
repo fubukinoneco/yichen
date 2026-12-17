@@ -38,7 +38,7 @@ from ...base import (
     tool_message_text,
 )
 from ...http_transport import HttpTransport
-from ...base import is_private_model_invocation
+from ...base import is_private_model_invocation, uses_assembled_chat_stream
 from ...chat_events import assembled_events, chat_provider_items
 from ...native_search import collect_search_sources, search_receipt
 from ..openai.adapter import OpenAIAdapter
@@ -118,7 +118,7 @@ class QwenAdapter(ProviderAdapter):
 
     def stream(self, request: LLMRequest) -> Iterable[ProviderEvent]:
         self._validate(request)
-        if is_private_model_invocation():
+        if uses_assembled_chat_stream():
             yield from assembled_events(self, request, "/chat/completions", self._chat_payload(request, stream=True),
                                         lambda data: self._chat_result(data, request))
             return
@@ -195,7 +195,7 @@ class QwenAdapter(ProviderAdapter):
                     message=f"Qwen operation is not implemented: {request.operation}",
                 )
             )
-        if request.operation == Operation.CHAT and request.stream and request.tools and not is_private_model_invocation():
+        if request.operation == Operation.CHAT and request.stream and request.tools and not uses_assembled_chat_stream():
             raise ProviderError(
                 ErrorInfo(
                     code="MSG-002",

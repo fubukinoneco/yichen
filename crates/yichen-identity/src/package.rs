@@ -140,6 +140,21 @@ impl FormalIdentityPackageService {
         self.unlock_bytes(&bytes, account_name, passphrase)
     }
 
+    /// Reads the exact encrypted package that was previously authenticated.
+    pub fn read_verified_copy(
+        &self,
+        source: &Path,
+        expected_fingerprint: &[u8; 32],
+    ) -> Result<Vec<u8>, IdentityPackageError> {
+        let bytes = read_package(source)?;
+        if &sha256(&bytes) != expected_fingerprint {
+            return Err(IdentityPackageError::new(
+                IdentityPackageErrorKind::IdentityMismatch,
+            ));
+        }
+        Ok(bytes)
+    }
+
     pub fn install_created_path(
         &self,
         source: &Path,
@@ -165,6 +180,26 @@ impl FormalIdentityPackageService {
         passphrase: &SecretInput,
         expected_identity: &PersonIdentity,
     ) -> Result<ProvisionedFormalIdentityPackage, IdentityPackageError> {
+        self.install_imported_path_with_fingerprint(
+            source,
+            target,
+            account_name,
+            passphrase,
+            expected_identity,
+        )
+        .map(|(package, _)| package)
+    }
+
+    /// The fingerprint describes the installed bytes, including when the fixed
+    /// target was reused instead of copying the import source.
+    pub fn install_imported_path_with_fingerprint(
+        &self,
+        source: &Path,
+        target: &Path,
+        account_name: &str,
+        passphrase: &SecretInput,
+        expected_identity: &PersonIdentity,
+    ) -> Result<(ProvisionedFormalIdentityPackage, [u8; 32]), IdentityPackageError> {
         if target.exists() {
             let installed = self.unlock_path(target, account_name, passphrase)?;
             if !same_auth_identity(installed.identity(), expected_identity) {
@@ -172,8 +207,9 @@ impl FormalIdentityPackageService {
                     IdentityPackageErrorKind::IdentityMismatch,
                 ));
             }
-            return Ok(ProvisionedFormalIdentityPackage::reused(
-                target.to_path_buf(),
+            return Ok((
+                ProvisionedFormalIdentityPackage::reused(target.to_path_buf()),
+                installed.package_fingerprint,
             ));
         }
         validate_new_target(target, "yid").map_err(map_atomic_file_error)?;
@@ -237,8 +273,9 @@ impl FormalIdentityPackageService {
             self.remove_provisioning_file(&temporary)?;
             return Err(map_atomic_file_error(error));
         }
-        Ok(ProvisionedFormalIdentityPackage::created(
-            target.to_path_buf(),
+        Ok((
+            ProvisionedFormalIdentityPackage::created(target.to_path_buf()),
+            copied.package_fingerprint,
         ))
     }
 
@@ -322,6 +359,7 @@ impl FormalIdentityPackageService {
                 created_at_unix_ms: parsed.header.created_at_unix_ms,
             },
             signing_key,
+            package_fingerprint: sha256(bytes),
         })
     }
 
@@ -524,12 +562,18 @@ impl IdentityCreation {
 pub struct UnlockedFormalIdentity {
     identity: PersonIdentity,
     signing_key: SigningKeyHandle,
+    package_fingerprint: [u8; 32],
 }
 
 impl UnlockedFormalIdentity {
     #[must_use]
     pub const fn identity(&self) -> &PersonIdentity {
         &self.identity
+    }
+
+    #[must_use]
+    pub const fn package_fingerprint(&self) -> &[u8; 32] {
+        &self.package_fingerprint
     }
 
     #[must_use]

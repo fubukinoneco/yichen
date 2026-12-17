@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -59,6 +60,18 @@ def test_exact_argv_and_cwd_without_parent_secrets_or_profile(tmp_path, monkeypa
         "parent_home": None, "path": str(windows_system_directory()),
         "root": str(windows_system_directory().parent), "allowed": "explicit", "admin": False,
     }
+
+
+def test_private_stdin_is_exact_finite_and_not_in_argv(tmp_path):
+    body = ("private stdin \u539f\u6587\r\n".encode("utf-8") * 4000) + b"\x00\xff"
+    result = _run(
+        "import hashlib,json,sys; raw=sys.stdin.buffer.read();"
+        "print(json.dumps([hashlib.sha256(raw).hexdigest(),len(raw),sys.argv[1:]]))",
+        tmp_path, input_bytes=body,
+    )
+    assert result.status == "exited" and result.exit_code == 0
+    assert json.loads(result.stdout) == [hashlib.sha256(body).hexdigest(), len(body), []]
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_cancellation_and_authority_loss_before_resume_prove_no_effect(tmp_path):

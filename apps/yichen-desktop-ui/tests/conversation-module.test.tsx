@@ -245,7 +245,8 @@ test("room contact projection starts with a list and does not register hidden na
   );
   assert.match(html, /data-presentation="contacts"/u);
   assert.match(html, /data-mobile-pane="contacts"/u);
-  assert.match(html, /返回联系人/u);
+  assert.match(html, /aria-label="个人工作区会话列表"/u);
+  assert.match(html, /返回会话列表/u);
   assert.equal(bodyActive, false);
 });
 
@@ -267,7 +268,8 @@ test("trusted device contact projection is a host view, never the local native r
     />,
   );
   assert.match(html, /书房设备/u);
-  assert.match(html, /返回联系人/u);
+  assert.match(html, /aria-label="个人工作区会话列表"/u);
+  assert.match(html, /返回会话列表/u);
   assert.doesNotMatch(html, /本机北辰名称/u);
   assert.equal(nativeRendered, false);
 });
@@ -454,10 +456,12 @@ test("contextual conversation float reuses the complete conversation window", ()
   assert.match(html, /data-collapsed="false"/);
   assert.match(html, /aria-label="对话视窗"/);
   assert.match(html, /class="conversation-module personal-conversation"/);
-  assert.match(html, /aria-label="对话联系人"/);
-  assert.match(html, /北辰中枢/);
-  assert.match(html, /class="conversation-module__chat"[^>]*>[\s\S]*?data-embedded="true" data-detail="false"/u);
-  assert.match(html, /aria-label="会话列表"/);
+  assert.match(html, /aria-label="个人工作区会话列表"/);
+  assert.match(html, /title="北辰中枢 · 本机"/);
+  assert.match(html, /其他已有会话/);
+  assert.equal(html.match(/class="conversation-module__contacts"/gu)?.length, 1);
+  assert.equal(html.match(/class="conversation-module__chat"/gu)?.length, 1);
+  assert.doesNotMatch(html, /data-embedded="true"/u);
   assert.doesNotMatch(html, /class="ai-conversation-surface-host"/);
   assert.doesNotMatch(html, /class="ai-floating-layer"/);
 });

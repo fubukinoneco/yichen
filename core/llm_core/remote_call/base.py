@@ -23,6 +23,8 @@ from ..contracts import (
 
 _PRIVATE_INVOCATION = ContextVar("furnace_private_invocation", default=False)
 _APPROVAL_REVIEW = ContextVar("furnace_approval_review", default=False)
+_DESIGN_PREVIEW_TOOLS: ContextVar[frozenset[str]] = ContextVar("furnace_design_preview_tools", default=frozenset())
+_NATIVE_CHAT_STREAM = ContextVar("beichen_native_chat_stream", default=False)
 _TOOL_CONTINUATION: ContextVar[DeepSeekToolContinuation | None] = ContextVar("run_tool_continuation", default=None)
 
 if TYPE_CHECKING:
@@ -30,18 +32,41 @@ if TYPE_CHECKING:
 
 
 @contextmanager
-def private_model_invocation(private: bool, *, approval_review: bool = False):
+def private_model_invocation(private: bool, *, approval_review: bool = False, design_preview_tools: frozenset[str] = frozenset()):
     token = _PRIVATE_INVOCATION.set(private)
     review_token = _APPROVAL_REVIEW.set(private and approval_review)
+    preview_token = _DESIGN_PREVIEW_TOOLS.set(design_preview_tools if private and not approval_review else frozenset())
     try:
         yield
     finally:
+        _DESIGN_PREVIEW_TOOLS.reset(preview_token)
         _APPROVAL_REVIEW.reset(review_token)
         _PRIVATE_INVOCATION.reset(token)
 
 
 def is_private_model_invocation() -> bool:
     return _PRIVATE_INVOCATION.get()
+
+
+def private_design_preview_tools() -> frozenset[str]:
+    return _DESIGN_PREVIEW_TOOLS.get()
+
+
+@contextmanager
+def own_native_chat_stream(enabled: bool):
+    token = _NATIVE_CHAT_STREAM.set(enabled)
+    try:
+        yield
+    finally:
+        _NATIVE_CHAT_STREAM.reset(token)
+
+
+def is_native_chat_stream() -> bool:
+    return _NATIVE_CHAT_STREAM.get()
+
+
+def uses_assembled_chat_stream() -> bool:
+    return is_private_model_invocation() or is_native_chat_stream()
 
 
 def chat_model_defaults(defaults: dict[str, Any]) -> dict[str, Any]:

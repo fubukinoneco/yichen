@@ -28,7 +28,7 @@ const fixtureScript = (() => {
       if (!eager) mountFixturePage(view);
       createRefreshController({refresh: fixtureLoader}).bind(app);
     }
-    for (const name of ['loadStatusOverview','loadDebugControls','loadErrorLog','loadPersonaV3','loadForgeChannels','loadSearchChannels','loadExternalFrameworkV3','loadQQV3','loadAutomation']) window[name] = fixtureLoader;
+    for (const name of ['loadStatusOverview','loadDebugControls','loadErrorLog','loadPersonaV3','loadForgeChannels','loadSearchChannels','loadExternalCliSettings','loadExternalFrameworkV3','loadQQV3','loadAutomation']) window[name] = fixtureLoader;
     window.initFloatingChat = () => {throw Error('embedded settings must not create floating chat')};
     window.navigationProbe = {go: navigateSettingsView, api, renderPager, waitFloatingResponse, scope: captureSettingsView, context: currentPageContext, current: () => v3View, cleanups: () => settingsView.cleanups.size};
   `;
@@ -69,8 +69,8 @@ test("settings navigation retains shell nodes, request token and page context", 
     const links = [...items.querySelectorAll("a")], content = document.getElementById("app");
     assert.equal(document.querySelector("body > header"), null);
     assert.equal(items.querySelectorAll(":scope > details").length, 6);
-    assert.equal(links.length, 44);
-    for (const route of ["model-chat", "model-image_generation", "model-video_generation", "model-ocr", "qq-connection", "persona-runtime", "basic-status"]) {
+    assert.equal(links.filter(link => link.dataset.settingsView === "model-external-cli").length, 1);
+    for (const route of ["model-chat", "model-image_generation", "model-video_generation", "model-ocr", "model-external-cli", "qq-connection", "persona-runtime", "basic-status"]) {
       await f.probe.go(route);
       assert.equal(document.querySelector(".v3Directory"), directory);
       assert.equal(document.querySelector(".v3DirectoryItems"), items);

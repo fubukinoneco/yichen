@@ -8,6 +8,7 @@ import { InteractiveMessages } from "../src/modules/conversation/interactive-mes
 import { interactiveCompletedRounds } from "../src/modules/conversation/interactive-rounds.js";
 import { type InteractiveTranscriptRow } from "../src/modules/conversation/interactive-transcript.js";
 import type { ConversationPreviewBytes } from "../src/platform/interactive-attachment-runtime.js";
+import type { InteractiveTurn } from "../src/platform/interactive-conversation-runtime.js";
 import { createInteractiveOriginalOutputRuntime, type InteractiveOriginalOutputRuntime } from "../src/platform/interactive-original-output-runtime.js";
 
 const scope = { project_id: "a".repeat(32), conversation_id: "b".repeat(32) };
@@ -27,9 +28,12 @@ const rows: InteractiveTranscriptRow[] = [
 ];
 const turns = new Map([[key, { ...turn, state: "completed" as const, code: null, final_item_id: final, working_ms: 2000 }]]);
 
-function View({ runtime, visibleRows }: { runtime: InteractiveOriginalOutputRuntime; visibleRows: InteractiveTranscriptRow[] }) {
-  const renderOriginals = useInteractiveOriginalOutputs(runtime, scope, visibleRows, turns, "revision");
-  return <InteractiveMessages rows={visibleRows} turns={turns} rounds={interactiveCompletedRounds(visibleRows, turns)} renderOriginals={renderOriginals} />;
+function View({ runtime, visibleRows, visibleTurns = turns, read }: {
+  runtime: InteractiveOriginalOutputRuntime; visibleRows: InteractiveTranscriptRow[];
+  visibleTurns?: ReadonlyMap<string, InteractiveTurn>; read?: typeof interactiveOriginalFileRead;
+}) {
+  const originals = useInteractiveOriginalOutputs(runtime, scope, visibleRows, visibleTurns, "revision", read === undefined ? undefined : { read });
+  return <InteractiveMessages rows={visibleRows} turns={visibleTurns} rounds={interactiveCompletedRounds(visibleRows, visibleTurns)} {...originals} />;
 }
 
 test("original-output transport rejects path metadata and raw reveal targets", async () => {
@@ -145,9 +149,12 @@ test("original cards keep bounded preview separate from viewing and saving the e
     button.click();
   });
   try {
-    const runtime = createInteractiveOriginalOutputRuntime(async () => assert.fail("No reveal requested"));
-    await act(async () => root.render(<InteractiveOriginalOutputs runtime={runtime} scope={scope} outputs={[output]} allowDelivery
-      originalAccess={{ read }} />));
+    const runtime = { list: async () => assert.fail("No list requested"), reveal: async () => assert.fail("No reveal requested") };
+    const render = (port: typeof read) => act(async () => root.render(<InteractiveOriginalOutputs runtime={runtime} scope={scope}
+      outputs={[output]} allowDelivery originalAccess={{ read: port }} />));
+    await render(read);
+    const card = doc.querySelector<HTMLButtonElement>("button.conversation-delivery-card")!;
+    assert.deepEqual([...card.closest("li")!.querySelectorAll("button")], [card]);
     await click("预览：result.txt");
     assert.equal(doc.querySelector("pre")?.textContent?.length, excerpt.length);
     assert.deepEqual(requests, [{ ...scope, attachment_id: id, max_bytes: excerpt.length, original: true }]);
@@ -161,6 +168,131 @@ test("original cards keep bounded preview separate from viewing and saving the e
     assert.deepEqual(saved, { component_scope: null, file: {
       suggested_name: output.name, format: "txt", mime_type: "application/octet-stream", bytes: Array.from(bytes),
     } });
+    await click("关闭附件预览");
+    const menuLabels = () => [...doc.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent);
+    const openMenu = () => act(async () => {
+      card.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    await openMenu();
+    assert.deepEqual(menuLabels(), ["预览", "查看完整原件", "另存为", "在资源管理器中显示"]);
+    await click("查看完整原件");
+    await act(async () => { await fullRead; });
+    assert.ok(doc.querySelector("pre")?.textContent?.endsWith(tail));
+    assert.deepEqual(requests.slice(1), [fullRequest, fullRequest, fullRequest]);
+    await click("关闭附件预览");
+    await openMenu();
+    await render({ preview: read.preview });
+    assert.deepEqual(menuLabels(), [], "the open menu must not retain a revoked capability");
+    await openMenu();
+    assert.deepEqual(menuLabels(), ["预览", "在资源管理器中显示"]);
+    await click("预览");
+    assert.deepEqual([...doc.querySelectorAll<HTMLButtonElement>("dialog button:disabled")].map(item => item.textContent),
+      ["查看完整原件", "另存为"]);
+  } finally {
+    await act(async () => root.unmount());
+    for (const [key, descriptor] of globals) {
+      if (descriptor !== undefined) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+    dom.window.close();
+  }
+});
+
+test("verified DOCX opens directly and saves its original bytes, including an already committed file on a failed round", async () => {
+  const { JSDOM } = createRequire(import.meta.url)("jsdom");
+  const dom = new JSDOM('<div id="root"></div>', { pretendToBeVisual: true });
+  const doc = dom.window.document as Document;
+  const globals = new Map<string, PropertyDescriptor | undefined>();
+  for (const [key, value] of Object.entries({ window: dom.window, document: doc, IS_REACT_ACT_ENVIRONMENT: true })) {
+    globals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  }
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(doc.getElementById("root")!);
+  const failedKey = laterTurn.turn_id + "/" + laterTurn.turn_epoch;
+  const failedTool = "a".repeat(32), failedProgress = "6".repeat(32), failedFile = "7".repeat(32);
+  const successfulDoc = { output_ref: id, display_name: "清稿.docx", bytes: Uint8Array.of(80, 75, 3, 4, 120) };
+  const committedDoc = { output_ref: failedFile, display_name: "审阅单.docx", bytes: Uint8Array.of(80, 75, 3, 4, 88, 89) };
+  const noteReceipt = (owner: typeof turn, ownerKey: string, effect_id: string): InteractiveTranscriptRow => ({
+    kind: "tool", key: `tool/${ownerKey}/${effect_id}`, tool: { ...owner, effect_id,
+      descriptor_ref: "workbench.common.conversation-engineering.notes-export.v1", state: "completed" },
+  });
+  const visibleRows: InteractiveTranscriptRow[] = [noteReceipt(turn, key, tool), message(final, "final_answer", "已整理。"),
+    message(failedProgress, "commentary", "过程说明", laterTurn), noteReceipt(laterTurn, failedKey, failedTool)];
+  const visibleTurns = new Map<string, InteractiveTurn>(turns);
+  visibleTurns.set(failedKey, { ...laterTurn, state: "failed", code: "fixture.failed", working_ms: 1700 });
+  const requests: unknown[] = [];
+  const fullReads: unknown[] = [];
+  const saves: unknown[] = [];
+  let fullRead: Promise<ConversationPreviewBytes> | undefined;
+  const read: typeof interactiveOriginalFileRead = {
+    ...interactiveOriginalFileRead,
+    previewVisual(...args) { return fullRead = interactiveOriginalFileRead.previewVisual!(...args); },
+  };
+  const runtime = createInteractiveOriginalOutputRuntime(async (command, operation, request) => {
+    requests.push([command, operation, request]);
+    if (command === "conversation_framework_engineering_original_open") return { status: "dispatched" };
+    assert.equal(command, "conversation_framework_engineering_originals_list");
+    const { anchors } = request as { anchors: { item_id: string }[] };
+    return { outputs: anchors.map(({ item_id }, anchor) => {
+      const { bytes, ...metadata } = item_id === failedTool ? committedDoc : successfulDoc;
+      return { ...metadata, anchor, delivery: item_id === final, size_bytes: bytes.length };
+    }) };
+  });
+  Object.defineProperty(dom.window, "__TAURI_INTERNALS__", { value: {
+    async invoke(command: string, { request }: { request: { payload: { attachment_id?: string } } }) {
+      let data: unknown;
+      if (command === "conversation_framework_attachment_visual_preview") {
+        const file = request.payload.attachment_id === id ? successfulDoc : committedDoc;
+        assert.equal(request.payload.attachment_id, file.output_ref);
+        fullReads.push(request.payload);
+        data = { attachment_id: file.output_ref, offset: 0, size_bytes: file.bytes.length,
+          bytes_base64: Buffer.from(file.bytes).toString("base64"), sha256: createHash("sha256").update(file.bytes).digest("hex") };
+      } else if (command === "system_file_picker_save_file") {
+        const file = saves.length === 0 ? successfulDoc : committedDoc;
+        saves.push(request.payload);
+        data = { status: "saved", display_name: file.display_name, size_bytes: file.bytes.length };
+      } else assert.fail(`Unexpected desktop call: ${command}`);
+      return { ...request, outcome: { status: "succeeded", data } };
+    },
+  } });
+  try {
+    await act(async () => root.render(<View runtime={runtime} visibleRows={visibleRows} visibleTurns={visibleTurns} read={read} />));
+    const cards = [...doc.querySelectorAll<HTMLButtonElement>("button.conversation-delivery-card")];
+    assert.equal(cards.length, 2); // The successful receipt and final delivery name the same file.
+    assert.equal(cards[0]?.closest("[data-interactive-record]")?.getAttribute("data-interactive-record"), visibleRows[1]?.key);
+    assert.equal(cards[1]?.closest("[data-interactive-record]")?.getAttribute("data-interactive-record"), visibleRows[3]?.key);
+    assert.equal(cards[1]?.closest("details"), null);
+    assert.ok([...doc.querySelectorAll("details:not([open])")].some(details => details.textContent?.includes("过程说明")));
+    assert.deepEqual(fullReads, []);
+    for (const [index, file] of [successfulDoc, committedDoc].entries()) {
+      const card = cards[index]!;
+      assert.deepEqual([...card.closest("li")!.querySelectorAll("button")], [card]);
+      assert.equal(card.getAttribute("aria-label"), `打开原件：${file.display_name}`);
+      await act(async () => card.click());
+      assert.deepEqual(requests[index + 1], ["conversation_framework_engineering_original_open",
+        "conversation.framework.engineering.original.open", { ...scope, output_ref: file.output_ref }]);
+      assert.equal(doc.querySelector("dialog"), null);
+      assert.equal(fullReads.length, index);
+      await act(async () => { card.dispatchEvent(new dom.window.MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+      const menu = doc.querySelector('[role="menu"]');
+      assert.equal(menu?.getAttribute("aria-label"), file.display_name);
+      assert.deepEqual([...menu!.querySelectorAll('[role="menuitem"]')].map(item => item.textContent),
+        ["用系统默认应用打开", "预览", "另存为", "在资源管理器中显示"]);
+      const save = [...menu!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button => button.textContent === "另存为");
+      assert.ok(save);
+      fullRead = undefined;
+      await act(async () => {
+        save.click();
+        assert.ok(fullRead);
+        await fullRead;
+      });
+      assert.deepEqual(fullReads[index], { ...scope, attachment_id: file.output_ref, offset: 0, expected_sha256: null, original: true });
+      assert.deepEqual(saves[index], { component_scope: null, file: {
+        suggested_name: file.display_name, format: "docx", mime_type: "application/octet-stream", bytes: Array.from(file.bytes),
+      } });
+    }
+    assert.equal(requests.length, 3);
   } finally {
     await act(async () => root.unmount());
     for (const [key, descriptor] of globals) {

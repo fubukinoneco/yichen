@@ -445,6 +445,150 @@ def test_cli_beichen_conversation_send_rejects_missing_prefix_before_io(
     assert "--request-id must start with conversation-" in capsys.readouterr().err
 
 
+def test_cli_beichen_session_directory_posts_only_native_shapes(monkeypatch: Any) -> None:
+    client = _load_client()
+    command = "beichen-conversation-sessions-"
+    path = "/api/agent/v1/beichen/conversation/sessions/"
+    mutation = "--mutation-id", "a" * 32
+    ref = {"authority": "native", "source_workspace_id": "qa-workspace", "conversation_id": "261213180102-2"}
+    target = ("--session-id", ref["conversation_id"], "--source-workspace-id", ref["source_workspace_id"])
+    title = "\u4f1a\u8bdd" + "\U0001f680" * 126
+
+    assert _run(monkeypatch, client, [command + "list"]) == (
+        "POST", path + "list", {"state": "open", "cursor": None},
+    )
+    assert _run(monkeypatch, client, [command + "list", "--cursor", "1765648862000:261213180102-2"]) == (
+        "POST", path + "list", {"state": "open", "cursor": "1765648862000:261213180102-2"},
+    )
+    assert _run(monkeypatch, client, [command + "list", "--session-state", "closed"]) == (
+        "POST", path + "list", {"state": "closed", "cursor": None},
+    )
+    assert _run(monkeypatch, client, [command + "create", *mutation, "--title", f"\u3000{title} "]) == (
+        "POST", path + "create", {"mutation_id": mutation[1], "target": {"kind": "beichen"}, "title": title},
+    )
+    assert _run(monkeypatch, client, [
+        command + "rename", *mutation, *target, "--expected-revision", "3", "--title", "New display name",
+    ]) == ("POST", path + "rename", {
+        "mutation_id": mutation[1], "session": ref, "expected_revision": 3, "title": "New display name",
+    })
+    assert _run(monkeypatch, client, [command + "close", *mutation, *target, "--expected-revision", "4"]) == (
+        "POST", path + "close", {"mutation_id": mutation[1], "session": ref, "expected_revision": 4},
+    )
+
+    with pytest.raises(SystemExit) as error:
+        _run(monkeypatch, client, ["status", *mutation])
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("action", "overrides", "message"),
+    [
+        ("create", {"--mutation-id": None}, "requires --mutation-id"),
+        ("create", {"--mutation-id": "A" * 32}, "32 lowercase hexadecimal digits"),
+        ("create", {"--title": "\u3000"}, "requires --title"),
+        ("create", {"--title": "\U0001f680" * 129}, "1..128 characters"),
+        ("create", {"--title": "invalid\0title"}, "no NUL"),
+        ("create", {"--request-json": '{"target":{"kind":"workbench"}}'}, "does not accept --request-json"),
+        ("create", {"--target-id": "foreign"}, "does not accept --target-id"),
+        ("rename", {"--session-id": None}, "requires the returned native --session-id"),
+        ("rename", {"--session-id": "invalid\nref"}, "requires the returned native --session-id"),
+        ("rename", {"--source-workspace-id": None}, "requires the returned native --source-workspace-id"),
+        ("rename", {"--source-workspace-id": "x" * 129}, "requires the returned native --source-workspace-id"),
+        ("close", {"--expected-revision": None}, "requires --expected-revision"),
+        ("close", {"--expected-revision": "0"}, "must be a positive integer"),
+        ("close", {"--expected-revision": str(1 << 63)}, "requires --expected-revision"),
+        ("close", {"--title": "not a rename"}, "does not accept --title"),
+        ("close", {"--authority": "workbench", "--person-id": "foreign"}, "unrecognized arguments"),
+    ],
+)
+def test_cli_rejects_invalid_beichen_session_mutations_before_io(
+    monkeypatch: Any, capsys: Any, action: str, overrides: dict[str, str | None], message: str,
+) -> None:
+    client = _load_client()
+    options: dict[str, str | None] = {"--mutation-id": "a" * 32}
+    if action in {"create", "rename"}:
+        options["--title"] = "QA session"
+    if action != "create":
+        options.update({
+            "--session-id": "261213180102-2",
+            "--source-workspace-id": "qa-workspace",
+            "--expected-revision": "3",
+        })
+    options.update(overrides)
+    arguments = [
+        "bridge_client.py", "--endpoint-file", "unused-endpoint.json", f"beichen-conversation-sessions-{action}",
+    ]
+    for name, value in options.items():
+        if value is not None:
+            arguments.extend((name, value))
+
+    def forbid_io(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("invalid session mutation must not read the endpoint or contact the bridge")
+
+    monkeypatch.setattr(client, "_read_endpoint", forbid_io)
+    monkeypatch.setattr(client, "_request", forbid_io)
+    monkeypatch.setattr(sys, "argv", arguments)
+    with pytest.raises(SystemExit) as error:
+        client.main()
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("server_code", [
+    "beichen.conversation_session_denied", "beichen.conversation_session_revision_conflict", None,
+])
+def test_cli_beichen_session_mutation_propagates_refusal_or_timeout_without_replay(
+    monkeypatch: Any, capsys: Any, server_code: str | None,
+) -> None:
+    client = _load_client()
+    connections: list[tuple[str, int]] = []
+    sent: list[bytes] = []
+
+    class Socket:
+        returned = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def sendall(self, value):
+            sent.append(value)
+
+        def recv(self, _limit):
+            if server_code is None:
+                raise TimeoutError("private-payload")
+            if self.returned:
+                return b""
+            self.returned = True
+            return b"HTTP/1.1 400 Bad Request\r\n\r\n" + json.dumps({
+                "ok": False, "error": {"code": server_code, "message": "private-payload"},
+            }).encode("utf-8")
+
+    def connect(address, **_kwargs):
+        connections.append(address)
+        return Socket()
+
+    monkeypatch.setattr(client.socket, "create_connection", connect)
+    monkeypatch.setattr(client, "_read_endpoint", lambda _path: {"port": 1, "token": "x"})
+    monkeypatch.setattr(sys, "argv", [
+        "bridge_client.py", "--endpoint-file", "unused-endpoint.json", "beichen-conversation-sessions-close",
+        "--mutation-id", "b" * 32, "--session-id", "261213180102-2", "--source-workspace-id", "qa-workspace",
+        "--expected-revision", "3",
+    ])
+    assert client.main() == 1
+    assert connections == [("127.0.0.1", 1)]
+    assert len(sent) == 1
+    assert sent[0].startswith(b"POST /api/agent/v1/beichen/conversation/sessions/close HTTP/1.1\r\n")
+    captured = capsys.readouterr()
+    assert "private-payload" not in captured.out
+    assert captured.err == ""
+    error = json.loads(captured.out)["error"]
+    assert error["code"] == (server_code or "agent.request_timeout")
+    assert error["diagnostic"]["stage"] == ("server_rejection" if server_code else "receive")
+
+
 def test_cli_cognition_chain_requires_explicit_arm_and_exact_request(monkeypatch: Any) -> None:
     client = _load_client()
     assert _run(monkeypatch, client, ["cognition-chain-capture", "--request-id", "r17:planned"]) == (

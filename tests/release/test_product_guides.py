@@ -31,6 +31,10 @@ OLD_GUIDES = (
     "00_project_guidance/YICHEN_INTERCONNECT_QUICK_START.md",
 )
 WAREHOUSE_REVIEW_HANDBOOKS = {
+    "assets/help/beichen-capability-protocol-install.md",
+    "assets/help/conversation-plugin-install.md",
+}
+ENGINEERING_POINTERS = {
     "00_project_guidance/handbooks/beichen_capability_protocol_install.md",
     "00_project_guidance/handbooks/conversation_plugin_install.md",
 }
@@ -61,7 +65,7 @@ def test_real_product_resources_pass_bounded_review_while_old_manuals_stay_exclu
     assert report["limits"]["copied_source"] is False
     assert report["limits"]["network_accessed"] is False
     for name in OLD_GUIDES:
-        assert (ROOT / name).is_file()
+        assert review.classify(name) == ("excluded", "engineering_or_agent_material")
         assert not source.selected(name)
 
 
@@ -90,11 +94,16 @@ def test_warehouse_review_embeds_and_freezes_only_the_two_exact_handbooks(tmp_pa
     embedded = {(module.parent / entry).resolve().relative_to(ROOT).as_posix()
                 for entry in re.findall(r'include_bytes!\("([^"]+\.md)"\)', module.read_text(encoding="utf-8"))}
     assert embedded == WAREHOUSE_REVIEW_HANDBOOKS
-    names = sorted(embedded | {UNRELATED_HANDBOOK, *OLD_GUIDES})
+    names = sorted(embedded | ENGINEERING_POINTERS | {UNRELATED_HANDBOOK, *OLD_GUIDES})
+    for name in embedded:
+        assert review.classify(name) == ("text", "source_text")
+        assert "../" not in (ROOT / name).read_text(encoding="utf-8")
+    for name in ENGINEERING_POINTERS:
+        assert review.classify(name) == ("excluded", "engineering_or_agent_material")
     for name in names:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes((ROOT / name).read_bytes())
+        path.write_bytes((ROOT / name).read_bytes() if name in embedded else b"internal manual")
 
     def git(arguments, **_):
         if arguments[-1] == "--show-toplevel":
@@ -178,3 +187,11 @@ def test_interconnect_instructions_keep_projection_and_local_management_boundari
                      "关闭视图只停止显示", "不停止模块、后台作业或模型任务", "不表示工作区已经断连",
                      "不用接收端自己的同名数据替代", "不通过刷新后换请求反复发送"):
         assert boundary in text
+
+    checks = "tools/release/README-INTERCONNECT-TEST.txt"
+    assert source.selected(checks)
+    for guide in (text, (ROOT / checks).read_text(encoding="utf-8-sig")):
+        assert "同一份 .yid 身份凭证" in guide
+        assert "设备与申请" in guide
+        assert "不额外等待审批" not in guide
+        assert "各自独立的身份包" not in guide

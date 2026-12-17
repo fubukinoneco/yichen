@@ -326,6 +326,16 @@ test("both workspace entry surfaces display the pending connection until it sett
   assert.doesNotMatch(render("workspaces"), /正在连接工作区，请稍等/);
 });
 
+test("remote preparation leaves the workspace switcher enabled and provides one cancel action", () => {
+  const initial = shell("workspaces");
+  const pending = renderToStaticMarkup(
+    <DesktopShell {...initial.props} pendingWorkspace={{ name: "Slow A", cancel() {} }} />,
+  );
+  assert.equal((pending.match(/aria-label="取消切换"/g) ?? []).length, 1);
+  assert.match(pending, /正在连接「Slow A」/);
+  assert.doesNotMatch(pending.match(/<select[^>]*aria-label="当前工作区"[^>]*>/)?.[0] ?? "disabled=", /disabled=/);
+});
+
 function readerRefreezeInstance(
   state: ComponentInstanceRecord["state"],
 ): ComponentInstanceRecord {
@@ -1187,7 +1197,7 @@ test("the new workbench page never projects existing Beichen history", () => {
     render("ai", initialWindowManagerState, false, mode, page, false,
       false, "general", workspaces, { reduceMotion: false }, "ai", false, conversationState);
   const local = renderProjection(workspacePage);
-  assert.match(local, /aria-label="选择模型：无可用默认模型"/u);
+  assert.match(local, /aria-label="选择模型：模型目录未就绪"/u);
   assert.doesNotMatch(local, /已加载测试会话|已加载私有正文|录音.wav/u);
   assert.doesNotMatch(local, /<audio\b|<video\b|加载更早的 30 条|取消当前任务/u);
   assert.doesNotMatch(renderProjection({ ...workspacePage, kind: "server", workspace_id: "remote" }), /已加载测试会话|已加载私有正文/u);
@@ -1345,6 +1355,8 @@ test("Workbench rail blocks desktop actions, and its Settings click preserves th
     const [state, dispatch] = useReducer(appReducer, { ...initialAppState, activeSubpage: "ai" });
     return cloneElement(shell("mods", state.windowManager), {
       activeSubpage: state.activeSubpage,
+      startupStatus: (open: (() => void) | null) =>
+        open && <button data-test-model-settings onClick={open}>配置对话模型</button>,
       settingsPopup: state.settingsPopup,
       dispatchSettings: (action: SettingsPopupAction) => dispatch({ type: "desktop.settings", action }),
       onOpenSubpage: (target: FullPageTarget) => dispatch({ type: "desktop.subpage_opened", target }),
@@ -1415,6 +1427,12 @@ test("Workbench rail blocks desktop actions, and its Settings click preserves th
     assert.equal(query(".settings-popup-region").style.getPropertyValue("--settings-popup-height"), "480px");
     assert.equal(closedSubpage, 0);
     await click('button[aria-label="关闭易辰设置"]');
+    await click("button[data-test-model-settings]");
+    assert.equal(query(".settings-popup-region").dataset.settingsSurface, "workbench");
+    assert.equal(query(".next-workbench"), workbench);
+    assert.equal(doc.querySelector("button[data-test-model-settings]"), null);
+    assert.equal(query('.settings-domain-tabs button[aria-current="page"]').textContent?.trim(), "对话工作台");
+    await click('button[aria-label="关闭易辰设置"]');
     await click("button.next-workbench-tab");
     assert.equal(closedSubpage, 1);
     assert.equal(doc.querySelector(".next-workbench"), null);
@@ -1466,12 +1484,12 @@ test("framework settings expose the independent conversation sticker manager wit
   );
 });
 
-test("framework settings end with dependencies and do not expose legacy package import", () => {
+test("framework settings keep dependencies separate from update management and legacy imports", () => {
   const html = render("profile", initialWindowManagerState, true, mode, workspacePage, false, false, "dependencies");
   const navigation = html.match(/<nav[^>]*class="settings-nav"[^>]*>([\s\S]*?)<\/nav>/u)?.[1];
   assert.ok(navigation);
   const labels = [...navigation.matchAll(/<span>([^<]+)<\/span>/gu)].map((match) => match[1]);
-  assert.equal(labels.at(-1), "依赖");
+  assert.deepEqual(labels.slice(-2), ["依赖", "版本管理"]);
   assert.match(navigation, /aria-current="page"[^>]*>.*?<span>依赖<\/span>/u);
   assert.doesNotMatch(html, /<h2>依赖<\/h2>/u);
   assert.doesNotMatch(html, /版本维护|完整本地更新包|准备更新并正常退出/u);
@@ -1506,7 +1524,7 @@ test("settings sections contain no legacy server or network route", () => {
   );
 });
 
-test("repair-ready view keeps the safe shell on failed normal-data validation", () => {
+test("repair-ready view reports the latest incident without promising the original shell survived", () => {
   const status: BeichenRuntimeStatus = {
     phase: "repair_ready",
     person_id: auth.person_id ?? null,
@@ -1540,7 +1558,9 @@ test("repair-ready view keeps the safe shell on failed normal-data validation", 
 
   assert.match(failed, /验证正常数据并退出安全修复/);
   assert.match(failed, /只有正常启动成功后才会清理安全壳/);
-  assert.match(failed, /验证未成功，安全修复壳保持不变/);
+  assert.match(failed, /未确认正常模式已恢复/);
+  assert.match(failed, /beichen\.conversation_history_corrupt/);
+  assert.doesNotMatch(failed, /安全修复壳保持不变/);
   assert.match(failed, /beichen\.normal_retry_failed/);
 
   const completed = renderToStaticMarkup(

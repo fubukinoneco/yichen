@@ -730,6 +730,7 @@ const NOTEBOOK_READ_SAFE_ERROR_CODES = new Set([
   "beichen.state_unavailable",
   "beichen.request_failed",
   "beichen.request_timed_out",
+  "beichen.ordinary_request_slots_exhausted",
   "beichen.runtime_not_started",
   "beichen.settings_request_invalid",
   "sidecar.handler_failed",

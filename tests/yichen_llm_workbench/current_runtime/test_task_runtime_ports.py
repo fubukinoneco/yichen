@@ -197,7 +197,7 @@ def write_history(journal, current):
     writer.close()
 
 
-def test_passive_history_ack_survives_reopen_without_owner(tmp_path):
+def test_passive_history_reads_original_ack_but_never_restarts_delivery(tmp_path):
     current = session()
     with BusinessJournal(tmp_path / "history") as journal:
         write_history(journal, current)
@@ -210,12 +210,31 @@ def test_passive_history_ack_survives_reopen_without_owner(tmp_path):
         report = port.report(retained)
         request = p.StandardTaskTerminalReportAckRequest(schema_version="2.0", operation="llm.task.terminal-report.ack",
             caller_idempotency_key="ack-once", report_ref=report.report_ref, disposition=p.TerminalReportAckDisposition.ACCEPTED, reason=None)
-        at, fresh = history.acknowledge_terminal(retained, request, report)
-        assert fresh and history.acknowledge_terminal(retained, request, report) == (at, False)
-        assert len(tuple((tmp_path / "history").glob("*.jsonl"))) == 2
+        pull = port.dispatch({"schema_version": "2.0", "operation": "llm.task.terminal-report.pull"}, caller=caller())
+        assert not pull.reports
+        denied = port.dispatch(request.model_dump(mode="json"), caller=caller())
+        assert not denied.acknowledged and denied.error.code == "terminal_report_not_found"
+        assert len(tuple((tmp_path / "history").glob("*.jsonl"))) == 1
+
+        # Older development builds could append an ACK to a separate v1 stream.
+        # An exact already-committed ACK is still readable as an original fact.
+        at = int(NOW.timestamp() * 1000)
+        old_ack = journal.create_root("history-ack:original-test")
+        old_ack.append(kind="terminal_report_ack", execution_id=old_ack.root_execution_id, event_id="ack-original",
+            timestamp=NOW, payload={"target_root_execution_id": retained.spec.root_execution_id, "report_ref": report.report_ref,
+                "acknowledged_at_unix_ms": at, "disposition": request.disposition.value, "request_sha256": canonical_sha256(request)})
+        old_ack.close()
+        before = {path: path.read_bytes() for path in (tmp_path / "history").glob("*.jsonl")}
     with BusinessJournal(tmp_path / "history") as journal:
-        restored, = CurrentTaskHistoryPort(journal=journal, clock=lambda: NOW).sessions()
+        history = CurrentTaskHistoryPort(journal=journal, clock=lambda: NOW)
+        restored, = history.sessions()
         assert restored.owner is None and report.report_ref in restored.acknowledgements
+        port = task_port(Coordinator(), history_port=history)
+        original = port.dispatch(request.model_dump(mode="json"), caller=caller())
+        assert original.acknowledged and original.acknowledged_at_unix_ms == at
+        changed = port.dispatch({**request.model_dump(mode="json"), "caller_idempotency_key": "other-key"}, caller=caller())
+        assert not changed.acknowledged and changed.error.code == "terminal_report_ack_conflict"
+        assert {path: path.read_bytes() for path in (tmp_path / "history").glob("*.jsonl")} == before
 
 
 def test_history_cannot_supply_nonterminal_executable_session():

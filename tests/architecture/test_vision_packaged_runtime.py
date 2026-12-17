@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 
@@ -52,62 +51,60 @@ def test_periodic_target_validation_never_starts_the_capture_utility() -> None:
     assert "--validate-target" not in heartbeat
 
 
-def test_vision_prompt_and_gateway_use_the_same_live_session_not_static_settings() -> None:
+def test_manual_vision_is_not_a_registry_or_gateway_model_entry() -> None:
     registry = _rust("capability_registry.rs")
     beichen = _rust("beichen.rs")
-    bridge = _rust("agent_bridge.rs")
     static_prompt = registry.split("fn render_saved_prompt(", 1)[1].split("fn quick_commands(", 1)[0]
     assert 'entry.source_id != "system.vision_control"' in static_prompt
-    assert "append_vision_prompt(content, &session.mode_name)" in registry
-    assert ".with_vision_control(beichen.vision_control())" in registry
-    assert "vision_exposed" in registry
-    assert "self.vision_control.session_for(person_id, workspace_id)" in registry
-    assert 'mode_name == "full_control"' in registry
+    assert "append_vision_prompt" not in registry
+    assert ".with_vision_control(beichen.vision_control())" not in registry
+    assert "vision_control_tool_package()" not in beichen
+    assert "computer_use_tool_handlers()" in beichen
     gateway = beichen.split("impl DesktopToolGateway {", 1)[1].split("impl std::ops::Deref", 1)[0]
     assert "apply_framework_capture_visibility(&mut current)" in gateway
-    assert "self.vision_control.apply_visibility(&mut current)" in gateway
+    assert "beichen_computer_use::apply_visibility(&mut current)" in gateway
+    assert "self.vision_control.apply_visibility" not in gateway
     for operation in ("visible_catalog", "search", "describe", "prepare", "invoke"):
         assert f"fn {operation}(" in gateway
-    assert 'vision_control.binding.s{}' in bridge
     assert "let _ = self.vision_control.clear()" in beichen
 
 
-def test_vision_tool_group_has_one_target_free_capture_and_five_control_gated_inputs() -> None:
+def test_computer_use_group_has_one_capture_dispatch_and_five_control_gated_inputs() -> None:
     tools = _rust("agent_control_tools.rs")
-    package = tools.split("pub fn vision_control_tool_package()", 1)[1].split(
+    package = tools.split("pub fn computer_use_tool_package()", 1)[1].split(
         "pub fn agent_control_tool_handlers(", 1
     )[0]
-    assert package.count("vision_control_definition(") == 6
-    capture = package.split("VISION_CONTROL_CAPTURE_TOOL_ID,", 1)[1].split("vision_control_definition(", 1)[0]
-    assert "empty_input_schema()" in capture
-    definition = tools.split("fn vision_control_definition(", 1)[1].split("fn definition(", 1)[0]
-    assert "VISION_CAPTURE_PERMISSION" in definition
+    assert package.count("computer_use_definition(") == 10
+    capture = package.split("COMPUTER_USE_CAPTURE_TOOL_ID,", 1)[1].split("computer_use_definition(", 1)[0]
+    assert "computer_use_capture_target_schema()" in capture
+    definition = tools.split("fn computer_use_definition(", 1)[1].split("fn definition(", 1)[0]
+    assert "SESSION_PERMISSION" in definition
     assert "VISION_INPUT_PERMISSION" in definition
     assert "YichenToolSideEffect::Read" in definition
     assert "YichenToolSideEffect::Write" in definition
     assert "YichenToolConfirmationPolicy::NotRequired" in definition
-    assert '"/api/agent/v1/vision/capture"' in tools
-    assert '"owner_person_id": context.actor_id' in tools
+    assert '"/api/agent/v1/vision/capture"' not in tools
+    assert '"/api/agent/v1/vision/capture"' not in _rust("agent_bridge.rs")
+    assert "VisionControlToolHandler" not in tools
 
 
-def test_vision_recapture_is_managed_selected_target_and_success_only_snapshot() -> None:
+def test_computer_use_capture_and_manual_staging_preserve_separate_target_provenance() -> None:
     bridge = _rust("agent_bridge.rs")
     main = _rust("main.rs")
-    capture = bridge.split("fn handle_vision_capture(", 1)[1].split("fn handle_vision_control_input(", 1)[0]
-    for field in ("session.target_kind", "session.target_id", "session.resolution"):
+    capture = bridge.split("fn capture_selected_vision_frame(", 1)[1].split("pub fn start(", 1)[0]
+    for field in ("target.matches_selection(selection)", "target.verify_snapshot(&snapshot)",
+                  '"--target-kind"', '"--target-id"', '"--resolution"'):
         assert field in capture
     assert '"--metadata-json"' in capture
-    assert '"yichen_vision_capture": true' in capture
+    assert '"yichen_computer_use_read_only_capture"' in capture
+    assert 'receipt["observation_target"]' in capture
     assert "DesktopPageCaptureState" in capture
-    assert "vision_control" in capture
-    record_snapshot = re.search(r"\bstate\s*\.\s*record_snapshot\(", capture)
-    assert record_snapshot is not None
-    assert capture.index(".consume(") < record_snapshot.start()
+    assert capture.index("target.verify_snapshot(&snapshot)") < capture.index(".commit(") < capture.index(".consume(")
     stage = main.split("fn beichen_conversation_screen_capture_stage(", 1)[1].split(
         "fn beichen_vision_control_cache_capture(", 1
     )[0]
     expected_order = [
-        "authenticated_component_context()",
+        "authenticated_interconnect_scope()",
         "try_normal_profile_read(",
         "vision_control.try_operation()",
         "authorized_session(",
@@ -117,39 +114,34 @@ def test_vision_recapture_is_managed_selected_target_and_success_only_snapshot()
         "vision_runtime_generation(",
         "session_is_current(",
         "validate_capture(",
+        "check_interconnect_scope(",
         "session_is_current(",
-        "authenticated_component_context()",
         ".stage_image_png(",
-        "vision_control.record_snapshot(",
+        "vision_control.record_staged_capture(",
     ]
     end = 0
     for marker in expected_order:
         end = stage.index(marker, end) + len(marker)
     assert "std::fs" not in stage
-    validator = bridge.split("pub(crate) fn validate_capture(", 1)[1].split("fn ensure_vision_session_current(", 1)[0]
-    assert "snapshot.target.target_id != session.target_id" in validator
+    validator = bridge.split("fn validate_selected_vision_capture(", 1)[1].split("fn vision_observation_status(", 1)[0]
+    assert "snapshot.target.target_id != target_id" in validator
     assert "snapshot.frame_width" in validator and "snapshot.frame_height" in validator
-    assert "record_snapshot" not in validator
+    assert "record_staged_capture" not in validator
 
 
 def test_input_fence_has_one_shared_gate_snapshot_geometry_and_cooperative_cancellation() -> None:
-    bridge = _rust("agent_bridge.rs")
+    computer_use = _rust("beichen_computer_use.rs")
     utility = _rust("vision_utility.rs")
-    operation = bridge.split("fn handle_vision_control_input(", 1)[1].split(
-        "fn project_vision_control_partial_result(", 1
-    )[0]
-    for marker in ("state.try_operation()", "vision_control.snapshot_required", "vision_control.snapshot_dimensions_mismatch",
-                   '"--expected-target-json"', '"--session-guard-stdin"', "run_guarded(", "Some(10)"):
-        assert marker in operation
-    assert '"vision_control.session_ended"' in bridge.split("fn project_vision_control_partial_result(", 1)[1].split(
-        "pub fn start(", 1
-    )[0]
-    assert "executed_input_events" in operation
+    assert "view.try_operation()?" in computer_use
+    assert "bind_delivered_frame(ticket, snapshot.visible_frame(&target)?)" in computer_use
+    assert "CaptureFrame::consume(" in computer_use
+    assert "self.may_dispatch(" in computer_use
+    assert "self.lease.write_fence_current(&self.coordinator)" in computer_use
+    assert "vision_utility::run_guarded(" in _rust("agent_bridge.rs")
     assert "Stdio::piped()" in utility
     assert "drop(guard_stdin.take())" in utility
     assert "CANCELLATION_GRACE" in utility
     assert "VisionUtilityError::Cancelled" in utility
-    assert 'state.session_is_current(&session)' in operation
 
 
 def test_framework_page_capture_is_separate_and_windows_tool_and_route_are_retired() -> None:
@@ -170,11 +162,11 @@ def test_framework_page_capture_is_separate_and_windows_tool_and_route_are_retir
     assert "let window = renderer.window();" in selection
     assert "window.is_visible()" in selection and "window.is_minimized()" in selection
     assert "renderer.url()" in selection
-    page = bridge.split("async fn handle_page_capture(", 1)[1].split("fn handle_vision_capture(", 1)[0]
+    page = bridge.split("async fn handle_page_capture(", 1)[1].split("pub(crate) enum VisionCaptureSource", 1)[0]
     assert page.index("page_capture.scope_mismatch") < page.index("visible_page_capture_renderer(app)")
     assert '"yichen_page_capture": true' in page
     permissions = tools.split("pub(crate) fn apply_framework_capture_visibility(", 1)[1].split(
-        "pub const VISION_CONTROL_HOTKEY_TOOL_ID", 1
+        "const COMPUTER_USE_PACKAGE_ID", 1
     )[0]
     assert "native_was_visible" in permissions
     assert "modules.contains(PROVIDER_MODULE)" in permissions
@@ -182,5 +174,7 @@ def test_framework_page_capture_is_separate_and_windows_tool_and_route_are_retir
     assert "tool_id == AGENT_PAGE_CAPTURE_TOOL_ID" in tools
     main = _rust("main.rs")
     assert "vision_full_control_session" not in main
-    for operation in ("apply", "status", "stop"):
+    assert "vision_session_enter_input" not in main
+    assert "vision_session_enter_input" not in bridge
+    for operation in ("apply", "status", "stop", "exit_input", "set_input_authorized"):
         assert f"agent_bridge::beichen_vision_session_{operation}" in main

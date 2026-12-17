@@ -1156,6 +1156,36 @@ impl PostgresResourceIdentityStore {
         lease_token: &str,
         now_unix_ms: u64,
     ) -> Result<Option<Stage3KnowledgeTaskClaim>, Stage3KnowledgeExecutionError> {
+        self.claim_stage3_knowledge_task_scoped(
+            owner_id, workspace_id, worker_id, runtime_session_id, lease_token, now_unix_ms, false,
+        )
+    }
+
+    pub fn claim_cancelling_stage3_knowledge_task(
+        &self,
+        owner_id: &str,
+        workspace_id: &str,
+        worker_id: &str,
+        runtime_session_id: &str,
+        lease_token: &str,
+        now_unix_ms: u64,
+    ) -> Result<Option<Stage3KnowledgeTaskClaim>, Stage3KnowledgeExecutionError> {
+        self.claim_stage3_knowledge_task_scoped(
+            owner_id, workspace_id, worker_id, runtime_session_id, lease_token, now_unix_ms, true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn claim_stage3_knowledge_task_scoped(
+        &self,
+        owner_id: &str,
+        workspace_id: &str,
+        worker_id: &str,
+        runtime_session_id: &str,
+        lease_token: &str,
+        now_unix_ms: u64,
+        cancellation_only: bool,
+    ) -> Result<Option<Stage3KnowledgeTaskClaim>, Stage3KnowledgeExecutionError> {
         let now = positive_db(now_unix_ms)?;
         let lease_expires = positive_db(now_unix_ms.saturating_add(TASK_LEASE_MILLIS))?;
         let mut client = self.client().map_err(|_| unavailable())?;
@@ -1170,7 +1200,7 @@ impl PostgresResourceIdentityStore {
                    ON b.owner_id=t.owner_id AND b.batch_id=t.batch_id
                  WHERE t.owner_id=$1 AND b.workspace_id=$2
                    AND (
-                       (b.control_state='active' AND t.state IN ('queued','running')
+                        (NOT $8 AND b.control_state='active' AND t.state IN ('queued','running')
                         AND EXISTS (
                             SELECT 1
                             FROM yichen_resource.stage3_knowledge_targets x
@@ -1209,6 +1239,7 @@ impl PostgresResourceIdentityStore {
                     &DATABASE_ROUTE_PENDING_MODEL_ID,
                     &DATABASE_ROUTE_PENDING_FINGERPRINT,
                     &(RESOURCE_MANAGER_INDEX_MAX_ATTEMPTS as i32),
+                    &cancellation_only,
                 ],
             )
             .map_err(|_| unavailable())?;
@@ -1463,6 +1494,25 @@ impl PostgresResourceIdentityStore {
         workspace_id: &str,
         now_unix_ms: u64,
     ) -> Result<u64, Stage3KnowledgeExecutionError> {
+        self.reconcile_terminal_stage3_knowledge_batches_scoped(owner_id, workspace_id, now_unix_ms, false)
+    }
+
+    pub fn reconcile_terminal_stage3_knowledge_cancellations(
+        &self,
+        owner_id: &str,
+        workspace_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<u64, Stage3KnowledgeExecutionError> {
+        self.reconcile_terminal_stage3_knowledge_batches_scoped(owner_id, workspace_id, now_unix_ms, true)
+    }
+
+    fn reconcile_terminal_stage3_knowledge_batches_scoped(
+        &self,
+        owner_id: &str,
+        workspace_id: &str,
+        now_unix_ms: u64,
+        cancellation_only: bool,
+    ) -> Result<u64, Stage3KnowledgeExecutionError> {
         let now = positive_db(now_unix_ms)?;
         let mut client = self.client().map_err(|_| unavailable())?;
         let rows = client
@@ -1471,6 +1521,7 @@ impl PostgresResourceIdentityStore {
                  FROM yichen_resource.stage3_knowledge_batches b
                  WHERE b.owner_id=$1 AND b.workspace_id=$2
                    AND b.status IN ('queued','running','waiting')
+                   AND (NOT $3 OR b.control_state='cancel_requested')
                    AND NOT EXISTS (
                        SELECT 1
                        FROM yichen_resource.stage3_knowledge_package_tasks t
@@ -1479,7 +1530,7 @@ impl PostgresResourceIdentityStore {
                    )
                  ORDER BY b.created_at_unix_ms,b.batch_id
                  LIMIT 32",
-                &[&owner_id, &workspace_id],
+                 &[&owner_id, &workspace_id, &cancellation_only],
             )
             .map_err(|_| unavailable())?;
         let reconciled = u64::try_from(rows.len()).map_err(|_| integrity())?;
@@ -2319,6 +2370,25 @@ impl PostgresResourceIdentityStore {
         request: &ResourceManagerIndexControlRequest,
         now_unix_ms: u64,
     ) -> Result<ResourceManagerIndexControlResult, Stage3KnowledgeExecutionError> {
+        self.apply_stage3_knowledge_control_scoped(owner_id, request, now_unix_ms, false)
+    }
+
+    pub fn apply_stage3_knowledge_cleanup_control(
+        &self,
+        owner_id: &str,
+        request: &ResourceManagerIndexControlRequest,
+        now_unix_ms: u64,
+    ) -> Result<ResourceManagerIndexControlResult, Stage3KnowledgeExecutionError> {
+        self.apply_stage3_knowledge_control_scoped(owner_id, request, now_unix_ms, true)
+    }
+
+    fn apply_stage3_knowledge_control_scoped(
+        &self,
+        owner_id: &str,
+        request: &ResourceManagerIndexControlRequest,
+        now_unix_ms: u64,
+        cancellation_only: bool,
+    ) -> Result<ResourceManagerIndexControlResult, Stage3KnowledgeExecutionError> {
         let now = positive_db(now_unix_ms)?;
         let Some(mut client) = self.try_client().map_err(|_| unavailable())? else {
             return Err(admission_busy());
@@ -2346,6 +2416,12 @@ impl PostgresResourceIdentityStore {
             return Err(execution_error(
                 Stage3KnowledgeExecutionErrorKind::Conflict,
                 "resource.index_control_revision_conflict",
+            ));
+        }
+        if cancellation_only && request.action != ResourceManagerIndexControlAction::Cancel {
+            return Err(execution_error(
+                Stage3KnowledgeExecutionErrorKind::Conflict,
+                "resource.stage3_temporarily_disabled",
             ));
         }
         let current = parse_control_state(&row.get::<_, String>("control_state"))?;
@@ -3437,6 +3513,36 @@ fn hex_sha256(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_execution_workers_claim_only_explicit_database_cancellations() {
+        let source = include_str!("knowledge_execution.rs");
+        let claim = source
+            .split_once("pub fn claim_cancelling_stage3_knowledge_task")
+            .unwrap()
+            .1
+            .split_once("pub fn stage3_knowledge_control_gate")
+            .unwrap()
+            .0;
+        assert!(claim.contains("now_unix_ms, true,"));
+        assert!(claim.contains("t.owner_id=$1 AND b.workspace_id=$2"));
+        assert!(claim.contains("NOT $8 AND b.control_state='active'"));
+        assert!(claim.contains("OR (b.control_state='cancel_requested'"));
+
+        let control = source
+            .split_once("pub fn apply_stage3_knowledge_cleanup_control")
+            .unwrap()
+            .1
+            .split_once("pub fn stage3_knowledge_batch_progress")
+            .unwrap()
+            .0;
+        assert!(control.contains("request, now_unix_ms, true)"));
+        let gate = control
+            .find("if cancellation_only && request.action != ResourceManagerIndexControlAction::Cancel")
+            .unwrap();
+        assert!(gate < control.find("let (next, disposition, feedback)").unwrap());
+        assert!(gate < control.find("enqueue_workbench_cancel_in_transaction").unwrap());
+    }
 
     #[test]
     fn migration_has_one_package_parent_and_durable_workbench_bindings() {

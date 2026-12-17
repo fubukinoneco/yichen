@@ -165,10 +165,24 @@ pub(super) fn publish(
     actor: &str,
     conversation: &str,
     segment: &FrameworkDeliverySegment,
+    wire_publication_id: Option<&str>,
     media_supported: bool,
     stopped: &AtomicBool,
 ) -> Result<ServerConversationGuestAiPublishResult, &'static str> {
-    let Some(content) = &segment.content else {
+    // Once selected in the outbox, even a remaining suffix must never fall
+    // back to the legacy ID or to a write without exact receipt recovery.
+    if wire_publication_id.is_some() && !media_supported {
+        return Err("conversation.guest_media_unsupported");
+    }
+    let structured_text = if wire_publication_id.is_some() && segment.content.is_none() {
+        if !segment.media_sources.is_empty() {
+            return Err("beichen.framework_response_invalid");
+        }
+        Some(ConversationContentV1::from_legacy_text(&segment.publication_id, &segment.text))
+    } else {
+        None
+    };
+    let Some(content) = segment.content.as_ref().or(structured_text.as_ref()) else {
         if !segment.media_sources.is_empty() {
             return Err("beichen.framework_response_invalid");
         }
@@ -208,18 +222,19 @@ pub(super) fn publish(
             stopped,
         );
     }
+    let publication_id = wire_publication_id.unwrap_or(&segment.publication_id);
     let receipt_request = ConversationGuestMediaReceiptRequestV1 {
         version: 1,
         source_workspace_id: source.into(),
         actor_id: actor.into(),
         conversation_id: conversation.into(),
-        publication_id: segment.publication_id.clone(),
+        publication_id: publication_id.into(),
         content_sha256: content
             .fingerprint()
             .map_err(|_| "beichen.framework_response_invalid")?,
     };
     let source_key=native::ai_content_source_key(&known.workspace_id,conversation,&ConversationMediaPublicationV1::GuestReply {
-        source_workspace_id:source.into(),actor_id:actor.into(),publication_id:segment.publication_id.clone()})?;
+        source_workspace_id:source.into(),actor_id:actor.into(),publication_id:publication_id.into()})?;
     if let Some(receipt) = receipt(identity, runtime, scope, known, &receipt_request, stopped)? {
         native::complete_ai_content_publication(app,scope,content,&source_key,ipc::unix_time_ms()?);
         return Ok(receipt);
@@ -240,14 +255,14 @@ pub(super) fn publish(
         conversation,
         source,
         actor,
-        &segment.publication_id,
+        publication_id,
         content,
     )
     .map_err(|(code, _)| code)?;
     require_active(identity, runtime, scope, &known.workspace_id, stopped)?;
     let published=invoke(identity,runtime,scope,known,CONVERSATION_GUEST_MEDIA_PUBLISH_ACTION,
         json!({"version":1,"source_workspace_id":source,"actor_id":actor,"conversation_id":conversation,
-            "publication_id":segment.publication_id,"text":text,"content":content}),true,stopped)
+            "publication_id":publication_id,"text":text,"content":content}),true,stopped)
         .and_then(decode_receipt);
     match published {
         Ok(result) => {

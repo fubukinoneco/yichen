@@ -56,6 +56,15 @@ def read_json(path):
     return json.loads(path.read_bytes())
 
 
+def test_private_member_is_rejected_without_reading_it_or_writing_a_volume(release, monkeypatch):
+    fake_native_verifier(release, monkeypatch)
+    release.manifest["program_files"].append(lock("runtime/.secrets/opaque.bin", b"absent"))
+    write_manifest(release)
+    with pytest.raises(ValueError, match="release.private_program_member"):
+        prepare(release)
+    assert not release.output.exists()
+
+
 def test_immutable_target_raw_bytes_exact_asset_coverage_and_zero_rows(release, monkeypatch):
     fx = release
     first_asset_capacity = (fx.candidate / delta.archive.CATALOG).stat().st_size + (fx.candidate / "a.bin").stat().st_size

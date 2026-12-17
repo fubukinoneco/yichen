@@ -72,7 +72,10 @@ use yichen_contracts::{
 use yichen_postgres_runtime::{MigrationDefinition, MigrationModuleId, MigrationSet};
 
 mod structure_tasks;
-pub use structure_tasks::{RESOURCE_STRUCTURE_TASK_MIGRATION_SQL, ResourceStructureTaskRecord};
+pub use structure_tasks::{
+    RESOURCE_STRUCTURE_TASK_MIGRATION_SQL, ResourceStructureRunReceipt,
+    ResourceStructureTaskDiagnostic, ResourceStructureTaskPhase, ResourceStructureTaskRecord,
+};
 
 #[cfg(test)]
 use yichen_contracts::{ResourceStage1ClassificationState, ResourceStage1IdentityState};
@@ -112,9 +115,10 @@ pub const RESOURCE_INDEX_QUARANTINED_INVALID_STATE_CODE: &str =
     "resource.index_quarantined_invalid_state";
 pub const RESOURCE_INDEX_RESTART_FROZEN_CODE: &str = "resource.index_restart_frozen";
 pub const RESOURCE_INDEX_REVIEW_PENDING_CODE: &str = "resource.index_review_pending";
-const RESOURCE_INDEX_STRUCTURE_COMMITTED_CODE: &str = "resource.index_structure_committed";
+const RESOURCE_INDEX_COMPLETED_CODE: &str = "resource.index_completed";
 const RESOURCE_INDEX_CANCELLED_CODE: &str = "resource.index_cancelled";
 const RESOURCE_INDEX_CANCEL_REQUESTED_CODE: &str = "resource.index_cancel_requested";
+const RESOURCE_INDEX_LEGACY_CANCEL_UNCONFIRMED_CODE: &str = "resource.index_legacy_cancel_unconfirmed";
 pub const RESOURCE_INDEX_REVIEW_REFILL_RESTART_DISCARDED_CODE: &str =
     "resource.index_review_refill_restart_discarded";
 const RESOURCE_INDEX_QUEUE_SCAN_LIMIT: i64 = 32;
@@ -182,6 +186,40 @@ CASE
              )
 END
 "#;
+
+// Select only the Workbench-owned structure branch before queue limits.
+// The locked claim still validates the complete typed batch and run.
+const WORKBENCH_STRUCTURE_BATCH_SQL_PREDICATE: &str = "
+    b.payload->'stage1_structure_only' = 'true'::jsonb
+    AND b.payload->>'engine_selector' = 'stage1_direct_v1'
+    AND b.payload->'execution_snapshot'->>'route_state' = 'workbench_managed'
+    AND b.payload->'execution_snapshot'->>'resolved_route' IS NULL
+    AND b.payload->>'resolved_llm_route' IS NULL
+    AND b.payload->>'pipeline_snapshot' IS NULL
+";
+
+const fn index_batch_scope_sql(structure_only: bool) -> &'static str {
+    if structure_only {
+        WORKBENCH_STRUCTURE_BATCH_SQL_PREDICATE
+    } else {
+        "TRUE"
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexRunClaimScope {
+    Fresh,
+    WorkbenchStructure,
+    ResumeLegacy,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IndexRunRecoveryScope {
+    Any,
+    WorkbenchStructure,
+    OverdueStage1,
+    LegacyCancellation,
+}
 
 const CLAIM_INDEX_RUN_UPDATE_SQL: &str = r#"
 UPDATE yichen_resource.index_runs
@@ -352,23 +390,6 @@ WHERE session_id = $1
    AND state IN ('prepared', 'submitted', 'running', 'agent_finalized', 'cancelling')
 ORDER BY target_id, stage, semantic_revision, binding_id
 LIMIT 12289
-"#;
-
-// Bounded, read-only diagnostics for the native control bridge. The parent
-// claim supplies the resource/generation fence; callers never provide a free-
-// form Stage 1 session ID.
-const STAGE1_DIRECT_PARENT_RUNTIME_DIAGNOSTIC_SQL: &str = r#"
-SELECT b.runtime_session_id,
-       r.entry_id,
-       r.status AS parent_run_status,
-       r.attempt_count,
-       r.worker_id,
-       r.lease_expires_at_unix_ms,
-       r.updated_at_unix_ms AS parent_run_updated_at_unix_ms,
-       r.claim_source_snapshot::text AS parent_claim_source_snapshot
-FROM yichen_resource.index_batches b
-JOIN yichen_resource.index_runs r ON r.batch_id = b.batch_id
-WHERE b.owner_id = $1 AND b.batch_id = $2 AND r.run_id = $3
 "#;
 
 const STAGE1_DIRECT_LAST_BINDING_DIAGNOSTIC_SQL: &str = r#"
@@ -3146,6 +3167,7 @@ pub struct Stage1DirectParentRuntimeDiagnostic {
     pub session: Option<ResourceStage1Session>,
     pub live_bindings: Vec<ResourceStage1RunBinding>,
     pub last_binding: Option<ResourceStage1RunBinding>,
+    pub structure_task: Option<ResourceStructureTaskDiagnostic>,
 }
 
 #[derive(Clone, Debug)]
@@ -4687,8 +4709,7 @@ fn project_stage1_structure_committed_resource(
         ResourceManagerIndexStatus::Unindexed
     };
     replacement.index_execution.next_retry_at_unix_ms = None;
-    replacement.index_execution.last_feedback_code =
-        Some(RESOURCE_INDEX_STRUCTURE_COMMITTED_CODE.to_owned());
+    replacement.index_execution.last_feedback_code = None;
     replacement
         .validate()
         .map_err(|_| identity_error(ResourceIdentityErrorKind::InvalidRecord))?;
@@ -4949,14 +4970,8 @@ fn active_stage1_structure_first_apply_is_authorized(
 fn automatic_stage1_structure_commit_is_authorized(
     force: bool,
     source: &ResourceManagerResourceInfo,
-    committed: &crate::Stage1StructureCommitResult,
 ) -> bool {
-    force
-        || (source.items.is_empty()
-            && committed.changed
-            && committed.removed_item_ids.is_empty()
-            && !committed.resource.items.is_empty()
-            && committed.added_item_ids.len() == committed.resource.items.len())
+    force || source.items.is_empty()
 }
 
 impl PostgresResourceIdentityStore {
@@ -9466,7 +9481,8 @@ impl PostgresResourceIdentityStore {
         let current_row = transaction
             .query_opt(
                 "SELECT owner_id, generation, scope::text AS scope,
-                        resources::text AS resources, updated_at_unix_ms
+                        resources::text AS resources, credential_paths::text AS credential_paths,
+                        updated_at_unix_ms
                  FROM yichen_resource.catalogs
                  WHERE owner_id = $1
                  FOR UPDATE",
@@ -9474,7 +9490,34 @@ impl PostgresResourceIdentityStore {
             )
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?
             .ok_or_else(|| identity_error(ResourceIdentityErrorKind::CatalogConflict))?;
-        let current = parse_catalog(&current_row, &self.catalog_projection_cache)?;
+        let mut current = parse_catalog(&current_row, &self.catalog_projection_cache)?;
+        let mut locators =
+            parse_catalog_locators(&current_row.get::<_, String>("credential_paths"))?;
+        let locator_index = locators
+            .binary_search_by(|locator| locator.entry_id.cmp(&intent.entry_id))
+            .map_err(|_| identity_error(ResourceIdentityErrorKind::CatalogConflict))?;
+        if locators[locator_index].credential_absolute_path
+            != intent.source_resource.credential_absolute_path
+        {
+            return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
+        }
+        validate_invalid_credential_catalog_runtime(
+            &mut transaction,
+            request.owner_id,
+            &intent.source_resource,
+        )?;
+        // The rich catalog is deliberately not stored in PG. On a cold start,
+        // only reconstruct the frozen target after its locator and runtime CAS.
+        let cold_target = match current
+            .resources
+            .binary_search_by(|resource| resource.entry_id.cmp(&intent.entry_id))
+        {
+            Ok(_) => false,
+            Err(index) => {
+                current.resources.insert(index, intent.source_resource.clone());
+                true
+            }
+        };
         validate_invalid_credential_resolution_target_unchanged(&current, intent)?;
         let next_scope = advanced_scope(&current.scope)?;
         let next_resources = invalid_credential_resolution_next_resources(
@@ -9490,15 +9533,32 @@ impl PostgresResourceIdentityStore {
             &next_scope,
             &next_resources,
         )?;
-        let catalog = write_catalog_in_transaction_with_location_policy(
+        if intent.action == ResourceManagerInvalidCredentialAction::Delete {
+            locators.remove(locator_index);
+            let locator_payload = serde_json::to_string(&locators)
+                .map_err(|_| identity_error(ResourceIdentityErrorKind::InvalidRecord))?;
+            let updated = transaction
+                .execute(
+                    "UPDATE yichen_resource.catalogs SET credential_paths = ($2::text)::jsonb
+                     WHERE owner_id = $1 AND generation = $3",
+                    &[&request.owner_id, &locator_payload, &db_id(current.scope.generation)?],
+                )
+                .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
+            if updated != 1 {
+                return Err(identity_error(ResourceIdentityErrorKind::CatalogConflict));
+            }
+        }
+        // Update only the selected runtime state. The default inventory policy
+        // retains every unrelated locator, even if it was not yet hydrated.
+        let mut catalog = write_catalog_in_transaction(
             &mut transaction,
             request.owner_id,
             current.scope.generation,
             &next_scope,
-            &next_resources,
+            request.replacement_resource.map_or(&[], std::slice::from_ref),
             request.now_unix_ms,
-            true,
         )?;
+        catalog.resources = next_resources;
         let removed_rows = transaction
             .query(
                 "DELETE FROM yichen_resource.index_fact_review_queue
@@ -9570,7 +9630,9 @@ impl PostgresResourceIdentityStore {
         transaction
             .commit()
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
-        publish_catalog_projection(&self.catalog_projection_cache, &catalog);
+        if !cold_target {
+            publish_catalog_projection(&self.catalog_projection_cache, &catalog);
+        }
         Ok(FinalizeInvalidCredentialResolutionResult {
             catalog,
             receipt,
@@ -10306,6 +10368,27 @@ impl PostgresResourceIdentityStore {
         request: &ResourceManagerIndexControlRequest,
         now_unix_ms: u64,
     ) -> Result<ResourceManagerIndexControlResult, ResourceIdentityError> {
+        self.apply_index_batch_control_scoped(owner_id, request, now_unix_ms, false)
+    }
+
+    /// Existing batches of any kind can be cancelled. Pausing or resuming
+    /// from the product resource controls is limited to live structure Tasks.
+    pub fn apply_structure_index_batch_control(
+        &self,
+        owner_id: &str,
+        request: &ResourceManagerIndexControlRequest,
+        now_unix_ms: u64,
+    ) -> Result<ResourceManagerIndexControlResult, ResourceIdentityError> {
+        self.apply_index_batch_control_scoped(owner_id, request, now_unix_ms, true)
+    }
+
+    fn apply_index_batch_control_scoped(
+        &self,
+        owner_id: &str,
+        request: &ResourceManagerIndexControlRequest,
+        now_unix_ms: u64,
+        structure_only: bool,
+    ) -> Result<ResourceManagerIndexControlResult, ResourceIdentityError> {
         validate_owner_id(owner_id)?;
         request
             .validate()
@@ -10320,8 +10403,14 @@ impl PostgresResourceIdentityStore {
         transaction
             .batch_execute("SET LOCAL statement_timeout = '3s'; SET LOCAL lock_timeout = '250ms'")
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
-        if request.action == ResourceManagerIndexControlAction::Resume {
-            ensure_batch_pending_review_gate_open_in_transaction(
+        let resume = request.action == ResourceManagerIndexControlAction::Resume;
+        let check_structure =
+            structure_only && request.action != ResourceManagerIndexControlAction::Cancel;
+        if resume {
+            lock_pending_review_owner_in_transaction(&mut transaction, owner_id)?;
+        }
+        if resume && !check_structure {
+            ensure_batch_pending_review_gate_open_under_owner_lock(
                 &mut transaction,
                 owner_id,
                 &request.batch_id,
@@ -10330,12 +10419,13 @@ impl PostgresResourceIdentityStore {
         let row = transaction
             .query_opt(
                 "SELECT c.batch_id, c.state, c.revision, c.last_feedback_code,
-                        c.updated_at_unix_ms, b.status AS batch_status
+                        c.updated_at_unix_ms, b.status AS batch_status,
+                        CASE WHEN $3 THEN b.payload::text END AS batch_payload
                  FROM yichen_resource.index_batch_controls c
                  JOIN yichen_resource.index_batches b ON b.batch_id = c.batch_id
                  WHERE c.batch_id = $1 AND b.owner_id = $2
                  FOR UPDATE OF c, b",
-                &[&request.batch_id, &owner_id],
+                &[&request.batch_id, &owner_id, &check_structure],
             )
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?
             .ok_or_else(|| identity_error(ResourceIdentityErrorKind::BatchConflict))?;
@@ -10343,15 +10433,56 @@ impl PostgresResourceIdentityStore {
         if current.revision != request.expected_control_revision {
             return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
         }
+        if check_structure {
+            let batch = parse_index_batch_payload(&row.get::<_, String>("batch_payload"))?;
+            if batch.execution_snapshot.route_state
+                != ResourceIndexExecutionRouteState::WorkbenchManaged
+                || batch.pipeline_snapshot.is_some()
+            {
+                return Err(ResourceIdentityError {
+                    invariant_code: Some("resource.index_legacy_execution_disabled"),
+                    ..identity_error(ResourceIdentityErrorKind::InvalidRecord)
+                });
+            }
+            if resume {
+                ensure_batch_pending_review_gate_open_under_owner_lock(
+                    &mut transaction,
+                    owner_id,
+                    &request.batch_id,
+                )?;
+            }
+        }
         let batch_status = parse_index_run_status(row.get("batch_status"))?;
-        if request.action == ResourceManagerIndexControlAction::Cancel
-            && !matches!(
-                batch_status,
-                ResourceManagerIndexRunStatus::Completed
-                    | ResourceManagerIndexRunStatus::Failed
-                    | ResourceManagerIndexRunStatus::Cancelled
-            )
-        {
+        let terminal = matches!(
+            batch_status,
+            ResourceManagerIndexRunStatus::Completed
+                | ResourceManagerIndexRunStatus::Failed
+                | ResourceManagerIndexRunStatus::Cancelled
+        );
+        if request.action == ResourceManagerIndexControlAction::Cancel && !terminal {
+            if structure_only
+                && transaction
+                    .query_opt(
+                        "SELECT 1 FROM yichen_resource.index_runs
+                         WHERE batch_id = $1 AND status IN ($2, $3)
+                           AND jsonb_typeof(payload->'llm_invocation') = 'object'
+                         LIMIT 1",
+                        &[
+                            &request.batch_id,
+                            &index_run_status(ResourceManagerIndexRunStatus::Queued),
+                            &index_run_status(ResourceManagerIndexRunStatus::WaitingForChannel),
+                        ],
+                    )
+                    .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?
+                    .is_some()
+            {
+                // A non-running Toolbox invocation has no cancellation worker
+                // or outbox. Preserve its only known external identity.
+                return Err(ResourceIdentityError {
+                    invariant_code: Some(RESOURCE_INDEX_LEGACY_CANCEL_UNCONFIRMED_CODE),
+                    ..identity_error(ResourceIdentityErrorKind::InvalidRecord)
+                });
+            }
             enqueue_stage1_index_batch_workbench_cancels_in_transaction(
                 &mut transaction,
                 owner_id,
@@ -10368,12 +10499,7 @@ impl PostgresResourceIdentityStore {
             )
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?
             .is_some();
-        let (next_state, disposition, feedback_code) = if matches!(
-            batch_status,
-            ResourceManagerIndexRunStatus::Completed
-                | ResourceManagerIndexRunStatus::Failed
-                | ResourceManagerIndexRunStatus::Cancelled
-        ) {
+        let (next_state, disposition, feedback_code) = if terminal {
             (
                 current.state,
                 ResourceManagerIndexControlDisposition::AlreadyApplied,
@@ -10873,6 +10999,26 @@ impl PostgresResourceIdentityStore {
         runtime_session_id: &str,
         now_unix_ms: u64,
     ) -> Result<Option<ResourceManagerIndexBatch>, ResourceIdentityError> {
+        self.next_ready_index_batch_scoped(owner_id, runtime_session_id, now_unix_ms, false)
+    }
+
+    /// The live resource consumer must not schedule disabled legacy work.
+    pub fn next_ready_structure_index_batch(
+        &self,
+        owner_id: &str,
+        runtime_session_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<Option<ResourceManagerIndexBatch>, ResourceIdentityError> {
+        self.next_ready_index_batch_scoped(owner_id, runtime_session_id, now_unix_ms, true)
+    }
+
+    fn next_ready_index_batch_scoped(
+        &self,
+        owner_id: &str,
+        runtime_session_id: &str,
+        now_unix_ms: u64,
+        structure_only: bool,
+    ) -> Result<Option<ResourceManagerIndexBatch>, ResourceIdentityError> {
         validate_owner_id(owner_id)?;
         validate_ledger_id(runtime_session_id)?;
         let now = db_time(now_unix_ms)?;
@@ -10881,7 +11027,8 @@ impl PostgresResourceIdentityStore {
         let rows = self
             .client()?
             .query(
-                "WITH eligible AS (
+                &format!(
+                    "WITH eligible AS (
                      SELECT b.batch_id, b.payload::text AS batch_payload, r.run_id,
                             r.payload::text AS run_payload, r.attempt_count,
                             r.created_at_unix_ms, r.entry_id,
@@ -10896,6 +11043,7 @@ impl PostgresResourceIdentityStore {
                        ON h.owner_id = b.owner_id AND h.entry_id = r.entry_id
                       AND h.batch_id = r.batch_id AND h.run_id = r.run_id
                      WHERE b.owner_id = $1 AND b.runtime_session_id = $8
+                       AND ({batch_scope})
                        AND r.status = $2
                        AND c.state = $6
                        AND (r.next_retry_at_unix_ms IS NULL
@@ -10922,6 +11070,8 @@ impl PostgresResourceIdentityStore {
                  WHERE batch_ordinal = 1
                  ORDER BY created_at_unix_ms, entry_id
                  LIMIT $7",
+                    batch_scope = index_batch_scope_sql(structure_only),
+                ),
                 &[
                     &owner_id,
                     &waiting,
@@ -11462,8 +11612,8 @@ impl PostgresResourceIdentityStore {
         Ok(())
     }
 
-    /// Claims only from a preflighted batch. This is the sole normal claim path,
-    /// so no attempt can begin before the batch route is durably frozen.
+    /// Claims only from a preflighted batch with durable execution authority:
+    /// either a frozen legacy route or a structure-only Workbench Task.
     pub fn claim_next_index_run_in_batch(
         &self,
         owner_id: &str,
@@ -11479,7 +11629,28 @@ impl PostgresResourceIdentityStore {
             runtime_session_id,
             worker_id,
             batch_id,
-            false,
+            IndexRunClaimScope::Fresh,
+            now_unix_ms,
+            lease_expires_at_unix_ms,
+        )
+    }
+
+    pub fn claim_next_structure_index_run_in_batch(
+        &self,
+        owner_id: &str,
+        runtime_session_id: &str,
+        worker_id: &str,
+        batch_id: &str,
+        now_unix_ms: u64,
+        lease_expires_at_unix_ms: u64,
+    ) -> Result<Option<ResourceManagerIndexClaim>, ResourceIdentityError> {
+        validate_ledger_id(batch_id)?;
+        self.claim_next_index_run_scoped(
+            owner_id,
+            runtime_session_id,
+            worker_id,
+            batch_id,
+            IndexRunClaimScope::WorkbenchStructure,
             now_unix_ms,
             lease_expires_at_unix_ms,
         )
@@ -11502,7 +11673,7 @@ impl PostgresResourceIdentityStore {
             runtime_session_id,
             worker_id,
             batch_id,
-            true,
+            IndexRunClaimScope::ResumeLegacy,
             now_unix_ms,
             lease_expires_at_unix_ms,
         )
@@ -11515,7 +11686,7 @@ impl PostgresResourceIdentityStore {
         runtime_session_id: &str,
         worker_id: &str,
         batch_id: &str,
-        resume_only: bool,
+        scope: IndexRunClaimScope,
         now_unix_ms: u64,
         lease_expires_at_unix_ms: u64,
     ) -> Result<Option<ResourceManagerIndexClaim>, ResourceIdentityError> {
@@ -11535,18 +11706,24 @@ impl PostgresResourceIdentityStore {
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
         let control_row = transaction
             .query_opt(
-                "SELECT c.batch_id, c.state, c.revision, c.last_feedback_code,
-                        c.updated_at_unix_ms
+                &format!(
+                    "SELECT c.batch_id, c.state, c.revision, c.last_feedback_code,
+                        c.updated_at_unix_ms, ({managed_structure}) IS TRUE AS managed_structure
                  FROM yichen_resource.index_batch_controls c
                  JOIN yichen_resource.index_batches b ON b.batch_id = c.batch_id
                  WHERE c.batch_id = $1 AND b.owner_id = $2
                    AND b.runtime_session_id = $3
                  FOR UPDATE OF c, b",
+                    managed_structure = WORKBENCH_STRUCTURE_BATCH_SQL_PREDICATE,
+                ),
                 &[&batch_id, &owner_id, &runtime_session_id],
             )
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?
             .ok_or_else(|| identity_error(ResourceIdentityErrorKind::BatchConflict))?;
-        if parse_index_control(&control_row)?.state != ResourceManagerIndexControlState::Active {
+        let managed_structure = control_row.get::<_, bool>("managed_structure");
+        if parse_index_control(&control_row)?.state != ResourceManagerIndexControlState::Active
+            || (scope == IndexRunClaimScope::WorkbenchStructure && !managed_structure)
+        {
             transaction
                 .commit()
                 .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
@@ -11585,7 +11762,9 @@ impl PostgresResourceIdentityStore {
                 .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
             return Ok(None);
         }
-        if !resume_only {
+        let resume_only = scope == IndexRunClaimScope::ResumeLegacy;
+        // Workbench-owned structure cannot recover a receipted legacy Run.
+        if !resume_only && !managed_structure {
             let resumable_rows = transaction
                 .query(
                     "SELECT r.payload::text AS run_payload,
@@ -11646,7 +11825,8 @@ impl PostgresResourceIdentityStore {
         }
         let rows = transaction
             .query(
-                "SELECT r.run_id, r.payload::text AS run_payload,
+                &format!(
+                    "SELECT r.run_id, r.payload::text AS run_payload,
                         r.attempt_count, r.stage1_started_at_unix_ms,
                         b.payload::text AS batch_payload
                  FROM yichen_resource.index_runs r
@@ -11664,12 +11844,17 @@ impl PostgresResourceIdentityStore {
                             AND r.attempt_count < $4))
                    AND r.last_feedback_code IS DISTINCT FROM
                        'resource.index_waiting_for_confirmation'
-                   AND b.payload->'execution_snapshot'->>'route_state'
-                       IN ('legacy_frozen', 'frozen')
-                   AND b.payload->'execution_snapshot'->'resolved_route' IS NOT NULL
+                   AND (
+                       (b.payload->'execution_snapshot'->>'route_state'
+                           IN ('legacy_frozen', 'frozen')
+                        AND b.payload->'execution_snapshot'->'resolved_route' IS NOT NULL)
+                       OR (NOT $6 AND ({managed_structure}))
+                   )
                    AND r.batch_id = $5
                  ORDER BY r.created_at_unix_ms, r.entry_id
                  FOR UPDATE OF r, b, c SKIP LOCKED",
+                    managed_structure = WORKBENCH_STRUCTURE_BATCH_SQL_PREDICATE,
+                ),
                 &[
                     &owner_id,
                     &waiting,
@@ -11974,17 +12159,36 @@ impl PostgresResourceIdentityStore {
         owner_id: &str,
         runtime_session_id: &str,
     ) -> Result<bool, ResourceIdentityError> {
+        self.has_scheduled_index_run_scoped(owner_id, runtime_session_id, false)
+    }
+
+    pub fn has_scheduled_structure_index_run(
+        &self,
+        owner_id: &str,
+        runtime_session_id: &str,
+    ) -> Result<bool, ResourceIdentityError> {
+        self.has_scheduled_index_run_scoped(owner_id, runtime_session_id, true)
+    }
+
+    fn has_scheduled_index_run_scoped(
+        &self,
+        owner_id: &str,
+        runtime_session_id: &str,
+        structure_only: bool,
+    ) -> Result<bool, ResourceIdentityError> {
         validate_owner_id(owner_id)?;
         validate_ledger_id(runtime_session_id)?;
         let waiting = index_run_status(ResourceManagerIndexRunStatus::WaitingForChannel);
         let running = index_run_status(ResourceManagerIndexRunStatus::Running);
         self.client()?
             .query_opt(
-                "SELECT 1
+                &format!(
+                    "SELECT 1
                  FROM yichen_resource.index_runs r
                  JOIN yichen_resource.index_batches b ON b.batch_id = r.batch_id
                  JOIN yichen_resource.index_batch_controls c ON c.batch_id = b.batch_id
                  WHERE b.owner_id = $1 AND b.runtime_session_id = $5
+                   AND ({batch_scope})
                    AND c.state = $4
                    AND r.last_feedback_code IS DISTINCT FROM
                        'resource.index_waiting_for_confirmation'
@@ -11995,6 +12199,8 @@ impl PostgresResourceIdentityStore {
                         AND r.next_retry_at_unix_ms IS NOT NULL)
                    )
                  LIMIT 1",
+                    batch_scope = index_batch_scope_sql(structure_only),
+                ),
                 &[
                     &owner_id,
                     &waiting,
@@ -12017,6 +12223,26 @@ impl PostgresResourceIdentityStore {
         runtime_session_id: &str,
         now_unix_ms: u64,
     ) -> Result<u64, ResourceIdentityError> {
+        self.freeze_foreign_session_index_work_scoped(owner_id, runtime_session_id, now_unix_ms, false)
+    }
+
+    /// The live desktop must not rewrite old, disabled model executions merely at login.
+    pub fn freeze_foreign_session_structure_index_work(
+        &self,
+        owner_id: &str,
+        runtime_session_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<u64, ResourceIdentityError> {
+        self.freeze_foreign_session_index_work_scoped(owner_id, runtime_session_id, now_unix_ms, true)
+    }
+
+    fn freeze_foreign_session_index_work_scoped(
+        &self,
+        owner_id: &str,
+        runtime_session_id: &str,
+        now_unix_ms: u64,
+        structure_only: bool,
+    ) -> Result<u64, ResourceIdentityError> {
         validate_owner_id(owner_id)?;
         validate_ledger_id(runtime_session_id)?;
         let now = db_time(now_unix_ms)?;
@@ -12028,22 +12254,27 @@ impl PostgresResourceIdentityStore {
         let mut transaction = client
             .transaction()
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
-        let batch_rows = transaction
-            .query(
-                "SELECT b.batch_id, b.prompt, b.force, b.resource_count,
+        let batch_scope = if structure_only { WORKBENCH_STRUCTURE_BATCH_SQL_PREDICATE } else { "TRUE" };
+        let batch_query = format!(
+            "SELECT b.batch_id, b.prompt, b.force, b.resource_count,
                         b.payload::text AS batch_payload, b.created_at_unix_ms,
                         c.state AS control_state
                  FROM yichen_resource.index_batches b
                  JOIN yichen_resource.index_batch_controls c ON c.batch_id = b.batch_id
                  WHERE b.owner_id = $1
                    AND b.runtime_session_id IS DISTINCT FROM $2
+                    AND ({batch_scope})
                    AND EXISTS (
                        SELECT 1 FROM yichen_resource.index_runs r
                        WHERE r.batch_id = b.batch_id
                          AND r.status IN ($3, $4, $5)
                    )
                  ORDER BY b.created_at_unix_ms, b.batch_id
-                 FOR UPDATE OF b",
+                  FOR UPDATE OF b"
+        );
+        let batch_rows = transaction
+            .query(
+                &batch_query,
                 &[&owner_id, &runtime_session_id, &queued, &running, &waiting],
             )
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
@@ -12906,7 +13137,45 @@ impl PostgresResourceIdentityStore {
             worker_id,
             now_unix_ms,
             lease_expires_at_unix_ms,
-            false,
+            IndexRunRecoveryScope::Any,
+        )
+    }
+
+    /// Resumes only the original resource parent of a Workbench structure Task.
+    pub fn recoverable_structure_index_run(
+        &self,
+        owner_id: &str,
+        runtime_session_id: &str,
+        worker_id: &str,
+        now_unix_ms: u64,
+        lease_expires_at_unix_ms: u64,
+    ) -> Result<Option<ResourceManagerRecoverableIndexRun>, ResourceIdentityError> {
+        self.recoverable_index_run_scoped(
+            owner_id,
+            runtime_session_id,
+            worker_id,
+            now_unix_ms,
+            lease_expires_at_unix_ms,
+            IndexRunRecoveryScope::WorkbenchStructure,
+        )
+    }
+
+    /// Claims a previously requested legacy cancellation for cleanup only.
+    pub fn recoverable_legacy_index_cancellation(
+        &self,
+        owner_id: &str,
+        runtime_session_id: &str,
+        worker_id: &str,
+        now_unix_ms: u64,
+        lease_expires_at_unix_ms: u64,
+    ) -> Result<Option<ResourceManagerRecoverableIndexRun>, ResourceIdentityError> {
+        self.recoverable_index_run_scoped(
+            owner_id,
+            runtime_session_id,
+            worker_id,
+            now_unix_ms,
+            lease_expires_at_unix_ms,
+            IndexRunRecoveryScope::LegacyCancellation,
         )
     }
 
@@ -12928,7 +13197,7 @@ impl PostgresResourceIdentityStore {
             worker_id,
             now_unix_ms,
             lease_expires_at_unix_ms,
-            true,
+            IndexRunRecoveryScope::OverdueStage1,
         )
     }
 
@@ -12939,7 +13208,7 @@ impl PostgresResourceIdentityStore {
         worker_id: &str,
         now_unix_ms: u64,
         lease_expires_at_unix_ms: u64,
-        overdue_stage1_only: bool,
+        scope: IndexRunRecoveryScope,
     ) -> Result<Option<ResourceManagerRecoverableIndexRun>, ResourceIdentityError> {
         validate_owner_id(owner_id)?;
         validate_ledger_id(runtime_session_id)?;
@@ -12953,6 +13222,17 @@ impl PostgresResourceIdentityStore {
         let stage1_timeout_default = RESOURCE_STAGE1_TASK_TIMEOUT_DEFAULT_SECONDS as i64;
         let stage1_timeout_min = RESOURCE_STAGE1_TASK_TIMEOUT_MIN_SECONDS as i64;
         let stage1_timeout_max = RESOURCE_STAGE1_TASK_TIMEOUT_MAX_SECONDS as i64;
+        let overdue_stage1_only = scope == IndexRunRecoveryScope::OverdueStage1;
+        let legacy_cancellation = scope == IndexRunRecoveryScope::LegacyCancellation;
+        let allow_foreign_runtime = if legacy_cancellation { "TRUE" } else { "FALSE" };
+        let batch_scope = match scope {
+            IndexRunRecoveryScope::Any | IndexRunRecoveryScope::OverdueStage1 => "TRUE",
+            IndexRunRecoveryScope::WorkbenchStructure => WORKBENCH_STRUCTURE_BATCH_SQL_PREDICATE,
+            IndexRunRecoveryScope::LegacyCancellation => {
+                "c.state = $8 AND b.payload->'execution_snapshot'->>'route_state'
+                    IS DISTINCT FROM 'workbench_managed'"
+            }
+        };
         let mut client = self.client()?;
         let recoverable_probe_sql = format!(
             r#"SELECT 1 FROM yichen_resource.index_runs r
@@ -12963,7 +13243,10 @@ impl PostgresResourceIdentityStore {
                   AND s.resource_id::text = r.claim_source_snapshot->>'resource_id'
                   AND s.generation::text =
                       r.claim_source_snapshot->>'claimed_record_revision'
-                 WHERE b.owner_id = $1 AND b.runtime_session_id = $9
+                  WHERE b.owner_id = $1
+                    AND (b.runtime_session_id = $9
+                         OR ({allow_foreign_runtime} AND b.runtime_session_id IS NOT NULL))
+                   AND ({batch_scope})
                    AND r.status = $2
                    AND c.state IN ($5, $6, $7, $8)
                    AND ({stage1_head})
@@ -13015,6 +13298,7 @@ impl PostgresResourceIdentityStore {
                          r.claim_source_snapshot::text AS source_payload,
                          r.worker_id, r.lease_expires_at_unix_ms,
                          r.next_retry_at_unix_ms, b.payload::text AS batch_payload,
+                         b.runtime_session_id,
                          COALESCE(r.stage1_started_at_unix_ms, s.created_at_unix_ms)
                              AS stage1_outer_started_at_unix_ms
                  FROM yichen_resource.index_runs r
@@ -13025,7 +13309,10 @@ impl PostgresResourceIdentityStore {
                   AND s.resource_id::text = r.claim_source_snapshot->>'resource_id'
                   AND s.generation::text =
                       r.claim_source_snapshot->>'claimed_record_revision'
-                 WHERE b.owner_id = $1 AND b.runtime_session_id = $9
+                  WHERE b.owner_id = $1
+                    AND (b.runtime_session_id = $9
+                         OR ({allow_foreign_runtime} AND b.runtime_session_id IS NOT NULL))
+                   AND ({batch_scope})
                    AND r.status = $2
                    AND c.state IN ($5, $6, $7, $8)
                    AND ({stage1_head})
@@ -13117,7 +13404,8 @@ impl PostgresResourceIdentityStore {
                     .llm_invocation
                     .as_ref()
                     .is_some_and(|invocation| invocation.generation != attempt_count)
-                || normalize_recoverable_index_run_checkpoint(&batch, &mut run).is_err()
+                || (!legacy_cancellation
+                    && normalize_recoverable_index_run_checkpoint(&batch, &mut run).is_err())
             {
                 invalid_runs.insert((batch_id, run_id));
                 continue;
@@ -13167,7 +13455,7 @@ impl PostgresResourceIdentityStore {
             break;
         }
         let Some((
-            _row,
+            row,
             mut run,
             mut batch,
             source,
@@ -13176,6 +13464,10 @@ impl PostgresResourceIdentityStore {
             stage1_started_at_unix_ms,
         )) = selected
         else {
+            // A cleanup-only claim may not quarantine or erase an unconfirmed old execution.
+            if legacy_cancellation && (!invalid_batch_ids.is_empty() || !invalid_runs.is_empty()) {
+                return Err(legacy_index_cancellation_unconfirmed());
+            }
             transaction
                 .commit()
                 .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
@@ -13233,6 +13525,42 @@ impl PostgresResourceIdentityStore {
                 .rollback()
                 .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
             return Ok(None);
+        }
+        if legacy_cancellation {
+            // Take over only this expired (or already-owned) cancellation lease. The
+            // original epoch stays on the batch: changing it would also revoke other
+            // historical claims and would obscure which runtime owned the execution.
+            let claim = ResourceManagerIndexClaim {
+                owner_id: owner_id.to_owned(),
+                runtime_session_id: row.get("runtime_session_id"),
+                batch,
+                run,
+                resource,
+                source,
+                worker_id: worker_id.to_owned(),
+                lease_expires_at_unix_ms,
+                stage1_started_at_unix_ms,
+            };
+            if claim.validate_recovery().is_err()
+                || claim.resource.index_execution.attempt_count != attempt_count
+            {
+                return Err(legacy_index_cancellation_unconfirmed());
+            }
+            let updated = transaction
+                .execute(
+                    "UPDATE yichen_resource.index_runs
+                     SET worker_id = $3, lease_expires_at_unix_ms = $4
+                     WHERE run_id = $1 AND batch_id = $2 AND status = $5",
+                    &[&claim.run.run_id, &claim.batch.batch_id, &worker_id, &lease_expires, &running],
+                )
+                .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
+            if updated != 1 {
+                return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
+            }
+            transaction
+                .commit()
+                .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?;
+            return Ok(Some(ResourceManagerRecoverableIndexRun { claim, origin }));
         }
         let batch_route_reconciled = match reconcile_legacy_running_batch_route(
             &mut batch,
@@ -16343,22 +16671,30 @@ impl PostgresResourceIdentityStore {
     pub fn load_stage1_direct_parent_runtime_diagnostic(
         &self,
         owner_id: &str,
+        workspace_id: &str,
         batch_id: &str,
         parent_run_id: &str,
     ) -> Result<Option<Stage1DirectParentRuntimeDiagnostic>, ResourceIdentityError> {
         validate_owner_id(owner_id)?;
+        validate_ledger_id(workspace_id)?;
         validate_ledger_id(batch_id)?;
         validate_ledger_id(parent_run_id)?;
-        let row = {
+        let rows = {
             let mut client = self.client()?;
             client
-                .query_opt(
-                    STAGE1_DIRECT_PARENT_RUNTIME_DIAGNOSTIC_SQL,
-                    &[&owner_id, &batch_id, &parent_run_id],
+                .query(
+                    &structure_tasks::stage1_parent_runtime_diagnostic_sql(),
+                    &[
+                        &owner_id,
+                        &batch_id,
+                        &parent_run_id,
+                        &workspace_id,
+                        &yichen_contracts::RESOURCE_STRUCTURE_TASK_ENGINE_ID,
+                    ],
                 )
                 .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?
         };
-        let Some(row) = row else {
+        let Some(row) = rows.first() else {
             return Ok(None);
         };
         let parent_attempt_count = u32::try_from(row.get::<_, i32>("attempt_count"))
@@ -16380,8 +16716,17 @@ impl PostgresResourceIdentityStore {
         {
             return Err(identity_error(ResourceIdentityErrorKind::StorageIntegrity));
         }
+        let parent_run_status = parse_index_run_status(row.get("parent_run_status"))?;
+        let structure_task = row.get::<_, bool>("workbench_structure").then(|| {
+            structure_tasks::structure_task_diagnostic_from_parent(
+                &rows, owner_id, batch_id, parent_run_id, claim_source.as_ref(), parent_run_status,
+            )
+        });
 
-        let (session, live_bindings, last_binding) = if let Some(source) = claim_source {
+        let compatible_claim = claim_source.filter(|_| {
+            structure_task.is_none_or(|diagnostic| diagnostic.phase != ResourceStructureTaskPhase::Unknown)
+        });
+        let (session, live_bindings, last_binding) = if let Some(source) = compatible_claim {
             let lookup = Stage1DirectSessionIndexRunLookup {
                 owner_id,
                 batch_id,
@@ -16417,18 +16762,19 @@ impl PostgresResourceIdentityStore {
 
         Ok(Some(Stage1DirectParentRuntimeDiagnostic {
             batch_runtime_session_id: row.get("runtime_session_id"),
-            parent_run_status: parse_index_run_status(row.get("parent_run_status"))?,
+            parent_run_status,
             parent_attempt_count,
             parent_worker_id: row.get("worker_id"),
             parent_lease_expires_at_unix_ms,
-            parent_run_updated_at_unix_ms: value(&row, "parent_run_updated_at_unix_ms")?,
+            parent_run_updated_at_unix_ms: value(row, "parent_run_updated_at_unix_ms")?,
             session,
             live_bindings,
             last_binding,
+            structure_task,
         }))
     }
 
-    /// Performs the durable half of Workbench submission.  No external call
+    /// Performs the durable half of legacy Workbench Run submission. No external call
     /// belongs here: on success the caller may submit the already-frozen
     /// public request, while B/C target ownership becomes running atomically
     /// with the visible `Submitted` binding.
@@ -16455,6 +16801,10 @@ impl PostgresResourceIdentityStore {
         };
         if !runtime.parent_accepts_new_work {
             return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
+        }
+        if runtime.resolved_route.is_none() {
+            // A structure Task must commit its marker and binding together.
+            return Err(identity_error(ResourceIdentityErrorKind::BindingConflict));
         }
         let binding = runtime
             .bindings
@@ -21728,6 +22078,9 @@ fn validate_execution_snapshot_transition(
 ) -> Result<(), ResourceIdentityError> {
     if next.is_legacy_unresolved()
         || (expected.has_frozen_route() && next != expected)
+        || (expected != next
+            && (expected.route_state == ResourceIndexExecutionRouteState::WorkbenchManaged
+                || next.route_state == ResourceIndexExecutionRouteState::WorkbenchManaged))
         || (!expected.is_legacy_unresolved()
             && (next.binding_revision != expected.binding_revision
                 || next.binding_intent != expected.binding_intent))
@@ -24160,6 +24513,36 @@ fn validate_invalid_credential_resolution_target_unchanged(
     Ok(())
 }
 
+fn validate_invalid_credential_catalog_runtime(
+    transaction: &mut postgres::Transaction<'_>,
+    owner_id: &str,
+    source: &ResourceManagerResourceInfo,
+) -> Result<(), ResourceIdentityError> {
+    let row = transaction
+        .query_opt(
+            "SELECT entry_id, resource_id, record_revision, status,
+                    index_execution::text AS index_execution, indexed_at_unix_ms,
+                    is_latest, update_detected, updated_at_unix_ms
+             FROM yichen_resource.catalog_resource_runtime
+             WHERE owner_id = $1 AND entry_id = $2 FOR UPDATE",
+            &[&owner_id, &source.entry_id],
+        )
+        .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?
+        .ok_or_else(|| identity_error(ResourceIdentityErrorKind::CatalogConflict))?;
+    let runtime = parse_catalog_runtime(&row)?;
+    if runtime.resource_id != source.resource_id
+        || runtime.record_revision != source.record_revision
+        || runtime.status != source.status
+        || runtime.index_execution != source.index_execution
+        || runtime.indexed_at_unix_ms != source.indexed_at_unix_ms
+        || runtime.is_latest != source.is_latest
+        || runtime.update_detected != source.update_detected
+    {
+        return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
+    }
+    Ok(())
+}
+
 fn validate_invalid_credential_resolution_applied_state(
     intent: &ResourceManagerInvalidCredentialResolutionIntent,
     replacement_resource: Option<&ResourceManagerResourceInfo>,
@@ -24903,14 +25286,11 @@ fn ensure_selected_pending_review_gate_open_in_transaction(
     pending_review_gate_result(blocked)
 }
 
-fn ensure_batch_pending_review_gate_open_in_transaction(
+fn ensure_batch_pending_review_gate_open_under_owner_lock(
     transaction: &mut postgres::Transaction<'_>,
     owner_id: &str,
     batch_id: &str,
 ) -> Result<(), ResourceIdentityError> {
-    validate_owner_id(owner_id)?;
-    validate_ledger_id(batch_id)?;
-    lock_pending_review_owner_in_transaction(transaction, owner_id)?;
     let query = format!(
         "SELECT EXISTS(
              SELECT 1
@@ -29429,9 +29809,12 @@ fn validate_stage1_boundary_mutation(
             ));
         }
     }
-    validate_stage1_boundary_snapshot_reference_membership(boundary_lineage, candidates)?;
-    if finalized {
+    if finalized && persisted.engine_id != yichen_contracts::RESOURCE_STRUCTURE_TASK_ENGINE_ID {
         validate_stage1_boundary_snapshot_references(boundary_lineage, candidates)?;
+    } else {
+        validate_stage1_boundary_snapshot_reference_membership(boundary_lineage, candidates)?;
+    }
+    if finalized {
         validate_stage1_boundary_finalization_graph(candidates)?;
     }
     Ok(())
@@ -29825,12 +30208,17 @@ fn stage1_structure_proposal_boundary_paths_in_transaction(
         &session.source_fence_sha256,
         &root,
     )?;
-    stage1_structure_proposal_boundary_paths(&lineage, candidates)
+    stage1_structure_proposal_boundary_paths(
+        &lineage,
+        candidates,
+        session.engine_id == yichen_contracts::RESOURCE_STRUCTURE_TASK_ENGINE_ID,
+    )
 }
 
 fn stage1_structure_proposal_boundary_paths(
     lineage: &[ResourceStage1BoundarySnapshot],
     candidates: &[ResourceStage1PendingResource],
+    exact_roster: bool,
 ) -> Result<Vec<String>, ResourceIdentityError> {
     validate_stage1_boundary_snapshot_reference_membership(lineage, candidates)?;
     let node_locators = stage1_boundary_node_locators(lineage)?;
@@ -29839,14 +30227,26 @@ fn stage1_structure_proposal_boundary_paths(
         .iter()
         .filter(|candidate| candidate.target_kind == ResourceStage1PendingResourceTargetKind::Item)
     {
+        if exact_roster && candidate.source_node_refs.len() != 1 {
+            return Err(identity_error(ResourceIdentityErrorKind::InvalidRecord));
+        }
         for node_ref in &candidate.source_node_refs {
             let locator = node_locators
                 .get(node_ref)
                 .ok_or_else(|| identity_error(ResourceIdentityErrorKind::StorageIntegrity))?;
-            if locator.relative_ref != "." {
-                proposed.insert(locator.relative_ref.clone());
+            if locator.relative_ref == "." {
+                if exact_roster {
+                    return Err(identity_error(ResourceIdentityErrorKind::InvalidRecord));
+                }
+            } else if !proposed.insert(locator.relative_ref.clone()) && exact_roster {
+                return Err(identity_error(ResourceIdentityErrorKind::InvalidRecord));
             }
         }
+    }
+    if exact_roster {
+        // Do not silently trim a submitted roster. The shared commit path
+        // validates the exact paths with the same contract as a manual edit.
+        return Ok(proposed.into_iter().collect());
     }
     let mut normalized = Vec::<String>::new();
     for path in proposed {
@@ -31877,6 +32277,13 @@ const fn identity_error(kind: ResourceIdentityErrorKind) -> ResourceIdentityErro
     }
 }
 
+const fn legacy_index_cancellation_unconfirmed() -> ResourceIdentityError {
+    ResourceIdentityError {
+        invariant_code: Some(RESOURCE_INDEX_LEGACY_CANCEL_UNCONFIRMED_CODE),
+        ..identity_error(ResourceIdentityErrorKind::StorageIntegrity)
+    }
+}
+
 const fn stage1_model_validation_error(
     invariant_code: &'static str,
     field_path: &'static str,
@@ -32245,10 +32652,8 @@ impl PostgresResourceIdentityStore {
 
     /// Closes a structure-only parent run once the boundary proposal has been
     /// committed directly to the credential and the session reached its
-    /// terminal Published state. There is deliberately no review queue row:
-    /// the model's proposal was accepted as the authoritative structure, so
-    /// the only durable outcome is the replaced credential plus the completed
-    /// parent/batch record.
+    /// terminal Published state. There is deliberately no review queue row.
+    /// A finished operation does not assert that the credential has any items.
     pub fn complete_stage1_direct_structure_only_parent_run(
         &self,
         lookup: Stage1DirectSessionIndexRunLookup<'_>,
@@ -32264,20 +32669,18 @@ impl PostgresResourceIdentityStore {
         let mut client = self.client()?;
         let parent_row = client
             .query_opt(
-                "SELECT status, last_feedback_code
-                 FROM yichen_resource.index_runs
-                 WHERE batch_id = $1 AND run_id = $2",
-                &[&lookup.batch_id, &lookup.parent_run_id],
+                &format!(
+                    "SELECT r.status FROM yichen_resource.index_runs r
+                     JOIN yichen_resource.index_batches b ON b.batch_id = r.batch_id
+                     WHERE r.batch_id = $1 AND r.run_id = $2 AND b.owner_id = $3
+                       AND ({WORKBENCH_STRUCTURE_BATCH_SQL_PREDICATE})",
+                ),
+                &[&lookup.batch_id, &lookup.parent_run_id, &lookup.owner_id],
             )
             .map_err(|_| identity_error(ResourceIdentityErrorKind::StorageUnavailable))?
             .ok_or_else(|| identity_error(ResourceIdentityErrorKind::BatchConflict))?;
         let parent_status = parse_index_run_status(parent_row.get::<_, i16>("status"))?;
-        if parent_status == ResourceManagerIndexRunStatus::Completed
-            && parent_row
-                .get::<_, Option<String>>("last_feedback_code")
-                .as_deref()
-                == Some(RESOURCE_INDEX_STRUCTURE_COMMITTED_CODE)
-        {
+        if parent_status == ResourceManagerIndexRunStatus::Completed {
             return Ok(false);
         }
         if parent_status != ResourceManagerIndexRunStatus::Running {
@@ -32326,7 +32729,7 @@ impl PostgresResourceIdentityStore {
         // The auto-commit refreshed the credential observation inside the
         // active claim while keeping the claimed record revision. Only now,
         // atomically with the parent completion, is the catalog projected to
-        // the post-structure state (items present, facts not yet indexed).
+        // its inactive state. The credential roster carries the result.
         let catalog = read_stage1_direct_catalog_for_update_in_transaction(
             &self.catalog_projection_cache,
             &mut transaction,
@@ -32347,13 +32750,8 @@ impl PostgresResourceIdentityStore {
         {
             return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
         }
-        // Success buffer: the structure write must already be visible in the
-        // catalog before the parent is judged completed. If the formal item
-        // set is still empty the commit did not land and this must not be
-        // reported as success.
-        if current_resource.items.is_empty() {
-            return Err(identity_error(ResourceIdentityErrorKind::StorageIntegrity));
-        }
+        // Published and the exact claim above prove the authorized write (or
+        // a valid no-op) settled, including a forced rebuild of an empty source.
         let replacement = project_stage1_structure_committed_resource(current_resource)?;
         let mut resources = catalog.resources.clone();
         resources[resource_index] = replacement;
@@ -32388,7 +32786,7 @@ impl PostgresResourceIdentityStore {
                     &run.batch_id,
                     &completed,
                     &run_payload,
-                    &RESOURCE_INDEX_STRUCTURE_COMMITTED_CODE,
+                    &RESOURCE_INDEX_COMPLETED_CODE,
                     &now,
                     &running,
                 ],
@@ -32401,7 +32799,7 @@ impl PostgresResourceIdentityStore {
             &mut transaction,
             &run.run_id,
             ResourceManagerIndexRunStatus::Completed,
-            RESOURCE_INDEX_STRUCTURE_COMMITTED_CODE,
+            RESOURCE_INDEX_COMPLETED_CODE,
             now_unix_ms,
         )?;
         let previous_control_revision = batch_parent.control.revision;
@@ -32418,7 +32816,7 @@ impl PostgresResourceIdentityStore {
                     &lookup.batch_id,
                     &db_id(previous_control_revision)?,
                     &db_id(next_control_revision)?,
-                    &RESOURCE_INDEX_STRUCTURE_COMMITTED_CODE,
+                    &RESOURCE_INDEX_COMPLETED_CODE,
                     &now,
                     &index_control_state(ResourceManagerIndexControlState::Active),
                 ],
@@ -32751,6 +33149,9 @@ impl PostgresResourceIdentityStore {
         if source.resource_id != lookup.resource_id || source.record_revision != lookup.generation {
             return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
         }
+        if !automatic_stage1_structure_commit_is_authorized(force, &source) {
+            return Err(identity_error(ResourceIdentityErrorKind::RevisionConflict));
+        }
         let credential_transaction =
             crate::stage1_structure_commit::begin_stage1_structure_selection(
                 crate::Stage1StructureCommitRequest {
@@ -32763,9 +33164,6 @@ impl PostgresResourceIdentityStore {
             )
             .map_err(map_stage1_structure_commit_error)?;
         let committed = credential_transaction.result().clone();
-        if !automatic_stage1_structure_commit_is_authorized(force, &source, &committed) {
-            return Err(identity_error(ResourceIdentityErrorKind::StorageIntegrity));
-        }
         delete_removed_local_item_state_in_transaction(
             &mut transaction,
             lookup.owner_id,
@@ -35824,6 +36222,255 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the prepared PostgreSQL Windows runtime"]
+    fn resource_structure_receipt_survives_terminal_claim_removal() {
+        use yichen_postgres_runtime::{
+            BootstrapCredential, DatabaseTarget, PostgresClusterInitializer,
+            PostgresProcessManager, WorkspaceDatabaseKey,
+        };
+        use yichen_runtime::StopReason;
+
+        let runtime = std::path::PathBuf::from(std::env::var_os("YICHEN_POSTGRES_RUNTIME").unwrap())
+            .canonicalize().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let cluster = temp.path().canonicalize().unwrap().join("cluster");
+        let credential = BootstrapCredential::from_secret("a".repeat(64)).unwrap();
+        PostgresClusterInitializer::new(&runtime, &cluster).unwrap().initialize(&credential).unwrap();
+        let mut manager = PostgresProcessManager::new(&runtime, &cluster, credential).unwrap();
+        manager.start().unwrap();
+        let key = WorkspaceDatabaseKey::new("a".repeat(32)).unwrap();
+        let target = DatabaseTarget::workspace(&key);
+        let databases = manager.database_catalog().unwrap();
+        databases.ensure_workspace_database(&key).unwrap();
+        databases.apply_migrations(&target, &resource_migration_set().unwrap()).unwrap();
+        let store = PostgresResourceIdentityStore::new(databases.connect(&target).unwrap());
+        let session = stage1_storage_session();
+        store.ensure_active_identity(session.resource_id, 10).unwrap();
+        {
+            let mut client = store.client().unwrap();
+            let mut tx = client.transaction().unwrap();
+            tx.batch_execute(
+                "INSERT INTO yichen_resource.index_batches
+                    (batch_id,owner_id,runtime_session_id,status,force,prompt,resource_count,payload,created_at_unix_ms,updated_at_unix_ms)
+                  VALUES ('batch-1','owner-1','runtime-1',1,false,'',1,
+                    '{\"stage1_structure_only\":true,\"engine_selector\":\"stage1_direct_v1\",
+                      \"execution_snapshot\":{\"route_state\":\"workbench_managed\"}}',10,10);
+                 INSERT INTO yichen_resource.index_runs
+                    (run_id,batch_id,entry_id,expected_revision,status,payload,claim_source_snapshot,created_at_unix_ms,updated_at_unix_ms)
+                  VALUES ('run-1','batch-1','entry-1',1,1,'{}','{}',10,10);"
+            ).unwrap();
+            insert_stage1_session_in_transaction(&mut tx, &session).unwrap();
+            tx.commit().unwrap();
+        }
+        let read = |workspace, run, entry| store.read_single_resource_structure_receipt(
+            &session.owner_id, workspace, &session.batch_id, run, entry, session.resource_id,
+        ).unwrap();
+        assert!(read("workspace-1", "run-1", "entry-1").unwrap().execution_ref.is_none());
+        let execution = format!("task:{}", "1".repeat(64));
+        {
+            let mut client = store.client().unwrap();
+            let mut tx = client.transaction().unwrap();
+            tx.execute(
+                "INSERT INTO yichen_resource.resource_structure_tasks
+                  (owner_id,workspace_id,external_task_ref,binding_id,session_id,submission,
+                   submit_started,execution_ref,processing_disposition,acknowledged,created_at_unix_ms,updated_at_unix_ms)
+                 VALUES ('owner-1','workspace-1','original','binding-1','stage1-session-1','{}',
+                  true,$1,'accepted',true,10,20)",
+                &[&execution],
+            ).unwrap();
+            tx.batch_execute(
+                "UPDATE yichen_resource.resource_stage1_sessions SET status='published' WHERE session_id='stage1-session-1';
+                 UPDATE yichen_resource.index_runs SET status=3, claim_source_snapshot=NULL WHERE run_id='run-1';"
+            ).unwrap();
+            tx.commit().unwrap();
+        }
+        let receipt = read("workspace-1", "run-1", "entry-1").unwrap();
+        assert_eq!(receipt.status, ResourceManagerIndexRunStatus::Completed);
+        assert_eq!(receipt.execution_ref.as_deref(), Some(execution.as_str()));
+        assert!(receipt.published && receipt.acknowledged);
+        let other = read("workspace-2", "run-1", "entry-1").unwrap();
+        assert!(other.execution_ref.is_none() && !other.published && !other.acknowledged);
+        assert!(read("workspace-1", "run-1", "other-entry").is_none());
+        drop(store);
+        manager.stop(StopReason::ApplicationShutdown).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires managed scratch and the prepared PostgreSQL Windows runtime"]
+    fn structure_task_diagnostic_tracks_only_the_selected_parent_and_workspace() {
+        use ResourceManagerIndexRunStatus::{Completed, Running, WaitingForChannel};
+        use ResourceStructureTaskPhase::*;
+        use yichen_postgres_runtime::{
+            BootstrapCredential, DatabaseTarget, PostgresClusterInitializer,
+            PostgresProcessManager, WorkspaceDatabaseKey,
+        };
+        use yichen_runtime::StopReason;
+
+        let runtime = std::path::PathBuf::from(std::env::var_os("YICHEN_POSTGRES_RUNTIME").unwrap())
+            .canonicalize().unwrap();
+        let temp = tempfile::tempdir_in(std::env::var_os("YICHEN_ARTIFACT_OUTPUT").unwrap()).unwrap();
+        let cluster = temp.path().canonicalize().unwrap().join("cluster");
+        let credential = BootstrapCredential::from_secret("a".repeat(64)).unwrap();
+        PostgresClusterInitializer::new(&runtime, &cluster).unwrap().initialize(&credential).unwrap();
+        let mut manager = PostgresProcessManager::new(&runtime, &cluster, credential).unwrap();
+        manager.start().unwrap();
+        let key = WorkspaceDatabaseKey::new("a".repeat(32)).unwrap();
+        let target = DatabaseTarget::workspace(&key);
+        let databases = manager.database_catalog().unwrap();
+        databases.ensure_workspace_database(&key).unwrap();
+        databases.apply_migrations(&target, &resource_migration_set().unwrap()).unwrap();
+        let store = PostgresResourceIdentityStore::new(databases.connect(&target).unwrap());
+
+        let owner = "owner-1";
+        let workspace = "workspace-1";
+        let (mut batch, mut runs) = initial_batch(WaitingForChannel);
+        batch.engine_selector = ResourceIndexBatchEngineSelector::Stage1DirectV1;
+        batch.stage1_direct_prompt_catalog = Some(default_resource_stage1_direct_prompt_catalog());
+        batch.prompt.clear();
+        batch.execution_mode = ResourceIndexStageExecutionMode::Automatic;
+        batch.execution_snapshot = yichen_contracts::ResourceIndexExecutionSnapshot::workbench_managed();
+        batch.stage1_structure_only = true;
+        batch.resource_count = 2;
+        runs[0].run_id = "resource-index-run-original".to_owned();
+        let mut sibling = runs[0].clone();
+        sibling.run_id = "resource-index-run-sibling".to_owned();
+        sibling.entry_id = "entry-2".to_owned();
+        runs.push(sibling);
+        let mut resources = [catalog_resource("entry-1", 1, "first"), catalog_resource("entry-2", 2, "second")];
+        resources[0].record_revision = 2;
+        let source = claim_source(&resources[0], 3);
+        let run_id = runs[0].run_id.clone();
+        {
+            let mut client = store.client().unwrap();
+            let mut tx = client.transaction().unwrap();
+            insert_index_batch_in_transaction(&mut tx, owner, "runtime-1", &batch, &runs).unwrap();
+            commit_stage1_admission_heads_in_transaction(&mut tx, owner, &resources, &runs, 10).unwrap();
+            tx.commit().unwrap();
+        }
+        let read = |owner, workspace, parent| {
+            store.load_stage1_direct_parent_runtime_diagnostic(owner, workspace, "batch-1", parent)
+                .unwrap().map(|read| read.structure_task.unwrap())
+        };
+        let original = || read(owner, workspace, &run_id).unwrap();
+        assert_eq!(original().phase, BeforePreparation);
+        assert!(read("owner-2", workspace, &run_id).is_none());
+        assert!(read(owner, workspace, "another-parent").is_none());
+
+        store.ensure_active_identity(resources[0].resource_id, 10).unwrap();
+        let execute = |sql: &str| store.client().unwrap().batch_execute(sql).unwrap();
+        let run = &mut runs[0];
+        run.status = Running;
+        run.updated_at_unix_ms = 20;
+        batch.status = Running;
+        batch.updated_at_unix_ms = 20;
+        {
+            let mut client = store.client().unwrap();
+            let mut tx = client.transaction().unwrap();
+            update_index_batch_in_transaction(&mut tx, &batch).unwrap();
+            tx.execute(
+                "UPDATE yichen_resource.index_runs SET status=1, attempt_count=1,
+                     claim_source_snapshot=($2::text)::jsonb, payload=($3::text)::jsonb,
+                     updated_at_unix_ms=20, worker_id='resource-worker', stage1_started_at_unix_ms=20
+                 WHERE run_id=$1",
+                &[&run_id, &stage1_json(&source).unwrap(), &stage1_json(run).unwrap()],
+            ).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(original().phase, BeforePreparation);
+        let session = crate::stage1_direct::build_resource_structure_session(
+            crate::stage1_direct::ResourceStructureSessionBuildInput {
+                owner,
+                batch: &batch,
+                run,
+                resource_id: resources[0].resource_id,
+                generation: source.claimed_record_revision,
+                session_id: "stage1-session-1".to_owned(),
+                source_fence_sha256: source.semantic_source_sha256.clone().unwrap(),
+                now: 20,
+            },
+        ).unwrap();
+        {
+            let mut client = store.client().unwrap();
+            let mut tx = client.transaction().unwrap();
+            insert_stage1_session_in_transaction(&mut tx, &session).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(original().phase, BeforePreparation);
+
+        let mut binding = stage1_storage_binding();
+        binding.created_at_unix_ms = 21;
+        binding.updated_at_unix_ms = 21;
+        let external = "structure_task_synthetic";
+        binding.public_run_id = external.to_owned();
+        {
+            let mut client = store.client().unwrap();
+            let mut tx = client.transaction().unwrap();
+            tx.execute(
+                "UPDATE yichen_resource.resource_stage1_sessions SET status='running' WHERE session_id=$1",
+                &[&session.session_id],
+            ).unwrap();
+            insert_stage1_binding_in_transaction(&mut tx, &binding).unwrap();
+            tx.execute(
+                "INSERT INTO yichen_resource.resource_structure_tasks
+                    (owner_id,workspace_id,external_task_ref,binding_id,session_id,submission,
+                     created_at_unix_ms,updated_at_unix_ms)
+                 VALUES ($1,$2,$3,$4,$5,'{}',21,21)",
+                &[&owner, &workspace, &external, &binding.binding_id, &session.session_id],
+            ).unwrap();
+            tx.commit().unwrap();
+        }
+        assert_eq!(original().phase, Prepared);
+        let other_workspace = || read(owner, "workspace-2", &run_id).unwrap();
+        assert_eq!(other_workspace().phase, Unknown);
+        execute("UPDATE yichen_resource.resource_stage1_run_bindings SET state='submitted' WHERE binding_id='stage1-binding-1'");
+        assert_eq!(original().phase, SubmittedBeforeDispatch);
+        execute("UPDATE yichen_resource.resource_structure_tasks SET submit_started=true WHERE external_task_ref='structure_task_synthetic'");
+        assert_eq!(original().phase, DispatchStartedAcceptanceUnknown);
+        let execution = format!("task:{}", "1".repeat(64));
+        store.bind_resource_structure_task_execution(owner, external, &execution, 23).unwrap();
+        assert_eq!(original().phase, AcceptedAwaitingTerminalReport);
+        execute("UPDATE yichen_resource.resource_structure_tasks SET submit_started=false WHERE external_task_ref='structure_task_synthetic'");
+        assert_eq!(original().phase, Unknown);
+        execute("UPDATE yichen_resource.resource_structure_tasks SET submit_started=true WHERE external_task_ref='structure_task_synthetic'");
+
+        let report = serde_json::json!({"schema_version":"terminal-report.v1",
+            "external_task_ref":external,"execution_ref":execution,
+            "task_port_ref":"port:llm-workbench-resource-structure-v2","lifecycle_state":"completed"});
+        store.record_resource_structure_terminal_report(owner, external, &report, 24).unwrap();
+        let terminal = original();
+        assert_eq!(terminal.phase, TerminalReportRecorded);
+        assert_eq!(terminal.ack_recorded, Some(false));
+        assert_eq!(terminal.publication_recorded, Some(false));
+        store.settle_resource_structure_report(owner, external, "accepted", true, 26).unwrap();
+        run.status = Completed;
+        run.updated_at_unix_ms = 26;
+        {
+            let mut client = store.client().unwrap();
+            let mut tx = client.transaction().unwrap();
+            tx.batch_execute("UPDATE yichen_resource.resource_stage1_sessions SET status='published' WHERE session_id='stage1-session-1'").unwrap();
+            tx.execute(
+                "UPDATE yichen_resource.index_runs SET status=3, claim_source_snapshot=NULL,
+                     payload=($2::text)::jsonb, updated_at_unix_ms=26 WHERE run_id=$1",
+                &[&run_id, &stage1_json(run).unwrap()],
+            ).unwrap();
+            tx.commit().unwrap();
+        }
+        let historical = original();
+        assert_eq!(historical.phase, TerminalReportRecorded);
+        assert_eq!(historical.ack_recorded, Some(true));
+        assert_eq!(historical.publication_recorded, Some(true));
+        assert_eq!(other_workspace().phase, Unknown);
+        assert_eq!(other_workspace().ack_recorded, None);
+        assert_eq!(other_workspace().publication_recorded, None);
+        assert_eq!(read(owner, workspace, "resource-index-run-sibling").unwrap().phase, BeforePreparation);
+        execute("UPDATE yichen_resource.resource_stage1_sessions SET root_binding_sha256=repeat('b',64) WHERE session_id='stage1-session-1'");
+        assert_eq!(original().phase, Unknown);
+        drop(store);
+        manager.stop(StopReason::ApplicationShutdown).unwrap();
+    }
+
+    #[test]
     fn formal_structure_admission_validates_targets_without_narrowing_the_structure() {
         let item = |item_id: &str| ResourceManagerResourceItem {
             item_id: item_id.to_owned(),
@@ -37360,6 +38007,7 @@ mod tests {
             stage1_structure_proposal_boundary_paths(
                 std::slice::from_ref(&snapshot),
                 &[package_proposal, item_proposal],
+                true,
             )
             .expect("Boundary item proposal resolves through host snapshots"),
             ["audio/track.mp3"],
@@ -37378,6 +38026,11 @@ mod tests {
             Some("boundary_coverage_incomplete")
         );
         assert_eq!(incomplete.field_path(), Some("action.candidates"));
+        validate_stage1_boundary_snapshot_reference_membership(
+            std::slice::from_ref(&snapshot),
+            &[candidate.clone()],
+        )
+        .expect("a V2 roster need not assign a role to every observed entry");
         let issued_entry = stage1_boundary_entry_node_ref(&snapshot.snapshot_id, "group-a", &entry)
             .expect("issued entry ref");
         candidate.component_refs = vec![issued_entry.clone()];
@@ -39728,52 +40381,27 @@ mod tests {
     }
 
     #[test]
-    fn automatic_structure_commit_allows_force_empty_and_force_noop_only() {
+    fn automatic_structure_replacement_needs_force_only_when_formal_items_exist() {
         let mut populated_source = routable_completed_resource();
-        let removed_item_id = populated_source.items[0].item_id.clone();
-        let mut cleared_resource = populated_source.clone();
-        cleared_resource.items.clear();
-        cleared_resource.item_count = 0;
-        cleared_resource.item_summary.clear();
-        let cleared = crate::Stage1StructureCommitResult {
-            resource: cleared_resource,
-            selected_paths: Vec::new(),
-            added_item_ids: Vec::new(),
-            removed_item_ids: vec![removed_item_id],
-            changed: true,
-            presentation_changed: false,
-        };
         assert!(automatic_stage1_structure_commit_is_authorized(
             true,
             &populated_source,
-            &cleared,
         ));
         assert!(!automatic_stage1_structure_commit_is_authorized(
             false,
             &populated_source,
-            &cleared,
         ));
 
         populated_source.items.clear();
         populated_source.item_count = 0;
         populated_source.item_summary.clear();
-        let noop = crate::Stage1StructureCommitResult {
-            resource: populated_source.clone(),
-            selected_paths: Vec::new(),
-            added_item_ids: Vec::new(),
-            removed_item_ids: Vec::new(),
-            changed: false,
-            presentation_changed: false,
-        };
         assert!(automatic_stage1_structure_commit_is_authorized(
             true,
             &populated_source,
-            &noop,
         ));
-        assert!(!automatic_stage1_structure_commit_is_authorized(
+        assert!(automatic_stage1_structure_commit_is_authorized(
             false,
             &populated_source,
-            &noop,
         ));
     }
 
@@ -45535,6 +46163,13 @@ mod tests {
             revised.revision
         );
 
+        let review_snapshot = |store: &PostgresResourceIdentityStore, owner_id: &str|
+            -> Vec<serde_json::Value> {
+            store.client().unwrap().query(
+                "SELECT to_jsonb(review) FROM yichen_resource.index_fact_review_queue AS review
+                 WHERE owner_id = $1 ORDER BY entry_id, unit_id", &[&owner_id],
+            ).unwrap().into_iter().map(|row| row.get(0)).collect()
+        };
         reset_old_plan(&store, &old_record);
         let collision_payload = transition.fact_payloads[0].clone();
         let collision_fact = collision_payload.as_fact().expect("new Fact");
@@ -45565,16 +46200,16 @@ mod tests {
             let mut seed = store.client().expect("collision seed");
             insert_real_pending_review_row(&mut **seed, &collision_record);
         }
+        let original_rows = review_snapshot(&store, &transition.owner_id);
+        assert_eq!(original_rows.len(), 2, "one registered and one orphan test row");
         assert_eq!(
             replace(&store, 53).expect_err("new unit collision").kind(),
             ResourceIdentityErrorKind::RevisionConflict
         );
         assert_eq!(
-            store
-                .count_pending_review_units(&transition.owner_id)
-                .expect("collision queue count"),
-            2,
-            "the transaction leaves both rows untouched"
+            review_snapshot(&store, &transition.owner_id),
+            original_rows,
+            "the transaction leaves both raw rows untouched, including the orphan"
         );
 
         reset_old_plan(&store, &old_record);
@@ -45704,6 +46339,8 @@ mod tests {
             )
             .expect("pending target");
         }
+        let original_review_set = review_snapshot(&store, intent_owner);
+        assert_eq!(original_review_set.len(), 2);
         let prepared = store
             .prepare_invalid_credential_resolution(PrepareInvalidCredentialResolutionRequest {
                 owner_id: intent_owner,
@@ -45781,20 +46418,61 @@ mod tests {
                 .kind(),
             ResourceIdentityErrorKind::RevisionConflict
         );
-        let finalized = store
+        assert_eq!(
+            review_snapshot(&store, intent_owner),
+            original_review_set,
+            "a stale intent digest touches no reviews"
+        );
+        let cold_store = PostgresResourceIdentityStore::new(catalog.connect(&target).unwrap());
+        assert!(cold_store.load_catalog(intent_owner).unwrap().unwrap().resources.is_empty());
+        let original_locators = cold_store.load_catalog_locators(intent_owner).unwrap();
+        let original_runtime = cold_store.load_catalog_runtime(intent_owner).unwrap();
+        assert_eq!((original_locators.len(), original_runtime.len()), (2, 2));
+        {
+            let mut seed = store.client().unwrap();
+            seed.execute(
+                "UPDATE yichen_resource.catalog_resource_runtime
+                 SET record_revision = record_revision + 1
+                 WHERE owner_id = $1 AND entry_id = $2",
+                &[&intent_owner, &intent.entry_id],
+            ).unwrap();
+        }
+        let cold_finalize = |now_unix_ms| cold_store
             .finalize_invalid_credential_resolution(FinalizeInvalidCredentialResolutionRequest {
                 owner_id: intent_owner,
                 token: &intent.token,
                 expected_intent_sha256: &intent_sha256,
                 replacement_resource: None,
                 applied_file_stamp: None,
-                now_unix_ms: 134,
-            })
-            .expect("filesystem-applied delete finalizes PostgreSQL");
+                now_unix_ms,
+            });
+        assert_eq!(
+            cold_finalize(133).expect_err("cold target runtime changed").kind(),
+            ResourceIdentityErrorKind::RevisionConflict
+        );
+        assert_eq!(review_snapshot(&cold_store, intent_owner), original_review_set);
+        assert_eq!(cold_store.load_catalog_locators(intent_owner).unwrap(), original_locators);
+        {
+            let mut seed = store.client().unwrap();
+            seed.execute(
+                "UPDATE yichen_resource.catalog_resource_runtime
+                 SET record_revision = $3 WHERE owner_id = $1 AND entry_id = $2",
+                &[&intent_owner, &intent.entry_id, &db_id(intent.expected_record_revision).unwrap()],
+            ).unwrap();
+        }
+        let finalized = cold_finalize(134).expect("cold filesystem-applied delete finalizes PostgreSQL");
         assert_eq!(finalized.catalog.scope.generation, 3);
         assert_eq!(
-            finalized.catalog.resources,
-            vec![unrelated_resources[1].clone()]
+            cold_store.load_catalog_locators(intent_owner).unwrap(),
+            original_locators.into_iter().filter(|row| row.entry_id != intent.entry_id)
+                .collect::<Vec<_>>(),
+            "an unhydrated unrelated locator is retained"
+        );
+        assert_eq!(
+            cold_store.load_catalog_runtime(intent_owner).unwrap().into_iter()
+                .find(|row| row.entry_id == "entry-other"),
+            original_runtime.into_iter().find(|row| row.entry_id == "entry-other"),
+            "an unrelated execution row is not rewritten"
         );
         assert_eq!(
             finalized.removed_pending_review_unit_ids,
@@ -45803,8 +46481,9 @@ mod tests {
         assert_eq!(finalized.receipt.intent_sha256, intent_sha256);
         assert_eq!(finalized.receipt.catalog_generation_before, 2);
         assert_eq!(finalized.receipt.catalog_generation_after, 3);
+        let restarted_store = PostgresResourceIdentityStore::new(catalog.connect(&target).unwrap());
         assert_eq!(
-            store
+            restarted_store
                 .finalize_invalid_credential_resolution(
                     FinalizeInvalidCredentialResolutionRequest {
                         owner_id: intent_owner,
@@ -45815,8 +46494,16 @@ mod tests {
                         now_unix_ms: 135,
                     },
                 )
-                .expect("repeat finalize returns receipt"),
+                .expect("a fresh connection recovers the exact lost finalization receipt"),
             finalized
+        );
+        assert_eq!(
+            review_snapshot(&restarted_store, intent_owner),
+            original_review_set
+                .into_iter()
+                .filter(|row| row["entry_id"] != intent.entry_id.as_str())
+                .collect::<Vec<_>>(),
+            "retry must not rewrite any column of an unrelated review"
         );
         assert!(
             store
@@ -45881,6 +46568,14 @@ mod tests {
                 &[&resume_batch_id],
             )
             .expect("seed paused run");
+            let mut attached_review = old_record.clone();
+            attached_review.owner_id = intent_owner.to_owned();
+            attached_review.unit_id = "invalid-intent-review-gated-unit".to_owned();
+            attached_review.batch_id = resume_batch_id.to_owned();
+            attached_review.parent_run_id = "invalid-intent-review-gated-run".to_owned();
+            attached_review.entry_id = "entry-other".to_owned();
+            attached_review.runtime_session_id = "resume-review-gate-session".to_owned();
+            insert_real_pending_review_row(&mut **seed, &attached_review);
             drop(seed);
             assert_eq!(
                 store
@@ -45901,8 +46596,8 @@ mod tests {
             clear
                 .execute(
                     "DELETE FROM yichen_resource.index_fact_review_queue
-                     WHERE owner_id = $1",
-                    &[&intent_owner],
+                     WHERE owner_id = $1 AND unit_id = $2",
+                    &[&intent_owner, &attached_review.unit_id],
                 )
                 .expect("clear reviewed fixture");
             drop(clear);
@@ -46107,6 +46802,68 @@ mod tests {
         );
         drop(terminal_probe);
 
+        let replacement_owner = "invalid-intent-legacy-replace-owner";
+        let (replacement_catalog, mut broken) = seed_invalid_catalog(replacement_owner);
+        let folder = root.join("Broken");
+        std::fs::create_dir(&folder).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        let file = folder.join(&broken.credential_file_name);
+        let old_bytes = b"previously approved damaged fixture";
+        std::fs::write(&file, old_bytes).unwrap();
+        broken.absolute_folder_path = folder.to_str().unwrap().to_owned();
+        broken.credential_absolute_path = file.to_str().unwrap().to_owned();
+        broken.credential_modified_at_unix_ms = Some(
+            std::fs::metadata(&file).unwrap().modified().unwrap()
+                .duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64,
+        );
+        broken.credential_size_bytes = Some(old_bytes.len() as u64);
+        let scope = advanced_scope(&replacement_catalog.scope).unwrap();
+        store.save_catalog(
+            replacement_owner, replacement_catalog.scope.generation, &scope,
+            &[broken.clone(), replacement_catalog.resources[1].clone()], 146,
+        ).unwrap();
+        seed_invalid_review_rows(replacement_owner, ResourceIndexPendingReviewStatus::Pending);
+        let full_review_set = review_snapshot(&store, replacement_owner);
+        let intent = crate::build_invalid_credential_resolution_intent(
+            &broken, &scope, ResourceManagerInvalidCredentialAction::ReplaceEmpty,
+            "invalid-intent-legacy-replace-token".to_owned(), 147,
+        ).unwrap();
+        let PrepareInvalidCredentialResolutionResult::Prepared(prepared) =
+            store.prepare_invalid_credential_resolution(PrepareInvalidCredentialResolutionRequest {
+                owner_id: replacement_owner, intent: &intent,
+            }).unwrap()
+        else { panic!("fresh replacement fixture must be Active") };
+        let journal = crate::legacy_backup_path(&file).unwrap();
+        std::fs::rename(&file, &journal).unwrap();
+        let package = crate::manager::directory_root_package(
+            broken.resource_id, crate::manager::package_name_for_directory(&folder), 147,
+        );
+        crate::write_and_verify(&file, &package).unwrap().persist_noclobber(&file).unwrap();
+        let crate::ResourceManagerInvalidCredentialFileReconcileResult::FinalizeDb {
+            replacement_resource, applied_file_stamp,
+        } = crate::inspect_invalid_credential_resolution_file(&intent).unwrap()
+        else { panic!("exact installed archive must prove the write even with its old journal") };
+        let cold = PostgresResourceIdentityStore::new(catalog.connect(&target).unwrap());
+        let expected_locators = cold.load_catalog_locators(replacement_owner).unwrap();
+        let finalized = cold.finalize_invalid_credential_resolution(
+            FinalizeInvalidCredentialResolutionRequest {
+                owner_id: replacement_owner, token: &intent.token,
+                expected_intent_sha256: &prepared.intent_sha256,
+                replacement_resource: replacement_resource.as_ref(),
+                applied_file_stamp: applied_file_stamp.as_ref(), now_unix_ms: 148,
+            },
+        ).expect("finish an already-applied exact replacement on a cold connection");
+        assert_eq!(finalized.receipt.intent_sha256, prepared.intent_sha256);
+        assert_eq!(cold.load_catalog_locators(replacement_owner).unwrap(), expected_locators);
+        assert_eq!(
+            review_snapshot(&cold, replacement_owner),
+            full_review_set.into_iter().filter(|row| row["entry_id"] == "entry-other")
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(std::fs::read(&journal).unwrap(), old_bytes);
+        assert_eq!(crate::read_package(&file).unwrap().credential, package.credential);
+        drop(cold);
+
         let gate_owner = "catalog-user-task-gate-owner";
         let (gate_catalog, _) = seed_invalid_catalog(gate_owner);
         let mut next_gate_resources = gate_catalog.resources.clone();
@@ -46125,6 +46882,11 @@ mod tests {
         gate_row.entry_id = next_gate_resources[0].entry_id.clone();
         gate_row.status = ResourceIndexPendingReviewStatus::Pending;
         gate_row.publish_token = None;
+        {
+            let mut seed = store.client().expect("unrelated pending fixture");
+            insert_real_pending_review_row(&mut **seed, &gate_row);
+        }
+        let before_other_review = review_snapshot(&store, gate_owner);
 
         let mut gate_lock_client = catalog.connect(&target).expect("gate lock connection");
         let mut gate_transaction = gate_lock_client.transaction().expect("gate transaction");
@@ -46136,55 +46898,21 @@ mod tests {
         {
             let mut writer_client = writer_store.client().expect("writer client");
             writer_client
-                .batch_execute("SET application_name = 'yichen_catalog_gate_writer'")
-                .expect("tag writer connection");
+                .batch_execute("SET statement_timeout = '2s'")
+                .expect("bound the check if a user-task write wrongly waits on the review gate");
         }
-        let writer = std::thread::spawn(move || {
-            writer_store
-                .save_catalog_for_user_task(
-                    gate_owner,
-                    gate_catalog.scope.generation,
-                    &next_gate_scope,
-                    &next_gate_resources,
-                    151,
-                )
-                .map(|record| record.scope.generation)
-                .map_err(|error| error.kind())
-        });
-        let writer_waited_on_gate = (0..200).any(|_| {
-            let waiting = store
-                .client()
-                .expect("gate observer")
-                .query_opt(
-                    "SELECT wait_event
-                     FROM pg_stat_activity
-                     WHERE application_name = 'yichen_catalog_gate_writer'
-                       AND state = 'active'",
-                    &[],
-                )
-                .expect("observe gate writer")
-                .and_then(|row| row.get::<_, Option<String>>("wait_event"))
-                .is_some_and(|wait_event| wait_event == "advisory");
-            if !waiting {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            waiting
-        });
-        assert!(
-            writer_waited_on_gate,
-            "user-task writer must be waiting on the owner review gate before enqueue"
-        );
-        insert_real_pending_review_row(&mut gate_transaction, &gate_row);
-        gate_transaction
-            .commit()
-            .expect("publish first pending review and release gate");
-        assert_eq!(
-            writer
-                .join()
-                .expect("join catalog gate writer")
-                .expect_err("pending review must reject the waiting user task"),
-            ResourceIdentityErrorKind::ReviewPending
-        );
+        let edited = writer_store
+            .save_catalog_for_user_task(
+                gate_owner,
+                gate_catalog.scope.generation,
+                &next_gate_scope,
+                &next_gate_resources,
+                151,
+            )
+            .expect("unrelated catalog edit does not wait for or consume review");
+        gate_transaction.commit().expect("release review gate fixture");
+        assert_eq!(edited.scope.generation, 2);
+        assert_eq!(before_other_review, review_snapshot(&store, gate_owner));
         assert_eq!(
             store
                 .load_catalog(gate_owner)
@@ -46192,10 +46920,13 @@ mod tests {
                 .expect("seeded gate catalog")
                 .scope
                 .generation,
-            1,
-            "the rejected user task must not advance the catalog generation"
+            2,
+            "the unrelated successful edit advances only the catalog generation"
         );
 
+        drop(restarted_store);
+        drop(cold_store);
+        drop(writer_store);
         drop(store);
         manager
             .stop(StopReason::ApplicationShutdown)
@@ -46513,42 +47244,135 @@ mod tests {
                 21,
             )
             .expect("prepare the original task with its boundary");
-        let mark_dispatch = |reference, now| {
-            store.mark_resource_structure_task_submit_started(lookup(), reference, now)
-        };
+        let execution = format!("task:{}", "a".repeat(64));
         assert_eq!(
-            mark_dispatch(task_ref, 22).expect_err("prepared boundary is not submitted").kind(),
+            store.bind_resource_structure_task_execution(owner_id, task_ref, &execution, 22)
+                .expect_err("a standby route cannot record acceptance").kind(),
             ResourceIdentityErrorKind::BindingConflict,
         );
-        store
+        assert_eq!(store
             .submit_stage1_direct_binding_for_index_run(SubmitStage1DirectBindingForIndexRunRequest {
                 lookup: lookup(),
                 binding_id: &binding.binding_id,
                 updated_at_unix_ms: 22,
             })
-            .expect("submit the original boundary");
-        assert_eq!(
-            mark_dispatch(cold_ref, 23).expect_err("different task cannot use this boundary").kind(),
-            ResourceIdentityErrorKind::BindingConflict,
-        );
-        let set_control = |state| {
-            assert_eq!(store.client().expect("fixture control connection").execute(
-                "UPDATE yichen_resource.index_batch_controls SET state = $2 WHERE batch_id = $1",
-                &[&batch.batch_id, &index_control_state(state)],
-            ).expect("change synthetic parent control"), 1);
+            .expect_err("legacy Run submission must not split the marker from the binding").kind(),
+            ResourceIdentityErrorKind::BindingConflict);
+        let acquire = |byte, now| {
+            store.acquire_resource_structure_task_context(
+                lookup(), &binding.binding_id, &String::from(byte).repeat(64), now, 200,
+            ).expect("lease the original structure route")
         };
-        set_control(ResourceManagerIndexControlState::Paused);
+        let standby = acquire("e", 22);
+        let dispatch = |workspace, context, now| {
+            store.begin_resource_structure_task_dispatch(lookup(), workspace, context, now)
+        };
+        {
+            let contender = PostgresResourceIdentityStore::new(
+                database_catalog.connect(&target).expect("independent dispatch connection"),
+            );
+            contender.client().expect("contender client")
+                .batch_execute("SET lock_timeout = '50ms'").expect("bounded lock contention");
+            let mut client = store.client().expect("control lock connection");
+            let mut transaction = client.transaction().expect("hold the original parent lock");
+            assert!(read_stage1_direct_batch_parent_for_update_in_transaction(
+                &mut transaction, &batch.batch_id,
+            ).expect("lock the same parent rows as pause").is_some());
+            assert_eq!(contender.begin_resource_structure_task_dispatch(
+                lookup(), "automatic-workspace", &standby, 23,
+            ).expect_err("dispatch cannot pass a held parent control lock").kind(),
+                ResourceIdentityErrorKind::StorageUnavailable);
+            transaction.rollback().expect("release the parent lock");
+        }
+        let check = |state, started| {
+            let snapshot = store.load_stage1_direct_runtime_snapshot_for_index_run(lookup())
+                .expect("read exact claim").expect("original runtime");
+            let [current] = snapshot.bindings.as_slice() else { panic!("one original binding") };
+            assert_eq!(current.binding_id, binding.binding_id);
+            assert_eq!(current.public_run_id, task_ref);
+            assert_eq!(current.state, state);
+            let task = store.load_resource_structure_task(owner_id, task_ref)
+                .expect("read original Task").expect("original Task");
+            assert_eq!(task.submit_started, started);
+            assert!(task.execution_ref.is_none());
+        };
+        let control = |action, now| {
+            let current = store.read_index_batch_control(owner_id, &batch.batch_id)
+                .expect("read fixture control").expect("fixture control exists");
+            store.apply_structure_index_batch_control(owner_id, &ResourceManagerIndexControlRequest {
+                batch_id: batch.batch_id.clone(),
+                expected_control_revision: current.revision,
+                action,
+            }, now).expect("apply exact parent control").control.state
+        };
+        assert_eq!(control(ResourceManagerIndexControlAction::Pause, 23),
+            ResourceManagerIndexControlState::PauseRequested);
         assert_eq!(
-            mark_dispatch(task_ref, 23).expect_err("paused parent is not admission authority").kind(),
+            dispatch("automatic-workspace", &standby, 23)
+                .expect_err("pause wins after the standby route was prepared").kind(),
             ResourceIdentityErrorKind::RevisionConflict,
         );
-        assert!(!store.load_resource_structure_task(owner_id, task_ref).unwrap().unwrap().submit_started);
-        set_control(ResourceManagerIndexControlState::Active);
-        mark_dispatch(task_ref, 24).expect("mark the exact authorized dispatch");
+        check(ResourceStage1RunBindingState::Prepared, false);
+        let change_session = |expected: &ResourceStage1Session, operation, now| {
+            let mut lifecycle = Stage1SessionLifecycle::new(expected.clone()).expect("lifecycle");
+            lifecycle.apply(expected.state_revision, expected.generation, &expected.source_fence_sha256,
+                now, operation).expect("apply child control");
+            let next = lifecycle.into_snapshot();
+            let mut client = store.client().expect("fixture child control connection");
+            let mut tx = client.transaction().expect("fixture child control transaction");
+            compare_and_swap_stage1_direct_session_in_transaction(
+                &mut tx, expected, &next, expected.state_revision,
+            ).expect("store child control");
+            tx.commit().expect("commit child control");
+            next
+        };
+        let paused = change_session(&boundary_session, Stage1SessionCommand::Pause, 23);
+        assert!(store.acknowledge_stage1_direct_pause_for_claimed_run(
+            lookup(), paused.state_revision, 24,
+        ).expect("checkpoint the pause with no in-flight boundary"));
+        assert_eq!(control(ResourceManagerIndexControlAction::Resume, 25),
+            ResourceManagerIndexControlState::Active);
+        let boundary_session = change_session(&paused, Stage1SessionCommand::Resume, 25);
+        let renewed = acquire("f", 25);
+        assert_eq!(dispatch("automatic-workspace", &standby, 25)
+            .expect_err("the replaced route cannot dispatch").kind(), ResourceIdentityErrorKind::BindingConflict);
+        assert_eq!(dispatch("another-workspace", &renewed, 25)
+            .expect_err("mismatched task rolls back the binding CAS").kind(), ResourceIdentityErrorKind::BindingConflict);
+        check(ResourceStage1RunBindingState::Prepared, false);
+        dispatch("automatic-workspace", &renewed, 25).expect("commit both dispatch markers on resume");
+        check(ResourceStage1RunBindingState::Submitted, true);
         assert_eq!(
-            mark_dispatch(task_ref, 25).expect_err("dispatch cannot be committed twice").kind(),
+            dispatch("automatic-workspace", &renewed, 25)
+                .expect_err("dispatch cannot be committed twice").kind(),
             ResourceIdentityErrorKind::BindingConflict,
         );
+        assert_eq!(control(ResourceManagerIndexControlAction::Pause, 26),
+            ResourceManagerIndexControlState::PauseRequested);
+        let paused = change_session(&boundary_session, Stage1SessionCommand::Pause, 26);
+        let checkpoint = || store.acknowledge_stage1_direct_pause_for_claimed_run(
+            lookup(), paused.state_revision, 26,
+        ).expect("attempt to checkpoint a potentially in-flight boundary");
+        assert!(!checkpoint(), "dispatch wins even before Workbench acceptance");
+        let set_fixture_marker = |started| {
+            store.client().expect("historical row fixture")
+                .execute("UPDATE yichen_resource.resource_structure_tasks SET submit_started=$2
+                          WHERE external_task_ref=$1", &[&task_ref, &started])
+                .expect("configure pre-atomic Submitted binding");
+        };
+        set_fixture_marker(false);
+        assert!(!checkpoint(), "an old Submitted binding without the marker is not quiescent");
+        assert_eq!(control(ResourceManagerIndexControlAction::Resume, 27),
+            ResourceManagerIndexControlState::Active);
+        let boundary_session = change_session(&paused, Stage1SessionCommand::Resume, 27);
+        assert_eq!(dispatch("automatic-workspace", &renewed, 27)
+            .expect_err("do not dispatch a pre-atomic Submitted binding after resume").kind(),
+            ResourceIdentityErrorKind::BindingConflict);
+        set_fixture_marker(true);
+        session.state_revision = boundary_session.state_revision + 1;
+        session.updated_at_unix_ms = 28;
+        binding.private_token_sha256 = stage1_private_token_sha256(&renewed.private_token);
+        binding.expires_at_unix_ms = renewed.expires_at_unix_ms;
+        binding.updated_at_unix_ms = 28;
         {
             let mut client = store.client().expect("fixture handoff connection");
             let mut transaction = client.transaction().expect("fixture handoff transaction");
@@ -46558,7 +47382,7 @@ mod tests {
                 &[&owner_id, &task_ref],
             ).expect("read the original dispatch marker");
             assert!(dispatch.get::<_, bool>("submit_started"));
-            assert_eq!(dispatch.get::<_, i64>("updated_at_unix_ms"), 24);
+            assert_eq!(dispatch.get::<_, i64>("updated_at_unix_ms"), 25);
             // Move to the pre-existing confirmed review fixture without calling a provider.
             assert_eq!(compare_and_swap_stage1_run_binding_in_transaction(
                 &mut transaction, &binding, ResourceStage1RunBindingState::Submitted,
@@ -46639,7 +47463,7 @@ mod tests {
             .expect("load automatic structure runtime")
             .expect("automatic structure runtime");
         assert_eq!(loaded_runtime.candidates.len(), 2);
-        assert_eq!(loaded_runtime.session.state_revision, 2);
+        assert_eq!(loaded_runtime.session.state_revision, session.state_revision);
         assert_eq!(
             loaded_runtime.session.stage,
             ResourceStage1SessionStage::StructureReview
@@ -46655,7 +47479,7 @@ mod tests {
         assert!(loaded_runtime.parent_accepts_new_work);
         assert!(
             store
-                .commit_stage1_direct_structure_automatic_for_claimed_run(lookup(), 2, 30)
+                .commit_stage1_direct_structure_automatic_for_claimed_run(lookup(), session.state_revision, 30)
                 .expect("automatic structure commit")
         );
         let observed = [task_ref.to_owned(), "unknown-task".to_owned()];
@@ -46680,6 +47504,53 @@ mod tests {
             ).expect("catalog row").get::<_, String>("resources"),
             "[]"
         );
+
+        // Use a separate connection so an in-memory catalog cannot mask a stale task projection.
+        assert!(store
+            .complete_stage1_direct_structure_only_parent_run(lookup(), 31)
+            .expect("finish the published structure run"));
+        let reader = PostgresResourceIdentityStore::new(
+            database_catalog.connect(&target).expect("fresh control plane connection"),
+        );
+        // V50 stores only a locator. Mirror the cold desktop read without copying the warm row.
+        let cold = reader.load_catalog(owner_id).unwrap().expect("catalog head");
+        assert!(cold.resources.is_empty());
+        let [locator]: [_; 1] = reader.load_catalog_locators(owner_id).unwrap().try_into().unwrap();
+        let [runtime]: [_; 1] = reader.load_catalog_runtime(owner_id).unwrap().try_into().unwrap();
+        let mut restored = crate::manager::read_manager_resource_at_credential_path(
+            Path::new(&locator.credential_absolute_path),
+            32,
+        )
+        .expect("reload the committed credential");
+        assert_eq!(restored.entry_id, locator.entry_id);
+        assert_eq!(restored.entry_id, runtime.entry_id);
+        assert_eq!(restored.resource_id, runtime.resource_id);
+        assert_eq!(restored.items.len(), 1);
+        restored.record_revision = runtime.record_revision;
+        restored.status = runtime.status;
+        restored.index_execution = runtime.index_execution;
+        restored.indexed_at_unix_ms = runtime.indexed_at_unix_ms;
+        restored.is_latest = runtime.is_latest;
+        restored.update_detected = runtime.update_detected;
+        reader
+            .publish_catalog_projection_cache(owner_id, &cold.scope, &[restored], 32)
+            .expect("hydrate the new connection");
+        let detail = crate::resource_control_plane_live::ResourceControlPlaneLiveProjector::new(reader)
+            .refresh_resource(owner_id, resource.resource_id)
+            .expect("load the terminal structure projection")
+            .expect("resource remains visible");
+        let [task] = detail.tasks.as_slice() else {
+            panic!("expected just the original structure task");
+        };
+        assert_eq!(task.task_id, format!("stage1-run:{}", run.run_id));
+        assert_eq!(task.state, yichen_contracts::ResourceTaskState::Published);
+        assert_eq!(
+            task.source_fence.verification,
+            yichen_contracts::ResourceSourceFenceVerification::Current
+        );
+        assert_eq!(task.progress.basis_points, 10_000);
+        assert_eq!(detail.rollup.facts.basis.state, yichen_contracts::ResourceReviewSlotState::Missing);
+        assert!(!detail.summary.complete);
 
         let probe_owner = "structure-bindingless-owner";
         let probe_root = root.join("bindingless-package");
@@ -46738,11 +47609,313 @@ mod tests {
         let absent_binding = execution_binding();
         assert_eq!(stage(&legacy, Some(&absent_binding)).expect_err("legacy CAS requires stored binding").kind(),
             ResourceIdentityErrorKind::BindingConflict);
+        let mut managed_fact = pure.clone();
+        managed_fact.stage1_structure_only = false;
+        assert_eq!(
+            stage(&managed_fact, None)
+                .expect_err("ordinary indexing cannot claim managed structure authority")
+                .kind(),
+            ResourceIdentityErrorKind::InvalidRecord,
+        );
+        let mut caller_routed = pure.clone();
+        caller_routed.resolved_llm_route = Some(route("channel", "model", 'a'));
+        assert_eq!(
+            stage(&caller_routed, None)
+                .expect_err("a structure Task cannot carry a caller route")
+                .kind(),
+            ResourceIdentityErrorKind::InvalidRecord,
+        );
         assert_eq!(store.load_catalog(probe_owner).unwrap().unwrap(), before);
-        let (_, staged) = stage(&pure, None).expect("structure can stage without any legacy binding");
+        let (staged_catalog, staged) =
+            stage(&pure, None).expect("structure can stage without any legacy binding");
         assert_eq!(staged.len(), 1);
         assert_eq!(staged[0].batch, pure);
         assert_eq!(staged[0].runs, probe_runs);
+
+        let runtime = "structure-bindingless-runtime";
+        let worker = "structure-bindingless-worker";
+        let legacy_worker = "retained-legacy-worker";
+        let legacy_package = root.join("retained-legacy");
+        std::fs::create_dir(&legacy_package).expect("retained test package directory");
+        let legacy_path = legacy_package.join("package.ycr");
+        crate::write_new_package(
+            &legacy_path,
+            &crate::manager::directory_root_package(3, "retained-legacy".to_owned(), 40),
+        )
+        .expect("write legacy test package");
+        let mut legacy_resource =
+            crate::manager::read_manager_resource_at_credential_path(&legacy_path, 40)
+                .expect("read legacy test package");
+        store
+            .ensure_active_identity(legacy_resource.resource_id, 40)
+            .expect("legacy test identity");
+        let legacy_revision = legacy_resource.record_revision;
+        legacy_resource.record_revision += 1;
+        legacy_resource.status = ResourceManagerIndexStatus::WaitingForChannel;
+        let mut mixed_resources = staged_catalog.resources;
+        let legacy_entry = legacy_resource.entry_id.clone();
+        mixed_resources.push(legacy_resource);
+        mixed_resources.sort_by(|left, right| left.entry_id.cmp(&right.entry_id));
+        store
+            .save_catalog_location_inventory(
+                probe_owner,
+                staged_catalog.scope.generation,
+                &advanced_scope(&staged_catalog.scope).unwrap(),
+                &mixed_resources,
+                41,
+            )
+            .expect("add the retained legacy locator beside the live structure");
+        let legacy_route = route("legacy-channel", "legacy-model", 'a');
+        legacy.execution_snapshot = yichen_contracts::ResourceIndexExecutionSnapshot::frozen(
+            &absent_binding,
+            "a".repeat(64),
+            legacy_route.clone(),
+        );
+        legacy.batch_id = "retained-legacy-batch".to_owned();
+        legacy.created_at_unix_ms = 40;
+        let mut legacy_run = ResourceManagerIndexRun {
+            run_id: "retained-legacy-run".to_owned(),
+            batch_id: legacy.batch_id.clone(),
+            entry_id: legacy_entry,
+            expected_revision: legacy_revision,
+            created_at_unix_ms: 40,
+            ..probe_runs[0].clone()
+        };
+        store
+            .create_index_batch(probe_owner, runtime, &legacy, std::slice::from_ref(&legacy_run))
+            .expect("seed a valid historical legacy batch without starting a model");
+        assert_eq!(
+            store
+                .next_ready_index_batch(probe_owner, runtime, 42)
+                .expect("read the unscoped readiness order"),
+            Some(legacy.clone()),
+        );
+        assert_eq!(
+            store
+                .next_ready_structure_index_batch(probe_owner, runtime, 42)
+                .expect("read the scoped readiness order"),
+            Some(pure.clone()),
+        );
+        assert!(
+            store
+                .claim_next_structure_index_run_in_batch(
+                    probe_owner, runtime, worker, &legacy.batch_id, 42, 90,
+                )
+                .expect("scope claim before legacy resumption")
+                .is_none(),
+        );
+        let forged_route =
+            yichen_contracts::ResourceIndexExecutionSnapshot::legacy_frozen(legacy_route.clone());
+        assert_eq!(
+            store
+                .record_ready_index_batch_execution_snapshot(
+                    probe_owner,
+                    runtime,
+                    &pure.batch_id,
+                    &pure.execution_snapshot,
+                    &forged_route,
+                    42,
+                )
+                .expect_err("preflight cannot replace Workbench authority with a caller route")
+                .kind(),
+            ResourceIdentityErrorKind::InvalidRecord,
+        );
+        let mut retained_invocation = invocation_with_route(&legacy_route);
+        retained_invocation.request.job_id = legacy_run.run_id.clone();
+        retained_invocation.phase = ResourceManagerIndexLlmInvocationPhase::Accepted;
+        retained_invocation.llm_task_id = Some("retained-fixture-invocation".to_owned());
+        legacy_run.llm_invocation = Some(retained_invocation);
+        assert_eq!(
+            store
+                .client()
+                .unwrap()
+                .execute(
+                    "UPDATE yichen_resource.index_runs
+                     SET payload = ($2::text)::jsonb, attempt_count = 1,
+                         next_retry_at_unix_ms = 42 WHERE run_id = $1",
+                    &[
+                        &legacy_run.run_id,
+                        &serde_json::to_string(&legacy_run).unwrap(),
+                    ],
+                )
+                .expect("model a retained pre-existing invocation checkpoint"),
+            1,
+        );
+        assert!(store.has_scheduled_index_run(probe_owner, runtime).unwrap());
+        assert!(
+            !store
+                .has_scheduled_structure_index_run(probe_owner, runtime)
+                .unwrap(),
+        );
+        assert_eq!(
+            store
+                .next_resumable_index_batch(probe_owner, runtime, 42)
+                .unwrap(),
+            Some(legacy.clone()),
+        );
+        let mut control = ResourceManagerIndexControlRequest {
+            batch_id: legacy.batch_id.clone(),
+            expected_control_revision: 1,
+            action: ResourceManagerIndexControlAction::Cancel,
+        };
+        let deferred = store
+            .apply_structure_index_batch_control(probe_owner, &control, 42)
+            .expect_err("cannot discard a retained Toolbox invocation without confirmed cleanup");
+        assert_eq!(
+            deferred.invariant_code(),
+            Some("resource.index_legacy_cancel_unconfirmed"),
+        );
+        assert_eq!(
+            store
+                .read_index_batch(probe_owner, &legacy.batch_id)
+                .unwrap()
+                .unwrap()
+                .runs,
+            [legacy_run.clone()],
+        );
+        assert!(
+            store
+                .claim_resumable_index_run_in_batch(
+                    probe_owner,
+                    runtime,
+                    worker,
+                    &pure.batch_id,
+                    42,
+                    90,
+                )
+                .expect("probe legacy resumption")
+                .is_none(),
+        );
+        assert_eq!(
+            store
+                .claim_next_index_run_in_batch(
+                    probe_owner,
+                    "other-runtime",
+                    worker,
+                    &pure.batch_id,
+                    42,
+                    90,
+                )
+                .expect_err("the batch must stay in its original runtime")
+                .kind(),
+            ResourceIdentityErrorKind::BatchConflict,
+        );
+        let claim = store
+            .claim_next_structure_index_run_in_batch(
+                probe_owner, runtime, worker, &pure.batch_id, 42, 90,
+            )
+            .expect("claim the ready structure batch")
+            .expect("Workbench-managed structure must be claimable without a route");
+        assert_eq!(claim.batch.execution_snapshot, pure.execution_snapshot);
+        assert!(claim.batch.resolved_llm_route.is_none());
+        assert_eq!(claim.run.run_id, probe_runs[0].run_id);
+        assert_eq!(claim.run.status, ResourceManagerIndexRunStatus::Running);
+        assert!(claim.run.llm_invocation.is_none());
+        assert_eq!(
+            claim.source.staged_record_revision,
+            next_resource.record_revision,
+        );
+        assert_eq!(claim.resource.index_execution.attempt_count, 1);
+        assert_eq!(claim.stage1_started_at_unix_ms, Some(42));
+        assert_eq!(claim.lease_expires_at_unix_ms, 90);
+        assert!(
+            store
+                .claim_next_index_run_in_batch(
+                    probe_owner,
+                    runtime,
+                    "other-worker",
+                    &pure.batch_id,
+                    43,
+                    90,
+                )
+                .expect("probe concurrent claim")
+                .is_none(),
+        );
+        let legacy_claim = store
+            .claim_resumable_index_run_in_batch(
+                probe_owner, runtime, legacy_worker, &legacy.batch_id, 43, 90,
+            )
+            .expect("legacy recovery behavior is unchanged")
+            .expect("recoverable legacy fixture");
+        assert!(legacy_claim.run.llm_invocation.is_some());
+        assert!(
+            store
+                .recoverable_structure_index_run(probe_owner, runtime, legacy_worker, 44, 100)
+                .unwrap()
+                .is_none(),
+            "a live structure lease owned by another worker cannot be taken over via a legacy run",
+        );
+        let recovered = store
+            .recoverable_structure_index_run(probe_owner, runtime, "structure-recovery", 90, 110)
+            .unwrap()
+            .expect("expired structure lease is recoverable");
+        assert_eq!(recovered.claim.run.run_id, claim.run.run_id);
+        assert_eq!(recovered.claim.resource.index_execution.attempt_count, 1);
+        assert!(
+            store
+                .recoverable_legacy_index_cancellation(probe_owner, runtime, legacy_worker, 91, 110)
+                .unwrap()
+                .is_none(),
+            "legacy cancellation recovery cannot claim active work",
+        );
+        for action in [
+            ResourceManagerIndexControlAction::Pause,
+            ResourceManagerIndexControlAction::Resume,
+        ] {
+            control.action = action;
+            let denied = store
+                .apply_structure_index_batch_control(probe_owner, &control, 92)
+                .expect_err("the product cannot pause or resume a legacy batch");
+            assert_eq!(
+                denied.invariant_code(),
+                Some("resource.index_legacy_execution_disabled"),
+            );
+        }
+        control.action = ResourceManagerIndexControlAction::Cancel;
+        let cancelled = store
+            .apply_structure_index_batch_control(probe_owner, &control, 93)
+            .expect("retain the ability to stop the existing legacy run");
+        assert_eq!(
+            cancelled.control.state,
+            ResourceManagerIndexControlState::CancelRequested,
+        );
+        let cleanup = store
+            .recoverable_legacy_index_cancellation(probe_owner, runtime, legacy_worker, 94, 110)
+            .unwrap()
+            .expect("explicit cancellation remains reachable for cleanup");
+        assert_eq!(cleanup.claim.run.run_id, legacy_run.run_id);
+
+        let next_runtime = "structure-restarted-runtime";
+        let cancel_worker = "legacy-cleanup-worker";
+        let old_record = store.read_index_batch(probe_owner, &legacy.batch_id).unwrap();
+        assert!(old_record.as_ref().unwrap().runs[0].llm_invocation.is_some());
+        assert_eq!(
+            store
+                .freeze_foreign_session_structure_index_work(probe_owner, next_runtime, 95)
+                .expect("latest startup runs only structure restart logic"),
+            1,
+        );
+        assert_eq!(store.read_index_batch(probe_owner, &legacy.batch_id).unwrap(), old_record);
+        assert_eq!(
+            store
+                .read_index_batch_control(probe_owner, &legacy.batch_id)
+                .unwrap()
+                .unwrap(),
+            cancelled.control,
+        );
+        assert!(
+            store.recoverable_legacy_index_cancellation(
+                probe_owner, next_runtime, cancel_worker, 109, 125,
+            ).unwrap().is_none(),
+            "cleanup cannot steal the previous worker's live lease",
+        );
+        let recovered_cleanup = store
+            .recoverable_legacy_index_cancellation(probe_owner, next_runtime, cancel_worker, 110, 125)
+            .unwrap()
+            .expect("expired explicit cancellation can be cleaned up after a restart");
+        assert_eq!(recovered_cleanup.claim.runtime_session_id, runtime);
+        assert_eq!(recovered_cleanup.claim.run, cleanup.claim.run);
+        assert_eq!(store.read_index_batch(probe_owner, &legacy.batch_id).unwrap(), old_record);
 
         drop(store);
         manager

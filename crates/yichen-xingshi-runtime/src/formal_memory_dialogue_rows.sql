@@ -1,5 +1,5 @@
 SELECT memory.*
-FROM yichen_xingshi.formal_memory_records AS memory
+FROM yichen_xingshi.formal_memory_records_logical AS memory
 JOIN yichen_xingshi.formal_memory_m01_watermarks AS watermark
   ON watermark.workspace_id = memory.workspace_id
  AND memory.origin_m01_seq <= watermark.highest_contiguous_origin_m01_seq

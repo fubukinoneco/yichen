@@ -4,9 +4,12 @@ import { RemoteMutationKeyLease } from "../../platform/remote-capability-runtime
 import { canonicalConversationJson, type ConversationContentAttachmentV1 } from "../../platform/conversation-content.js";
 import type { ConversationFileAttachmentV1 } from "../../platform/conversation-media-runtime.js";
 
+export type ConversationReplyTarget = Pick<ServerConversationMessage, "message_id" | "author_display_name" | "body_text"> &
+  Readonly<{ binding_fence?: string }>;
+
 type ComposerSnapshot = Readonly<{
   draft: string;
-  replyingTo: ServerConversationMessage | null;
+  replyingTo: ConversationReplyTarget | null;
   sending: boolean;
   commitRevision: number;
   attachments: readonly ConversationContentAttachmentV1[];
@@ -44,7 +47,7 @@ export class ConversationThreadAuthority {
       this.#publish({ ...this.#snapshot, draft });
   };
   setReplyingTo = (
-    update: StateUpdate<ServerConversationMessage | null>,
+    update: StateUpdate<ConversationReplyTarget | null>,
   ): void => {
     const replyingTo =
       typeof update === "function" ? update(this.#snapshot.replyingTo) : update;

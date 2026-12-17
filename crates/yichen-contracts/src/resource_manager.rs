@@ -6552,6 +6552,7 @@ impl ResourceManagerIndexResult {
 
         let mut batch_ids = BTreeSet::new();
         let mut run_offset = 0_usize;
+        let force = self.batches[0].force;
         for batch in &self.batches {
             batch.validate()?;
             let batch_run_count = usize::try_from(batch.resource_count).map_err(|_| {
@@ -6572,7 +6573,20 @@ impl ResourceManagerIndexResult {
                     "automatic index batches do not cover their declared runs",
                 ));
             };
-            if batch.force
+            // Only the current structure Task can rebuild through this result.
+            // Legacy forced updates still have their own result contract.
+            let unsupported_rebuild = batch.force
+                && (!batch.stage1_structure_only
+                    || batch.engine_selector != ResourceIndexBatchEngineSelector::Stage1DirectV1
+                    || batch.execution_snapshot.route_state
+                        != ResourceIndexExecutionRouteState::WorkbenchManaged
+                    || batch.pipeline_snapshot.is_some()
+                    || batch.stage1_direct_target_plan.is_some()
+                    || batch_runs.iter().any(|run| {
+                        run.stage1_direct_target_plan.is_some() || run.llm_invocation.is_some()
+                    }));
+            if unsupported_rebuild
+                || batch.force != force
                 || !batch_ids.insert(batch.batch_id.as_str())
                 || batch_runs.iter().any(|run| {
                     run.validate().is_err()
@@ -9468,6 +9482,91 @@ mod tests {
 
         result.batches.swap(0, 1);
         assert!(result.validate().is_err());
+    }
+
+    #[test]
+    fn structure_index_result_accepts_only_uniform_workbench_rebuilds() {
+        let batch = ResourceManagerIndexBatch {
+            batch_id: "managed-structure-rebuild".to_owned(),
+            prompt: String::new(),
+            engine_selector: ResourceIndexBatchEngineSelector::Stage1DirectV1,
+            stage1_direct_prompt_catalog: Some(crate::default_resource_stage1_direct_prompt_catalog()),
+            execution_mode: ResourceIndexStageExecutionMode::Automatic,
+            stage_workflow: None,
+            fact_review_rerun: None,
+            stage1_direct_target_plan: None,
+            fact_reindex_entries: Vec::new(),
+            scheme_revision: 1,
+            default_max_output_tokens: RESOURCE_INDEX_DEFAULT_MAX_OUTPUT_TOKENS,
+            custom_fields: Vec::new(),
+            prompt_catalog: None,
+            pipeline_snapshot: None,
+            execution_snapshot: ResourceIndexExecutionSnapshot::workbench_managed(),
+            resolved_llm_route: None,
+            force: true,
+            stage1_structure_only: true,
+            status: ResourceManagerIndexRunStatus::WaitingForChannel,
+            resource_count: 1,
+            created_at_unix_ms: 10,
+            updated_at_unix_ms: 10,
+        };
+        let run = ResourceManagerIndexRun {
+            run_id: "managed-structure-run".to_owned(),
+            batch_id: batch.batch_id.clone(),
+            entry_id: "entry-a".to_owned(),
+            expected_revision: 1,
+            status: batch.status,
+            error_code: None,
+            llm_invocation: None,
+            stage1_direct_target_plan: None,
+            created_at_unix_ms: 10,
+            updated_at_unix_ms: 10,
+        };
+        let result = ResourceManagerIndexResult {
+            batches: vec![batch.clone()],
+            runs: vec![run.clone()],
+            skipped_current_count: 0,
+            skipped_active_count: 0,
+            skipped_unavailable_count: 0,
+        };
+        result.validate().expect("managed rebuild keeps force=true");
+
+        let mut multi = result.clone();
+        let mut second_batch = batch;
+        second_batch.batch_id = "managed-structure-rebuild-2".to_owned();
+        let mut second_run = run;
+        second_run.run_id = "managed-structure-run-2".to_owned();
+        second_run.batch_id = second_batch.batch_id.clone();
+        second_run.entry_id = "entry-b".to_owned();
+        multi.batches.push(second_batch);
+        multi.runs.push(second_run);
+        multi.validate().expect("homogeneous rebuild chunks");
+        multi.batches[1].force = false;
+        assert!(multi.validate().is_err(), "one request cannot mix modes");
+
+        let mut old_route = result.clone();
+        old_route.batches[0].execution_snapshot = awaiting_execution_snapshot();
+        assert!(old_route.batches[0].validate().is_ok());
+        assert!(old_route.validate().is_err(), "require managed Task route");
+        old_route.batches[0].engine_selector = ResourceIndexBatchEngineSelector::Legacy;
+        old_route.batches[0].stage1_direct_prompt_catalog = None;
+        old_route.batches[0].stage1_structure_only = false;
+        assert!(old_route.batches[0].validate().is_ok());
+        assert!(old_route.validate().is_err(), "legacy force remains separate");
+
+        let mut caller_binding = result.clone();
+        caller_binding.batches[0].execution_snapshot.binding_revision = 2;
+        assert!(caller_binding.validate().is_err());
+
+        let mut fact_plan = result;
+        fact_plan.runs[0].stage1_direct_target_plan = Some(ResourceManagerStage1DirectTargetPlan {
+            source_document_revision: 1,
+            source_credential_revision: 1,
+            source_projection_sha256: "a".repeat(64),
+            target_item_ids: vec!["item-a".to_owned()],
+        });
+        assert!(fact_plan.runs[0].validate().is_ok());
+        assert!(fact_plan.validate().is_err(), "no fact work in a rebuild");
     }
 
     #[test]

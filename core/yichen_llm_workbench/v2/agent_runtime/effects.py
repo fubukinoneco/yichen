@@ -12,6 +12,7 @@ from ..task_runtime_budget import BudgetEffectKind, current_child_tranche_limits
 from ..task_runtime_coordinator import CurrentBudgetExhausted, CurrentTaskCancelled, _CurrentProviderFailure
 from ..task_runtime_state import RuntimeAttemptKind, RuntimeAttemptStatus
 from ..task_runtime_tools import tool_outcome_is_resolved
+from ..tools.execution_context import ToolExecutionContextError
 
 if TYPE_CHECKING:
     from ..budget import BudgetLimitVector, SettlementDisposition
@@ -115,6 +116,12 @@ class InteractiveEffectPort:
         if self._harness.tools.owns_responsibility(owner=turn.owner, token=token):
             self._harness.kernel.responsibility_observer.watch(owner=turn.owner, token=token, on_result=on_result)
 
+    def read_tool_receipt(self, turn: _Turn, token: RuntimeAttemptToken) -> CurrentToolResult | None:
+        try:
+            return self._harness.tools.reconcile(owner=turn.owner, token=token)
+        except ToolExecutionContextError:
+            return None
+
     def reconcile_tool(self, turn: _Turn, token: RuntimeAttemptToken, reservation: int, result: CurrentToolResult,
                        *, record: _EffectRecord) -> bool:
         outcome = result.outcome
@@ -135,6 +142,22 @@ class InteractiveEffectPort:
         return self._harness.provider.materialize_interactive_browser_capture(execution_id=turn.execution_id,
                                                                               artifact=artifact)
 
+    def read_committed_tool_attachment(self, turn: _Turn, artifact: ArtifactRef) -> bytes:
+        from ..provider_media import ProviderInputMaterializationError
+
+        if turn.shutdown_requested or artifact not in turn.artifacts:
+            raise ProviderInputMaterializationError("tool attachment is not part of the current turn")
+        try:
+            return self._harness.kernel.artifact_store.read_artifact(turn.execution_id, artifact)
+        except (OSError, ToolExecutionContextError):
+            raise ProviderInputMaterializationError("current tool attachment readback failed") from None
+
+    def materialize_tool_attachments(self, turn: _Turn, artifacts: tuple[ArtifactRef, ...]) -> MaterializedProviderInputs:
+        return self._harness.kernel._provider_runtime_host._managed_input_materializer.materialize_task_artifacts(
+            execution_id=turn.execution_id, artifacts=artifacts,
+            read_artifact=lambda _, artifact: self.read_committed_tool_attachment(turn, artifact),
+        )
+
     def inspect_context_media(self, turn: _Turn, media: MaterializedProviderInputs) -> Future[dict[str, PdfContextCost]]:
         from .context_media import probe_context_media
 
@@ -153,7 +176,7 @@ class InteractiveEffectPort:
         if owner is None:
             raise RuntimeError("interactive retirement requires an admitted owner")
         self._harness.provider.release_session(owner)
-        if turn.attachments or turn.browser_capture_staged or turn.spec.furnace_snapshot is not None:
+        if turn.attachments or turn.tool_attachments_staged or turn.spec.furnace_snapshot is not None:
             self._harness.kernel.release_interactive_inputs(turn)
         self._harness.tools.release_task(turn.execution_id)
         owner.retire(expected=owner.snapshot().version, command_id="retire")

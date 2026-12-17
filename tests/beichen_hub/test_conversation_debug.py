@@ -40,6 +40,7 @@ from core.beichen_hub.conversation_debug import (
 )
 from core.beichen_hub.native_frontend import NativePseudoFrontend
 from core.beichen_hub.run_repository import RunRecord
+from core.beichen_hub.system_event_journal import SystemEventJournal
 from core.beichen_hub.sidecar_application import (
     _conversation_history_debug_view,
     _emit_tool_progress,
@@ -173,11 +174,14 @@ def test_debug_only_update_does_not_replace_agent_or_responsibility(tmp_path):
     original = app._module01_runtime.agent
     app.agent_runner = SimpleNamespace(config=original)
     app.runtime_state = SimpleNamespace(replace_responsibility_config=lambda config: pytest.fail("budget activation"))
+    app.runtime_evidence = SystemEventJournal(tmp_path / "events")
     app.update_module01_runtime_policy(
         expected_revision=0, agent_updates={}, responsibility_updates={},
         conversation_debug_updates={"cot_enabled": True},
     )
     assert app.agent_runner.config is original
+    assert app._module01_runtime.conversation_debug.cot_enabled
+    assert not app.runtime_evidence.debug_enabled
 
 
 def test_native_settings_debug_update_is_separate_and_rejects_coercion():

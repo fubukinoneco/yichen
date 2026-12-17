@@ -49,6 +49,7 @@ from core.beichen_hub import (
     ResponseTextItem,
     SameActorConfirmationPolicy,
     StaticCapabilityProvider,
+    TextContentPart,
     ToolCallItem,
     ToolExecutionRequest,
     ToolExecutionResult,
@@ -92,6 +93,8 @@ from core.beichen_hub.responsibility.config import ResponsibilityConfig
 from core.beichen_hub.responsibility.contracts import BudgetDimension, BudgetRenewalOutcome
 from core.beichen_hub.agent.request_builder import agent_route_output_limit
 from core.beichen_hub.coordinator import scheduling_key_for_event
+from core.beichen_hub.experience_journal import ExperienceJournalConfig, ExperienceJournalService
+from core.beichen_hub.information_control import InformationControlService
 from core.beichen_hub.processor import RunModelSnapshot
 from core.beichen_hub.errors import (
     HUB_AGENT_CONFIRMATION_EXPIRED,
@@ -748,6 +751,8 @@ def build_runtime(
     tool_execution_repository=None,
     approval_reviews=None,
     automatic_tool_approval=None,
+    information_control: InformationControlService | None = None,
+    runtime_components=(),
 ):
     persona = JsonPersonaStateStore(tmp_path / "persona.json")
     providers: list[CapabilityProvider] = [FoundationCapabilityProvider(persona)]
@@ -788,7 +793,7 @@ def build_runtime(
             if interaction_response_supported is None
             else lambda _event: interaction_response_supported
         ),
-        allow_legacy_unprojected_input=True,
+        allow_legacy_unprojected_input=information_control is None,
         allow_legacy_event_model_route=True,
         allow_legacy_model_without_invocation_grant=True,
     )
@@ -799,7 +804,8 @@ def build_runtime(
             worker_threads=1,
             coordinator_interval_seconds=0.005,
         ),
-        components=(registry, executor),
+        components=(*runtime_components, registry, executor),
+        information_control=information_control,
         recorder=recorder,
         terminal_run_observer=(
             runner.session_repository.mark_cleanup_if_unleased
@@ -2131,7 +2137,7 @@ def test_agent_runner_promotes_page_capture_pixels_once_into_next_model_input(
         (
             "yichen_vision_capture",
             "yichen.vision_control.capture",
-            "user-selected vision target",
+            None,
         ),
     ):
         attachment = AttachmentReference(
@@ -2186,6 +2192,9 @@ def test_agent_runner_promotes_page_capture_pixels_once_into_next_model_input(
             expected_generation=7,
             now_unix_ms=now_unix_ms,
         )
+        if expected_subject is None:
+            assert not messages
+            continue
         assert len(messages) == 1
         capture_message = messages[0]
         assert capture_message.role == "user"
@@ -2955,7 +2964,7 @@ def test_request_input_resumes_with_tool_message_then_user_message(
                         tool_call=ToolCall(
                             call_id="provider-input",
                             name="beichen_request_input",
-                            arguments={"prompt": "Which file?"},
+                            arguments={"prompt": "Which file?", "options": ["First report", "Second report"]},
                         )
                     )
                 ]
@@ -2971,6 +2980,17 @@ def test_request_input_resumes_with_tool_message_then_user_message(
             == HubRunStatus.WAITING_FOR_INPUT
         )
         interaction = runtime.get_response(timeout=1).items[0]
+        assert interaction.options == ["First report", "Second report"]
+        assert runtime.get_run(submitted.run_id).pending_interaction.options == interaction.options
+        incorrect_actor = interaction_event(
+            "agent:input:incorrect-actor", run_id=submitted.run_id,
+            interaction_id=interaction.interaction_id, interaction_kind=InteractionKind.INPUT,
+        )
+        incorrect_actor = incorrect_actor.model_copy(update={"actor": incorrect_actor.actor.model_copy(
+            update={"external_id": "someone-else"})})
+        with pytest.raises(HubRuntimeError) as wrong_actor:
+            runtime.submit_event(incorrect_actor)
+        assert wrong_actor.value.code == "HUB-INTERACTION-MISMATCH"
         runtime.submit_event(
             interaction_event(
                 "agent:input:reply",
@@ -3002,6 +3022,84 @@ def test_request_input_resumes_with_tool_message_then_user_message(
         assert messages[-2].tool_call_id == "provider-input"
         assert "additional input" not in tool_text
         assert "additional input" in user_text
+    finally:
+        runtime.stop()
+
+
+def test_request_input_preserves_projected_root_across_continuation(tmp_path) -> None:
+    state = RuntimeStateService(
+        config=RuntimeStateConfig(data_directory=str(tmp_path / "runtime")),
+    )
+    journal = ExperienceJournalService(
+        config=ExperienceJournalConfig(data_directory=str(tmp_path / "journal")),
+    )
+    information = InformationControlService(state.information_control, journal)
+    ask = ToolCall(
+        call_id="projected-input",
+        name="beichen_request_input",
+        arguments={"prompt": "What season?", "options": ["Spring", "Autumn"]},
+    )
+    navigate = ToolCall(call_id="projected-navigation", name="beichen_list_capabilities", arguments={})
+    runtime, gateway, _, _, _ = build_runtime(
+        tmp_path,
+        [
+            ChatOutput(items=[ToolCallOutputItem(tool_call=ask)]),
+            ChatOutput(items=[ToolCallOutputItem(tool_call=navigate)]),
+            final_output("received"),
+        ],
+        run_repository=state.run_repository,
+        session_repository=state.agent_sessions,
+        information_control=information,
+        runtime_components=(state, journal, information),
+    )
+    root_text = "校验词云杉67、仅一个标题"
+    answer_text = "冬季，副题是初雪"
+    root = message_event("agent:projected-input", text=root_text)
+
+    runtime.start()
+    try:
+        submitted = runtime.submit_event(root)
+        wait_until(lambda: runtime.get_run(submitted.run_id).status == HubRunStatus.WAITING_FOR_INPUT)
+        interaction = runtime.get_response(timeout=1).items[0]
+        assert interaction.options == ask.arguments["options"]
+        assert len(gateway.requests) == 1
+        reply = interaction_event(
+            "agent:projected-input:reply",
+            run_id=submitted.run_id,
+            interaction_id=interaction.interaction_id,
+            interaction_kind=InteractionKind.INPUT,
+        )
+        reply = reply.model_copy(update={
+            "payload": reply.payload.model_copy(update={"content": [TextContentPart(text=answer_text)]}),
+        })
+        assert runtime.submit_event(reply).run_id == submitted.run_id
+        wait_until(lambda: runtime.get_run(submitted.run_id).status == HubRunStatus.COMPLETED)
+        assert runtime.get_response(timeout=1).items[0].text == "received"
+
+        assert len(gateway.requests) == 3
+        assert all(request.trace_id == submitted.run_id for request in gateway.requests)
+        for index, request in enumerate(gateway.requests):
+            assert request.input.messages is not None
+            messages = [message for message in request.input.messages if message.role != "system"]
+            expected_user_text = [root_text, answer_text] if index else [root_text]
+            assert [
+                " ".join(part.text or "" for part in message.content)
+                for message in messages if message.role == "user"
+            ] == expected_user_text
+            assert messages[0].context_source_information_id == root.event_id
+            if index:
+                assert [message.role for message in messages[:4]] == ["user", "assistant", "tool", "user"]
+                assert messages[1].tool_calls == [ask]
+                assert messages[2].tool_call_id == ask.call_id
+                assert answer_text not in (messages[2].content[0].text or "")
+                assert messages[3].context_source_information_id == reply.event_id
+            if index == 2:
+                assert [message.role for message in messages[4:]] == ["assistant", "tool"]
+                assert messages[4].tool_calls == [navigate]
+                assert messages[5].tool_call_id == navigate.call_id
+                assert json.loads(messages[5].content[0].text)["status"] == ToolExecutionStatus.SUCCEEDED.value
+            else:
+                assert len(messages) == (4 if index else 1)
     finally:
         runtime.stop()
 
@@ -3505,8 +3603,10 @@ def test_public_progress_is_not_hidden_by_internal_candidate_config(tmp_path) ->
         runtime.stop()
 
 
+@pytest.mark.parametrize("reason", [None, "Use the read-only audit instead."])
 def test_rejected_confirmation_returns_structured_tool_results_to_model(
     tmp_path,
+    reason,
 ) -> None:
     target = CountingHandler("target")
     tail = CountingHandler("tail")
@@ -3564,6 +3664,7 @@ def test_rejected_confirmation_returns_structured_tool_results_to_model(
                     interaction_id=interaction.interaction_id,
                     interaction_kind=InteractionKind.CONFIRMATION,
                     decision=InteractionDecision.REJECTED,
+                    decision_feedback=reason,
                 )
             }
         )
@@ -3575,6 +3676,11 @@ def test_rejected_confirmation_returns_structured_tool_results_to_model(
         assert (target.calls, tail.calls) == (0, 0)
         messages = gateway.requests[1].input.messages
         assert messages is not None
+        if reason:
+            assert messages[-1].role == "user"
+            decision_text = " ".join(part.text or "" for part in messages[-1].content)
+            assert reason in decision_text and "rejected" in decision_text
+            messages = messages[:-1]
         assert messages[-3].tool_call_id == "provider-rejected"
         assert json.loads(messages[-3].content[0].text) == {
             "status": "denied",
@@ -3590,6 +3696,77 @@ def test_rejected_confirmation_returns_structured_tool_results_to_model(
             "刚才发生了错误，注意检查后继续。"
             "如果反复出现错误，注意更换方式纠错或汇报问题。"
         )
+    finally:
+        runtime.stop()
+
+
+def test_annotated_approval_adjusts_one_real_note_preference_without_reapproval(tmp_path) -> None:
+    from dataclasses import replace
+
+    from core.beichen_hub.capabilities.engineering.config import EngineeringConfig
+    from core.beichen_hub.capabilities.engineering.directory_access import EngineeringDirectoryAccess
+    from core.beichen_hub.capabilities.engineering.scope import EngineeringScopeResolver
+    from core.beichen_hub.capabilities.notes import NoteCapabilityProvider
+    from core.beichen_hub.connectors.native import NativeInteractionConnector
+
+    owner, workspace = "PID_NOTE_FIXTURE", "fixture-workspace"
+    access = EngineeringDirectoryAccess(lambda _: {"schema_version": 1, "actor_person_id": owner,
+        "governance_revision": 1, "read_allowed": True, "write_allowed": True, "local_core_approver": True})
+    resolver = EngineeringScopeResolver(EngineeringConfig(), project_root=tmp_path, workspace_root=tmp_path,
+                                        directory_access=access)
+    provider = NoteCapabilityProvider(resolver, SimpleNamespace(require_write=lambda *_: None))
+    setter = next(item for item in provider.load() if item.definition.capability_id == "beichen.notes.set_default")
+    # Expose the real validated handler directly to the scripted fixture model.
+    setter = replace(setter, definition=setter.definition.model_copy(update={"package_id": None}))
+
+    def set_format(key, fmt, revision):
+        return ChatOutput(items=[ToolCallOutputItem(tool_call=ToolCall(call_id=key, name="notes_set_default",
+            arguments={"format": fmt, "expected_revision": revision}))])
+
+    class FeedbackGateway(FakeGateway):
+        def invoke(self, request, **kwargs):
+            if len(self.requests) == 1:
+                assert provider.preferences.get((owner, workspace)).revision == 0
+                assert any("prefer ycnote" in (part.text or "") for message in request.input.messages
+                           for part in message.content if message.role == "user")
+            elif len(self.requests) == 2:
+                assert provider.preferences.get((owner, workspace)).format == "ycnote"
+                assert runner.session_repository.get(submitted["run_id"]).approved_tool_followup is None
+            return super().invoke(request, **kwargs)
+
+    gateway = FeedbackGateway([set_format("proposal", "docx", 0), set_format("amendment", "ycnote", 0),
+                               set_format("another_revision", "docx", 1)])
+    runtime, _, recorder, runner, _ = build_runtime(tmp_path, [], registrations=(setter,),
+        gateway_override=gateway, approval_reviews=PreReviewedApprovals(), primary_route_provider=lambda: {
+            "enabled": True, "channel_id": "test", "model_id": "test",
+        })
+    connector = NativeInteractionConnector()
+    scope = {"owner_id": owner, "principal_id": owner, "workspace_id": workspace,
+             "desktop_session_id": "note-session", "desktop_worker_generation": 1}
+    ingress = {"channel_id": "test", "model_id": "test", "session_id": "note-session", "workspace_id": workspace,
+               "actor_id": owner, "trusted_host_scope": scope, "event_submitter": runtime.submit_event}
+    runtime.start()
+    try:
+        submitted = connector.submit_text(None, text="Set the default note format", **ingress)
+        run_id = submitted["run_id"]
+        wait_until(lambda: runtime.get_run(run_id).status in {
+            HubRunStatus.WAITING_FOR_CONFIRMATION, HubRunStatus.FAILED, HubRunStatus.TIMED_OUT, HubRunStatus.COMPLETED,
+        })
+        assert runtime.get_run(run_id).status == HubRunStatus.WAITING_FOR_CONFIRMATION, [
+            item["payload"].get("exception_message") for item in recorder.errors
+        ]
+        first = runtime.get_response(timeout=1).items[0]
+        accepted = connector.submit_interaction(None, text="", run_id=run_id, interaction_id=first.interaction_id,
+            interaction_kind=InteractionKind.CONFIRMATION, decision=InteractionDecision.ACCEPTED,
+            decision_feedback="prefer ycnote", **ingress)
+        assert accepted["resumed"]
+        final = runtime.get_response(timeout=2).items[0]
+        assert final.kind == "confirmation_request" and final.interaction_id != first.interaction_id
+        assert "docx" in final.subject
+        assert provider.preferences.get((owner, workspace)).revision == 1
+        assert len([result for result, *_ in recorder.results
+                    if result.capability_id == "beichen.notes.set_default"
+                    and result.status == ToolExecutionStatus.SUCCEEDED]) == 1
     finally:
         runtime.stop()
 

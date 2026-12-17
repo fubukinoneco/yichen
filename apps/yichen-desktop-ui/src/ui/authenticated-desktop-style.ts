@@ -13,6 +13,11 @@ import capabilityRegistryCss from "../components/settings/capability-registry-vi
 import visualCustomizationCss from "../components/settings/visual-customization-settings.css?inline";
 import workspaceManagementCss from "../components/workspaces/workspace-management-view.css?inline";
 import conversationCss from "../modules/conversation/conversation-surface.css?inline";
+import designWindowCss from "../modules/conversation/design/design-window.css?inline";
+import designCanvasCss from "../modules/conversation/design/design-canvas.css?inline";
+import designChatCss from "../modules/conversation/design/design-chat.css?inline";
+import designSettingsCss from "../modules/conversation/design/design-settings.css?inline";
+import designVideoCss from "../modules/conversation/design/design-video.css?inline";
 import pixelRoomWorkspaceCss from "../modules/pixel-room/pixel-room-workspace-surface.css?inline";
 import settingsFoundationCss from "../../../../core/beichen_hub/native_ui/settings-foundation.css?inline";
 
@@ -30,6 +35,11 @@ const STYLE_SHEETS = Object.freeze([
   ["yichen.authenticated.visual-customization.v1", visualCustomizationCss],
   ["yichen.authenticated.workspace-management.v1", workspaceManagementCss],
   ["yichen.authenticated.conversation.v1", conversationCss],
+  ["yichen.authenticated.design-window.v1", designWindowCss],
+  ["yichen.authenticated.design-canvas.v1", designCanvasCss],
+  ["yichen.authenticated.design-chat.v1", designChatCss],
+  ["yichen.authenticated.design-settings.v1", designSettingsCss],
+  ["yichen.authenticated.design-video.v1", designVideoCss],
   ["yichen.authenticated.pixel-room-workspace.v1", pixelRoomWorkspaceCss],
 ] as const);
 

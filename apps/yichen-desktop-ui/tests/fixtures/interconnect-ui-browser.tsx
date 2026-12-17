@@ -267,6 +267,7 @@ async function invokeFixture<TRequest, TResponse>(
       revision: 1,
       personal_device_port: 28450,
       circle_server_port: 28451,
+      listen_scope: "all_interfaces",
       personal_device_port_locked: true,
       circle_server_port_locked: true,
     } satisfies InterconnectNetworkSettings;

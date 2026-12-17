@@ -8,8 +8,11 @@ from ...contracts import (
     InvocationId,
     RunId,
 )
-from ...information_control.contracts import ModelVisibleInformation
-from ...information_control.contracts import ProjectionStatus
+from ...information_control.contracts import (
+    InformationCategory,
+    ModelVisibleInformation,
+    ProjectionStatus,
+)
 from ...information_control.self_identity import is_beichen_self_identity
 
 
@@ -74,6 +77,11 @@ def _safe_boundary_prompt(
 
 def _speaker_identity_block(information: ModelVisibleInformation) -> str:
     identity = information.identity
+    if (
+        information.category == InformationCategory.AUTOMATION_WAKEUP
+        and identity.status == ProjectionStatus.NOT_REQUESTED
+    ):
+        return "本轮是自动化模块发来的内部计划消息，不是用户对话。"
     profile = identity.person_profile
     if profile is not None and is_beichen_self_identity(identity):
         aliases = list(dict.fromkeys(

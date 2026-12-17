@@ -6,6 +6,8 @@ from typing import Any
 
 from pydantic import Field, field_validator, model_validator
 
+from .interaction import InteractionOptions
+
 from .common import (
     ContractModel,
     EventId,
@@ -59,6 +61,7 @@ class PendingInteraction(ContractModel):
     prompt: str = Field(min_length=1)
     subject: str | None = None
     expected_format: dict[str, Any] | None = None
+    options: InteractionOptions = Field(default_factory=list)
     created_at: datetime = Field(default_factory=utc_now)
     expires_at: datetime | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)

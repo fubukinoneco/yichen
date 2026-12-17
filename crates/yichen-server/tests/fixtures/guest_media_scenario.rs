@@ -309,8 +309,8 @@ pub(super) fn run(
         ..request.clone()
     };
     assert_eq!(publish(&retry).unwrap().0, published);
-    let history = store
-        .content_messages(&ServerConversationMessagesRequest {
+    let (history, parts) = store
+        .content_messages_with_parts(&ServerConversationMessagesRequest {
             session: owner.clone(),
             thread_id: thread.clone(),
             before_thread_sequence: None,
@@ -324,6 +324,7 @@ pub(super) fn run(
         .find(|entry| entry.message.message_id == published.message_id)
         .unwrap();
     assert_eq!(saved.content, content);
+    assert!(!parts.contains_key(&published.message_id), "legacy media publication remains a single row");
     assert_eq!(saved.message.author_member_id, actor);
     assert_eq!(saved.message.author_role_id, "guest_framework");
     assert!(
@@ -397,7 +398,7 @@ pub(super) fn run(
     );
 }
 
-fn register_snapshot(
+pub(super) fn register_snapshot(
     store: &PostgresConversationStore,
     authority: &yichen_server::NativeConversationMediaAuthorization,
     session: &ServerConversationSessionRequest,

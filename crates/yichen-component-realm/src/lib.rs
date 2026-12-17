@@ -5,11 +5,13 @@
 
 mod assets;
 mod lifecycle;
+mod project_page;
 #[cfg(any(test, windows))]
 mod policy_admission;
 
 pub use assets::{RealmAsset, RealmAssets};
 pub use lifecycle::{RealmDisplayLifecycle, RealmPreparationState, RealmRetirement};
+pub use project_page::ProjectPageAssets;
 
 #[cfg(windows)]
 mod windows;

@@ -6,7 +6,8 @@ from collections import Counter
 import io
 import json
 import stat
-from threading import Event
+from threading import Event, RLock
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 import zipfile
@@ -23,6 +24,7 @@ from core.beichen_hub.contracts import (
     LLMInvocationOutcome, LLMInvocationResult, ToolExecutionStatus, utc_now,
 )
 from core.beichen_hub.sequence_protocol.caller_access import CallerAccessTarget
+from core.beichen_hub.sequence_protocol.guidance_reader import StandardGuidanceReader
 from core.beichen_hub.sequence_protocol.official_skills import read_official_skill
 from core.beichen_hub.sequence_protocol.package_archive import archive_bytes, read_archive
 from core.beichen_hub.sequence_protocol.resource_frontend import NativeSequenceResources
@@ -30,6 +32,9 @@ from core.beichen_hub.sequence_protocol.shared_mcp_broker import SharedMcpBroker
 from core.beichen_hub.sequence_protocol.shared_skill_materials import SharedSkillMaterials
 from core.beichen_hub.sequence_protocol.standard_skill_package import read_owned_standard_skill
 from core.beichen_hub.sidecar_protocol import SidecarHostGateway
+from core.conversation_framework.native_host import NativeConversationHost
+from core.conversation_framework.schedule_tools import GUIDE_DESCRIPTOR_REF
+from core.shared.note_skill_contract import NOTE_SKILL_ID, NOTE_TOOLS_GROUP
 from core.shared.workbench_control_wire import WORKBENCH_CONTROL_GUIDE_ID, WORKBENCH_SCHEDULE_GROUP
 from core.llm_core import ChatOutput, EventType, LLMEvent, Operation, TextOutputItem, TimingInfo, UsageInfo
 
@@ -203,7 +208,7 @@ def test_real_loopback_official_skill_projection_has_exact_passive_views(tmp_pat
         with request(frontend.url + "/api/sequence/resources") as response:
             page = json.load(response)
         assert set(page["views"]) == {"tools", "mcp", "skills"}
-        assert page["summary"]["counts"]["skills"] == len(page["views"]["skills"]) == 6
+        assert page["summary"]["counts"]["skills"] == len(page["views"]["skills"]) == 7
         assert len(page["snapshot_hash"]) == 64 and page["summary"]["count_scope"] == "visible_projection"
         current = NativeSequenceResources(app)
         for row in page["views"]["skills"]:
@@ -237,7 +242,11 @@ def test_real_loopback_official_skill_projection_has_exact_passive_views(tmp_pat
             assert error.value.code == 401
         projected = current.page_for_monitoring("workbench")
         assert {item["identity"]["ref_id"] for item in projected["views"]["skills"]} == {
-            "beichen.data_chart.design", "beichen.media.reading", "yichen.workbench.use_guide"}
+            "beichen.data_chart.design", "beichen.media.reading", NOTE_SKILL_ID, "yichen.workbench.use_guide"}
+        notes_tools = [row for row in page["views"]["tools"] if NOTE_TOOLS_GROUP in row["group_ids"]]
+        assert {row["identity"]["ref_id"] for row in notes_tools} == {
+            "beichen.notes.inspect", "beichen.notes.convert", "beichen.notes.read_page", "beichen.notes.export",
+            "beichen.notes.get_default", "beichen.notes.set_default"}
         materials = SharedSkillMaterials(app)
         scope = {"owner_person_id": "person-a", "subject_id": "native-a", "workspace_id": "workspace-a",
                  "identity_epoch": "login-a", "workbench_worker": "workbench:1", "call_id": "call_" + "1" * 32}
@@ -246,7 +255,7 @@ def test_real_loopback_official_skill_projection_has_exact_passive_views(tmp_pat
 
         offers = material("offer")["offers"]
         assert {row["pin"]["package_id"] for row in offers} == {
-            row["identity"]["ref_id"] for row in projected["views"]["skills"]}
+            row["identity"]["ref_id"] for row in projected["views"]["skills"]} - {NOTE_SKILL_ID}
         guide = next(row for row in offers if row["pin"]["package_id"] == WORKBENCH_CONTROL_GUIDE_ID)
         protocol = app.sequence_protocols.get(WORKBENCH_CONTROL_GUIDE_ID)
         _, guide_package = read_official_skill(protocol)
@@ -260,6 +269,20 @@ def test_real_loopback_official_skill_projection_has_exact_passive_views(tmp_pat
             assert material("check", pin={**guide["pin"], **wrong}) == {"state": "unavailable"}
         conversation_scope = {key: value for key, value in scope.items() if key != "call_id"}
         conversation_scope.update(project_id="d" * 32, conversation_id="e" * 32, owner_epoch=0)
+        conversation_offers = materials.handle("skill_offer", {"scope": conversation_scope}, Event())["offers"]
+        assert [offer["pin"]["package_id"] for offer in conversation_offers] == [NOTE_SKILL_ID]
+        notes, = conversation_offers
+        note_arguments = {"scope": conversation_scope, "pin": notes["pin"]}
+        assert material("check", pin=notes["pin"]) == {"state": "unavailable"}
+        assert materials.handle("skill_check", note_arguments, Event())["revision"] == notes["revision"]
+        note_activation = {**note_arguments, "revision": notes["revision"],
+                           "child_execution_id": "interactive-" + "a" * 32}
+        note_result = materials.handle("skill_activate", note_activation, Event())
+        _, note_package = read_official_skill(app.sequence_protocols.get(NOTE_SKILL_ID))
+        assert note_result["material"] == note_package.body
+        assert all(mark in note_result["material"] for mark in ("模型视觉路径", "beichen.notes.read_page", "runs: []"))
+        assert materials.handle("skill_activate", {**note_activation, "child_execution_id": "child-" + "a" * 32},
+                                Event()) == {"state": "unavailable"}
         assert materials.handle("skill_check", {"scope": conversation_scope, "pin": guide["pin"]}, Event()) == {
             "state": "unavailable"}
         access = app.sequence_resources_access
@@ -275,6 +298,29 @@ def test_real_loopback_official_skill_projection_has_exact_passive_views(tmp_pat
                 authorize=lambda *_: True)
 
         try:
+            workbench_read = StandardGuidanceReader().read(WORKBENCH_CONTROL_GUIDE_ID)
+            binding = object()
+
+            def guide_access(source, resource):
+                assert source is binding and resource == "guide"
+                return broker.handle("mcp_offer", {"workbench_control": {
+                    "scope": conversation_scope, "resource": resource}})
+
+            source = guide_access(binding, "guide")
+            assert source["state"] == "current"
+            assert source["content"] == workbench_read["content"]
+            assert source["definition_hash"] == workbench_read["definition_hash"]
+            assert 0 < len(source["content"].encode("utf-8")) <= 12 * 1024
+            admitted = []
+            # Supply an isolated issued context; exercise the native host's real admission gate.
+            host = SimpleNamespace(_guard=RLock(), _issued={binding: SimpleNamespace(child=None, actor=object())},
+                                   workbench_control_access=guide_access, local_expression_enabled=lambda _: False)
+            result = NativeConversationHost.execute_workbench_control(
+                host, binding, "guide", {}, expected_revision=source["revision"], operation_id="read-guide",
+                current=lambda: True, on_admitted=lambda: admitted.append(True), descriptor_ref=GUIDE_DESCRIPTOR_REF)
+            assert admitted == [True]
+            assert result == {"content": workbench_read["content"], "definition_hash": workbench_read["definition_hash"]}
+
             initial_access = schedule_access()
             assert initial_access == {"state": "current", "revision": 0}
             edit_schedule_switch("schedule-hide-beichen", beichen=False, workbench=True)
@@ -299,7 +345,7 @@ def test_real_loopback_official_skill_projection_has_exact_passive_views(tmp_pat
         filtered = current.page_for_monitoring("workbench")
         assert filtered["snapshot_hash"] != projected["snapshot_hash"]
         assert [item["identity"]["ref_id"] for item in filtered["views"]["skills"]] == [
-            "beichen.media.reading", "yichen.workbench.use_guide"]
+            "beichen.media.reading", NOTE_SKILL_ID, "yichen.workbench.use_guide"]
         def tool_ids(view):
             return {row["identity"]["ref_id"] for row in view["views"]["tools"]}
 

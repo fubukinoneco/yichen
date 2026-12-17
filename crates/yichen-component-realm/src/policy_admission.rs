@@ -34,6 +34,11 @@ impl PolicyAdmission {
         self.0.load(Ordering::Acquire) == AUTHOR
     }
 
+    #[cfg(windows)]
+    pub(crate) fn retired(&self) -> bool {
+        self.0.load(Ordering::Acquire) == RETIRED
+    }
+
     pub(crate) fn permits_request(
         &self,
         assets: &RealmAssets,

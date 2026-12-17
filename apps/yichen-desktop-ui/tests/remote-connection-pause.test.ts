@@ -272,9 +272,27 @@ test("explicit activation authenticates a paused cached projection before restor
   await runtime.activate("a", state);
   assert.deepEqual(commands, [
     "workspace_interconnect_reconnect",
-    "workspace_activate",
+    "workspace_switch",
   ]);
   assert.equal(state.isPaused("a"), false);
+});
+
+test("only a native cache miss may prepare a projection; ambiguous switches are not replayed", async () => {
+  for (const failureCode of ["workspace.remote_projection_unavailable", "remote.response_receive_failed"]) {
+    const commands: string[] = [];
+    const runtime = createWorkspaceRuntime(async <TRequest, TResponse>(command: string, _name: string, _payload: TRequest) => {
+      commands.push(command);
+      if (commands.length === 1) throw new DesktopRuntimeError(failureCode, "trace");
+      return {} as TResponse;
+    });
+    if (failureCode === "workspace.remote_projection_unavailable") {
+      await runtime.activate("a");
+      assert.deepEqual(commands, ["workspace_switch", "workspace_interconnect_reconnect", "workspace_switch"]);
+    } else {
+      await assert.rejects(runtime.activate("a"));
+      assert.deepEqual(commands, ["workspace_switch"]);
+    }
+  }
 });
 
 test("failed explicit reconnect and stale in-flight failures cannot falsely restore or repause", async () => {
@@ -339,6 +357,8 @@ test("all blocking workspace network command wrappers enter a background worker"
     "workspace_interconnect_join",
     "workspace_interconnect_prepare_server_join",
     "workspace_interconnect_reconnect",
+    "workspace_interconnect_forget",
+    "workspace_page",
     "workspace_activate",
     "workspace_remote_capability_invoke",
     "workspace_remote_resource_invoke",

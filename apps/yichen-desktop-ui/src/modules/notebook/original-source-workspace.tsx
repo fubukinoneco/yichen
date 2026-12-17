@@ -119,9 +119,11 @@ export function OriginalSourceWorkspace({
   presentation,
   onTitleChange,
   book,
+  onImportFile,
   renderDesignReview,
 }: NotebookViewProps & {
   book: ReturnType<typeof useNotebook>;
+  onImportFile?: (() => void) | undefined;
   renderDesignReview: (
     current: ReactNode,
     viewOwner: NotebookViewStateOwner,
@@ -326,7 +328,7 @@ export function OriginalSourceWorkspace({
     >
       {full && (
         <NotebookFileBar title={surface === "library" ? "笔记本" : snapshot.displayName} kind="file" home={surface === "library"}
-          onLibrary={() => { book.showLibrary(); setSurface("library"); }} actions={[
+          onLibrary={() => { book.showLibrary(); setSurface("library"); }} onImportFile={onImportFile} actions={[
             { icon: FileText, label: "返回当前文档", onClick: () => { book.restoreCurrentBinding(); setSurface("editor"); } },
             { icon: ClipboardCheck, label: "文件状态", onClick: () => setSurface("status") },
             { icon: Download, label: "导出当前草稿副本", disabled: copying, onClick: copyDraft },
@@ -406,7 +408,7 @@ export function OriginalSourceWorkspace({
             {...(book.officeAvailable ? { onNewOffice: (kind: "workbook" | "deck") => void libraryAction(async () => {
               prepareNativeView(); await book.addOffice(kind, kind === "workbook" ? "新工作簿" : "新演示文稿");
             }) } : {})}
-            onOpenSnapshot={() => void importNative()} onOpenOriginalSource={() => void openOriginal()} openingOriginalSource={book.openingOriginalSource}
+            onImportFile={onImportFile} onOpenSnapshot={() => void importNative()} onOpenOriginalSource={() => void openOriginal()} openingOriginalSource={book.openingOriginalSource}
             onSettings={() => setProperties(true)} settingsLabel="来源属性"
             onReviewFormats={() => setSurface("review")} reviewLabel="设计审查"
             onReturn={() => { book.restoreCurrentBinding(); setSurface("editor"); }}

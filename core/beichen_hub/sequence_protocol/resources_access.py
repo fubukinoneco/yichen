@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 from threading import RLock
 
+from core.shared.note_skill_contract import NOTE_SKILL_ID
+from core.shared.project_bound_skill_wire import bound_skill_package
 from core.shared.sequence_tool_groups import (
     BEICHEN_BROWSER_GROUP, BROWSER_PACKAGE_ID, BROWSER_PACKAGE_SHA256, BROWSER_PACKAGE_VERSION,
     WORKBENCH_BROWSER_GROUP, WORKBENCH_ENGINEERING_GROUP,
@@ -15,10 +17,10 @@ from core.shared.workbench_control_wire import (
 )
 
 from ..capabilities.packages import visible_packages
-from ..capabilities.packages import DATA_CHART_PACKAGE_ID
+from ..capabilities.packages import DATA_CHART_PACKAGE_ID, XINGSHI_KNOWLEDGE_PACKAGE_ID
 from ..capabilities.tool_package_contracts import ToolBindingKind
 from ..contracts import CapabilityCatalogSnapshot, ProtocolNodeType, ToolExecutionStatus, canonical_json_hash
-from .caller_access import CallerAccessFlags, CallerAccessTarget
+from .caller_access import CallerAccessFlags, CallerAccessTarget, SequenceCallerAccessStore
 from .external_contract import CHART_DESIGN_ID, MEDIA_PLAN_ID
 from .monitoring import AttemptError, AttemptFact, MonitoringLink
 from .monitoring_owner import owned_monitoring_resource
@@ -131,6 +133,32 @@ class SequenceResourcesAccess:
         return identifier if identifier is not None and any(
             item.package_id == identifier for item in catalog.disclosure_packages) else None
 
+    @staticmethod
+    def _owned_skill_defaults(package_id):
+        # Project visibility additionally requires the current, exact project binding.
+        bound = bool(bound_skill_package(package_id))
+        return CallerAccessFlags(beichen=not bound, workbench=bound)
+
+    def workbench_skill_read_revision(self, package_id, surface, head):
+        """Use one verified material read while sampling the live owner and switches."""
+        if (surface not in {"use", "discovery"} or not package_id.startswith("user.tools.")
+                or head.definition.package_id != package_id or head.definition.binding.kind != ToolBindingKind.SKILL):
+            return None
+        target = CallerAccessTarget(kind="skill", id=package_id)
+
+        def current_defaults(requested):
+            if requested != target or not self.author.registration_still_current(head):
+                return None
+            return self._owned_skill_defaults(package_id)
+
+        # Same switch database, no cached grants or shared resolver mutation. Each
+        # new read (including the final material fence) starts from fresh bytes.
+        access = SequenceCallerAccessStore(self._store.database, resolve_defaults=current_defaults)
+        inspection = access.inspect(target)
+        if inspection.flags is None or not inspection.flags.workbench or not access.allows("workbench", target, surface):
+            return None
+        return inspection.revision
+
     def _defaults(self, target):
         try:
             if target.kind == 'tool_group' and target.id in self._borrowed_groups:
@@ -141,13 +169,13 @@ class SequenceResourcesAccess:
                 return None
             if target.kind == 'skill' and target.id.startswith('user.tools.'):
                 if self.author.read_current_owned_head(target.id, ToolBindingKind.SKILL) is not None:
-                    return CallerAccessFlags(beichen=True, workbench=False)
+                    return self._owned_skill_defaults(target.id)
                 return None
             if target.kind in {'ability', 'skill'}:
                 protocol = self.protocols.get(target.id)
                 if protocol.protocol_id == target.id:
                     return CallerAccessFlags(beichen=True, workbench=target.id in {
-                        CHART_DESIGN_ID, MEDIA_PLAN_ID, WORKBENCH_CONTROL_GUIDE_ID})
+                        CHART_DESIGN_ID, MEDIA_PLAN_ID, NOTE_SKILL_ID, WORKBENCH_CONTROL_GUIDE_ID})
                 return None
             definitions = self.capabilities.directory_inventory()
             directory = self.capabilities.disclosure_directory.inspect(definitions)
@@ -210,6 +238,8 @@ class SequenceResourcesAccess:
         return self._edit_visibility_fence
 
     def allows(self, caller, target, surface):
+        if caller == 'workbench' and target.kind == 'skill' and bound_skill_package(target.id) and surface == 'modify':
+            return False  # Complete material changes only through its project owner.
         if caller == 'workbench' and target.kind == 'tool_group':
             if surface == 'modify':
                 if self.workbench_group_forbidden(target.id):
@@ -257,7 +287,8 @@ class SequenceResourcesAccess:
 
     @staticmethod
     def workbench_group_forbidden(identifier):
-        return (identifier in {BEICHEN_BROWSER_GROUP, WORKBENCH_HEADLESS_TASK_GROUP, 'beichen.behavior.system'}
+        return (identifier in {BEICHEN_BROWSER_GROUP, WORKBENCH_HEADLESS_TASK_GROUP,
+                               XINGSHI_KNOWLEDGE_PACKAGE_ID, 'beichen.behavior.system'}
                 or identifier.startswith(('beichen.behavior.automation', 'beichen.behavior.system.',
                                           'beichen.behavior.current_work.')))
 
@@ -310,7 +341,7 @@ class SequenceResourcesAccess:
                 add('tool_group', item.package_id, item.display_name)
         return tuple(rows.items())
 
-    def default_tools(self, catalog):
+    def default_tools(self, catalog, *, contextual_capability_ids=frozenset()):
         """Filter the initial navigation only; exact discovery/use still checks M4."""
         hidden = {}
         retained = []
@@ -318,6 +349,16 @@ class SequenceResourcesAccess:
         for definition in catalog.capabilities:
             if definition.foundational:
                 retained.append(definition)
+                continue
+            if bound_skill_package(definition.capability_id):
+                # The generic tool directory does not place contextual roles.
+                # Only this run's independently checked project scope can list them.
+                try:
+                    if definition.capability_id in contextual_capability_ids and self.allows(
+                            'beichen', CallerAccessTarget(kind='skill', id=definition.capability_id), 'discovery'):
+                        retained.append(definition)
+                except (OSError, RuntimeError, ValueError):
+                    pass
                 continue
             group = self.group_id(catalog, definition)
             try:

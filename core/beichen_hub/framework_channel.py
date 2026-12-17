@@ -16,6 +16,7 @@ from .connectors.framework import (
     FRAMEWORK_ADAPTER, FRAMEWORK_CONNECTOR_ID, FrameworkConnector,
     FrameworkMessage, FrameworkNativeServerMessage, FrameworkNativeServerMessageV2, FrameworkPersonalSessionMessage,
     FrameworkPdiMessage, FrameworkPdiMessageV2, FrameworkSettingsStore, _NativeServerAdmission, _NativePdiAdmission,
+    framework_mentions_display_name,
 )
 from .contracts import (
     ActorKind, ActorReference, EventType, HubResponse, HubResponseKind, InboundEvent,
@@ -40,6 +41,7 @@ from .framework_pdi import (
     storage_route,
     PDI_ROUTE_V2, inbound_for,
 )
+from .conversation_expression import FRAMEWORK_EXPRESSION_BOUND
 from .run_repository import AdmissionAckKey, AdmissionAckConfirmation
 from .state_store.outbound import OutboundClaimAdmissionBusy
 from .framework_content import contains_interaction_question, content_bundle, has_media, history_content, history_fields, interaction_question_text, legacy_body
@@ -71,6 +73,7 @@ _RESPONSE_CLAIM_ADMISSION_SECONDS = 0.25
 FRAMEWORK_FEEDBACK_EVENT = "framework.delivery_failed"
 _NATIVE_GUEST_MEDIA = "native_guest_media_v1"
 _GUEST_MEDIA_ARGUMENT_BYTES = 64 * 1024
+_GUEST_PUBLICATION_PARTS_V1 = "guest_publication_parts_v1"
 _QUESTION_TEXT_PREPARATION_KEY = "framework_question_text_v1"
 
 
@@ -166,8 +169,13 @@ class FrameworkChannelService:
         source = (appearance["ai_name"], appearance.get("avatar_data_url"), revision)
         with self._profile_lock:
             if source != self._profile_source:
+                # Optional artwork from older profiles must not block registration.
+                try:
+                    avatar = _compressed_avatar(source[1])
+                except (ValueError, OSError, SyntaxError, Image.DecompressionBombError):
+                    avatar = None
                 self._profile = {
-                    "display_name": source[0], "avatar_data_url": _compressed_avatar(source[1]),
+                    "display_name": source[0], "avatar_data_url": avatar,
                     "revision": revision,
                 }
                 self._profile_source = source
@@ -278,9 +286,12 @@ class FrameworkChannelService:
                   required={"workspace_id", "host_device_id", "response_id", "lease_token", "status"})
             return self.settle_pdi(**payload)
         if operation == "framework.responses.claim":
-            _keys(payload, {"workspace_id", "limit"})
+            _keys(payload, {"workspace_id", "limit", _GUEST_PUBLICATION_PARTS_V1})
+            if _GUEST_PUBLICATION_PARTS_V1 in payload and type(payload[_GUEST_PUBLICATION_PARTS_V1]) is not bool:
+                raise ValueError("framework.guest_publication_parts_invalid")
             return self.claim(
                 _hex(payload.get("workspace_id"), 32), payload.get("limit", 32),
+                guest_publication_parts_v1=payload.get(_GUEST_PUBLICATION_PARTS_V1),
                 admission_timeout_seconds=_RESPONSE_CLAIM_ADMISSION_SECONDS,
             )
         if operation == "framework.responses.settle":
@@ -414,6 +425,8 @@ class FrameworkChannelService:
             if binding["state"] != "open":
                 raise ValueError("framework.session_closed")
             event = event.model_copy(update={"metadata": {**event.metadata, "framework_session_admission_v1": fingerprint}})
+        if event.reply_target is not None:
+            event = event.model_copy(update={"metadata": {**event.metadata, FRAMEWORK_EXPRESSION_BOUND: True}})
         submission = (self._submit(event, native_server_admission=native_server_admission)
                       if native_server_admission is not None else self._submit(event))
         if submission.accepted:
@@ -472,8 +485,9 @@ class FrameworkChannelService:
             key = admission_ack_for(accepted)
             if key is None:
                 raise ValueError("framework.pdi_admission_unknown")
+            # The native host pins received media to this durable Run, including on replay.
             return {"accepted": True, "accepted_event_ids": [message.event_id],
-                    "duplicate": submission.duplicate}
+                    "run_id": str(submission.run_id), "duplicate": submission.duplicate}
 
     def pdi_recovery(self, operation: str, payload: dict) -> dict:
         allowed = ({"resume_ref"} if operation.endswith(".resume_v2") else
@@ -743,10 +757,13 @@ class FrameworkChannelService:
 
     def claim(
         self, workspace_id: str, limit: int = 32, *, local_history_only: bool = False,
+        guest_publication_parts_v1: bool | None = None,
         admission_timeout_seconds: float | None = None,
     ) -> dict:
         if type(limit) is not int or not 1 <= limit <= 32:
             raise ValueError("framework.claim_limit_invalid")
+        if guest_publication_parts_v1 is not None and (type(guest_publication_parts_v1) is not bool or local_history_only):
+            raise ValueError("framework.guest_publication_parts_invalid")
         deliveries = []
         part_budget = limit
         runtime = self.application.runtime
@@ -786,22 +803,34 @@ class FrameworkChannelService:
                     continue
                 if delivery.prepared_delivery is None:
                     self._check_meme_channel(response)
-                # An already prepared reply keeps its original projection and publication IDs.
-                parts = _response_parts(response, include_questions=(delivery.prepared_delivery is None
-                    or delivery.prepared_delivery.get(_QUESTION_TEXT_PREPARATION_KEY) is True))
+                # Never change the chosen wire identity of a prepared reply's remaining suffix.
+                prepared = delivery.prepared_delivery or {}
+                guest_parts = prepared.get(_GUEST_PUBLICATION_PARTS_V1) is True
+                if guest_parts and guest_publication_parts_v1 is None:
+                    # Old native consumers ignore unknown delivery fields.
+                    runtime.nack_response(response.response_id, consumer_id=delivery.consumer_id,
+                                          lease_id=delivery.lease_id, retryable=True)
+                    continue
+                parts = _outbox_response_parts(response, prepared, include_questions=(delivery.prepared_delivery is None
+                    or prepared.get(_QUESTION_TEXT_PREPARATION_KEY) is True))
                 if not parts and response.kind == HubResponseKind.INTERACTION:
                     # A legacy control-only frame may have no public question body.
                     runtime.ack_response(response.response_id, consumer_id=delivery.consumer_id,
                                          lease_id=delivery.lease_id)
                     continue
-                frontier = (delivery.prepared_delivery or {}).get("framework_next_ordinal", 0)
+                frontier = prepared.get("framework_next_ordinal", 0)
                 completed = {part["ordinal"] for part in self.history.framework_response_parts(response.response_id)} | set(range(frontier))
+                if (guest_publication_parts_v1 and delivery.prepared_delivery is None
+                        and target["transport"] == "server" and not completed):
+                    selected = _guest_publication_parts(parts, split_text=True)
+                    if selected is not None:
+                        parts, guest_parts = selected, True
                 remaining_parts = [part for part in parts if part["ordinal"] not in completed]
                 if not remaining_parts:
                     runtime.ack_response(response.response_id, consumer_id=delivery.consumer_id,
                                          lease_id=delivery.lease_id)
                     continue
-                batch_size = (delivery.prepared_delivery or {}).get("framework_batch_size", min(part_budget, len(remaining_parts)))
+                batch_size = prepared.get("framework_batch_size", min(part_budget, len(remaining_parts)))
                 if min(batch_size, len(remaining_parts)) > part_budget:
                     runtime.nack_response(response.response_id, consumer_id=delivery.consumer_id,
                                           lease_id=delivery.lease_id, retryable=True)
@@ -812,6 +841,8 @@ class FrameworkChannelService:
                                    "framework_batch_size": batch_size}
                     if has_question:
                         preparation[_QUESTION_TEXT_PREPARATION_KEY] = True
+                    if guest_parts:
+                        preparation[_GUEST_PUBLICATION_PARTS_V1] = True
                     runtime.save_response_preparation(response.response_id,
                         consumer_id=delivery.consumer_id, lease_id=delivery.lease_id,
                         prepared_delivery=preparation)
@@ -844,6 +875,7 @@ class FrameworkChannelService:
                                    "conversation_id": target["conversation_id"],
                                    **({"transport": "personal", "account_id": target["account_id"]}
                                       if target["transport"] == "personal" else {}),
+                                   **({"guest_publication_segment_count": len(parts)} if guest_parts else {}),
                                    "live_body": _has_live_response_body(response),
                                    "text": remaining_parts[0]["text"] if len(parts) == 1 and not has_media(response) else "",
                                    "segments": [{**part, **({"text": ""} if "content" in part else {}),
@@ -870,7 +902,7 @@ class FrameworkChannelService:
                     _delivery_target(target, workspace_id)
                     if target["transport"] == "personal" and _managed_personal_selector(target["account_id"], target["conversation_id"]):
                         self.sessions.require(workspace_id, target["account_id"], target["conversation_id"])
-                    parts = _text_parts(intent.text)
+                    parts = _outbound_text_parts(intent)
                 except ValueError as error:
                     self.application.outbound_messaging.fail_before_sending(
                         intent.intent_id, consumer_id=_consumer(workspace_id),
@@ -905,9 +937,12 @@ class FrameworkChannelService:
                         continue
                     self._settle_intent(publication_id, token, "delivered", None, receipts)
                 else:
+                    guest_parts = (guest_publication_parts_v1
+                                   and _guest_publication_parts(parts, split_text=False) is not None)
                     deliveries.append({"response_id": publication_id, "lease_token": token,
                                        "live_body": bool(sending.text.strip()),
-                                       "conversation_id": target["conversation_id"], "text": sending.text if len(parts) == 1 else "",
+                                       "conversation_id": target["conversation_id"], "text": parts[0]["text"] if len(parts) == 1 else "",
+                                       **({"guest_publication_segment_count": len(parts)} if guest_parts else {}),
                                        "segments": [{**part, "publication_id": _part_id(publication_id, part["ordinal"], len(parts)),
                                                       "segment_count": len(parts)} for part in parts]})
         return {"deliveries": deliveries}
@@ -957,7 +992,7 @@ class FrameworkChannelService:
             raise ValueError("framework.delivery_scope_invalid")
         if intent.status != OutboundIntentStatus.SENDING or token != str(intent.revision):
             raise ValueError("framework.delivery_lease_invalid")
-        parts = _text_parts(intent.text)
+        parts = _outbound_text_parts(intent)
         receipts = {}
         if segments is not None:
             if not isinstance(segments, list):
@@ -1022,14 +1057,17 @@ class FrameworkChannelService:
             raise ValueError("framework.pdi_receipt_required")
         kwargs = {"consumer_id": _consumer(response.reply_target.instance_id), "lease_id": lease_token}
         self.history.invalidate_framework_run(str(response.run_id))
+        prepared = inspected.prepared_delivery or {}
         # Validate the live lease before accepting any platform receipts.
         if segments is not None:
             self.application.response_delivery.mark_publication_started(response_id, **kwargs)
             if not isinstance(segments, list):
                 raise ValueError("framework.delivery_segments_invalid")
-            parts = _response_parts(response, include_questions=(inspected.prepared_delivery or {}).get(_QUESTION_TEXT_PREPARATION_KEY) is True)
-            frontier = (inspected.prepared_delivery or {}).get("framework_next_ordinal", 0)
-            batch_end = min(frontier + (inspected.prepared_delivery or {}).get("framework_batch_size", len(parts)), len(parts))
+        if segments is not None or status == "delivered":
+            parts = _outbox_response_parts(response, prepared, include_questions=prepared.get(_QUESTION_TEXT_PREPARATION_KEY) is True)
+        if segments is not None:
+            frontier = prepared.get("framework_next_ordinal", 0)
+            batch_end = min(frontier + prepared.get("framework_batch_size", len(parts)), len(parts))
             receipt_ordinals = set()
             accepted_segments = []
             for segment in segments:
@@ -1058,14 +1096,13 @@ class FrameworkChannelService:
                     platform_message_id=message_id,
                 )
         if status == "delivered":
-            parts = _response_parts(response, include_questions=(inspected.prepared_delivery or {}).get(_QUESTION_TEXT_PREPARATION_KEY) is True)
             if segments is None and len(parts) == 1 and not has_media(response):
                 # Older hosts can still acknowledge a single ordinary text response.
                 pass
             elif len(self.history.framework_response_parts(response_id)) < len(parts):
                 confirmed = {part["ordinal"] for part in self.history.framework_response_parts(response_id)}
-                frontier = (inspected.prepared_delivery or {}).get("framework_next_ordinal", 0)
-                batch_end = min(frontier + (inspected.prepared_delivery or {}).get("framework_batch_size", len(parts)), len(parts))
+                frontier = prepared.get("framework_next_ordinal", 0)
+                batch_end = min(frontier + prepared.get("framework_batch_size", len(parts)), len(parts))
                 if not set(range(frontier, batch_end)).issubset(confirmed):
                     raise ValueError("framework.delivery_segments_invalid")
                 while frontier in confirmed:
@@ -1542,6 +1579,34 @@ def _response_parts(response, *, include_questions: bool = True) -> list[dict]:
     return result
 
 
+def _guest_publication_parts(parts: list[dict], *, split_text: bool) -> list[dict] | None:
+    if not 2 <= len(parts) <= 40:
+        return None
+    selected = []
+    for part in parts:
+        if len(part["text"].encode("utf-16-le")) // 2 <= 4000:
+            selected.append({**part, "ordinal": len(selected)})
+        elif split_text and "content" not in part:
+            # Legacy text counts code points. The new V1 wire body counts UTF-16.
+            for chunk in _media_text_chunks(part["text"]):
+                selected.append({"ordinal": len(selected), "text": chunk})
+        else:
+            return None
+    if len(selected) > 40 or any(not part["text"].strip() for part in selected):
+        return None
+    return selected
+
+
+def _outbox_response_parts(response, prepared: dict, *, include_questions: bool) -> list[dict]:
+    parts = _response_parts(response, include_questions=include_questions)
+    if prepared.get(_GUEST_PUBLICATION_PARTS_V1) is not True:
+        return parts
+    selected = _guest_publication_parts(parts, split_text=True)
+    if selected is None or len(selected) != prepared.get("framework_segment_count"):
+        raise ValueError("framework.guest_publication_parts_invalid")
+    return selected
+
+
 def _guest_media_part_fits(response, parts: list[dict], ordinal: int) -> bool:
     # Same public arguments as the existing Windows guest publisher, including
     # its injected mutation ID. No source path is part of this wire budget.
@@ -1588,6 +1653,15 @@ def _response_text(response, *, include_questions: bool = True) -> str:
     if not text and response.kind != HubResponseKind.INTERACTION:
         raise ValueError("framework.response_text_invalid")
     return text
+
+
+def _outbound_text_parts(intent) -> list[dict]:
+    # Claim and settlement must count the same parts, including the mention.
+    text = intent.text
+    name = intent.mention_target
+    if name is not None and not framework_mentions_display_name(text, name):
+        text = f"@{name} {text}"
+    return _text_parts(text)
 
 
 def _text_parts(text: str) -> list[dict]:

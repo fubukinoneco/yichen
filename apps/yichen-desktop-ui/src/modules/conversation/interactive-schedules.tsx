@@ -1,7 +1,8 @@
 import { ArrowLeft, CalendarClock, Pause, Pencil, Play, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { conversationSessionMutationId } from "../../platform/conversation-session-runtime.js";
-import { parseWorkbenchConversationLink } from "../../platform/workbench-conversation-link.js";
+import { looksLikeWorkbenchConversationLink, parseWorkbenchConversationLink, workbenchConversationId,
+  WORKBENCH_LINK_LIMIT } from "../../platform/workbench-conversation-link.js";
 import type { InteractiveConversationRuntime, InteractiveProject, InteractiveSession } from "../../platform/interactive-conversation-runtime.js";
 import type {
   InteractiveScheduleRuntime, ScheduleCreateRequest, ScheduleDefinitionInput, ScheduleRecord, ScheduleRemoveRequest,
@@ -277,7 +278,8 @@ export function useInteractiveSchedules(runtime: InteractiveScheduleRuntime | un
   function reconcile() {
     if (journal?.uncertain && journal.operation !== null) void execute(journal.operation, true);
   }
-  return { workspaceId, available, isOpen: available && view.open, rows: view.rows, loading: view.loading, loaded: view.loaded,
+  return { workspaceId, resolveSessionLink: conversationRuntime.resolveSessionLink,
+    available, isOpen: available && view.open, rows: view.rows, loading: view.loading, loaded: view.loaded,
     error: view.error, storageBlocked: view.storageBlocked,
     editorError: view.editorError, editor: view.editor, editingId: view.editingId, removal: view.removal,
     busy, unknown, operationError: journal?.error ?? null, canEdit: writable(),
@@ -332,6 +334,7 @@ export function InteractiveSchedulesPage({ controller, directory }: Readonly<{ c
     </div> : null}
     {controller.editingId !== null ? <p className="interactive-schedules__state" role="status">正在读取任务</p> : null}
     {editor !== null ? <ScheduleEditor key={editor.key} record={editor.record} workspaceId={controller.workspaceId} directory={directory} disabled={!controller.canEdit}
+      resolveSessionLink={controller.resolveSessionLink}
       busy={controller.busy} onCancel={controller.cancelEditor} onSave={(definition) => controller.save(editor, definition)} /> : null}
     {!editing && controller.rows.length > 0 ? <div className="interactive-schedules__table-scroll"><table className="interactive-schedules__table">
       <thead><tr><th scope="col">任务</th><th scope="col">时间</th><th scope="col">下次执行</th><th scope="col">状态</th><th scope="col">最近执行</th><th scope="col">操作</th></tr></thead>
@@ -482,18 +485,54 @@ function definitionFromDraft(draft: ScheduleDraft): ScheduleDefinitionInput | st
     ...(draft.enabled === "" ? {} : { enabled: draft.enabled === "true" }) };
 }
 
-function ScheduleEditor({ record, directory, workspaceId, disabled, busy, onCancel, onSave }: Readonly<{
+function ScheduleEditor({ record, directory, workspaceId, resolveSessionLink, disabled, busy, onCancel, onSave }: Readonly<{
   record: ScheduleRecord | null; directory: DirectoryRefs; disabled: boolean; busy: boolean;
-  workspaceId: string | null; onCancel: () => void; onSave: (definition: ScheduleDefinitionInput) => void;
+  workspaceId: string | null; resolveSessionLink: InteractiveConversationRuntime["resolveSessionLink"];
+  onCancel: () => void; onSave: (definition: ScheduleDefinitionInput) => void;
 }>) {
   const [draft, setDraft] = useState(() => makeDraft(record));
   const [error, setError] = useState<string | null>(null);
+  const [resolvingLink, setResolvingLink] = useState(false);
+  const linkSequence = useRef(0);
+  useEffect(() => () => { linkSequence.current++; }, [workspaceId, resolveSessionLink]);
   const projectList = useId();
   const conversationList = useId();
   const timing = draft.timing;
   const calendar = timing.kind !== "once" && timing.kind !== "interval";
   const instant = calendar ? null : absoluteValue(timing.kind === "once" ? timing.once : timing.start, timing.clock);
   function patch(value: Partial<ScheduleDraft>) { setError(null); setDraft((current) => ({ ...current, ...value })); }
+  function cancelLinkRead() { linkSequence.current++; setResolvingLink(false); }
+  function changeConversation(value: string) {
+    const generation = ++linkSequence.current;
+    setResolvingLink(false);
+    if (value.length > WORKBENCH_LINK_LIMIT) {
+      patch({ conversationId: "" });
+      setError("此对话引用过长，请重新复制对话链接或选择会话。");
+      return;
+    }
+    const reference = value.trim();
+    if (!looksLikeWorkbenchConversationLink(reference)) {
+      const conversationId = workbenchConversationId(reference) ?? reference;
+      const selected = directory.sessions.find((session) => session.state === "open" && session.session.conversation_id === conversationId && refId(session.project_id));
+      patch({ conversationId, ...(selected ? { projectId: selected.project_id, projectTouched: true } : {}) });
+      return;
+    }
+    patch({ conversationId: reference });
+    const target = parseWorkbenchConversationLink(reference);
+    if (target === null) { setError("此对话链接不完整或已损坏，请重新复制。"); return; }
+    if ("workspace" in target && target.workspace !== workspaceId) { setError("该对话链接不属于当前工作区。"); return; }
+    if (resolveSessionLink === undefined || workspaceId === null) { setError("当前无法核对对话链接，请从列表选择会话。"); return; }
+    setResolvingLink(true);
+    void resolveSessionLink(reference, workspaceId).then((session) => {
+      if (linkSequence.current !== generation) return;
+      setResolvingLink(false);
+      patch({ conversationId: session.session.conversation_id, projectId: session.project_id, projectTouched: true });
+    }, () => {
+      if (linkSequence.current !== generation) return;
+      setResolvingLink(false);
+      setError("未能核对这个对话链接。链接可能已失效，或当前无法访问该会话。");
+    });
+  }
   function patchTiming(value: Partial<TimingDraft>) { setError(null); setDraft((current) => ({ ...current, timing: { ...current.timing, ...value } })); }
   function changeClock(clock: Clock) {
     const convert = (value: string) => {
@@ -509,7 +548,7 @@ function ScheduleEditor({ record, directory, workspaceId, disabled, busy, onCanc
   }
   return <form className="interactive-schedules__editor" aria-label={record === null ? "新建定时任务" : "编辑定时任务"} noValidate onSubmit={(event) => {
     event.preventDefault();
-    if (disabled) return;
+    if (disabled || resolvingLink) return;
     const result = definitionFromDraft(draft);
     if (typeof result === "string") setError(result); else onSave(result);
   }}>
@@ -517,28 +556,20 @@ function ScheduleEditor({ record, directory, workspaceId, disabled, busy, onCanc
     <fieldset disabled={disabled} className="interactive-schedules__fields">
       <label className="interactive-schedules__field interactive-schedules__wide"><span>任务名称</span><input aria-label="任务名称" autoFocus maxLength={256} value={draft.title} onChange={(event) => patch({ title: event.currentTarget.value })} /></label>
       <label className="interactive-schedules__field interactive-schedules__wide"><span>提示词</span><textarea aria-label="提示词" rows={4} value={draft.prompt} onChange={(event) => patch({ prompt: event.currentTarget.value })} /></label>
-      <label className="interactive-schedules__field"><span>会话目标</span><select aria-label="会话目标" value={draft.targetKind} onChange={(event) => patch({ targetKind: event.currentTarget.value === "existing_conversation" ? "existing_conversation" : "new_conversation" })}>
+      <label className="interactive-schedules__field"><span>会话目标</span><select aria-label="会话目标" value={draft.targetKind} onChange={(event) => {
+        cancelLinkRead();
+        patch({ targetKind: event.currentTarget.value === "existing_conversation" ? "existing_conversation" : "new_conversation" });
+      }}>
         <option value="new_conversation">新会话</option><option value="existing_conversation">已有会话</option>
       </select></label>
       <label className="interactive-schedules__field"><span>{draft.targetKind === "new_conversation" ? "项目引用（可空）" : "项目引用"}</span>
         <input aria-label="项目引用" list={projectList} value={draft.projectId} placeholder={draft.targetKind === "new_conversation" ? "默认项目" : "项目 ID"}
-          onChange={(event) => patch({ projectId: event.currentTarget.value, projectTouched: true })} />
+          onChange={(event) => { cancelLinkRead(); patch({ projectId: event.currentTarget.value, projectTouched: true }); }} />
         <datalist id={projectList}>{directory.projects.filter((project) => refId(project.project_id)).map((project) => <option key={project.project_id} value={project.project_id} label={project.title} />)}</datalist>
       </label>
       {draft.targetKind === "existing_conversation" ? <label className="interactive-schedules__field"><span>会话引用</span>
-        <input aria-label="会话引用" list={conversationList} value={draft.conversationId} placeholder="会话 ID 或对话链接" onChange={(event) => {
-          const conversationId = event.currentTarget.value.trim();
-          const link = parseWorkbenchConversationLink(conversationId);
-          if (link !== null) {
-            if (link.workspace !== workspaceId) {
-              patch({ conversationId });
-              setError("该对话链接不属于当前工作区。");
-            } else patch({ conversationId: link.conversation, projectId: link.project, projectTouched: true });
-            return;
-          }
-          const selected = directory.sessions.find((session) => session.state === "open" && session.session.conversation_id === conversationId && refId(session.project_id));
-          patch({ conversationId, ...(selected ? { projectId: selected.project_id, projectTouched: true } : {}) });
-        }} />
+        <input aria-label="会话引用" list={conversationList} value={draft.conversationId} placeholder="会话 ID 或对话链接"
+          onChange={(event) => changeConversation(event.currentTarget.value)} />
         <datalist id={conversationList}>{directory.sessions.filter((session) => session.state === "open" && refId(session.project_id) && refId(session.session.conversation_id))
           .map((session) => <option key={`${session.project_id}/${session.session.conversation_id}`} value={session.session.conversation_id} label={session.title} />)}</datalist>
       </label> : null}
@@ -577,6 +608,6 @@ function ScheduleEditor({ record, directory, workspaceId, disabled, busy, onCanc
     </fieldset>
     {error !== null ? <p className="interactive-schedules__state" role="alert">{error}</p> : null}
     <footer className="interactive-schedules__footer"><button type="button" className="interactive-schedules__button" disabled={busy} onClick={onCancel}>取消</button>
-      <button type="submit" className="interactive-schedules__button interactive-schedules__save" disabled={disabled}>保存任务</button></footer>
+      <button type="submit" className="interactive-schedules__button interactive-schedules__save" disabled={disabled || resolvingLink}>保存任务</button></footer>
   </form>;
 }

@@ -2,6 +2,7 @@ import type {
   ComponentWorkbenchAssetBinding,
   ComponentWorkbenchJsonObject,
   ComponentWorkbenchJsonValue,
+  ComponentWorkbenchTaskSubmitRequest,
 } from "../../../../apps/yichen-desktop-ui/src/components/component-standard-tools/llm-workbench.js";
 import {
   type RichDocument,
@@ -11,6 +12,7 @@ import {
   sortRowEntries,
   type TemplateDefinition,
 } from "./model.js";
+import { TEMPLATE_LIMITS } from "./template-model.js";
 
 export type WorkbenchContentPart =
   | { type: "text"; text: string }
@@ -18,11 +20,7 @@ export type WorkbenchContentPart =
 
 export interface BatchPromptRequest {
   goal: string;
-  acceptance_contract: {
-    summary: string;
-    criteria: string[];
-    forbidden_outcomes: string[];
-  };
+  acceptance_contract: ComponentWorkbenchTaskSubmitRequest["acceptance_contract"];
   context: ComponentWorkbenchJsonObject;
   asset_bindings: ComponentWorkbenchAssetBinding[];
   business_input: ComponentWorkbenchJsonObject;
@@ -36,16 +34,9 @@ export interface SingleRowPromptRequest extends BatchPromptRequest {
 }
 
 const SYSTEM_INSTRUCTION = [
-  "自主完成以下整轮灵感生成任务，并在完成前自行检查结果。",
-  "本任务的完整输入位于 context.task_input，业务 JSON schema 的准确位置是 context.task_input.response_schema。",
-  "遵守工作台外层 kind/proposal 协议。完成时选择 kind=terminal，将完整灵感表 JSON 序列化为字符串，填写在 proposal.summary 中；工作台会将这个字符串原样作为 result_summary 交给组件。不要创建名为 result_summary 的协议字段。",
-  '双层编码示例：若业务结果为 {"rows":[]}，外层的 summary 字段应写成 "summary":"{\\"rows\\":[]}"。这只是编码示例，实际必须填写全部规定的根字段、行和字段，不能交付这个空示例。',
-  "proposal.summary 字符串内部只能是完整业务 JSON，不要 Markdown 代码围栏、解释或‘已生成’的完成声明。业务 JSON 自己的 schema_version 必须保留。",
-  "在提交 completed 前，对你实际准备返回的 proposal.summary 字符串进行逐项自检：能够解析，身份和轮次准确，全部行和字段齐全。自检不能指向未交付的草稿，也不能只说‘之后会生成’或‘已经检查’。未实际生成完整内容时继续当前任务，不要宣称成功。",
-  "完整 proposal.summary 不得超过 16384 个字符。",
-  "严格使用输入中的 row_entry_id 和 field_id，不得增删、重命名或改写身份。",
-  "必填字段必须填写实际内容；可选字段没有可用内容时只写唯一字符串“暂无”。",
-  '正例：可选字段没有内容时写 {"field_id":"暂无"}。典型反例：省略字段，或写 null、"null"、""、[]、{}。',
+  "按 context.task_input 自主完成本次灵感生成。字段的 required 和 max_length 是填写偏好；没有合适内容的单元格可以填空字符串。",
+  "按工作台终态协议，把符合 context.task_input.response_schema 的完整业务 JSON 序列化到 proposal.summary，供工作台作为 result_summary 交付，不加 Markdown 围栏。",
+  `终报最多 ${TEMPLATE_LIMITS.workbenchResultCharacters} 个 Unicode 字符。提交前自行简单核对 JSON 可解析、目标身份及行列与输入相符。`,
 ].join("\n");
 
 export function richDocumentToWorkbenchParts(richDocument: RichDocument): {
@@ -83,7 +74,6 @@ function fieldData(
     explanation: richDocumentToPlainText(field.explanation),
     required: field.required,
     max_length: field.max_length,
-    missing_value: field.required ? "不允许缺失" : "暂无",
   }));
 }
 
@@ -100,19 +90,7 @@ function createValuesSchema(
 ): ComponentWorkbenchJsonObject {
   const fields = sortFields(template.fields);
   const properties = Object.fromEntries(
-    fields.map((field) => [
-      field.field_id,
-      {
-        type: "string",
-        minLength: 1,
-        maxLength: field.required
-          ? field.max_length
-          : Math.max(field.max_length, "暂无".length),
-        description: field.required
-          ? `必填；填写实际内容，最长 ${field.max_length} 字符，不得写“暂无”。`
-          : `可选；没有可用内容时只写“暂无”；实际内容最长 ${field.max_length} 字符。`,
-      },
-    ]),
+    fields.map((field) => [field.field_id, { type: "string" }]),
   );
   const required = fields.map((field) => field.field_id);
   return {
@@ -274,16 +252,9 @@ export function buildBatchPrompt(input: {
   return {
     goal: `为模板“${input.template.name}”生成第 ${input.roundIndex} 轮完整灵感表，并按指定 JSON schema 交付。`,
     acceptance_contract: {
-      summary:
-        "生成并自行复核一张身份、字段和数量均符合输入 schema 的完整灵感表。",
+      summary: "交付与冻结模板对应的完整灵感表。",
       criteria: [
-        "覆盖全部 row_entry_id，且每行只出现一次。",
-        "每行包含全部 field_id，值为满足长度要求的非空字符串。",
-        "终态 proposal.summary 实际包含可直接解析且完全符合 context.task_input.response_schema 的完整 JSON 字符串，工作台原样投影为 result_summary；不是完成声明。",
-      ],
-      forbidden_outcomes: [
-        "不得输出 Markdown 代码围栏或 JSON 之外的解释文字。",
-        "不得省略、增添或改写 row_entry_id 和 field_id。",
+        "在终态 proposal.summary 中交付可解析的完整表格 JSON，保持目标身份，每个原定行和列键各出现一次。",
       ],
     },
     context: {
@@ -334,15 +305,9 @@ export function buildSingleRowPrompt(input: {
   return {
     goal: `重新生成“${input.row.label}”这一行灵感，并按指定 JSON schema 交付。`,
     acceptance_contract: {
-      summary: "重新生成并自行复核指定行的完整字段。",
+      summary: "为同一张表中的指定行交付新候选。",
       criteria: [
-        "只交付指定 row_entry_id 和 candidate_revision。",
-        "包含全部 field_id，值为满足长度要求的非空字符串。",
-        "终态 proposal.summary 实际包含可直接解析且完全符合 context.task_input.response_schema 的完整 JSON 字符串，工作台原样投影为 result_summary；不是完成声明。",
-      ],
-      forbidden_outcomes: [
-        "不得输出 Markdown 代码围栏或 JSON 之外的解释文字。",
-        "不得改写 row_entry_id、candidate_revision 或 field_id。",
+        "在终态 proposal.summary 中交付可解析的单行 JSON，使用指定行、候选版本和全部原定列键。",
       ],
     },
     context: {
@@ -357,7 +322,7 @@ export function buildSingleRowPrompt(input: {
       row_entry_id: input.row.row_entry_id,
       candidate_revision: input.candidateRevision,
       template_revision: input.template.template_revision,
-      rejection_reason: (input.rejectionReason ?? "").slice(0, 160),
+      rejection_reason: input.rejectionReason ?? "",
       has_images: parts.hasImages,
     },
     round_id: input.roundId,

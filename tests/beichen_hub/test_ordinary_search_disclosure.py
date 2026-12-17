@@ -9,10 +9,15 @@ import httpx
 import pytest
 
 from core.beichen_hub import (
+    AgentConfig,
+    AgentRunner,
+    BeichenHubRuntime,
     CapabilitiesConfig,
     CapabilityExecutor,
     CapabilityRegistry,
     FoundationCapabilityProvider,
+    HubRunStatus,
+    HubRuntimeConfig,
     JsonPersonaStateStore,
     LogicalWorkThreadRef,
     PromptManager,
@@ -24,6 +29,7 @@ from core.beichen_hub import (
     work_mode_scope_key,
 )
 from core.beichen_hub.capabilities.disclosure_directory import CapabilityDisclosureDirectory
+from core.beichen_hub.agent.messages import tool_results_to_messages
 from core.beichen_hub.capabilities.execution_evidence import (
     ToolExecutionCallerBinding,
     ToolExecutionOriginKind,
@@ -42,9 +48,12 @@ from core.beichen_hub.search_channels import BeichenSearchChannels
 from core.beichen_hub.sequence_protocol import AbilityProtocolRegistry
 from core.beichen_hub.sequence_protocol.guidance import StandardGuidanceProvider
 from core.beichen_hub.xingshi_graph.capabilities import XingshiCapabilityProvider
+from core.llm_core import ChatOutput, ToolCall, ToolCallOutputItem
 from core.web_search import DEEPSEEK_SEARCH_ENDPOINT, SO360_SEARCH_ENDPOINT, search_web
+from core.web_search.research_policy import SEARCH_STRATEGY_GUIDANCE
 
 from .runtime_factories import message_event
+from .test_agent_runner import FakeGateway, RecordingRecorder as AgentRecorder, final_output, wait_until
 from .test_capability_executor import RecordingRecorder
 
 
@@ -58,7 +67,9 @@ SYNTHETIC_KEY = "synthetic-owner-search-key"
 def ordinary_search(tmp_path, monkeypatch):
     requests = []
     owner_calls = []
-    upstream = SimpleNamespace(status=200, empty=False, timeout=False, malformed=False)
+    upstream = SimpleNamespace(status=200, empty=False, timeout=False, malformed=False, rows=[{
+        "title": "Fixture source", "url": "https://example.org/source", "summary": "Source summary",
+    }])
 
     def respond(request):
         requests.append(request)
@@ -66,17 +77,18 @@ def ordinary_search(tmp_path, monkeypatch):
             raise httpx.ReadTimeout("synthetic timeout", request=request)
         if upstream.status != 200:
             return httpx.Response(upstream.status, text=f"raw upstream body {SYNTHETIC_KEY}")
+        rows = [] if upstream.empty else upstream.rows
         if str(request.url) == DEEPSEEK_SEARCH_ENDPOINT:
-            payload = {} if upstream.malformed else {"results": [] if upstream.empty else [{
-                "title": "Fixture source", "url": "https://example.org/source", "summary": "Source summary",
-            }]}
+            payload = {} if upstream.malformed else {"results": rows}
             return httpx.Response(200, json=payload)
         assert str(request.url).split("?", 1)[0] == SO360_SEARCH_ENDPOINT
-        page = "<html>抱歉，没有找到</html>" if upstream.empty else (
-            '<html><body><li class="res-list"><h3>'
-            '<a data-mdurl="https://example.org/source">Fixture source</a></h3>'
-            '<p class="res-list-summary">Source summary</p></li></body></html>'
+        entries = "".join(
+            '<li class="res-list"><h3>'
+            f'<a data-mdurl="{row["url"]}">{row["title"]}</a></h3>'
+            f'<p class="res-list-summary">{row["summary"]}</p></li>'
+            for row in rows
         )
+        page = f"<html><body>{entries}</body></html>" if rows else "<html>抱歉，没有找到</html>"
         return httpx.Response(200, text=page, headers={"content-type": "text/html"})
 
     def owner_search(backend, query, **kwargs):
@@ -112,11 +124,11 @@ def ordinary_search(tmp_path, monkeypatch):
         disclosure_repository=state.capability_disclosures, sequence_protocol_provider=protocols,
     )
 
-    def fresh():
+    def fresh(run=run_id, event=event):
         mode = persona.resolve_work_mode(work_mode_scope_key(event))
         invocation = new_invocation_id()
         frozen = manager.freeze(
-            root_event=event, trigger_event=event, run_id=run_id,
+            root_event=event, trigger_event=event, run_id=run,
             invocation_id=invocation, logical_work_thread=thread,
             model_binding=ModelInvocationBinding(
                 channel_id="test-channel", model_id="test-model", configuration_revision=3,
@@ -130,7 +142,7 @@ def ordinary_search(tmp_path, monkeypatch):
             )) is not None
         }
         return ToolExecutionContext(
-            run_id=run_id, invocation_id=invocation, event_id=event.event_id,
+            run_id=run, invocation_id=invocation, event_id=event.event_id,
             source=event.source, actor=event.actor, session=event.session, reply_target=event.reply_target,
             control_mode=event.execution.control_mode, work_mode=mode, work_mode_scope_key=work_mode_scope_key(event),
             catalog_snapshot=frozen.capability_catalog, root_event=event, logical_work_thread=thread,
@@ -138,7 +150,7 @@ def ordinary_search(tmp_path, monkeypatch):
             runtime_generation=11, model_generation=11, model_configuration_revision=3,
             provider_invocation_admitted_at=utc_now(), invocation_grants=grants,
             caller_binding=ToolExecutionCallerBinding(
-                origin_kind=ToolExecutionOriginKind.MODEL, run_id=run_id, invocation_id=invocation,
+                origin_kind=ToolExecutionOriginKind.MODEL, run_id=run, invocation_id=invocation,
                 source_adapter=event.source.adapter, source_instance_id=event.source.instance_id,
                 logical_thread_id=thread.thread_id, logical_thread_generation=thread.generation, thread_bound=True,
             ),
@@ -151,8 +163,8 @@ def ordinary_search(tmp_path, monkeypatch):
             catalog=context.catalog_snapshot, context=context,
         ).results[0]
 
-    def disclose():
-        result = call("beichen_describe_capability", {"name": SEARCH_ID, "target_kind": "tool"})
+    def disclose(context=None):
+        result = call("beichen_describe_capability", {"name": SEARCH_ID, "target_kind": "tool"}, context)
         assert result.status == ToolExecutionStatus.SUCCEEDED, (result.error_code, result.error_message)
         return result
 
@@ -171,6 +183,7 @@ def ordinary_search(tmp_path, monkeypatch):
             call=call, fresh=fresh, disclose=disclose, select=select, channels=channels,
             directory=directory, state=state, recorder=recorder, upstream=upstream,
             requests=requests, owner_calls=owner_calls, protocols=protocols,
+            executor=executor, manager=manager,
         )
     finally:
         executor.stop()
@@ -215,7 +228,10 @@ def test_search_is_in_ordinary_package_d1_and_d2_without_a_historical_protocol(
     described = runtime.disclose().output
     assert described["target_id"] == SEARCH_ID
     assert "local_no_api不表示未配置其他渠道或凭据" in described["definition"]["description"]
-    assert set(described["definition"]["input_schema"]["properties"]) == {"query", "limit"}
+    assert SEARCH_STRATEGY_GUIDANCE in described["definition"]["description"]
+    assert set(described["definition"]["input_schema"]["properties"]) == {
+        "query", "limit", "snapshot_id", "page", "after_miss",
+    }
     next_context = runtime.fresh()
     assert SEARCH_NAME in {item.name for item in next_context.catalog_snapshot.tools}
     assert next_context.invocation_grants[SEARCH_NAME].definition_receipt_id
@@ -364,3 +380,174 @@ def test_deepseek_preflight_errors_never_reach_http_or_trigger_other_search(ordi
     assert result.error_code == ("hub.search.api_key_missing" if missing_key else "hub.search.query_too_long")
     assert len(runtime.owner_calls) == 1
     assert runtime.requests == []
+
+
+@pytest.mark.parametrize("backend", ["local_no_api", "deepseek_api"])
+def test_search_pages_are_bounded_to_one_authenticated_snapshot(ordinary_search, backend):
+    runtime = ordinary_search
+    runtime.select(backend)
+    runtime.upstream.rows = [{
+        "title": f"Fixture result {i}", "url": f"https://example.org/source-{i}", "summary": "资料片段" * 100,
+    } for i in range(1, 24)]
+    runtime.disclose()
+
+    first = runtime.call(SEARCH_NAME, {"query": "fixture snapshot"})
+    assert first.status == ToolExecutionStatus.SUCCEEDED
+    pagination = first.output["pagination"]
+    snapshot_id = pagination["snapshot_id"]
+    assert pagination["page"] == 1
+    assert pagination["total_results"] == first.output["result_count"] == 20
+    assert pagination["total_pages"] == 4
+    assert pagination["has_next"] is True
+    assert first.output["backend"] == backend
+
+    titles = []
+    result = first
+    for page in range(1, 5):
+        output = result.output
+        assert output["pagination"]["snapshot_id"] == snapshot_id
+        assert output["pagination"]["page"] == page
+        assert output["pagination"]["has_next"] is (page < 4)
+        assert output["backend"] == backend and output["query"] == "fixture snapshot"
+        assert "_full_results" not in output
+        assert len(output["top_5"]) == 5
+        assert all(100 <= len(row["body"]) <= 200 for row in output["top_5"])
+        titles.extend(row["title"] for row in output["top_5"])
+        if page < 4:
+            result = runtime.call(SEARCH_NAME, {"snapshot_id": snapshot_id, "page": page + 1})
+            assert result.status == ToolExecutionStatus.SUCCEEDED
+    assert titles == [f"Fixture result {i}" for i in range(1, 21)]
+    assert len(runtime.owner_calls) == len(runtime.requests) == 1
+    assert runtime.owner_calls[0][2]["limit"] == 20
+    if backend == "deepseek_api":
+        assert json.loads(runtime.requests[0].content)["count"] == 20
+
+    second_run = new_run_id()
+    second_event = message_event("ordinary-search:other-session", session_id="other-session")
+    runtime.disclose(runtime.fresh(run=second_run, event=second_event))
+    denied = runtime.call(
+        SEARCH_NAME, {"snapshot_id": snapshot_id, "page": 2}, runtime.fresh(run=second_run, event=second_event),
+    )
+    assert denied.status == ToolExecutionStatus.FAILED
+    assert denied.error_code == "hub.search.snapshot_unavailable"
+    assert denied.output is None
+    assert len(runtime.owner_calls) == len(runtime.requests) == 1
+
+
+def test_three_explicit_misses_stop_only_the_linked_search(ordinary_search):
+    runtime = ordinary_search
+    runtime.upstream.empty = True
+    runtime.disclose()
+    after_miss = {}
+    for attempt, query in enumerate(("fixture one", "fixture two", "fixture three"), 1):
+        result = runtime.call(SEARCH_NAME, {"query": query, **after_miss})
+        assert result.status == ToolExecutionStatus.SUCCEEDED
+        assert result.output["success"] is False
+        pagination = result.output["pagination"]
+        assert pagination["attempt"] == attempt
+        assert pagination["has_next"] is False
+        after_miss = {"after_miss": pagination["snapshot_id"]}
+    stopped = runtime.call(SEARCH_NAME, {"query": "fixture four", **after_miss})
+    assert stopped.status == ToolExecutionStatus.FAILED
+    assert stopped.error_code == "hub.search.no_match"
+    assert stopped.output is None and stopped.error_message
+    assert len(runtime.owner_calls) == len(runtime.requests) == 3
+
+    runtime.upstream.empty = False
+    new_search = runtime.call(SEARCH_NAME, {"query": "different research objective"})
+    assert new_search.status == ToolExecutionStatus.SUCCEEDED
+    assert new_search.output["success"] is True
+    assert new_search.output["pagination"]["attempt"] == 1
+
+
+def test_long_search_links_do_not_hide_structured_pagination_from_the_model(ordinary_search):
+    runtime = ordinary_search
+    runtime.select("deepseek_api")
+    runtime.upstream.rows = [{
+        "title": f"Fixture long result {i}", "url": f"https://example.org/source-{i}/" + "研" * 7800,
+        "summary": "来源摘要" * 100,
+    } for i in range(1, 6)] + [{
+        "title": "Next page result", "url": "https://example.org/next-page", "summary": "Next document excerpt",
+    }]
+    runtime.disclose()
+    arguments = {"query": "fixture long paths"}
+    result = runtime.call(SEARCH_NAME, arguments)
+    assert result.status == ToolExecutionStatus.SUCCEEDED
+    call = ToolCallItem(
+        tool_name=SEARCH_NAME, arguments=arguments, provider_call_id=result.provider_call_id,
+        tool_call_id=result.tool_call_id,
+    )
+    message, = tool_results_to_messages([call], [result])
+    output = json.loads(message.content[0].text)["output"]
+    pagination = output["pagination"]
+    assert pagination["page"] == 1 and pagination["has_next"] is True
+    rows = output["top_5"]
+    assert len(rows) == 5 and any(row.get("url_omitted") for row in rows)
+    for row, upstream_row in zip(rows, runtime.upstream.rows[:5], strict=True):
+        assert row["title"] == upstream_row["title"]
+        assert 100 <= len(row["body"]) <= 200
+        assert row["href"] == (None if row.get("url_omitted") else upstream_row["url"])
+    next_page = runtime.call(SEARCH_NAME, {"snapshot_id": pagination["snapshot_id"], "page": 2})
+    assert next_page.status == ToolExecutionStatus.SUCCEEDED
+    assert next_page.output["top_5"][0]["href"] == "https://example.org/next-page"
+    assert len(runtime.owner_calls) == len(runtime.requests) == 1
+
+
+def test_repeated_provider_failures_reach_the_agent_and_do_not_end_the_run(ordinary_search):
+    search = ordinary_search
+    search.select("deepseek_api")
+    search.upstream.timeout = True
+
+    def tool_step(call_id, tool_name, arguments):
+        return ChatOutput(items=[ToolCallOutputItem(tool_call=ToolCall(
+            call_id=call_id, name=tool_name, arguments=arguments,
+        ))])
+
+    class CorrectingGateway(FakeGateway):
+        def invoke(self, request, **kwargs):
+            if len(self.requests) == 4:
+                search.upstream.timeout = False
+            return super().invoke(request, **kwargs)
+
+    gateway = CorrectingGateway([
+        tool_step("describe", "beichen_describe_capability", {"name": SEARCH_ID, "target_kind": "tool"}),
+        tool_step("long", SEARCH_NAME, {"query": "x" * 129}),
+        tool_step("timeout-a", SEARCH_NAME, {"query": "fixture timeout a"}),
+        tool_step("timeout-b", SEARCH_NAME, {"query": "fixture timeout b"}),
+        tool_step("corrected", SEARCH_NAME, {"query": "corrected source search"}),
+        final_output("The main task completed after correcting the search."),
+    ])
+    recorder = AgentRecorder()
+    runner = AgentRunner(
+        prompt_manager=search.manager, gateway=gateway, recorder=recorder, capability_executor=search.executor,
+        config=AgentConfig(max_consecutive_failed_tool_batches=3),
+        allow_legacy_unprojected_input=True, allow_legacy_event_model_route=True,
+    )
+    runtime = BeichenHubRuntime(
+        processor=runner, recorder=recorder, config=HubRuntimeConfig(worker_threads=1, coordinator_interval_seconds=0.005),
+    )
+    runtime.start()
+    try:
+        submitted = runtime.submit_event(message_event("ordinary-search:runner-correction"))
+        wait_until(lambda: runtime.get_run(submitted.run_id).status in {
+            HubRunStatus.COMPLETED, HubRunStatus.FAILED, HubRunStatus.TIMED_OUT,
+        })
+        run = runtime.get_run(submitted.run_id)
+        assert run.status == HubRunStatus.COMPLETED, (run, recorder.errors)
+        assert runtime.get_response(timeout=1).items[0].text == "The main task completed after correcting the search."
+        assert len(gateway.requests) == 6
+        for index, call_id, error_code in [
+            (2, "long", "query_too_long"), (3, "timeout-a", "timeout"), (4, "timeout-b", "timeout"),
+        ]:
+            message = next(msg for msg in gateway.requests[index].input.messages if msg.tool_call_id == call_id)
+            payload = json.loads(message.content[0].text)
+            assert payload["status"] == "failed" and payload["output"] is None and payload["error"]
+            assert payload["error_code"] == f"hub.search.{error_code}"
+        repaired_message = next(
+            msg for msg in gateway.requests[5].input.messages if msg.tool_call_id == "corrected"
+        )
+        assert json.loads(repaired_message.content[0].text)["output"]["success"] is True
+        assert len(search.owner_calls) == 4
+        assert len(search.requests) == 3
+    finally:
+        runtime.stop()

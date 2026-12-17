@@ -13,8 +13,10 @@ use yichen_server::{
     PersonalConversationActorKind, PersonalConversationAdmission, PersonalConversationAuthor,
     PersonalConversationContentHistoryV1, PersonalConversationContentPublishV1,
     PersonalConversationContentReceiptV1, PersonalConversationGroupAuthority,
+    PersonalConversationFilePublishV1, PersonalConversationFileReceiptV1,
     PersonalConversationGroupCreate, PersonalConversationGroupDissolve,
-    PersonalConversationGroupReceipt, PersonalConversationPrincipal, PersonalConversationPublish,
+    PersonalConversationGroupReceipt, PersonalConversationPresentationCapabilitiesV1,
+    PersonalConversationPresentationHistoryV1, PersonalConversationPrincipal, PersonalConversationPublish,
     PersonalConversationReceipt, PostgresConversationStore, ServerConversationError, ConversationSessionMutationOutcome,
 };
 
@@ -67,6 +69,7 @@ struct PublishArguments {
     conversation_id: String,
     mutation_id: String,
     body: String,
+    reply_to_message_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +78,7 @@ struct ContentPublishArguments {
     conversation_id: String,
     mutation_id: String,
     content: ConversationContentV1,
+    reply_to_message_id: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -176,6 +180,8 @@ fn validate_binding(request: &WorkspaceRemoteCapabilityInvokeRequest) -> Result<
         | "pdi.content_capabilities"
         | "pdi.content_history_v1"
         | "pdi.content_receipt_v1"
+        | "pdi.presentation_capabilities_v1"
+        | "pdi.presentation_history_v1"
         | "pdi.file_capabilities_v1" | "pdi.file_prepare_v1" | "pdi.file_receipt_v1" | "pdi.file_metadata_v1"
         | "personal.author"
         | "personal.context"
@@ -317,6 +323,51 @@ fn content_capabilities(
     Ok(capabilities)
 }
 
+fn presentation_capabilities(
+    app: &AppHandle,
+    scope: &AuthenticatedInterconnectScope,
+    target: &Target,
+) -> Result<PersonalConversationPresentationCapabilitiesV1, Failure> {
+    let capabilities: PersonalConversationPresentationCapabilitiesV1 = call(
+        app,
+        scope,
+        target,
+        "pdi.presentation_capabilities_v1",
+        &json!({}),
+        RemoteRequestEffect::ReadOnly,
+        |_store, principal, admission| {
+            let _guard = admission.enter(principal)?;
+            Ok(PersonalConversationPresentationCapabilitiesV1::supported())
+        },
+    )?;
+    if capabilities.version != 1 {
+        return Err(("conversation.personal.result_invalid", false));
+    }
+    Ok(capabilities)
+}
+
+fn require_reply_support(
+    app: &AppHandle,
+    scope: &AuthenticatedInterconnectScope,
+    target: &Target,
+    reply_to_message_id: Option<&str>,
+) -> Result<(), Failure> {
+    let Some(id) = reply_to_message_id else { return Ok(()); };
+    if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+        return Err(("conversation.personal.request_invalid", false));
+    }
+    if target.is_local() {
+        return Ok(());
+    }
+    match presentation_capabilities(app, scope, target) {
+        Ok(capabilities) if capabilities.reply_to_message_id => Ok(()),
+        Ok(_) | Err(("remote.unsupported_operation" | "remote.capability_operation_unsupported", false)) => {
+            Err(("conversation.personal.reply_unsupported", false))
+        }
+        Err(failure) => Err(failure),
+    }
+}
+
 fn validate_content_capabilities(value: &ConversationContentCapabilitiesV1) -> Result<(), Failure> {
     let mut mime_types = std::collections::BTreeSet::new();
     if value.version != 1
@@ -401,12 +452,8 @@ fn validate_content_receipt(
             if message.message.mutation_id.as_deref() != Some(mutation_id.as_str())
                 || message.content.validate_message().is_err()
                 || message.content.legacy_body() != message.message.body
-                || expected.is_some_and(|intent| {
-                    message.message.conversation_id != intent.request.conversation_id
-                        || message.message.body != intent.request.body
-                        || message.message.author != intent.request.author
-                        || message.content != intent.content
-                })
+                || !message.message.has_valid_reply_target_id()
+                || expected.is_some_and(|intent| !intent.request.matches_message(&message.message) || message.content != intent.content)
             {
                 return Err(("conversation.personal.mutation_conflict", false));
             }
@@ -420,6 +467,46 @@ fn validate_content_receipt(
     };
     if *version != 1 || returned_id != mutation_id || returned_fingerprint != fingerprint {
         return Err(("conversation.personal.mutation_conflict", false));
+    }
+    Ok(())
+}
+
+fn validate_file_receipt(
+    receipt: &PersonalConversationFileReceiptV1,
+    lookup: &yichen_contracts::ConversationFileReceiptArgumentsV1,
+    expected: Option<&PersonalConversationFilePublishV1>,
+) -> Result<(), Failure> {
+    let conflict = ("conversation.personal.mutation_conflict", false);
+    let (version, mutation_id, request_fingerprint) = match receipt {
+        PersonalConversationFileReceiptV1::Published { version, mutation_id, request_fingerprint, message, files } => {
+            if message.mutation_id.as_deref() != Some(mutation_id.as_str())
+                || !message.has_valid_reply_target_id()
+                || yichen_contracts::conversation_file_legacy_body("", files).is_err()
+                || expected.is_some_and(|intent| !intent.request.matches_message(message) || intent.files != *files)
+            {
+                return Err(conflict);
+            }
+            (version, mutation_id, request_fingerprint)
+        }
+        PersonalConversationFileReceiptV1::NotFound { version, mutation_id, request_fingerprint } => {
+            (version, mutation_id, request_fingerprint)
+        }
+    };
+    if *version != 1 || mutation_id != &lookup.mutation_id || request_fingerprint != &lookup.request_fingerprint {
+        return Err(conflict);
+    }
+    Ok(())
+}
+
+fn settle_definite_publish_rejection(
+    pending: &PendingIntentStore,
+    request: &PersonalConversationPublish,
+    failure: Failure,
+) -> Result<(), Failure> {
+    if failure == ("conversation.target_offline", false)
+        || (request.reply_to_message_id.is_some() && failure == ("workspace.not_found", false))
+    {
+        pending.discard_known_unpublished(&request.mutation_id)?;
     }
     Ok(())
 }
@@ -568,8 +655,9 @@ pub(crate) fn invoke(
             if frozen.as_ref().is_some_and(|row|row.request_fingerprint!=args.request_fingerprint){
                 return Err(("conversation.personal.mutation_conflict",false));
             }
-            let receipt:yichen_server::PersonalConversationFileReceiptV1=call(app,scope,&target,"pdi.file_receipt_v1",&args,RemoteRequestEffect::ReadOnly,
+            let receipt:PersonalConversationFileReceiptV1=call(app,scope,&target,"pdi.file_receipt_v1",&args,RemoteRequestEffect::ReadOnly,
                 |store,principal,admission|store.personal_file_receipt(principal,admission,&args.mutation_id,&args.request_fingerprint,now))?;
+            validate_file_receipt(&receipt, &args, frozen.as_ref().map(|row| &row.request))?;
             let acknowledged=pending.acknowledge_file(&receipt)?;
             if acknowledged && let Some(frozen)=frozen {
                 if let Err(code)=crate::interconnect_runtime::conversation_files_native::complete_human_file_publication(app,scope,&request.workspace_id,
@@ -582,20 +670,23 @@ pub(crate) fn invoke(
         "pdi.file_publish_v1"=>{
             let args:yichen_contracts::PersonalConversationFilePublishArgumentsV1=arguments(&args)?;
             if request.idempotency_key.as_deref()!=Some(&args.mutation_id){return Err(("conversation.personal.request_invalid",false));}
+            require_reply_support(app, scope, &target, args.reply_to_message_id.as_deref())?;
             let was_pending=pending.file(&args.mutation_id)?.is_some();
             let body=yichen_contracts::conversation_file_legacy_body(&args.text,&args.files).map_err(|_|("conversation.file_invalid",false))?;
-            let intent=pending.prepare_file(yichen_server::PersonalConversationFilePublishV1 {version:1,request:PersonalConversationPublish {
-                conversation_id:args.conversation_id,mutation_id:args.mutation_id,body,author:native_author(scope)},files:args.files},now)?;
+            let intent=pending.prepare_file(PersonalConversationFilePublishV1 {version:1,request:PersonalConversationPublish {
+                conversation_id:args.conversation_id,mutation_id:args.mutation_id,body,author:native_author(scope),
+                reply_to_message_id:args.reply_to_message_id},files:args.files},now)?;
             let lookup=yichen_contracts::ConversationFileReceiptArgumentsV1 {mutation_id:intent.request.mutation_id.clone(),
                 request_fingerprint:intent.request_fingerprint().map_err(|_|("conversation.file_invalid",false))?};
-            let mut receipt:yichen_server::PersonalConversationFileReceiptV1=call(app,scope,&target,"pdi.file_receipt_v1",&lookup,RemoteRequestEffect::ReadOnly,
+            let mut receipt:PersonalConversationFileReceiptV1=call(app,scope,&target,"pdi.file_receipt_v1",&lookup,RemoteRequestEffect::ReadOnly,
                 |store,principal,admission|store.personal_file_receipt(principal,admission,&lookup.mutation_id,&lookup.request_fingerprint,now))?;
-            if matches!(receipt,yichen_server::PersonalConversationFileReceiptV1::NotFound {..})&&!was_pending {
+            validate_file_receipt(&receipt, &lookup, Some(&intent))?;
+            if matches!(receipt,PersonalConversationFileReceiptV1::NotFound {..})&&!was_pending {
                 let prepare=yichen_contracts::PersonalConversationFilePrepareArgumentsV1 {conversation_id:intent.request.conversation_id.clone()};
                 let prepared:Result<yichen_contracts::ConversationFilePrepareResultV1,Failure>=call(app,scope,&target,"pdi.file_prepare_v1",&prepare,RemoteRequestEffect::ReadOnly,
                     |store,principal,admission|store.personal_file_prepare(principal,admission,&prepare.conversation_id,now));
                 if let Err(failure)=prepared {
-                    if failure==("conversation.files_target_unsupported",false){pending.reject_known_offline(&intent.request.mutation_id)?;}
+                    if failure==("conversation.files_target_unsupported",false){pending.discard_known_unpublished(&intent.request.mutation_id)?;}
                     return Err(failure);
                 }
                 crate::interconnect_runtime::conversation_files_native::prepare_human_files(app,scope,&request.workspace_id,
@@ -603,12 +694,15 @@ pub(crate) fn invoke(
                 receipt=match call(app,scope,&target,"pdi.file_publish_v1",&intent,RemoteRequestEffect::Mutation,
                     |store,principal,admission|store.personal_file_publish(principal,admission,&intent,now)) {
                     Ok(receipt)=>receipt,
-                    Err(("conversation.target_offline",false))=>{
-                        pending.reject_known_offline(&intent.request.mutation_id)?;
-                        return Err(("conversation.target_offline",false));
+                    Err(failure)=>{
+                        settle_definite_publish_rejection(&pending, &intent.request, failure)?;
+                        return Err(failure);
                     }
-                    Err(failure)=>return Err(failure),
                 };
+                validate_file_receipt(&receipt, &lookup, Some(&intent)).map_err(|(code, _)| (code, true))?;
+                if !matches!(receipt, PersonalConversationFileReceiptV1::Published { .. }) {
+                    return Err(("conversation.personal.result_invalid", true));
+                }
             }
             if pending.acknowledge_file(&receipt)? {
                 if let Err(code)=crate::interconnect_runtime::conversation_files_native::complete_human_file_publication(app,scope,&request.workspace_id,
@@ -621,6 +715,32 @@ pub(crate) fn invoke(
         "pdi.content_capabilities" => {
             arguments::<EmptyArguments>(&args)?;
             value(content_capabilities(app, scope, &target)?, false)?
+        }
+        "pdi.presentation_capabilities_v1" => {
+            arguments::<EmptyArguments>(&args)?;
+            value(presentation_capabilities(app, scope, &target)?, false)?
+        }
+        "pdi.presentation_history_v1" => {
+            let args: HistoryArguments = arguments(&args)?;
+            let history: PersonalConversationPresentationHistoryV1 = call(
+                app,
+                scope,
+                &target,
+                "pdi.presentation_history_v1",
+                &args,
+                RemoteRequestEffect::ReadOnly,
+                |store, principal, admission| {
+                    store.personal_presentation_history(
+                        principal, admission, &args.conversation_id, args.cursor.as_deref(), args.limit, now,
+                    )
+                },
+            )?;
+            // The device client already validated the authenticated remote page.
+            if target.is_local() {
+                history.validate_for(&args.conversation_id, args.cursor.as_deref(), args.limit)
+                    .map_err(|_| ("conversation.personal.result_invalid", false))?;
+            }
+            value(history, false)?
         }
         "pdi.content_history_v1" => {
             let args: HistoryArguments = arguments(&args)?;
@@ -645,6 +765,7 @@ pub(crate) fn invoke(
             if history.version != 1
                 || history.messages.iter().any(|entry| {
                     entry.message.conversation_id != args.conversation_id
+                        || entry.message.reply_to_message_id.is_some()
                         || entry.content.validate_message().is_err()
                         || entry.content.legacy_body() != entry.message.body
                 })
@@ -688,6 +809,7 @@ pub(crate) fn invoke(
             if request.idempotency_key.as_deref() != Some(args.mutation_id.as_str()) {
                 return Err(("conversation.personal.request_invalid", false));
             }
+            require_reply_support(app, scope, &target, args.reply_to_message_id.as_deref())?;
             let capabilities = content_capabilities(app, scope, &target)?;
             validate_content_budget(&args.content, &capabilities)?;
             validate_owned_content(
@@ -704,6 +826,7 @@ pub(crate) fn invoke(
                         mutation_id: args.mutation_id,
                         body: args.content.legacy_body(),
                         author: native_author(scope),
+                        reply_to_message_id: args.reply_to_message_id,
                     },
                     content: args.content,
                 },
@@ -745,7 +868,7 @@ pub(crate) fn invoke(
                         store.personal_content_publish(principal, admission, &intent, now)
                     },
                 ).or_else(|failure|{
-                    if failure==("conversation.target_offline",false){pending.reject_known_offline(&intent.request.mutation_id)?;}
+                    settle_definite_publish_rejection(&pending, &intent.request, failure)?;
                     Err(failure)
                 })?;
                 (published, true)
@@ -925,12 +1048,14 @@ pub(crate) fn invoke(
             if request.idempotency_key.as_deref() != Some(args.mutation_id.as_str()) {
                 return Err(("conversation.personal.request_invalid", false));
             }
+            require_reply_support(app, scope, &target, args.reply_to_message_id.as_deref())?;
             let intent = pending.prepare(
                 PersonalConversationPublish {
                     conversation_id: args.conversation_id,
                     mutation_id: args.mutation_id,
                     body: args.body,
                     author: native_author(scope),
+                    reply_to_message_id: args.reply_to_message_id,
                 },
                 now,
             )?;
@@ -966,7 +1091,7 @@ pub(crate) fn invoke(
                             store.personal_publish(principal, admission, &intent, now)
                         },
                     ).or_else(|failure|{
-                        if failure==("conversation.target_offline",false){pending.reject_known_offline(&intent.mutation_id)?;}
+                        settle_definite_publish_rejection(&pending, &intent, failure)?;
                         Err(failure)
                     })?,
                     true,
@@ -978,14 +1103,13 @@ pub(crate) fn invoke(
             } = &receipt
             {
                 if mutation_id != &intent.mutation_id
-                    || message.mutation_id.as_deref() != Some(intent.mutation_id.as_str())
-                    || message.conversation_id != intent.conversation_id
-                    || message.body != intent.body
-                    || message.author != intent.author
+                    || !intent.matches_message(message)
                 {
                     return Err(("conversation.personal.mutation_conflict", attempted));
                 }
                 let _ = pending.acknowledge_published(&receipt);
+            } else {
+                return Err(("conversation.personal.result_invalid", attempted));
             }
             value(receipt, true)?
         }
@@ -1254,6 +1378,7 @@ mod tests {
                 conversation_id: "1".repeat(32),
                 mutation_id: "2".repeat(32),
                 body: content.legacy_body(),
+                reply_to_message_id: None,
                 author: PersonalConversationAuthor {
                     actor_id: "4".repeat(64),
                     actor_kind: PersonalConversationActorKind::Human,
@@ -1304,6 +1429,8 @@ mod tests {
             "pdi.content_capabilities",
             "pdi.content_history_v1",
             "pdi.content_receipt_v1",
+            "pdi.presentation_capabilities_v1",
+            "pdi.presentation_history_v1",
         ] {
             let mut request: WorkspaceRemoteCapabilityInvokeRequest =
                 serde_json::from_value(json!({
@@ -1351,7 +1478,8 @@ mod tests {
 
     #[test]
     fn personal_content_receipt_checks_full_request_not_only_body_hash() {
-        let intent = content_intent();
+        let mut intent = content_intent();
+        intent.request.reply_to_message_id = Some("a".repeat(32));
         let fingerprint = pdi_relay_canonical_sha256(&intent).unwrap();
         let receipt = PersonalConversationContentReceiptV1::Published {
             version: 1,
@@ -1362,6 +1490,7 @@ mod tests {
                     message_id: "7".repeat(32),
                     mutation_id: Some(intent.request.mutation_id.clone()),
                     conversation_id: intent.request.conversation_id.clone(),
+                    reply_to_message_id: intent.request.reply_to_message_id.clone(),
                     body: intent.request.body.clone(),
                     created_at_ms: 1,
                     author: intent.request.author.clone(),
@@ -1382,6 +1511,7 @@ mod tests {
             "version",
             "fingerprint",
             "conversation",
+            "reply_to_message_id",
             "author",
             "part_id",
         ] {
@@ -1399,6 +1529,7 @@ mod tests {
                 "version" => *version = 2,
                 "fingerprint" => *request_fingerprint = "0".repeat(64),
                 "conversation" => message.message.conversation_id = "0".repeat(32),
+                "reply_to_message_id" => message.message.reply_to_message_id = Some("b".repeat(32)),
                 "author" => message.message.author.source_workspace_id = "0".repeat(32),
                 _ => {
                     let ConversationContentPartV1::Text { part_id, .. } =

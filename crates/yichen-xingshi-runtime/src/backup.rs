@@ -72,6 +72,7 @@ pub const XINGSHI_FORMAL_BACKUP_TABLES: &[&str] = &[
     "formal_memory_migration_candidates",
     "formal_memory_migration_sources",
     "temporary_knowledge_records",
+    "formal_knowledge_records",
     "social_organizations",
     "social_organization_memberships",
     "organizer_plans",
@@ -95,8 +96,8 @@ pub const XINGSHI_FORMAL_BACKUP_TABLES: &[&str] = &[
 ];
 
 /// RecoverySnapshot v2 is the only format this test runtime writes or restores.
-/// The only historical conversion is the exact v4 inline-memory layout into
-/// v5's independently bounded physical payload representation.
+/// Historical v4 inline memory is upgraded to the v5 payload layout. Pre-v7
+/// snapshots lack the formal knowledge table; pre-v8 snapshots lack custom fields.
 pub const XINGSHI_JSONL_BACKUP_SCHEMA_VERSION: u32 = 2;
 const XINGSHI_INCREMENTAL_BACKUP_SCHEMA_VERSION: u32 = 2;
 pub const MAX_XINGSHI_BACKUP_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -106,6 +107,14 @@ const MAX_XINGSHI_BACKUP_INLINE_ROW_BYTES: usize = 8 * 1024 * 1024;
 const XINGSHI_BACKUP_CHUNK_BYTES: usize = 6 * 1024 * 1024;
 const MAX_XINGSHI_BACKUP_KEY_BYTES: usize = 8 * 1024;
 const MAX_XINGSHI_BACKUP_TABLES: usize = XINGSHI_FORMAL_BACKUP_TABLES.len();
+const KNOWLEDGE_BACKUP_VERSION: u32 = 7;
+const KNOWLEDGE_EXTENSIONS_BACKUP_VERSION: u32 = 8;
+const FORMAL_KNOWLEDGE_TABLE: &str = "formal_knowledge_records";
+const TEMP_KNOWLEDGE_COLUMNS: [&str; 2] = ["title", "internalized_revision"];
+const KNOWLEDGE_EXTENSION_COLUMNS: [&str; 2] = ["custom_fields_json", "field_schema_snapshot_json"];
+const KNOWLEDGE_EXTENSION_CONSTRAINTS: [&str; 2] = [
+    "knowledge_custom_fields_check", "knowledge_field_schema_snapshot_check",
+];
 const INCREMENTAL_ANCHOR_TAIL_PAGE_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2146,8 +2155,8 @@ impl XingshiJsonlBackupService {
             "restore.table_inventory",
             None,
             None,
-            Some(u32::try_from(XINGSHI_FORMAL_BACKUP_TABLES.len()).unwrap_or(u32::MAX)),
-            current_backup_specs,
+            Some(u32::try_from(manifest.tables.len()).unwrap_or(u32::MAX)),
+            || backup_specs_for_version(manifest.postgres_migration_version),
         )?;
         let restore_spec_total = u32::try_from(restore_specs.len()).unwrap_or(u32::MAX);
         for (index, spec) in restore_specs.iter().enumerate() {
@@ -2192,7 +2201,7 @@ impl XingshiJsonlBackupService {
                         )? {
                             return Err(XingshiFormalError::new(XingshiFormalErrorKind::Conflict));
                         }
-                        for spec in &restore_specs {
+                        for spec in current_backup_specs()? {
                             if is_governance_backup_table(spec.table_name) && !restore_governance {
                                 continue;
                             }
@@ -2324,6 +2333,7 @@ impl XingshiJsonlBackupService {
                             restored_run_ids: &baseline_run_ids,
                             source_kind: RestoreSourceKind::Baseline,
                             source_id: &request.backup.backup_id,
+                            source_schema_version: manifest.postgres_migration_version,
                             restored_at_unix_ms: request.restored_at_unix_ms,
                         },
                         &mut baseline_error_counts,
@@ -2364,6 +2374,7 @@ impl XingshiJsonlBackupService {
                         &request.backup.workspace_id,
                         request.restored_at_unix_ms,
                         restore_governance,
+                        manifest.postgres_migration_version,
                         &mut incremental_error_counts,
                     )
                 },
@@ -2726,7 +2737,10 @@ impl XingshiJsonlBackupService {
         let source_key=format!("encrypted-reference:{}:{}:{}",request.source.package_id,request.source.material_id,request.source.record_index);
         transaction.batch_execute("SAVEPOINT xingshi_row_restore").map_err(backup_database)?;
         let applied=(||{
-            apply_restore_row(&mut transaction,&request.table_name,&metadata,"snapshot",&source.row,false)?;
+            apply_restore_row(
+                &mut transaction, &request.table_name, &metadata, "snapshot", &source.row, false,
+                XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION,
+            )?;
             let restored=load_current_row_for_restore(&mut transaction,&request.table_name,&metadata,&request.target_key)?.ok_or_else(backup_integrity)?;
             row_restore_row_sha256(&restored)
         })();
@@ -3264,6 +3278,13 @@ const BACKUP_SPECS: &[BackupTableSpec] = &[
                 ) data",
     },
     BackupTableSpec {
+        table_name: FORMAL_KNOWLEDGE_TABLE,
+        file_name: "formal_knowledge_records.jsonl",
+        query: "SELECT data.knowledge_id AS backup_key, row_to_json(data)::text AS payload
+                FROM yichen_xingshi.formal_knowledge_records AS data
+                WHERE workspace_id = $1 ORDER BY data.knowledge_id",
+    },
+    BackupTableSpec {
         table_name: "social_organizations",
         file_name: "social_organizations.jsonl",
         query: "SELECT data.organization_id AS backup_key, row_to_json(data)::text AS payload
@@ -3530,7 +3551,9 @@ fn row_restore_table_policy(table_name: &str) -> Option<RowRestoreTablePolicy> {
     ) {
         return Some(RowRestoreTablePolicy::RebuildRequired);
     }
-    if table_name != "restore_row_errors" && XINGSHI_FORMAL_BACKUP_TABLES.contains(&table_name) {
+    if !matches!(table_name, "restore_row_errors" | FORMAL_KNOWLEDGE_TABLE)
+        && XINGSHI_FORMAL_BACKUP_TABLES.contains(&table_name)
+    {
         return Some(RowRestoreTablePolicy::Authoritative);
     }
     None
@@ -3578,6 +3601,26 @@ fn current_backup_specs() -> Result<Vec<&'static BackupTableSpec>, XingshiFormal
                 .ok_or_else(backup_integrity)
         })
         .collect()
+}
+
+fn supported_backup_schema(version: u32) -> bool {
+    (4..=XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION).contains(&version)
+}
+
+fn includes_backup_table(version: u32, table: &str) -> bool {
+    version >= KNOWLEDGE_BACKUP_VERSION || table != FORMAL_KNOWLEDGE_TABLE
+}
+
+fn is_knowledge_table(table: &str) -> bool {
+    matches!(table, "temporary_knowledge_records" | FORMAL_KNOWLEDGE_TABLE)
+}
+
+fn backup_specs_for_version(version: u32) -> Result<Vec<&'static BackupTableSpec>, XingshiFormalError> {
+    if !supported_backup_schema(version) {
+        return Err(backup_integrity());
+    }
+    Ok(current_backup_specs()?.into_iter()
+        .filter(|spec| includes_backup_table(version, spec.table_name)).collect())
 }
 
 fn baseline_restore_application_order<'a>(
@@ -3648,10 +3691,7 @@ const V4_INLINE_MEMORY_INPUT_BACKUP_QUERY: &str = "SELECT jsonb_build_array(data
 fn backup_table_spec_fingerprint_for_memory_version_sha256(
     version: u32,
 ) -> Result<String, XingshiFormalError> {
-    if !matches!(version, 4 | 5 | XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION) {
-        return Err(backup_integrity());
-    }
-    let descriptors = current_backup_specs()?
+    let descriptors = backup_specs_for_version(version)?
         .into_iter()
         .map(|spec| {
             serde_json::json!({
@@ -3682,7 +3722,7 @@ fn postgres_schema_fingerprint_for_memory_version_sha256(
     client: &mut impl GenericClient,
     memory_version: u32,
 ) -> Result<String, XingshiFormalError> {
-    if !matches!(memory_version, 4 | 5 | XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION) {
+    if !supported_backup_schema(memory_version) {
         return Err(backup_integrity());
     }
     let migration_rows = client
@@ -3707,9 +3747,7 @@ fn postgres_schema_fingerprint_for_memory_version_sha256(
     }
     let schema_version = u32::try_from(migration_rows[0].get::<_, i32>("schema_version"))
         .map_err(|_| backup_integrity())?;
-    if !matches!(schema_version, 4 | 5 | XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION)
-        || schema_version < memory_version
-    {
+    if !supported_backup_schema(schema_version) || schema_version < memory_version {
         return Err(backup_integrity());
     }
     let migrations = migration_rows
@@ -3750,6 +3788,7 @@ fn postgres_schema_fingerprint_for_memory_version_sha256(
 
     let mut schema_tables = XINGSHI_FORMAL_BACKUP_TABLES
         .iter()
+        .filter(|table| includes_backup_table(memory_version, table))
         .map(|table| (*table).to_owned())
         .collect::<Vec<_>>();
     schema_tables.push("restore_receipts".to_owned());
@@ -3803,13 +3842,24 @@ fn postgres_schema_fingerprint_for_memory_version_sha256(
     let columns = column_rows
         .into_iter()
         .filter(|row| {
+            let relation: &str = row.get("relation_name");
+            let column: &str = row.get("column_name");
+            if memory_version < KNOWLEDGE_BACKUP_VERSION
+                && relation == "yichen_xingshi.temporary_knowledge_records"
+                && TEMP_KNOWLEDGE_COLUMNS.contains(&column)
+            {
+                return false;
+            }
+            if memory_version < KNOWLEDGE_EXTENSIONS_BACKUP_VERSION
+                && relation_to_logical.get(relation).is_some_and(|table| is_knowledge_table(table))
+                && KNOWLEDGE_EXTENSION_COLUMNS.contains(&column)
+            {
+                return false;
+            }
             memory_version != 4
-                || !matches!(
-                    (row.get::<_, String>("relation_name").as_str(),
-                     row.get::<_, String>("column_name").as_str()),
+                || !matches!((relation, column),
                     ("yichen_xingshi.formal_memory_records" | "yichen_xingshi.formal_memory_organizer_inputs",
-                     "payload_storage" | "payload_manifest_json" | "payload_write_fields")
-                )
+                     "payload_storage" | "payload_manifest_json" | "payload_write_fields"))
         })
         .map(|row| {
             let relation = row.get::<_, String>("relation_name");
@@ -3845,8 +3895,16 @@ fn postgres_schema_fingerprint_for_memory_version_sha256(
     let constraints = constraint_rows
         .into_iter()
         .filter(|row| {
+            let relation: &str = row.get("relation_name");
+            let constraint: &str = row.get("constraint_name");
+            if memory_version < KNOWLEDGE_EXTENSIONS_BACKUP_VERSION
+                && relation_to_logical.get(relation).is_some_and(|table| is_knowledge_table(table))
+                && KNOWLEDGE_EXTENSION_CONSTRAINTS.contains(&constraint)
+            {
+                return false;
+            }
             memory_version != 4
-                || !matches!(row.get::<_, String>("constraint_name").as_str(),
+                || !matches!(constraint,
                     "formal_memory_records_payload_storage_check" | "formal_memory_inputs_payload_storage_check")
         })
         .map(|row| {
@@ -3894,7 +3952,7 @@ fn postgres_schema_fingerprint_for_memory_version_sha256(
         let definition = row.get::<_, String>("definition");
         if relation == "yichen_xingshi.formal_memory_records"
             && index_name == CALIBRATION_HISTORY_START_INDEX_NAME
-            && schema_version == 6
+            && schema_version >= 6
         {
             if definition != CALIBRATION_HISTORY_START_INDEX_DEFINITION {
                 return Err(backup_integrity());
@@ -3910,7 +3968,7 @@ fn postgres_schema_fingerprint_for_memory_version_sha256(
             "definition": definition,
         }));
     }
-    if schema_version == 6 && calibration_index_count != 1 {
+    if schema_version >= 6 && calibration_index_count != 1 {
         return Err(backup_integrity());
     }
     let descriptor = serde_json::json!({
@@ -3957,7 +4015,7 @@ fn backup_source_reference_constraint_definition(
     }
     // Only the exact v6 relaxation is reversible for an older snapshot's hash.
     // A v6 ledger with stale or otherwise altered CHECKs remains invalid.
-    let expected = if schema_version == 6 {
+    let expected = if schema_version >= 6 {
         CALIBRATION_SOURCE_REFS_CHECK
     } else {
         PRECALIBRATION_SOURCE_REFS_CHECK
@@ -4341,10 +4399,10 @@ fn load_existing_restore_receipt(
     let restored_row_error_counts_json: String = row.get("restored_row_error_counts_json");
     let restored_row_error_counts: BTreeMap<String, u64> =
         serde_json::from_str(&restored_row_error_counts_json).map_err(|_| backup_integrity())?;
-    if restored_row_counts.len() != XINGSHI_FORMAL_BACKUP_TABLES.len()
+    if restored_row_counts.keys().any(|table| !XINGSHI_FORMAL_BACKUP_TABLES.contains(&table.as_str()))
         || XINGSHI_FORMAL_BACKUP_TABLES
             .iter()
-            .any(|table_name| !restored_row_counts.contains_key(*table_name))
+            .any(|table_name| *table_name != FORMAL_KNOWLEDGE_TABLE && !restored_row_counts.contains_key(*table_name))
         || restored_row_error_counts
             .keys()
             .any(|table_name| !is_known_backup_table(table_name))
@@ -4621,6 +4679,7 @@ fn restore_verified_backup_row(
             "snapshot",
             &source.row,
             false,
+            manifest.postgres_migration_version,
         )?;
         let restored = load_current_row_for_restore(
             &mut transaction,
@@ -5505,6 +5564,7 @@ struct RestoreTableContext<'a> {
     restored_run_ids: &'a BTreeSet<String>,
     source_kind: RestoreSourceKind,
     source_id: &'a str,
+    source_schema_version: u32,
     restored_at_unix_ms: u64,
 }
 
@@ -5521,6 +5581,7 @@ fn restore_table(
         restored_run_ids,
         source_kind,
         source_id,
+        source_schema_version,
         restored_at_unix_ms,
     } = context;
     if table_manifest.table_name != spec.table_name || table_manifest.file_name != spec.file_name {
@@ -5539,6 +5600,7 @@ fn restore_table(
             restored_run_ids,
             source_kind,
             source_id,
+            source_schema_version,
             "snapshot",
             restored_at_unix_ms,
             true,
@@ -5559,9 +5621,10 @@ fn apply_incremental_backup_segment(
     workspace_id: &str,
     restored_at_unix_ms: u64,
     restore_governance: bool,
+    source_schema_version: u32,
     row_error_counts: &mut BTreeMap<String, u64>,
 ) -> Result<(), XingshiFormalError> {
-    let backup_specs = current_backup_specs()?;
+    let backup_specs = backup_specs_for_version(source_schema_version)?;
     let metadata_by_table = backup_specs
         .iter()
         .map(|spec| {
@@ -5593,6 +5656,7 @@ fn apply_incremental_backup_segment(
             &no_baseline_run_constraints,
             RestoreSourceKind::Incremental,
             &segment.manifest.segment_id,
+            source_schema_version,
             &change.operation,
             restored_at_unix_ms,
             false,
@@ -5615,6 +5679,7 @@ fn restore_one_row_with_error_projection(
     restored_run_ids: &BTreeSet<String>,
     source_kind: RestoreSourceKind,
     source_id: &str,
+    source_schema_version: u32,
     operation: &str,
     restored_at_unix_ms: u64,
     strict_baseline_validation: bool,
@@ -5646,7 +5711,7 @@ fn restore_one_row_with_error_projection(
         } else {
             validate_incremental_restore_row(table_name, row, workspace_id)?;
         }
-        apply_restore_row(transaction, table_name, metadata, operation, row, true)
+        apply_restore_row(transaction, table_name, metadata, operation, row, true, source_schema_version)
     })();
     match restored {
         Err(error) if matches!(error.diagnostic_code(),
@@ -5861,8 +5926,29 @@ fn apply_restore_row(
     operation: &str,
     row: &serde_json::Value,
     workspace_restore: bool,
+    source_schema_version: u32,
 ) -> Result<(), XingshiFormalError> {
     let mut normalized = normalize_inline_memory_restore_row(table_name, metadata, row)?;
+    if table_name == "temporary_knowledge_records" && source_schema_version < KNOWLEDGE_BACKUP_VERSION {
+        let fields = normalized.to_mut().as_object_mut().ok_or_else(backup_integrity)?;
+        for column in TEMP_KNOWLEDGE_COLUMNS {
+            if fields.insert(column.to_owned(), serde_json::Value::Null).is_some() {
+                return Err(backup_integrity());
+            }
+        }
+    }
+    let legacy_knowledge_extensions = is_knowledge_table(table_name)
+        && source_schema_version < KNOWLEDGE_EXTENSIONS_BACKUP_VERSION;
+    if legacy_knowledge_extensions {
+        let fields = normalized.to_mut().as_object_mut().ok_or_else(backup_integrity)?;
+        for (column, default) in KNOWLEDGE_EXTENSION_COLUMNS.into_iter()
+            .zip([serde_json::json!({}), serde_json::json!([])])
+        {
+            if fields.insert(column.to_owned(), default).is_some() {
+                return Err(backup_integrity());
+            }
+        }
+    }
     if matches!(table_name, "formal_memory_records" | "formal_memory_organizer_inputs") {
         let fields = if table_name == "formal_memory_records" {
             serde_json::json!(["content", "context_json", "source_refs_json",
@@ -5952,6 +6038,9 @@ fn apply_restore_row(
                     metadata
                         .mutable_columns
                         .iter()
+                        // A precise repair from an older snapshot cannot replace fields it never held.
+                        .filter(|column| workspace_restore || !legacy_knowledge_extensions
+                            || !KNOWLEDGE_EXTENSION_COLUMNS.contains(&column.as_str()))
                         .map(|column| format!("{column} = EXCLUDED.{column}"))
                         .collect::<Vec<_>>()
                         .join(", ")
@@ -7401,15 +7490,9 @@ fn verify_manifest_layout(
     manifest: &XingshiBackupManifest,
 ) -> Result<(), XingshiFormalError> {
     require_plain_directory(directory)?;
-    let backup_specs = current_backup_specs()?;
-    let backup_tables = XINGSHI_FORMAL_BACKUP_TABLES;
+    let backup_specs = backup_specs_for_version(manifest.postgres_migration_version)?;
     if manifest.tables.len() != backup_specs.len()
-        || backup_specs.len() != backup_tables.len()
         || backup_specs.len() > MAX_XINGSHI_BACKUP_TABLES
-        || backup_specs
-            .iter()
-            .zip(backup_tables)
-            .any(|(spec, expected)| spec.table_name != *expected)
     {
         return Err(backup_integrity());
     }

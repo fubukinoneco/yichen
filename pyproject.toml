@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yichen-llm-core"
-version = "0.2.3"
+version = "0.2.4"
 description = "Xinghe Forge, the provider-independent LLM execution core for yichen"
 requires-python = ">=3.11"
 dependencies = [
@@ -21,7 +21,7 @@ dependencies = [
     "markdown-it-py==4.0.0",
     "PyYAML==6.0.3",
     "python-dateutil==2.9.0.post0",
-    "tzdata==2025.2",
+    "tzdata==2026.2",
 ]
 
 [project.optional-dependencies]
@@ -35,6 +35,14 @@ browser = [
 ]
 sidecar-build = [
   "pyinstaller==6.21.0",
+]
+note-conversion = [
+  "opencv-python-headless==4.13.0.92",
+  "resvg-py==0.5.0",
+  "PyMuPDF==1.26.7",
+  "reportlab==4.4.5",
+  "vtracer==1.0.0",
+  "pillow-heif==1.1.1",
 ]
 
 [tool.setuptools.packages.find]

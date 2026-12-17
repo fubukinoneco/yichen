@@ -1,4 +1,4 @@
-"""Authenticated local project distribution. Archive content is never a grant, plugin code or executable Skill."""
+"""Authenticated local project distribution. Archive content never grants execution or file access."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -11,15 +11,17 @@ from time import monotonic, time_ns
 from uuid import uuid4
 
 from core.yichen_llm_workbench.sidecar_protocol import SidecarHostGatewayError
+from . import project_archive_complete as complete
 from .contracts import FrameworkError
 from .engineering import _Root
 from .engineering_files import ProjectFiles, _stat_kind, comparison_path, pinned_root, safe_parts
-from .project_archive_codec import MAX_BYTES, MAX_MEMBERS, decode, encode, navigation, relative, require
+from .project_archive_codec import FORMAT_V2, MAX_BYTES, MAX_MEMBERS, decode, decode_contents, encode, navigation, relative, require
 from .storage import MutationRecord, ProjectDirectoryRecord, ProjectPluginBinding, ProjectRecord, digest
 from core.yichen_llm_workbench.v2.conversations.history import _signature
 
 BASE = "conversation.framework.project.plugin.archive."
-OPERATIONS = {BASE + op for op in ("preview_import", "preview_export", "import", "export", "inspect_skill")}
+READ_ONLY = frozenset(BASE + op for op in ("preview_import", "preview_export", "inspect_skill"))
+OPERATIONS = READ_ONLY | {BASE + "import", BASE + "export"}
 
 
 def import_receipt(host, project):
@@ -48,11 +50,11 @@ def validate(kind, data):
     owner.validate(kind, data)
 
 
-def description(nav, sizes, token):
-    return {"status": "preview", "preview_ref": token, "name": nav["name"], "purpose": nav["purpose"],
+def description(nav, sizes, token, **extra):
+    return {"status": "preview", "preview_ref": token, "format": nav["format"], "name": nav["name"], "purpose": nav["purpose"],
             "roots": [{"slot": f"root-{i}", "label": f"目录 {i}"} for i in range(1, nav["root_count"]+1)],
             "parts": {key: {"present": size is not None, "size_bytes": size} for key, size in sizes.items()},
-            "presentations": {"plugin": True, "component": True}}
+            "presentations": {"plugin": True, "component": True}, **extra}
 
 
 def checked_file(path, limit):
@@ -89,7 +91,7 @@ class ProjectArchive:
         try:
             return self.host._native_request("project.archive." + operation, payload, timeout=90.0)
         except SidecarHostGatewayError as error:
-            if operation in {"open", "save", "parent", "bind", "confirm"}:
+            if operation in {"open", "save", "parent", "bind", "confirm", "skill_open"}:
                 if error.code == "sidecar.host_request_timed_out":
                     raise FrameworkError("project_plugin_archive_dialog_timed_out") from error
                 if error.code == "conversation.framework.project_plugin_archive_dialog_busy":
@@ -180,6 +182,7 @@ class ProjectArchive:
                     return result
             if op.startswith("preview_"):
                 current()
+                extra = {}
                 if op == "preview_import":
                     require(not payload)
                     path = self.pick("open")
@@ -187,9 +190,13 @@ class ProjectArchive:
                         return {"status":"cancelled"}
                     require(path.suffix.lower() == ".zip")
                     raw = checked_file(path, MAX_BYTES)
-                    nav, files = decode(raw, validate)
+                    contents = decode_contents(raw, validate)
+                    nav, files = contents.nav, contents.files
                     sizes = {k:len(files[k+".json"]) if k+".json" in files else None for k in ("skill","chats")}
                     sizes["folders"] = sum(len(b) for n,b in files.items() if n.startswith("folders/")) if nav["folders"] else None
+                    if nav["format"] == FORMAT_V2:
+                        sizes.update(complete.material_sizes(nav, files))
+                        extra = complete.describe(self.host, nav, files, contents.skills)
                     state = files, sha256(raw).hexdigest()
                 else:
                     require(payload.keys() == {"project_id","expected_revision"} and type(payload["expected_revision"]) is int)
@@ -197,8 +204,13 @@ class ProjectArchive:
                         project = self.project(actor, payload["project_id"], payload["expected_revision"])
                         binding = project.project_plugin
                         nav = navigation(binding.name or project.title, binding.purpose or "", len(project.directory_grants()), False)
+                        material = complete.capture(self.host, actor, project, nav, archive_receipt=import_receipt(self.host, project))
                         owner = materials()
-                        sizes = owner.inspect(self.host, actor, project) if owner else {"skill":None,"chats":None}
+                        sizes = owner.inspect(self.host, actor, project, legacy_skill=material is None) if owner else {"skill":None,"chats":None}
+                        if material is not None:
+                            nav, captured = material
+                            sizes.update(complete.material_sizes(nav, captured))
+                            extra = complete.describe(self.host, nav, captured, complete.inspect(nav, captured))
                         try:
                             sizes["folders"], _ = self.trees(actor, project, False)
                         except (OSError, ValueError, RuntimeError):
@@ -212,17 +224,28 @@ class ProjectArchive:
                     self.previews.pop(next(iter(self.previews)))
                 token = uuid4().hex
                 self.previews[token] = (monotonic()+600, actor, op, nav, sizes, state)
-                return description(nav, sizes, token)
+                return description(nav, sizes, token, **extra)
             require(type(payload.get("preview_ref")) is str)
             entry = self.previews.pop(payload["preview_ref"], None)
             require(entry and entry[2] == "preview_"+op)
             _, _, _, nav, sizes, state = entry
             if op == "export":
-                keys = {"include_"+k for k in sizes}
-                require(payload.keys() == {"preview_ref", *keys} and all(type(payload[k]) is bool for k in keys))
-                selected = {k for k in sizes if payload["include_"+k]}
+                version_two = nav["format"] == FORMAT_V2
+                required = {k for k in ("skill", "pages") if version_two and sizes[k] is not None}
+                keys = {"include_"+k for k in ("skill", "chats", "folders", "pages")}
+                necessary = {"preview_ref", "include_chats", "include_folders"}
+                if not version_two:
+                    necessary.add("include_skill")
+                require(necessary <= payload.keys() <= {"preview_ref", *keys}
+                        and all(type(payload[k]) is bool for k in keys & payload.keys()))
+                selected = {k for k in ("skill", "chats", "folders", "pages") if payload.get("include_"+k, k in required)}
+                if not required <= selected:
+                    raise FrameworkError("project_plugin_archive_complete_selection_required")
+                require(selected <= sizes.keys())
                 require(all(sizes[k] is not None for k in selected))
-                text = "导出：" + nav["name"] + "\n" + "、".join({"skill":"Skill 原文","folders":"所有授权目录的文件","chats":"私人聊天原文"}[k] for k in sorted(selected))
+                labels = {"skill": "已绑定 Skill 的完整原包" if version_two else "旧版导航 Skill 文本",
+                          "pages": "项目页面与随包资源", "folders": "所有授权目录的文件", "chats": "私人聊天原文"}
+                text = "导出：" + nav["name"] + "\n" + "、".join(labels[k] for k in sorted(selected))
                 if self.native("confirm", message=text) != {"approved":True}:
                     return {"status":"cancelled"}
                 target = self.pick("save")
@@ -232,10 +255,15 @@ class ProjectArchive:
                 current()
                 with self.host._guard:
                     project = self.project(actor, *state)
+                    material = complete.capture(self.host, actor, project, nav, archive_receipt=import_receipt(self.host, project))
+                    if (material[0] if material else None) != (nav if version_two else None):
+                        raise FrameworkError("project_plugin_archive_preview_changed")
                     size, files = self.trees(actor, project, True) if "folders" in selected else (0,{})
                     if "folders" in selected:
                         require(size == sizes["folders"])
-                    for k in selected - {"folders"}:
+                    if material is not None:
+                        files.update(material[1])
+                    for k in selected - required - {"folders"}:
                         data = materials().capture(self.host, actor, project, k)
                         validate(k, data)
                         require(len(data) == sizes[k])
@@ -260,6 +288,15 @@ class ProjectArchive:
         if marker.state == "done":
             return answer
         require(marker.state == "preparing" and marker.response.get("phase") == "agents")
+        opened = self.publish_staged_chats(actor, current, marker)
+        done = marker.model_copy(update={"state":"done","response":{
+            k:v for k,v in marker.response.items() if k in {"plugin_id","draft"}}})
+        host._catalog.commit(sessions={**state.sessions,**opened},mutations={**state.mutations,key:done})
+        return answer
+
+    def publish_staged_chats(self, actor, current, marker):
+        host = self.host
+        state = host._catalog.state
         rows = {cid:state.sessions[cid] for cid in marker.response["sessions"] if cid in state.sessions}
         require(len(rows) == len(marker.response["sessions"])
                 and digest({k:v.model_dump(mode="json") for k,v in rows.items()}) == marker.response["session_pin"])
@@ -268,21 +305,23 @@ class ProjectArchive:
         require(opened.keys() == rows.keys() and all(opened[k] == row.model_copy(update={"state":"open"})
                 for k,row in rows.items()) and host._catalog.state is state)
         current()
-        done = marker.model_copy(update={"state":"done","response":{
-            k:v for k,v in marker.response.items() if k in {"plugin_id","draft"}}})
-        host._catalog.commit(sessions={**state.sessions,**opened},mutations={**state.mutations,key:done})
-        return answer
+        return opened
 
     def install(self, actor, current, nav, files, archive_sha, destination):
         require(destination in (("default","choose") if nav["folders"] else ("bind",)))
         host = self.host
-        key = digest(["project.plugin.archive.import.v1", actor.workspace_id,actor.subject_id,archive_sha])
+        version_two = nav["format"] == FORMAT_V2
+        inputs = complete.skill_inputs(nav, files) if version_two else ()
+        key = digest(["project.plugin.archive.import.v2" if version_two else "project.plugin.archive.import.v1",
+                      actor.workspace_id, actor.subject_id, archive_sha])
         has_chats = "chats.json" in files
         with host._guard:
             current()
             marker = host._catalog.state.mutations.get(key)
             if marker is not None:
                 require(marker.operation == BASE+"import" and marker.request_sha256 == archive_sha)
+                if version_two:
+                    return complete.prior_import(host, actor, current, key, marker, nav, files)
                 if marker.state == "preparing" and marker.response.get("phase") == "files":
                     # An interrupted copy is not a receipt and not safe to replay.
                     raise FrameworkError("project_plugin_archive_partial_retained")
@@ -290,6 +329,9 @@ class ProjectArchive:
                     if marker.state == "preparing" and self.native("confirm",message="继续恢复上次未完成的项目聊天导入？不会重复复制目录。") != {"approved":True}:
                         return {"status":"cancelled"}
                     return self.finish_staged(actor,current,key,marker)
+            blocked = complete.capacity(host, inputs)
+            if blocked is not None:
+                return blocked
         pid, plugin_id = uuid4().hex, uuid4().hex
         refs = [pid] + [uuid4().hex for _ in range(nav["root_count"]-1)]
         paths, picked = [], []
@@ -316,18 +358,29 @@ class ProjectArchive:
                 base = host.directory_authority.root / "workspaces"
                 paths = [base / ref for ref in refs]
         listing = "\n".join(str(path) for path in paths)
-        message = ("导入未验证的项目插件："+nav["name"]+"\n不会运行、注册 Skill 或继承授权。\n" +
-                   ("绑定现有目录（不修改文件）：" if destination=="bind" else "仅新建目录：")+"\n"+listing)
+        if version_two:
+            summary = (f"导入项目插件：{nav['name']}\n登记并绑定 {len(inputs)} 个完整 Skill，保存 {len(nav['pages'])} 个离线页面。"
+                       "\n不会运行 Skill、系统程序或授予 Skill 目录访问，也不继承其他授权。\n")
+        else:
+            summary = "导入未验证的项目插件："+nav["name"]+"\n不会运行、注册 Skill 或继承授权。\n"
+        heading = "绑定本机目录（首项为主目录，不修改文件）：" if destination == "bind" else "仅新建目录："
+        message = summary + heading + "\n" + listing
         require(len(message.encode()) <= 4096)
         if self.native("confirm", message=message) != {"approved":True}:
             return {"status":"cancelled"}
         current()
         effects = False
+        phase = "files"
         with host._guard:
             try:
                 host._open()
+                blocked = complete.capacity(host, inputs)
+                if blocked is not None:
+                    return blocked
+                info = (complete.intent(nav, phase=phase, plugin_id=plugin_id) if version_two
+                        else {"phase": phase, "plugin_id": plugin_id})
                 marker = MutationRecord(operation=BASE+"import",request_sha256=archive_sha,project_id=pid,
-                    state="preparing",response={"phase":"files","plugin_id":plugin_id})
+                    state="preparing",response=info)
                 host._catalog.commit(mutations={**host._catalog.state.mutations,key:marker})
                 effects = True
                 if destination == "choose":
@@ -394,20 +447,44 @@ class ProjectArchive:
                                 and not child.directory_grants() for child in children.values())
                         and all(s.state == "preparing" and s.project_id in {pid,*children} and s.owner_id == actor.subject_id and not s.grants
                                 and not s.additional_directories for s in sessions.values()))
+                if version_two and nav["pages"]:
+                    phase = "pages"
+                    complete.install_pages(host, actor, project, nav, files, current)
                 current()
                 changes = {"projects":{**host._catalog.state.projects,pid:project,**children},
                            "sessions":{**host._catalog.state.sessions,**sessions}}
-                if has_chats:
+                if version_two:
+                    phase = "agents" if has_chats else "skills" if inputs else "done"
+                    info = {**info, "phase": phase}
+                    if has_chats:
+                        info.update(sessions=list(sessions), session_pin=digest({k:v.model_dump(mode="json") for k,v in sessions.items()}))
+                    if inputs:
+                        info["project_pin"] = digest(project.model_dump(mode="json"))
+                    marker = marker.model_copy(update={"state": "done" if phase == "done" else "preparing", "response":info})
+                elif has_chats:
                     marker = marker.model_copy(update={"response":{"phase":"agents","plugin_id":plugin_id,"draft":draft,
                         "sessions":list(sessions),"session_pin":digest({k:v.model_dump(mode="json") for k,v in sessions.items()})}})
                 else:
                     marker = marker.model_copy(update={"state":"done","response":{"plugin_id":plugin_id,"draft":draft}})
                 changes["mutations"] = {**host._catalog.state.mutations,key:marker}
                 host._catalog.commit(**changes)
+                if version_two:
+                    if has_chats:
+                        opened = self.publish_staged_chats(actor, current, marker)
+                        stage = host._catalog.state
+                        phase = "skills" if inputs else "done"
+                        info = {k: v for k, v in info.items() if k not in {"sessions", "session_pin"}}
+                        marker = marker.model_copy(update={"state": "preparing" if inputs else "done", "response": {**info, "phase": phase}})
+                        host._catalog.commit(sessions={**stage.sessions, **opened}, mutations={**stage.mutations, key: marker})
+                    if inputs:
+                        return complete.complete_skills(host, actor, current, key, marker, project, nav, files)
+                    return complete.success(project, nav)
                 if has_chats:
                     return self.finish_staged(actor,current,key,marker)
             except (OSError, RuntimeError, ValueError) as err:
                 # A save may be uncertain. Never roll back by recursively deleting a user directory.
+                if version_two and (effects or getattr(err, "code", None) == "conversation.framework.storage_result_unknown"):
+                    return complete.problem("unknown", phase, "partial_retained")
                 if effects:
                     raise FrameworkError("project_plugin_archive_partial_retained") from err
                 raise

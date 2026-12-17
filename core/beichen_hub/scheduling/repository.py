@@ -34,7 +34,7 @@ class SQLiteScheduleRepository:
         self._codec = codec
 
     def create(self, task: ScheduledTask) -> ScheduledTask:
-        encoded = self._codec.encode(task.model_dump(mode="json"))
+        encoded = self._encode_task(task)
         try:
             with self._database.transaction() as connection:
                 connection.execute(
@@ -116,7 +116,12 @@ class SQLiteScheduleRepository:
     def cancel(self, schedule_id: ScheduleId) -> ScheduledTask:
         with self._database.transaction() as connection:
             task = self._get_task(connection, schedule_id)
-            if task.status != ScheduleStatus.ACTIVE:
+            revokes_live_registration = (
+                task.registered_authority is not None
+                and task.status == ScheduleStatus.COMPLETED
+                and self._has_in_flight(connection, schedule_id)
+            )
+            if task.status != ScheduleStatus.ACTIVE and not revokes_live_registration:
                 return task
             updated = ScheduledTask.model_validate(
                 task.model_copy(
@@ -138,26 +143,30 @@ class SQLiteScheduleRepository:
                     HUB_SCHEDULE_CONFLICT,
                     "The schedule changed before this update was committed.",
                 )
-            in_flight = connection.execute(
-                """
-                SELECT 1 FROM schedule_occurrences
-                WHERE schedule_id = ? AND status IN (?, ?, ?)
-                LIMIT 1
-                """,
-                (
-                    task.schedule_id,
-                    ScheduleOccurrenceStatus.CLAIMED.value,
-                    ScheduleOccurrenceStatus.SUBMITTED.value,
-                    ScheduleOccurrenceStatus.COALESCED.value,
-                ),
-            ).fetchone()
-            if in_flight is not None:
+            if stored.registered_authority is not None or task.registered_authority is not None:
+                raise HubRuntimeError(
+                    HUB_SCHEDULE_CONFLICT,
+                    "A registered plan cannot be edited. Stop it and obtain new approval for a replacement plan.",
+                )
+            if self._has_in_flight(connection, task.schedule_id):
                 raise HubRuntimeError(
                     HUB_SCHEDULE_CONFLICT,
                     "The schedule cannot be changed while an occurrence is in flight.",
                 )
             self._update_task(connection, task)
         return task
+
+    @staticmethod
+    def _has_in_flight(connection, schedule_id: ScheduleId) -> bool:
+        return connection.execute(
+            "SELECT 1 FROM schedule_occurrences WHERE schedule_id = ? AND status IN (?, ?, ?) LIMIT 1",
+            (
+                schedule_id,
+                ScheduleOccurrenceStatus.CLAIMED.value,
+                ScheduleOccurrenceStatus.SUBMITTED.value,
+                ScheduleOccurrenceStatus.COALESCED.value,
+            ),
+        ).fetchone() is not None
 
     def delete(self, schedule_id: ScheduleId) -> ScheduledTask:
         with self._database.transaction() as connection:
@@ -537,6 +546,12 @@ class SQLiteScheduleRepository:
             )
         ]
 
+    def get_occurrence(self, occurrence_key: str) -> ScheduleOccurrence | None:
+        row = self._database.read_one(
+            "SELECT * FROM schedule_occurrences WHERE occurrence_key = ?", (occurrence_key,),
+        )
+        return ScheduleOccurrence.model_validate(self._decode_payload(row)) if row is not None else None
+
     def latest_occurrences(
         self, schedule_ids: list[ScheduleId] | None = None
     ) -> dict[ScheduleId, ScheduleOccurrence]:
@@ -856,7 +871,7 @@ class SQLiteScheduleRepository:
         return ScheduleOccurrence.model_validate(self._decode_payload(row))
 
     def _update_task(self, connection, task: ScheduledTask) -> None:
-        encoded = self._codec.encode(task.model_dump(mode="json"))
+        encoded = self._encode_task(task)
         connection.execute(
             """
             UPDATE scheduled_tasks SET
@@ -960,6 +975,11 @@ class SQLiteScheduleRepository:
 
     def _decode_task(self, row) -> ScheduledTask:
         return ScheduledTask.model_validate(self._decode_payload(row))
+
+    def _encode_task(self, task: ScheduledTask):
+        # Unregistered plans keep the old strict payload shape, including nulls.
+        exclude = {"registered_authority"} if task.registered_authority is None else None
+        return self._codec.encode(task.model_dump(mode="json", exclude=exclude))
 
     def _decode_payload(self, row):
         return self._codec.decode(

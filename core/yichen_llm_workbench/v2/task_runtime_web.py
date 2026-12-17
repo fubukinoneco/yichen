@@ -7,7 +7,10 @@ from __future__ import annotations
 
 import threading
 import time
+import weakref
 from dataclasses import dataclass
+
+from core.web_search.research_policy import SearchPageNotice, SearchPages
 
 from .artifacts import ArtifactEncoding
 from .contracts import ErrorEnvelope, ToolAttemptState, ToolExecutionDisposition
@@ -20,8 +23,14 @@ from .task_runtime_web_body import (
 from .tools.descriptors import canonical_tool_sha256
 from .tools.execution_context import ToolExecutionContextError, ToolExecutionCancelled
 from .tools.tool_attempt_records import ToolBackendOutcome
-from .tools.web import WEB_SEARCH_DESCRIPTOR_REF, WEB_OPEN_DESCRIPTOR_REF, WebToolExecutionBackend
-from ..search import _claim_v2_web_search_service, _release_v2_web_search_service
+from .tools.web import (
+    WEB_SEARCH_DESCRIPTOR_REF, WEB_OPEN_DESCRIPTOR_REF, WebToolExecutionBackend,
+    _search_correction, _search_page_payload, _search_success_spec,
+)
+from ..search import (
+    WebSearchDeclarationError, _claim_v2_web_search_service, _normalized_research_query,
+    _release_v2_web_search_service,
+)
 from ..web_open import _claim_v2_web_open_service, _release_v2_web_open_service
 
 
@@ -82,13 +91,18 @@ class CurrentWebMeasurements:
     def complete_open_policy_call(self, subcall_ref, **values):
         self._complete(subcall_ref, **values)
 
+    def record_search_snapshot_read(self, snapshot_id, page, *, elapsed_ms):
+        ref = self._begin("search_snapshot_read", f"{snapshot_id}:{page}")
+        self._complete(ref, elapsed_ms=elapsed_ms, success=True, error_code=None)
+
     def snapshot(self):
         with self._lock:
             facts = tuple(dict(ref=ref, **vars(call)) for ref, call in self._calls.items())
         elapsed = (BudgetMeasurement.known(sum(item["elapsed_ms"] for item in facts))
                    if all(item["elapsed_ms"] is not None for item in facts) else BudgetMeasurement.unknown())
         usage = MeasuredBudgetVector.known_zero(
-            tool_cost_units=len(facts), site_rate_units=len(facts),
+            tool_cost_units=len(facts),
+            site_rate_units=sum(item["kind"] != "search_snapshot_read" for item in facts),
             search_queries=sum(item["kind"] in {"search_provider", "search_page_get"} for item in facts),
             page_reads=sum(item["kind"] in {"page_get", "search_page_get"} for item in facts),
         ).model_copy(update={"wall_time_ms": elapsed, "active_time_ms": elapsed})
@@ -112,6 +126,7 @@ class CurrentWebToolBackend:
         self._clock = runtime._clock
         self._pending = {}
         self._pending_specs = {}
+        self._search_pages = SearchPages() if self.descriptor_ref == WEB_SEARCH_DESCRIPTOR_REF else None
 
     def verify_backend_identity(self, *, descriptor, backend):
         runtime = self._runtime_identity_authority
@@ -133,8 +148,11 @@ class CurrentWebToolBackend:
         recorder = CurrentWebMeasurements()
         self._pending[(request.execution_id, request.attempt_ref)] = recorder
         try:
-            method = self._execute_search if self.descriptor_ref == WEB_SEARCH_DESCRIPTOR_REF else self._execute_open
-            spec = method(request, recorder=recorder, control=context.execution_control(), _dispatch_capability=context)
+            if self.descriptor_ref == WEB_SEARCH_DESCRIPTOR_REF:
+                spec = self._execute_current_search(request, context, recorder)
+            else:
+                spec = self._execute_open(request, recorder=recorder, control=context.execution_control(),
+                                          _dispatch_capability=context)
         except ToolExecutionCancelled:
             spec = self._failure_spec(request, code=ToolExecutionCancelled.code, state=ToolAttemptState.CANCELLED)
         except Exception:
@@ -148,6 +166,49 @@ class CurrentWebToolBackend:
             spec = self._interactive_open(request, context, recorder, spec)
         self._pending_specs[(request.execution_id, request.attempt_ref)] = spec
         return self._outcome(request, recorder, spec)
+
+    def _execute_current_search(self, request, context, recorder):
+        # Runtime-wide backend; use the verified live owner, not a model field
+        # or a reusable execution ID, as the temporary snapshot key.
+        scope = weakref.ref(context.cancellation.owner)
+        arguments = request.arguments
+        interactive = self._runtime_identity_authority._is_interactive_tool_scope(request)
+        if "snapshot_id" not in arguments and "page" not in arguments:
+            spec = self._execute_search(request, recorder=recorder, control=context.execution_control(),
+                                        _dispatch_capability=context, pages=self._search_pages, page_scope=scope)
+        else:
+            keys = {"snapshot_id", "page"}
+            allowed = keys | {"query"}
+            required = allowed if interactive else keys
+            if not required <= arguments.keys() <= allowed:
+                return self._failure_spec(request, code="llm.web_search.request_invalid",
+                    correction=_search_correction("snapshot_id", "invalid_page_request"))
+            snapshot_id, page = arguments["snapshot_id"], arguments["page"]
+            started = time.monotonic_ns()
+            try:
+                result = self._search_pages.read(scope, snapshot_id, page)
+            except SearchPageNotice as notice:
+                return self._failure_spec(request, code=notice.code, feedback=notice.feedback)
+            if "query" in arguments:
+                try:
+                    echoed = _normalized_research_query(arguments["query"], field="query")
+                except WebSearchDeclarationError:
+                    echoed = None
+                if echoed != result["metadata"]["query"]:
+                    return self._failure_spec(request, code="llm.web_search.request_invalid",
+                        correction=_search_correction("query", "snapshot_query_mismatch"))
+            recorder.record_search_snapshot_read(snapshot_id, page, elapsed_ms=(time.monotonic_ns() - started + 999_999) // 1_000_000)
+            context.raise_if_cancelled()
+            spec = _search_success_spec(_search_page_payload(result))
+        payload = spec["payload"]
+        if (pagination := payload.get("pagination")) and pagination["has_next"]:
+            next_call = {"snapshot_id": pagination["snapshot_id"], "page": pagination["page"] + 1}
+            if interactive:
+                # Interactive's existing public-search policy requires the
+                # original query even though this call reads no network.
+                next_call["query"] = payload["query"]
+            pagination["next_call"] = next_call
+        return spec
 
     def _interactive_open(self, request, context, recorder, spec):
         runtime = self._runtime_identity_authority

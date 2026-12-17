@@ -49,14 +49,16 @@ pub fn handle_switch(
     if request.command != WORKSPACE_SWITCH_COMMAND {
         return Err("desktop.invalid_command_name");
     }
-    let local_workspace_id = identity
-        .authenticated_workspace_id()?
+    let scope = identity
+        .authenticated_interconnect_scope()?
         .ok_or("identity.authentication_required")?;
     request
         .payload
         .validate()
         .map_err(|_| "workspace.switch_request_invalid")?;
-    let result = workspaces.switch(&local_workspace_id, &request.payload.workspace_id)?;
+    let result = identity.with_current_interconnect_scope(&scope, |profile| {
+        workspaces.switch(profile.personal_workspace_id(), &request.payload.workspace_id)
+    })?;
     let trace = request
         .trace
         .child(ipc::random_hex(8)?)

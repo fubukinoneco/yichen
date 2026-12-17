@@ -30,6 +30,7 @@ from core.yichen_llm_workbench.v2.plugins.page import project_page
 from core.yichen_llm_workbench.v2.prompting import AgentRole, PromptContributionScope, PromptContributionSnapshot, PromptMode
 
 from .contracts import FrameworkActor, FrameworkError
+from core.shared.official_cli_wire import OFFICIAL_CLI_PLUGIN_ID
 from .plugin_delivery import PluginRepositoryArchiveReceiver
 from .plugin_directories import PluginDataDirectories
 from .plugin_pages import InteractivePluginPages
@@ -53,6 +54,15 @@ _MAX_PREVIEWS = 4
 _SKILL_INDEX_LIMIT = 16
 _MAX_SKILL_TEXT_BYTES = 4096
 _MAX_PROMPT_SNAPSHOT_INPUTS = 128
+_OFFICIAL_CLI_VERSION = "1.0.0"
+# Host-owned settings launchers are listed alongside ordinary packages, not lent as package material.
+_OFFICIAL_CLI_ENTRY = PluginEntry(
+    plugin_id=OFFICIAL_CLI_PLUGIN_ID, version=_OFFICIAL_CLI_VERSION,
+    package_digest=digest([OFFICIAL_CLI_PLUGIN_ID, _OFFICIAL_CLI_VERSION]),
+    display_name="官方 CLI 智能体", description="Codex、Antigravity、Claude Code",
+    enabled=True, has_page=False, skill_count=0, tool_package_count=0, mcp_count=0,
+    conversation_contribution_count=0, install_source="built_in",
+)
 
 
 @dataclass(slots=True, eq=False, weakref_slot=True)
@@ -650,12 +660,15 @@ class PluginConversationPort:
                         plugins = [self._projection(actor, row, state=state)
                                    for row in sorted(state.entries.values(), key=lambda row: row.plugin_id)
                                    if actor.core_admin or row.enabled]
+                        native_management = actor.core_admin and self._native_requirements.get() is not None
+                        if native_management and OFFICIAL_CLI_PLUGIN_ID not in state.entries:
+                            plugins.insert(0, _OFFICIAL_CLI_ENTRY.projection())
                         if self._owner._actor() != actor:
                             raise FrameworkError("plugin_access_denied")
                         return {"revision": state.revision, "can_manage": actor.core_admin,
                             "cleanup_pending": bool(state.garbage),
                             "plugins": plugins,
-                            **({"can_create_generic": True} if actor.core_admin and self._native_requirements.get() is not None else {})}
+                            **({"can_create_generic": True} if native_management else {})}
                     row = state.entries.get(request.plugin_id)
                     if row is None or (not actor.core_admin and not row.enabled):
                         raise FrameworkError("plugin_not_found")
@@ -783,6 +796,8 @@ class PluginConversationPort:
 
     def _put_preview(self, actor: FrameworkActor, request_id: str, package: PluginPackage | None, *,
                      repository: tuple[str, str] | None = None, builtin: bool = False) -> dict:
+        if package is not None and package.manifest.plugin_id == OFFICIAL_CLI_PLUGIN_ID:
+            raise FrameworkError("plugin_exists")
         state = self._state(actor)
         self._trim_previews()
         key = digest([actor.workspace_id, actor.subject_id, request_id,

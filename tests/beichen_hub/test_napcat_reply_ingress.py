@@ -13,6 +13,7 @@ import pytest
 
 from core.beichen_hub.connectors import NapCatQQConnector, NapCatSettingsStore, OneBotReverseWebSocketServer
 from core.beichen_hub.connectors import onebot_server
+from core.beichen_hub.connectors.napcat_reply import QQ_REPLY_IMAGE_PROOF
 from core.beichen_hub.contracts import (
     AttachmentContentPart, HubRunStatus, StructuredContentPart, SubmissionResult, new_run_id,
 )
@@ -333,7 +334,7 @@ def test_quote_text_and_segment_budgets_mark_a_partial_read(tmp_path):
     asyncio.run(run())
 
 
-def test_quote_media_retains_tool_identity_but_no_untrusted_url_fetch(tmp_path):
+def test_quote_media_requires_current_image_receipt_and_never_fetches_untrusted_url(tmp_path):
     async def run():
         server, submitted = make_server(tmp_path)
         socket = Socket(server, {
@@ -352,11 +353,23 @@ def test_quote_media_retains_tool_identity_but_no_untrusted_url_fetch(tmp_path):
         locator, = part.attachment.locators
         assert Path(locator.value).is_relative_to(tmp_path / "artifacts")
         assert Path(locator.value).read_bytes() == base64.b64decode(PNG)
-        prompt = CurrentContentAdapter().to_projected_user_message(_projection(inbound), source_event=inbound)
-        assert not any(p.type == "image" for p in prompt.content)
+        adapter = CurrentContentAdapter()
+        prompt = adapter.to_projected_user_message(_projection(inbound), source_event=inbound)
+        image, = [p for p in prompt.content if p.type == "image"]
+        assert image.media.asset_id == part.attachment.attachment_id
+        assert image.media.metadata[QQ_REPLY_IMAGE_PROOF] == str(inbound.event_id)
         rendered = "\n".join(p.text or "" for p in prompt.content)
-        assert "BEICHEN_QUOTED_ATTACHMENT" in rendered and part.attachment.attachment_id in rendered
+        assert "BEICHEN_QUOTED_ATTACHMENT" not in rendered and part.attachment.attachment_id in rendered
         assert "127.0.0.1" not in rendered and PNG not in rendered and locator.value not in rendered
+
+        unsealed = part.attachment.model_copy(update={"metadata": {}})
+        old_event = inbound.model_copy(update={"payload": inbound.payload.model_copy(update={"content": [
+            item.model_copy(update={"attachment": unsealed}) if item is part else item
+            for item in inbound.payload.content
+        ]})})
+        old_prompt = adapter.to_projected_user_message(_projection(old_event), source_event=old_event)
+        assert not any(item.type == "image" for item in old_prompt.content)
+        assert "BEICHEN_QUOTED_ATTACHMENT" in "\n".join(p.text or "" for p in old_prompt.content)
 
     asyncio.run(run())
 

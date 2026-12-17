@@ -13,8 +13,12 @@ from typing import Any, Protocol
 from jsonschema import Draft202012Validator  # type: ignore[import-untyped]
 
 from ..capture_evidence import (
+    COMPUTER_USE_READ_ONLY_ATTACHMENT_MARKER,
+    computer_use_read_only_view,
+    valid_computer_use_read_only_target,
     browser_capture_attachment_metadata,
     browser_capture_receipt,
+    computer_use_attachment_id,
     local_document_capture,
     trusted_desktop_capture_scope,
 )
@@ -32,9 +36,12 @@ from ..contracts import (
 )
 from ..contracts.capability import (
     BROWSER_CAPTURE_TOOL_ID,
+    COMPUTER_USE_CAPTURE_TOOL_ID,
+    COMPUTER_USE_MUTATING_TOOL_IDS,
     LOCAL_DOCUMENT_CAPTURE_TOOL_ID,
     LOCAL_DOCUMENT_TOOL_IDS,
     MAX_TYPED_INVOCATION_SCHEMA_BYTES,
+    RETIRED_VISION_CAPTURE_ATTACHMENT_MARKER,
     YICHEN_CAPTURE_ATTACHMENT_MARKERS,
     build_typed_invocation_projection,
     provider_tool_schema_bytes,
@@ -48,6 +55,7 @@ from ..errors import (
 from ..sidecar_protocol import SidecarHostGatewayError
 from ..formal_task_scheduling import FormalTaskReference
 from ..identity_channels import MACHINE_IDENTITY_ATTRIBUTE_KEYS
+from ..information_control.contracts import ChannelPath, IngressDomain
 from ..prompting.ai_avatar import resolve_ai_avatar_host_prompt, resolve_ai_avatar_prompt_reference
 from .provider import (
     CapabilityHandlerResult,
@@ -79,10 +87,11 @@ WORKBENCH_TASK_SUBMIT_TOOL_ID = "yichen.workbench.task_submit"
 CURRENT_CAPABILITIES_TOOL_ID = "yichen.capability_registry.current"
 MODULE_COMMANDS_TOOL_ID = "yichen.capability_registry.module_commands"
 CURRENT_CAPABILITIES_SHORTCUT = "yichen_current_capabilities"
-_VISION_INPUT_TOOLS = frozenset(
-    f"yichen.vision_control.{action}"
-    for action in ("pointer_click", "pointer_move", "scroll", "text_input", "hotkey")
-)
+_CU_UNCONFIRMED_TRANSPORT = {
+    "sidecar.host_request_timed_out", "sidecar.host_gateway_closed", "sidecar.host_gateway_unavailable",
+    "sidecar.host_response_invalid", "sidecar.host_response_too_large", "yichen.tool_gateway_response_invalid",
+    "yichen.tool_gateway_failed",
+}
 _CAPTURE_MAX_BYTES = 32 * 1024 * 1024
 
 XINGSHI_QUERY_NO_MATCH_GUIDANCE = (
@@ -118,6 +127,7 @@ XINGSHI_BUSINESS_QUERY_DATASETS = (
     "monthly_journals",
     "yearly_journals",
 )
+_FORMAL_RECALL_DATASETS = frozenset({"formal_memory", "formal_memory_dialogue"})
 XINGSHI_BUSINESS_GET_DATASETS = tuple(
     value for value in XINGSHI_BUSINESS_QUERY_DATASETS
     if value != "cognition_fast_map"
@@ -238,6 +248,11 @@ _SAFE_GATEWAY_DEPENDENCY_CODES = frozenset(
         "xingshi.business.not_found",
         "xingshi.business.response_too_large",
         "xingshi.business.state_changed",
+        "xingshi.knowledge.conflict",
+        "xingshi.knowledge.forbidden",
+        "xingshi.knowledge.invalid_request",
+        "xingshi.knowledge.not_found",
+        "xingshi.knowledge.unavailable",
         "xingshi.business.storage_integrity",
         "xingshi.business.unavailable",
         "xingshi.cognition.audit_invalid_request",
@@ -288,6 +303,7 @@ _RETRYABLE_GATEWAY_DEPENDENCY_CODES = frozenset(
         "yichen.tool_gateway_unavailable",
         "xingshi.cognition.unavailable",
         "xingshi.business.unavailable",
+        "xingshi.knowledge.unavailable",
         "xingshi.cognition.audit_unavailable",
         "xingshi.formal.gateway_unavailable",
         "xingshi.formal.row_restore_unavailable",
@@ -530,7 +546,17 @@ class _InvokeGateway:
             ),
         )
         key = _call_key(request)
-        prepared = self._get_prepared(key)
+        original_call_id = getattr(context, "confirmation_followup_call_id", None)
+        prepared = self._get_prepared(key, original_call_id=original_call_id)
+        if original_call_id is not None and (
+            prepared is None or prepared.get("status") != "confirmation_required"
+        ):
+            # The original owner plan no longer exists; burn its grant without dispatch.
+            context.authorize_confirmation(request)
+            raise _dependency_error(
+                "yichen.tool_gateway_preparation_unavailable",
+                "The original YiChen preparation is no longer available. No effect was started; obtain a new plan and approval.",
+            )
         if prepared is None:
             resolved = _resolve_current_tool_arguments(
                 self._bridge, context, request.arguments
@@ -607,7 +633,9 @@ class _InvokeGateway:
     ) -> Any:
         _validate_invoke_arguments(arguments)
         key = _context_call_key(arguments, context)
-        prepared_call = self._pop_prepared(key)
+        prepared_call = self._pop_prepared(
+            key, original_call_id=getattr(context, "confirmation_followup_call_id", None),
+        )
         if prepared_call is None:
             raise _dependency_error(
                 "yichen.tool_gateway_preparation_unavailable",
@@ -657,16 +685,23 @@ class _InvokeGateway:
         except HubRuntimeError as error:
             # Dispatch may already have changed the browser or delivered OS input.
             # A lost reply cannot make that action safe to repeat.
+            dependency = error.details.get("dependency_code")
+            if (tool_id in COMPUTER_USE_MUTATING_TOOL_IDS and error.code == HUB_CAPABILITY_HANDLER_FAILED
+                    and isinstance(dependency, str) and dependency in _CU_UNCONFIRMED_TRANSPORT):
+                raise _computer_use_uncertain(runtime_call_id, dependency) from error
             if (
-                (browser_invoke or tool_id in _VISION_INPUT_TOOLS)
+                browser_invoke
                 and error.code == HUB_CAPABILITY_HANDLER_FAILED
                 and error.details.get("dependency_code") == "sidecar.host_request_timed_out"
             ):
-                raise _invocation_uncertain(
-                    runtime_call_id, "sidecar.host_request_timed_out",
-                    vision_input=tool_id in _VISION_INPUT_TOOLS,
-                ) from error
+                raise _invocation_uncertain(runtime_call_id, "sidecar.host_request_timed_out") from error
             raise
+        if tool_id in COMPUTER_USE_MUTATING_TOOL_IDS and (
+            result.get("tool_id") != tool_id or result.get("call_id") != runtime_call_id
+            or result.get("status") not in ("succeeded", "confirmation_required", "denied", "failed", "cancelled")
+            or (result.get("status") == "succeeded" and not isinstance(result.get("output"), dict))
+        ):
+            raise _computer_use_uncertain(runtime_call_id, "computer_use.outcome_unconfirmed")
         if browser_invoke and result.get("status") == "uncertain":
             receipt_ref = None
             native_error = result.get("error")
@@ -952,7 +987,7 @@ class _InvokeGateway:
             )
         return registry
 
-    def _get_prepared(self, key: str) -> dict[str, object] | None:
+    def _get_prepared(self, key: str, *, original_call_id: str | None = None) -> dict[str, object] | None:
         now = time.time()
         with self._lock:
             self._prepared = {
@@ -961,7 +996,7 @@ class _InvokeGateway:
                 if item[1] > now
             }
             item = self._prepared.get(key)
-            return item[0] if item is not None else None
+            return item[0] if item is not None and (original_call_id is None or item[2] == original_call_id) else None
 
     def _put_prepared(
         self,
@@ -973,17 +1008,31 @@ class _InvokeGateway:
         with self._lock:
             self._prepared[key] = (value, expires_at, runtime_call_id)
 
-    def _pop_prepared(self, key: str) -> tuple[dict[str, object], str] | None:
+    def _pop_prepared(self, key: str, *, original_call_id: str | None = None) -> tuple[dict[str, object], str] | None:
         with self._lock:
+            item = self._prepared.get(key)
+            if item is None or (original_call_id is not None and item[2] != original_call_id):
+                return None
             item = self._prepared.pop(key, None)
         if item is None or item[1] <= time.time():
             return None
         return item[0], item[2]
 
 
+def _computer_use_uncertain(call_id: str, dependency_code: str) -> HubRuntimeError:
+    details = {"dependency_code": dependency_code,
+               "operation_ref": hashlib.sha256(call_id.encode("utf-8")).hexdigest()[:32]}
+    if re.fullmatch(r"call_[0-9a-f]{32}", call_id):
+        details["call_id"] = call_id
+    return HubRuntimeError(
+        HUB_CAPABILITY_EXECUTION_UNCERTAIN,
+        "Computer Use did not return a confirmed outcome. Read status for the original call; do not replay it or switch control paths.",
+        retryable=False, details=details,
+    )
+
+
 def _invocation_uncertain(
     call_id: str, dependency_code: str, receipt_ref: object = None,
-    *, vision_input: bool = False,
 ) -> HubRuntimeError:
     details = {
         "dependency_code": dependency_code,
@@ -993,9 +1042,7 @@ def _invocation_uncertain(
         details["receipt_ref"] = receipt_ref
     return HubRuntimeError(
         HUB_CAPABILITY_EXECUTION_UNCERTAIN,
-        ("The input outcome is unknown. Observe the target again; do not replay the original input."
-         if vision_input else
-         "The browser operation outcome is unknown. Reconcile the original operation before retrying."),
+        "The browser operation outcome is unknown. Reconcile the original operation before retrying.",
         retryable=False,
         details=details,
     )
@@ -1012,11 +1059,16 @@ def _promote_trusted_capture_response(
     if "_response_attachments" in result:
         raise _invalid_gateway_response("YiChen returned unexpected outer attachments.")
     output = result.get("output")
+    if _has_capture_attachment_marker(output, RETIRED_VISION_CAPTURE_ATTACHMENT_MARKER):
+        raise _invalid_gateway_response("The retired vision tool cannot deliver capture evidence.")
     if call.get("tool_id") == BROWSER_CAPTURE_TOOL_ID:
         return _promote_browser_capture_response(result, call, context, runtime_call_id)
     if call.get("tool_id") == LOCAL_DOCUMENT_CAPTURE_TOOL_ID:
         return _promote_local_document_capture_response(result, call, context, runtime_call_id)
-    if result.get("tool_id") in (BROWSER_CAPTURE_TOOL_ID, LOCAL_DOCUMENT_CAPTURE_TOOL_ID) or _has_browser_capture_marker(output):
+    if result.get("tool_id") in (BROWSER_CAPTURE_TOOL_ID, LOCAL_DOCUMENT_CAPTURE_TOOL_ID) or _has_capture_attachment_marker(
+        output, YICHEN_CAPTURE_ATTACHMENT_MARKERS[BROWSER_CAPTURE_TOOL_ID],
+        YICHEN_CAPTURE_ATTACHMENT_MARKERS[LOCAL_DOCUMENT_CAPTURE_TOOL_ID],
+    ):
         raise _invalid_gateway_response("YiChen returned browser capture evidence for another tool.")
     tool_id = next(
         (
@@ -1044,6 +1096,47 @@ def _promote_trusted_capture_response(
         raise _invalid_gateway_response("YiChen capture returned an invalid attachment.") from error
     metadata = attachment.metadata
     marker = YICHEN_CAPTURE_ATTACHMENT_MARKERS[tool_id]
+    read_only = False
+    if tool_id == COMPUTER_USE_CAPTURE_TOOL_ID:
+        scope = trusted_desktop_capture_scope(context.source.metadata.get("beichen_trusted_host_scope"))
+        if (scope is None or scope != (metadata.get("owner_person_id"), metadata.get("workspace_id"), metadata.get("generation"))
+                or not runtime_call_id or result.get("call_id") != runtime_call_id):
+            raise _invalid_gateway_response("Computer Use capture is outside the admitted desktop call.")
+        arguments = call.get("arguments", {})
+        read_only = isinstance(arguments, dict) and "target" in arguments
+        if read_only:
+            target = arguments["target"]
+            marker = COMPUTER_USE_READ_ONLY_ATTACHMENT_MARKER
+            if (not valid_computer_use_read_only_target(target)
+                    or output.get("observation_target") != target or metadata.get("observation_target") != target
+                    or not computer_use_read_only_view(artifact.get("captured_view_id"))
+                    or any({"frame_ref", "readback"} & record.keys() for record in (output, metadata, artifact))):
+                raise _invalid_gateway_response("Computer Use read-only capture did not match the requested target.")
+        else:
+            frame = output.get("frame_ref")
+            if (attachment.attachment_id != computer_use_attachment_id(frame)
+                    or metadata.get("frame_ref") != frame
+                    or "observation_target" in output or "observation_target" in metadata
+                    or computer_use_read_only_view(artifact.get("captured_view_id"))):
+                raise _invalid_gateway_response("Computer Use capture and its attachment refer to different frames.")
+        if not read_only and "readback" in output:
+            # The host owns the input ledger. Bind its observation to this capture;
+            # a second image is never, by itself, proof of an application effect.
+            link = output["readback"]
+            if (
+                not isinstance(link, dict) or set(link) != {
+                    "input_call_id", "input_frame_ref", "capture_call_id", "frame_ref", "application_effect_verified"
+                }
+                or link["capture_call_id"] != runtime_call_id or link["frame_ref"] != frame
+                or not isinstance(link["input_call_id"], str)
+                or not re.fullmatch(r"call_[0-9a-f]{32}", link["input_call_id"])
+                or link["input_call_id"] == runtime_call_id or link["input_frame_ref"] == frame
+                or computer_use_attachment_id(link["input_frame_ref"]) is None
+                or link["application_effect_verified"] is not False
+            ):
+                raise _invalid_gateway_response("Computer Use readback does not match this observation.")
+    elif "frame_ref" in output or "frame_ref" in metadata:
+        raise _invalid_gateway_response("Observation does not issue Computer Use frame references.")
     if (
         attachment.media_type.value != "image"
         or attachment.mime_type != "image/png"
@@ -1055,7 +1148,7 @@ def _promote_trusted_capture_response(
         or metadata.get(marker) is not True
         or any(
             other in metadata
-            for other in YICHEN_CAPTURE_ATTACHMENT_MARKERS.values()
+            for other in (*YICHEN_CAPTURE_ATTACHMENT_MARKERS.values(), COMPUTER_USE_READ_ONLY_ATTACHMENT_MARKER)
             if other != marker
         )
         or "yichen_screen_capture" in metadata
@@ -1080,14 +1173,14 @@ def _promote_trusted_capture_response(
     digest = metadata.get("content_digest")
     artifact_ref = metadata.get("artifact_ref")
     view_id = metadata.get("captured_view_id")
-    view_prefix = "main-" if tool_id == "yichen.agent_control.page_capture" else "vision-"
+    view_prefix = "cu-" if tool_id == COMPUTER_USE_CAPTURE_TOOL_ID else "main-"
     if (
         not isinstance(digest, str)
         or not _is_sha256(digest)
         or not isinstance(artifact_ref, str)
         or re.fullmatch(r"page-capture-[0-9a-f]{16}-[0-9a-f]{32}", artifact_ref) is None
         or artifact_ref.split("-")[2] != digest[:16]
-        or attachment.attachment_id != f"att_{digest[:32]}"
+        or ((read_only or tool_id != COMPUTER_USE_CAPTURE_TOOL_ID) and attachment.attachment_id != f"att_{digest[:32]}")
         or not isinstance(view_id, str)
         or not view_id.startswith(view_prefix)
         or len(view_id) > 256
@@ -1103,16 +1196,13 @@ def _promote_trusted_capture_response(
     )
 
 
-def _has_browser_capture_marker(output: object) -> bool:
+def _has_capture_attachment_marker(output: object, *markers: str) -> bool:
     if not isinstance(output, dict) or not isinstance(output.get("_response_attachments"), list):
         return False
     return any(
         isinstance(item, dict)
         and isinstance(item.get("metadata"), dict)
-        and any(
-            YICHEN_CAPTURE_ATTACHMENT_MARKERS[tool_id] in item["metadata"]
-            for tool_id in (BROWSER_CAPTURE_TOOL_ID, LOCAL_DOCUMENT_CAPTURE_TOOL_ID)
-        )
+        and any(marker in item["metadata"] for marker in markers)
         for item in output["_response_attachments"]
     )
 
@@ -1653,7 +1743,7 @@ class YichenGatewayCapabilityProvider:
                     capability_id="beichen.xingshi.query_business",
                     llm_name="xingshi_query",
                     description=(
-                        "查询当前工作区正式记忆、事件、认知映射、临时知识、关系、组织及周期记录摘要。普通回忆先查 formal_memory；仅回忆对话时可用 formal_memory_dialogue。query_text 是整串子串匹配，不是多关键词 OR，空结果先缩短词或用 null。正式记忆首查固定入库高水位，从新到旧沿 next_cursor 续查，offset 保持0；省略 cursor 开新快照追新。其他数据集仍沿 next_offset。用返回的 read_dataset、record_id、modified_at 精读。只在执行或投递故障需要技术证据时，沿已知 run/task/event ID 用 xsy.system_events.latest/read 查系统日志；日志不是记忆替代品。"
+                        "查询北辰所属工作区正式记忆、事件、认知映射、临时知识、关系、组织及周期记录摘要。普通回忆用 formal_memory，仅回忆对话用 formal_memory_dialogue；都是北辰主动内部读取，省略 source_path 可跨本工作区已有渠道，不授当前对话者读取或转发权。已知来源时按回执 source_path 用精确领域、端点及会话筛选，不猜 ID。query_text 是整串子串匹配，不是多关键词 OR，空结果先缩短词或用 null。正式记忆首查固定入库高水位，从新到旧沿 next_cursor 续查，offset 保持0；省略 cursor 开新快照追新。其他数据集仍沿 next_offset。用返回的 read_dataset、record_id、modified_at 精读。只在执行或投递故障需要技术证据时，沿已知 run/task/event ID 用 xsy.system_events.latest/read 查系统日志。"
                     ),
                     input_schema={
                         "type": "object",
@@ -1671,9 +1761,10 @@ class YichenGatewayCapabilityProvider:
                                     {"type": "null"},
                                 ]
                             },
+                            "source_path": _formal_memory_source_path_schema(),
                             "cursor": {
                                 "anyOf": [{"type": "string", "minLength": 1, "maxLength": 32768}, {"type": "null"}],
-                                "description": "正式记忆续页原样传 next_cursor；保持 dataset/query_text 不变，offset=0。省略则显式追新。",
+                                "description": "正式记忆续页原样传 next_cursor；保持 dataset/query_text/source_path 不变，offset=0。省略则显式追新。",
                             },
                             "limit": {
                                 "type": "integer",
@@ -1712,7 +1803,7 @@ class YichenGatewayCapabilityProvider:
                     capability_id="beichen.xingshi.get_business",
                     llm_name="xingshi_get_record",
                     description=(
-                        "按 UTF-8 边界分块精读业务记录。使用 xingshi_query 返回的 read_dataset、record_id 和 modified_at，沿 next_offset 读到 null；formal_memory_dialogue 也可原样作为 dataset，宿主映射到 formal_memory 正文。普通回忆以正式记忆为准；内部记录不证明已送达。纯生命周期及交付失败技术记录不作为记忆正文返回；执行或投递故障沿 run/task/event ID 用 xsy.system_events.latest/read 查系统日志。认知正文用 xingshi_get_cognition，历史审计用 xingshi_audit_cognition。"
+                        "按 UTF-8 边界分块精读业务记录。使用 xingshi_query 返回的 read_dataset、record_id 和 modified_at，沿 next_offset 读到 null；formal_memory_dialogue 也可原样作为 dataset，宿主映射到 formal_memory 正文。确需重读正文指向的对话附件时，按名发现 beichen.history.read_attachment，使用 source_kind=m01_information 及正文原样的 origin_m01_information_id，不用 source_event_id；没有该字段的可验证值时不猜。普通回忆以正式记忆为准；内部记录不证明已送达，也不授向当前渠道披露正文、来源或附件的权利。纯生命周期及交付失败技术记录不作为记忆正文返回；执行或投递故障沿 run/task/event ID 用 xsy.system_events.latest/read 查系统日志。认知正文用 xingshi_get_cognition，历史审计用 xingshi_audit_cognition。"
                     ),
                     input_schema={
                         "type": "object",
@@ -2934,6 +3025,21 @@ def _xingshi_business_mutation_output_schema() -> dict[str, object]:
     }
 
 
+def _formal_memory_source_path_schema() -> dict[str, object]:
+    return {
+        "type": "object",
+        "description": "仅正式记忆。省略跨本工作区所有已有渠道；指定时依次精确匹配领域、端点和会话。",
+        "properties": {
+            "ingress_domain": {"type": "string", "enum": [value.value for value in IngressDomain]},
+            "stable_endpoint": {"type": "string", "minLength": 1, "maxLength": 512},
+            "activity_scope": {"type": "string", "minLength": 1, "maxLength": 512},
+        },
+        "required": ["ingress_domain"],
+        "dependentRequired": {"activity_scope": ["stable_endpoint"]},
+        "additionalProperties": False,
+    }
+
+
 def _query_output_schema(
     datasets: list[str],
     *,
@@ -3311,11 +3417,20 @@ def _normalize_gateway_payload(
         }
         if arguments.get("cursor") is not None:
             payload["cursor"] = arguments["cursor"]
-        if payload["dataset"] in {"formal_memory", "formal_memory_dialogue"}:
+        if payload["dataset"] in _FORMAL_RECALL_DATASETS:
             if payload["offset"] != 0:
                 raise HubRuntimeError(HUB_CAPABILITY_ARGUMENTS_INVALID, "Formal recall uses next_cursor with offset=0; omit cursor to refresh.")
+            if "source_path" in arguments:
+                source_path = arguments["source_path"]
+                if (not Draft202012Validator(_formal_memory_source_path_schema()).is_valid(source_path)
+                    or any(value != value.strip() or any(ord(char) < 32 or 127 <= ord(char) <= 159 for char in value)
+                           for value in source_path.values())):
+                    raise HubRuntimeError(HUB_CAPABILITY_ARGUMENTS_INVALID, "Formal memory recall requires an exact source path; an activity scope requires an endpoint.")
+                payload["source_path"] = dict(source_path)
         elif payload.get("cursor") is not None:
             raise HubRuntimeError(HUB_CAPABILITY_ARGUMENTS_INVALID, "Recall cursor is only valid for formal memory datasets.")
+        elif "source_path" in arguments:
+            raise HubRuntimeError(HUB_CAPABILITY_ARGUMENTS_INVALID, "Source path is only valid for formal memory datasets.")
         return payload
     if operation == XINGSHI_BUSINESS_GET_OPERATION:
         byte_offset, max_output_bytes = _normalize_xingshi_chunk_bounds(arguments)
@@ -4120,7 +4235,7 @@ def _validate_query_response(
     pagination = {key: response[key] for key in pagination_fields if key in response}
     if pagination:
         if (set(pagination) != pagination_fields
-            or payload["dataset"] not in {"formal_memory", "formal_memory_dialogue"}
+            or payload["dataset"] not in _FORMAL_RECALL_DATASETS
             or any(not isinstance(pagination[key], int) or isinstance(pagination[key], bool)
                    or not 0 <= pagination[key] <= MAX_U64
                    for key in ("snapshot_high_watermark", "restore_error_count"))
@@ -4129,7 +4244,7 @@ def _validate_query_response(
                      or not 0 < len(pagination["next_cursor"]) <= 32768))
             or bool(response.get("truncated")) != (pagination["next_cursor"] is not None)):
             raise ValueError("Formal recall cursor receipt is invalid")
-    elif payload.get("cursor") is not None:
+    elif payload.get("cursor") is not None or payload.get("source_path") is not None:
         raise ValueError("Formal recall continuation lost its snapshot")
     page = {key: value for key, value in response.items() if key not in pagination_fields}
     if pagination:
@@ -4141,6 +4256,15 @@ def _validate_query_response(
         payload,
         expected_dataset=str(payload["dataset"]),
     )
+    if pagination:
+        source_filter = payload.get("source_path")
+        for record in result["records"]:
+            if not isinstance(record, dict):
+                raise ValueError("Formal recall returned an invalid record")
+            if "source_path" in record or source_filter is not None:
+                canonical_path = ChannelPath.model_validate(record.get("source_path")).model_dump(mode="json")
+                if isinstance(source_filter, dict) and any(canonical_path[key] != value for key, value in source_filter.items()):
+                    raise ValueError("Formal recall returned a source path outside its filter")
     records = [_query_record_for_model(record) for record in result["records"]]
     result = {
         **result,

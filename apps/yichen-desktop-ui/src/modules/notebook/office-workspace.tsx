@@ -20,7 +20,10 @@ const ExchangePanel = lazy(async () => {
 type ImportResult = OfficeImportResult | OfficeTextImportResult;
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|]/gu, "_").slice(0, 100) || "未命名文档";
 
-export function NotebookOfficeWorkspace({ book, presentation, onTitleChange }: NotebookViewProps & { book: ReturnType<typeof useNotebook> }) {
+export function NotebookOfficeWorkspace({ book, presentation, onTitleChange, onImportFile }: NotebookViewProps & {
+  book: ReturnType<typeof useNotebook>;
+  onImportFile?: (() => void) | undefined;
+}) {
   const office = book.office;
   const host = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false), [notice, setNotice] = useState("");
@@ -100,7 +103,7 @@ export function NotebookOfficeWorkspace({ book, presentation, onTitleChange }: N
   return <div className={`app office-workspace notebook-office-workspace notebook-${presentation}`} data-office-kind={office.kind}
     data-office-dirty={office.dirty} data-office-composing={office.composing} aria-busy={busy || book.transitioning}>
     {full && <NotebookFileBar title={library ? "笔记本" : office.title} kind={office.kind === "workbook" ? "workbook" : "presentation"}
-      home={library} onLibrary={book.showLibrary} actions={[
+      home={library} onLibrary={book.showLibrary} onImportFile={onImportFile} actions={[
         { icon: FileText, label: "返回当前文档", onClick: () => { book.restoreCurrentBinding(); setPanel("document"); } },
         { icon: Download, label: "文件交换", onClick: () => void run(async () => {
           setExchangeDocument(await book.readOfficeSnapshot()); book.restoreCurrentBinding(); setPanel("exchange");
@@ -118,7 +121,7 @@ export function NotebookOfficeWorkspace({ book, presentation, onTitleChange }: N
         officeRecovery={<OfficeRecoveryList drafts={book.officeRecoveryDrafts} disabled={busy || book.transitioning} onRecover={book.recoverDraft} />}
         templates={book.templates} templateWarnings={book.templateWarnings} templatesLoading={book.templatesLoading}
         onRetryTemplates={() => void run(book.refreshTemplates)} onOpenDoc={(id) => void run(async () => { await book.select(id); book.restoreCurrentBinding(); })}
-        onNew={newPaged} onNewOffice={openNew} onOpenSnapshot={nativeImport} onSettings={() => setDialog("properties")} settingsLabel="文档属性"
+        onNew={newPaged} onNewOffice={openNew} onImportFile={onImportFile} onOpenSnapshot={nativeImport} onSettings={() => setDialog("properties")} settingsLabel="文档属性"
         onOpenOriginalSource={() => void run(book.openOriginalSource)} openingOriginalSource={busy || book.openingOriginalSource}
         onDeleteTemplate={(id) => void run(() => book.deleteTemplate(id))}
         canSaveTemplate={false} onReturn={book.restoreCurrentBinding} currentDocument={{ title: office.title }}

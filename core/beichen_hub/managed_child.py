@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Protocol
 from jsonschema import Draft202012Validator
 
 from .capabilities.provider import ToolExecutionContext
-from .contracts import EventType, InboundEvent, MessagePayload, ResponseErrorItem, SubmissionResult, TextContentPart, canonical_json_hash, utc_now
+from .contracts import EventType, InboundEvent, MessagePayload, ResponseErrorItem, SubmissionResult, TextContentPart, canonical_json_hash, new_event_id, utc_now
 from .contracts.managed_child import (
     ManagedChildAdmission, ManagedChildBinding, ManagedChildTerminalReceipt,
     ManagedSkillChildRequest,
@@ -163,7 +163,14 @@ class ManagedChildService:
             "output_schema": request.output_schema,
             **({"resource_tool": "beichen_sequence_read_skill_resource"} if request.skill_candidate_id else {}),
         }, ensure_ascii=False)
+        event_id = new_event_id()
+        metadata = dict(parent.root_event.metadata)
+        standard_information = metadata.get("standard_information")
+        if isinstance(standard_information, dict):
+            # Keep the source projection, not the parent's durable information identity.
+            metadata["standard_information"] = {**standard_information, "information_id": event_id}
         event = InboundEvent(
+            event_id=event_id,
             deduplication_key=correlation,
             event_type=EventType.MESSAGE,
             occurred_at=utc_now(),
@@ -178,7 +185,7 @@ class ManagedChildService:
                 "Return the actual result as one JSON value matching output_schema; "
                 "do not wrap it in Markdown.\n" + body
             ))]),
-            metadata=parent.root_event.metadata,
+            metadata=metadata,
         )
         def accepted(result: SubmissionResult) -> None:
             if not result.duplicate and observe_admission is not None:

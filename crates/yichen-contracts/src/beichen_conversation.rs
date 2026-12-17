@@ -94,6 +94,9 @@ pub struct BeichenConversationInteractionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typescript", ts(optional))]
     pub decision: Option<BeichenConversationInteractionDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typescript", ts(optional))]
+    pub decision_feedback: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +111,9 @@ pub struct BeichenConversationInteraction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typescript", ts(optional))]
     pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typescript", ts(optional))]
+    pub options: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typescript", ts(type = "Record<string, unknown> | null"))]
     pub expected_format: Option<serde_json::Value>,
@@ -618,6 +624,22 @@ impl BeichenConversationInteractionResponse {
     pub fn validate(&self) -> Result<(), ContractValidationError> {
         validate_identifier("interaction_response.run_id", &self.run_id)?;
         validate_identifier("interaction_response.interaction_id", &self.interaction_id)?;
+        if let Some(feedback) = &self.decision_feedback {
+            if self.kind != BeichenConversationInteractionKind::Confirmation
+                || !matches!(
+                    self.decision,
+                    Some(BeichenConversationInteractionDecision::Accepted
+                        | BeichenConversationInteractionDecision::Rejected)
+                )
+                || feedback.trim().is_empty()
+                || feedback.chars().count() > 1024
+            {
+                return Err(ContractValidationError::new(
+                    "interaction_response.decision_feedback",
+                    "must be nonblank, at most 1024 characters, and accompany an approval or a refusal",
+                ));
+            }
+        }
         match (self.kind, self.decision) {
             (BeichenConversationInteractionKind::Input, None)
             | (
@@ -656,6 +678,18 @@ impl BeichenConversationInteraction {
                     "must match the interaction kind",
                 ));
             }
+        }
+        if self.options.as_ref().is_some_and(|options| {
+            (self.kind != BeichenConversationInteractionKind::Input && !options.is_empty())
+                || options.len() > 3
+                || options
+                    .iter()
+                    .any(|option| option.trim().is_empty() || option.chars().count() > 240)
+        }) {
+            return Err(ContractValidationError::new(
+                "interaction.options",
+                "only input requests can offer up to three nonblank options of at most 240 characters each",
+            ));
         }
         if self
             .expected_format
@@ -1438,6 +1472,7 @@ mod tests {
             interaction_id: "wait-01".to_owned(),
             kind: BeichenConversationInteractionKind::Input,
             decision: None,
+            decision_feedback: None,
         };
         let encoded = serde_json::to_value(&response).expect("serialize input response");
         assert_eq!(
@@ -1475,6 +1510,7 @@ mod tests {
                 kind: BeichenConversationInteractionKind::Confirmation,
                 prompt: "允许执行吗？".to_owned(),
                 subject: Some("write_file".to_owned()),
+                options: None,
                 expected_format: None,
                 expires_at_unix_ms: Some(1_800_000_000_000),
                 metadata: serde_json::json!({"tool_call_id": "call-01"}),
@@ -1488,6 +1524,41 @@ mod tests {
             1_800_000_000_000_u64
         );
         assert!(encoded["interaction"]["metadata"].is_object());
+    }
+
+    #[test]
+    fn interaction_choices_and_decision_feedback_are_bounded_and_typed() {
+        let mut request: BeichenConversationInteraction = serde_json::from_value(serde_json::json!({
+            "run_id": "run-01", "interaction_id": "wait-01", "kind": "input",
+            "prompt": "请选择交付格式", "options": ["Markdown", "保留原格式"]
+        }))
+        .unwrap();
+        assert!(request.validate().is_ok());
+        assert_eq!(serde_json::to_value(&request).unwrap()["options"][1], "保留原格式");
+        request.options = Some(vec!["选".repeat(241)]);
+        assert!(request.validate().is_err());
+        request.options = Some(vec!["x".into(); 4]);
+        assert!(request.validate().is_err());
+
+        for decision in ["accepted", "rejected"] {
+            let mut response: BeichenConversationInteractionResponse = serde_json::from_value(serde_json::json!({
+                "run_id": "run-01", "interaction_id": "wait-01", "kind": "confirmation",
+                "decision": decision, "decision_feedback": "请说明执行结果"
+            }))
+            .unwrap();
+            assert!(response.validate().is_ok());
+            assert_eq!(serde_json::to_value(&response).unwrap()["decision_feedback"], "请说明执行结果");
+            response.decision_feedback = Some("选".repeat(1024));
+            assert!(response.validate().is_ok());
+            response.decision_feedback = Some("选".repeat(1025));
+            assert!(response.validate().is_err());
+            response.decision_feedback = Some("用户未同意".to_owned());
+            response.decision = Some(BeichenConversationInteractionDecision::Cancelled);
+            assert!(response.validate().is_err());
+            response.kind = BeichenConversationInteractionKind::Input;
+            response.decision = None;
+            assert!(response.validate().is_err());
+        }
     }
 
     #[test]

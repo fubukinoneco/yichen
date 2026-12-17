@@ -35,6 +35,7 @@ pub use account::{
     PostgresServerAccountStore, ServerAccountError, ServerAccountErrorKind, ServerAccountLogin,
 };
 pub use conversation::{
+    ConversationMessagePart, ConversationMessageParts,
     ConversationSessionMutationOutcome,
     FrameworkConversationActor, FrameworkConversationIngress, PostgresConversationStore,
     ServerConversationError, ServerConversationErrorKind, ServerConversationGroupAuthority,
@@ -43,6 +44,7 @@ pub use conversation::{
     PersonalConversationPublish, PersonalConversationReceipt, PersonalConversationContact,
     PersonalConversationContentPublishV1,PersonalConversationContentMessageV1,
     PersonalConversationContentHistoryV1,PersonalConversationContentReceiptV1,NativeConversationMediaAuthorization,
+    PersonalConversationPresentationCapabilitiesV1,PersonalConversationPresentationHistoryV1,
     PersonalConversationFilePublishV1,PersonalConversationFileReceiptV1,
     DirectAiTarget,DirectAiReadiness,
     RemoteHumanDisplayCacheKind,RemoteHumanDisplayCacheKey,RemoteHumanDisplayCacheSnapshot,

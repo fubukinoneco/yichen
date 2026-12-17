@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import mimetypes
+from hashlib import sha256
 import os
 import re
 import stat
@@ -17,6 +17,8 @@ from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
+from core.shared.chat_document_text import CHAT_TEXT_BYTES, conversation_filename_mime, decode_chat_document, small_chat_document
+
 from ..bounded_call import BlockingCallBusy, BoundedBlockingCall
 from ..capabilities.engineering.directory_access import validate_path_spelling
 from ..errors import HubRuntimeError
@@ -27,6 +29,9 @@ from ..multimedia_toolkit.sources import _validate_static_public_url, download_p
 MAX_QQ_ATTACHMENT_BYTES = 2 * 1024**3
 MAX_QQ_INLINE_ATTACHMENT_BYTES = 64 * 1024**2
 QQ_ATTACHMENT_REFERENCE_ONLY = "beichen_qq_attachment_reference_only"
+QQ_CURRENT_CDN_IMAGE = "beichen_qq_current_cdn_image"
+QQ_SMALL_DOCUMENT = "beichen_qq_current_document_sha256"
+QQ_HISTORY_ORIGINAL = "beichen_qq_history_original"
 _QQ_IMAGE_HOSTS = frozenset({"gchat.qpic.cn", "multimedia.nt.qq.com.cn"})
 _QQ_GROUP_FILE_ID = re.compile(r"/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 _CHUNK_BYTES = 64 * 1024
@@ -87,7 +92,7 @@ def attachment_descriptor(data: dict[str, Any], *, kind: str) -> dict[str, Any]:
         "file_id": attachment_token(data),
         "file_name": filename,
         "size_bytes": size,
-        "mime_type": mimetypes.guess_type(filename)[0] if filename and kind == "file" else None,
+        "mime_type": conversation_filename_mime(filename) if filename and kind == "file" else None,
     }
 
 
@@ -339,6 +344,7 @@ class NapCatAttachmentExporter:
             original.get("file_name"), original.get("name"), receipt.get("file_name"), original.get("file"),
         )
         owned = False
+        document_digest = None
         try:
             _check_deadline(deadline, cancelled)
             if local is not None:
@@ -348,7 +354,10 @@ class NapCatAttachmentExporter:
                     opened = os.fstat(reader.fileno())
                     if _file_identity(before) != _file_identity(opened):
                         raise NapCatAttachmentError("size_mismatch", "QQ attachment source changed before reading.")
-                    if not reuse_local:
+                    local_name = filename or source.name
+                    copy_small_document = kind == "file" and small_chat_document(
+                        local_name, conversation_filename_mime(local_name), opened.st_size)
+                    if not reuse_local or copy_small_document:
                         with staging.open("xb") as writer:
                             owned = True
                             size = _write_chunks(writer, iter(lambda: reader.read(_CHUNK_BYTES), b""),
@@ -360,7 +369,7 @@ class NapCatAttachmentExporter:
                     ):
                         raise NapCatAttachmentError("size_mismatch", "QQ attachment source changed during reading.")
                 filename = filename or source.name
-                path = source if reuse_local else staging
+                path = staging if owned else source
             elif url is not None:
                 try:
                     download_public(
@@ -396,8 +405,14 @@ class NapCatAttachmentExporter:
                 with path.open("rb") as reader:
                     mime, suffix = _image_type(reader.read(16))
             else:
-                mime = mimetypes.guess_type(filename or "")[0] or "application/octet-stream"
+                mime = conversation_filename_mime(filename or "") or "application/octet-stream"
                 suffix = Path(filename or "").suffix.lower()
+                if owned and reuse_local and kind == "file" and small_chat_document(filename, mime, size):
+                    from ..sequence_protocol.package_archive import read_owned_file
+
+                    raw = read_owned_file(path, max_bytes=CHAT_TEXT_BYTES)
+                    if decode_chat_document(raw, size) is not None:
+                        document_digest = sha256(raw).hexdigest()
                 if not (2 <= len(suffix) <= 16 and suffix.isascii() and suffix[1:].isalnum()):
                     suffix = ".bin"
             target = root / f"qq-{kind}-{token}{suffix}" if owned else path
@@ -409,6 +424,7 @@ class NapCatAttachmentExporter:
                 "mime_type": mime,
                 "size_bytes": size,
                 "beichen_materialized": True,
+                **({QQ_SMALL_DOCUMENT: document_digest} if document_digest is not None else {}),
             }, staging if owned else None)
         except BaseException:
             if owned:

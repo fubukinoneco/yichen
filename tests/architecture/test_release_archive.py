@@ -120,10 +120,11 @@ def test_release_requires_the_seven_ocr_models_and_canonical_qwen() -> None:
 
 @pytest.mark.parametrize("relative", [
     "resource-data", "RESOURCE-DATA", "nested/resource-data", "runtime/ocr-runtime/python-runtime/numpy/resource-data",
-    "nested/resource-data.",
+    "nested/resource-data.", "nested/.SECRETS", "runtime/ocr-runtime/python-runtime/local.pfx",
+    "nested/.minisign", "nested/personal.KEY",
 ])
 @pytest.mark.parametrize("empty_directory", [True, False])
-def test_resource_data_is_rejected_before_archive_collection(tmp_path: Path, relative: str, empty_directory: bool):
+def test_private_state_is_rejected_before_archive_collection(tmp_path: Path, relative: str, empty_directory: bool):
     root = tmp_path / "candidate"
     target = root / relative
     if empty_directory:

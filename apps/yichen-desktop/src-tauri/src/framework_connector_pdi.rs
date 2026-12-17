@@ -586,6 +586,7 @@ pub(super) fn tick(
     scope: &AuthenticatedInterconnectScope,
     profile_cache: &mut Option<FrameworkPublicProfile>,
     reproof_cursor: &mut Option<(String,Option<String>,WorkbenchFeedbackReproofCursor)>,
+    rejections: &mut IngressCooldown,
     now: u64,
 ) -> Result<(), &'static str> {
     let _request = register_native_request(app)?;
@@ -662,12 +663,13 @@ pub(super) fn tick(
             })
             .map_err(|(code, _)| code)?
             .events;
-            for event in events {
+            let submitted = rejections.personal_batch(workspace_id, &events,
+                |event| (&event.conversation.id, &event.event_id), |event| {
                 let source = with_native_owner(app, scope, |store, principal, admission| {
                     store.personal_local_event_source(principal, admission, &event.event_id, now)
                 })
                 .map_err(|(code, _)| code)?;
-                if source.event() != &event {
+                if source.event() != event {
                     return Err("beichen.framework_ingress_rejected");
                 }
                 identity.check_interconnect_scope(scope)?;
@@ -678,9 +680,9 @@ pub(super) fn tick(
                 {
                     return Err("beichen.framework_ingress_rejected");
                 }
-            }
-            recover_local_ack(app,beichen,scope,now)?;
-            Ok(())
+                Ok(())
+            });
+            submitted.and(recover_local_ack(app,beichen,scope,now).map(|_| ()))
             })();
             reproof.and(ingress)
         },

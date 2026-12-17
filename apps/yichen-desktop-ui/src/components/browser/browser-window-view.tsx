@@ -567,21 +567,44 @@ export type BrowserSurfaceRect = Readonly<{
   height: number;
 }>;
 
+export const EMBEDDED_NATIVE_PANEL_OVERLAY = 'dialog[open], [data-native-surface-overlay="true"], .system-context-menu[role="menu"]';
+
 /** Shared native-child geometry; all regions come from the trusted desktop DOM. */
-export function desktopNativeSurfaceLayout(surface: HTMLElement): Readonly<{
+export function desktopNativeSurfaceLayout(surface: HTMLElement, embeddedPanel = false): Readonly<{
   bounds: BrowserSurfaceBounds;
   visible: boolean;
   visibleRegions: ReadonlyArray<BrowserSurfaceRegion>;
 }> {
   const rect = surface.getBoundingClientRect();
   const scale = desktopUiScale(surface);
-  const visible = document.visibilityState === "visible" && rect.width >= 1 && rect.height >= 1;
+  const pane = embeddedPanel ? embeddedSurfaceViewport(surface, rect) : rect;
+  const visible = document.visibilityState === "visible" && rect.width >= 1 && rect.height >= 1 && pane !== null;
   return {
     bounds: logicalBounds(rect, scale),
     visible,
-    visibleRegions: visible && !desktopSurfaceFullyOccluded(surface)
-      ? logicalVisibleRegions(rect, browserSurfaceOccluders(surface), scale) : [],
+    visibleRegions: visible && !desktopSurfaceFullyOccluded(surface, embeddedPanel)
+      ? logicalVisibleRegions(rect, [...browserSurfaceOccluders(surface), ...(embeddedPanel ? subtractRect(rect, pane) : [])], scale) : [],
   };
+}
+
+function embeddedSurfaceViewport(surface: HTMLElement, rect: DOMRect): BrowserSurfaceRect | null {
+  // The native child accepts nonnegative origins; never shift a partly offscreen child over our shell.
+  if (rect.left < 0 || rect.top < 0) return null;
+  let left = rect.left, top = rect.top;
+  let right = Math.min(rect.right, document.documentElement.clientWidth);
+  let bottom = Math.min(rect.bottom, document.documentElement.clientHeight);
+  for (let ancestor = surface.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
+    const style = getComputedStyle(ancestor);
+    if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+    const box = ancestor.getBoundingClientRect();
+    const scaleX = ancestor.offsetWidth > 0 ? box.width / ancestor.offsetWidth : 1;
+    const scaleY = ancestor.offsetHeight > 0 ? box.height / ancestor.offsetHeight : 1;
+    const innerLeft = box.left + ancestor.clientLeft * scaleX;
+    const innerTop = box.top + ancestor.clientTop * scaleY;
+    if (style.overflowX !== "visible") { left = Math.max(left, innerLeft); right = Math.min(right, innerLeft + ancestor.clientWidth * scaleX); }
+    if (style.overflowY !== "visible") { top = Math.max(top, innerTop); bottom = Math.min(bottom, innerTop + ancestor.clientHeight * scaleY); }
+  }
+  return right > left && bottom > top ? { left, top, width: right - left, height: bottom - top } : null;
 }
 
 function logicalBounds(
@@ -863,9 +886,11 @@ function desktopUiScale(surface: HTMLElement): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 1;
 }
 
-export function desktopSurfaceFullyOccluded(surface: HTMLElement): boolean {
+export function desktopSurfaceFullyOccluded(surface: HTMLElement, embeddedPanel = false): boolean {
   const desktop = surface.closest<HTMLElement>(".desktop-system");
-  const workbench = surface.closest(".chat-browser-workspace")?.closest<HTMLElement>(".next-workbench");
+  const workbench = embeddedPanel ? surface.closest<HTMLElement>(".next-workbench") :
+    surface.closest(".chat-browser-workspace")?.closest<HTMLElement>(".next-workbench");
+  if (embeddedPanel && document.querySelector(EMBEDDED_NATIVE_PANEL_OVERLAY) !== null) return true;
   if (workbench != null) {
     if (desktop?.dataset.workbenchNativeSurfaceBlocked === "true" || workbench.dataset.workbenchOverlayOpen === "true" ||
       desktop?.querySelector('[data-native-surface-overlay="true"], dialog[open]') != null) return true;

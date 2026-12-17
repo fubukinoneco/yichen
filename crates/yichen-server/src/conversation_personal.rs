@@ -198,9 +198,19 @@ pub struct PersonalConversationMessage {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mutation_id: Option<String>,
     pub conversation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<String>,
     pub body: String,
     pub created_at_ms: u64,
     pub author: PersonalConversationAuthor,
+}
+
+impl PersonalConversationMessage {
+    pub fn has_valid_reply_target_id(&self) -> bool {
+        self.reply_to_message_id
+            .as_deref()
+            .is_none_or(|id| lower_hex(id, 32) && id != self.message_id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,6 +220,24 @@ pub struct PersonalConversationPublish {
     pub mutation_id: String,
     pub body: String,
     pub author: PersonalConversationAuthor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<String>,
+}
+
+impl PersonalConversationPublish {
+    pub fn request_fingerprint(&self) -> Result<String, ServerConversationError> {
+        canonical_fingerprint(
+            &serde_json::to_value(self).map_err(|_| ServerConversationError::invalid())?,
+        )
+    }
+
+    pub fn matches_message(&self, message: &PersonalConversationMessage) -> bool {
+        message.mutation_id.as_deref() == Some(self.mutation_id.as_str())
+            && message.conversation_id == self.conversation_id
+            && message.reply_to_message_id == self.reply_to_message_id
+            && message.body == self.body
+            && message.author == self.author
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,32 +552,15 @@ impl PostgresConversationStore {
         limit: u16,
         now: u64,
     ) -> Result<PersonalConversationHistory, ServerConversationError> {
-        validate_page(cursor, limit, false)?;
-        if !lower_hex(conversation_id, 32) {
-            return Err(ServerConversationError::invalid());
-        }
-        let before = cursor
-            .map(|value| {
-                value
-                    .parse::<i64>()
-                    .map_err(|_| ServerConversationError::invalid())
-            })
-            .transpose()?;
+        let before = personal_history_cursor(conversation_id, cursor, limit)?;
         self.personal_transaction(principal, admission, now, |tx, context| {
-            load_personal_thread(tx, context, conversation_id, false)?;
-            let rows = tx.query(&format!(
-                "SELECT {PERSONAL_MESSAGE_COLUMNS},m.thread_sequence
-                 FROM yichen_server.conversation_messages m
-                 LEFT JOIN yichen_server.conversation_mutation_receipts r
-                   ON r.workspace_id=m.workspace_id AND r.message_id=m.message_id
-                 WHERE m.workspace_id=$1 AND m.thread_id=$2 AND ($3::bigint IS NULL OR m.thread_sequence<$3)
-                 ORDER BY m.thread_sequence DESC LIMIT $4"),
-                &[&context.scope_id, &conversation_id, &before, &(i64::from(limit)+1)],
-            ).map_err(|_| ServerConversationError::database())?;
-            let mut has_more = rows.len() > usize::from(limit);
-            let mut entries = rows.into_iter().take(usize::from(limit))
-                .map(|row| Ok((personal_message(&row)?, row.get::<_, i64>(11))))
-                .collect::<Result<Vec<_>, ServerConversationError>>()?;
+            let (mut entries, mut has_more) =
+                load_personal_history_rows(tx, context, conversation_id, before, limit)?;
+            // Existing consumers deny unknown fields. Only the negotiated page
+            // projects reply metadata; the legacy page retains its wire shape.
+            for (message, _) in &mut entries {
+                message.reply_to_message_id = None;
+            }
             // Keep a descending prefix. Its final sequence is the exact next
             // cursor even when byte budget, not row count, determines the page.
             loop {
@@ -618,20 +629,21 @@ impl PostgresConversationStore {
         validate_human_publish(principal, request)?;
         let fingerprint = if let Some(files)=files {
             file_personal::personal_file_fingerprint(request,files)?
-        }else{canonical_fingerprint(
-            &serde_json::to_value(request).map_err(|_| ServerConversationError::invalid())?,
-        )?};
+        }else{request.request_fingerprint()?};
         let mut live = None;
         let result = self.personal_transaction(principal, admission, now, |tx, context| {
             lock_personal_mutation(tx, context, "human", &request.mutation_id)?;
             if let Some((stored_fingerprint, message)) = personal_human_receipt(tx, context, principal, &request.mutation_id)? {
-                if fingerprint != stored_fingerprint { return Err(personal_conflict()); }
+                if fingerprint != stored_fingerprint || !request.matches_message(&message) { return Err(personal_conflict()); }
                 return Ok(PersonalConversationReceipt::Published { mutation_id: request.mutation_id.clone(), message });
             }
             sessions::require_managed_send(tx, &context.scope_id, &context.human_actor_id, &request.conversation_id, false)?;
             let thread = load_personal_thread(tx, context, &request.conversation_id, true)?;
             if files.is_some(){super::files::reject_ai_file_target(tx,&context.scope_id,&thread,&context.human_actor_id)?;}
             self.check_direct_ai_send(tx,&context.scope_id,&thread,&context.human_actor_id)?;
+            if let Some(reply_to) = &request.reply_to_message_id {
+                ensure_reply_in_thread(tx, &thread.thread_id, reply_to)?;
+            }
             let previous_name=tx.query_opt(
                 "SELECT author_display_name FROM yichen_server.conversation_messages
                  WHERE workspace_id=$1 AND author_member_id=$2
@@ -649,7 +661,7 @@ impl PostgresConversationStore {
                 source_device_id: Some(principal.device_id.clone()),
                 source_workspace_id: Some(principal.source_workspace_id.clone()),
                 avatar_data_url: request.author.avatar_data_url.clone(),
-            }, &thread, None, request.body.clone(), now)?;
+            }, &thread, request.reply_to_message_id.clone(), request.body.clone(), now)?;
             if let Some(files)=files {
                 super::files::pin_files(tx,&context.scope_id,&context.human_actor_id,&thread.thread_id,
                     &message.message_id,&yichen_contracts::ConversationMediaPublicationV1::Human {mutation_id:request.mutation_id.clone()},files)?;
@@ -964,15 +976,56 @@ fn load_personal_thread(
     Ok(thread)
 }
 
+type PersonalHistoryEntry = (PersonalConversationMessage, i64);
+
+fn personal_history_cursor(
+    conversation_id: &str,
+    cursor: Option<&str>,
+    limit: u16,
+) -> Result<Option<i64>, ServerConversationError> {
+    validate_page(cursor, limit, false)?;
+    if !lower_hex(conversation_id, 32) {
+        return Err(ServerConversationError::invalid());
+    }
+    cursor
+        .map(|value| value.parse::<i64>().map_err(|_| ServerConversationError::invalid()))
+        .transpose()
+}
+
+fn load_personal_history_rows(
+    tx: &mut Transaction<'_>,
+    context: &PersonalContext,
+    conversation_id: &str,
+    before: Option<i64>,
+    limit: u16,
+) -> Result<(Vec<PersonalHistoryEntry>, bool), ServerConversationError> {
+    load_personal_thread(tx, context, conversation_id, false)?;
+    let rows = tx.query(&format!(
+        "SELECT {PERSONAL_MESSAGE_COLUMNS},m.thread_sequence
+         FROM yichen_server.conversation_messages m
+         LEFT JOIN yichen_server.conversation_mutation_receipts r
+           ON r.workspace_id=m.workspace_id AND r.message_id=m.message_id
+         WHERE m.workspace_id=$1 AND m.thread_id=$2 AND ($3::bigint IS NULL OR m.thread_sequence<$3)
+         ORDER BY m.thread_sequence DESC LIMIT $4"),
+        &[&context.scope_id, &conversation_id, &before, &(i64::from(limit)+1)],
+    ).map_err(|_| ServerConversationError::database())?;
+    let has_more = rows.len() > usize::from(limit);
+    let entries = rows.into_iter().take(usize::from(limit))
+        .map(|row| Ok((personal_message(&row)?, row.get::<_, i64>(12))))
+        .collect::<Result<Vec<_>, ServerConversationError>>()?;
+    Ok((entries, has_more))
+}
+
 const PERSONAL_MESSAGE_COLUMNS: &str = "m.message_id,m.thread_id,m.body_text,m.created_at_unix_ms,
     m.author_native_principal_id,m.author_kind,m.author_display_name,m.author_source_device_id,
-    m.author_source_workspace_id,m.author_avatar_data_url,r.mutation_id";
+    m.author_source_workspace_id,m.author_avatar_data_url,r.mutation_id,m.reply_to_message_id";
 
 fn personal_message(row: &Row) -> Result<PersonalConversationMessage, ServerConversationError> {
     let kind: String = row.get(5);
-    Ok(PersonalConversationMessage {
+    let message = PersonalConversationMessage {
         message_id: row.get(0),
         conversation_id: row.get(1),
+        reply_to_message_id: row.get(11),
         body: row.get(2),
         created_at_ms: from_i64(row.get(3))?,
         mutation_id: row.get(10),
@@ -994,7 +1047,11 @@ fn personal_message(row: &Row) -> Result<PersonalConversationMessage, ServerConv
                 .ok_or_else(ServerConversationError::corrupt)?,
             avatar_data_url: row.get(9),
         },
-    })
+    };
+    if !message.has_valid_reply_target_id() {
+        return Err(ServerConversationError::corrupt());
+    }
+    Ok(message)
 }
 
 fn stored_personal_message(
@@ -1005,6 +1062,7 @@ fn stored_personal_message(
         message_id: message.message_id,
         mutation_id,
         conversation_id: message.thread_id,
+        reply_to_message_id: message.reply_to_message_id,
         body: message.body,
         created_at_ms: message.created_at_ms,
         author: PersonalConversationAuthor {
@@ -1045,8 +1103,8 @@ fn personal_human_receipt(
         &[&context.scope_id,&context.human_actor_id,&principal.source_workspace_id,&principal.native_principal_id,&mutation_id])
         .map_err(|_| ServerConversationError::database())?
         .map(|row| {
-            if row.get::<_, String>(12) != "message.publish" { return Err(personal_conflict()); }
-            Ok((row.get(11), personal_message(&row)?))
+            if row.get::<_, String>(13) != "message.publish" { return Err(personal_conflict()); }
+            Ok((row.get(12), personal_message(&row)?))
         }).transpose()
 }
 
@@ -1075,6 +1133,9 @@ fn validate_human_publish(
     principal: &PersonalConversationPrincipal,
     request: &PersonalConversationPublish,
 ) -> Result<(), ServerConversationError> {
+    if request.reply_to_message_id.as_deref().is_some_and(|id| !lower_hex(id, 32)) {
+        return Err(ServerConversationError::invalid());
+    }
     if !lower_hex(&request.conversation_id, 32)
         || !identifier(&request.mutation_id, 256)
         || request.body.trim().is_empty()
@@ -1259,6 +1320,7 @@ mod tests {
             conversation_id: "1".repeat(32),
             mutation_id: "full-long-id".into(),
             body: "hello".into(),
+            reply_to_message_id: None,
             author: PersonalConversationAuthor {
                 actor_id: principal.native_principal_id.clone(),
                 actor_kind: PersonalConversationActorKind::Human,
@@ -1306,6 +1368,50 @@ mod tests {
             canonical_fingerprint(&left).unwrap(),
             hex(&Sha256::digest(br#"{"a":null,"z":[{"a":"native","b":2}]}"#))
         );
+    }
+
+    #[test]
+    fn personal_reply_v1_matches_golden_fingerprints_and_keeps_old_forms() {
+        let fixture: Value = serde_json::from_str(include_str!("../tests/fixtures/pdi_personal_reply_v1.json")).unwrap();
+        let base: PersonalConversationPublish = serde_json::from_value(fixture["base_request"].clone()).unwrap();
+        let mut explicit_null = fixture["base_request"].clone();
+        explicit_null["reply_to_message_id"] = Value::Null;
+        assert_eq!(serde_json::from_value::<PersonalConversationPublish>(explicit_null).unwrap(), base);
+        assert_eq!(serde_json::to_value(&base).unwrap(), fixture["base_request"]);
+
+        let content: yichen_contracts::ConversationContentV1 = serde_json::from_value(fixture["content_v1"].clone()).unwrap();
+        let files: Vec<yichen_contracts::ConversationFileAttachmentV1> = serde_json::from_value(fixture["files_v1"].clone()).unwrap();
+        content.validate_message().unwrap();
+        assert_eq!(content.legacy_body(), fixture["content_request_body"].as_str().unwrap());
+        let file_body = yichen_contracts::conversation_file_legacy_body("Hello", &files).unwrap();
+        assert_eq!(file_body, fixture["file_request_body"].as_str().unwrap());
+
+        for (form, reply_to_message_id) in [
+            ("without_reply", None),
+            ("with_reply", Some(fixture["reply_to_message_id"].as_str().unwrap().to_owned())),
+        ] {
+            let request = PersonalConversationPublish { reply_to_message_id, ..base.clone() };
+            validate_human_publish(&principal(), &request).unwrap();
+            let expected = &fixture["request_fingerprints"][form];
+            assert_eq!(request.request_fingerprint().unwrap(), expected["text"].as_str().unwrap());
+            let content_publish = PersonalConversationContentPublishV1 {
+                version: 1,
+                request: PersonalConversationPublish { body: content.legacy_body(), ..request.clone() },
+                content: content.clone(),
+            };
+            assert_eq!(yichen_contracts::pdi_relay_canonical_sha256(&content_publish).unwrap(), expected["content"].as_str().unwrap());
+            let file_publish = PersonalConversationFilePublishV1 {
+                version: 1,
+                request: PersonalConversationPublish { body: file_body.clone(), ..request },
+                files: files.clone(),
+            };
+            assert_eq!(file_publish.request_fingerprint().unwrap(), expected["files"].as_str().unwrap());
+        }
+
+        for invalid in [String::new(), "A".repeat(32), "1".repeat(31)] {
+            let request = PersonalConversationPublish { reply_to_message_id: Some(invalid), ..base.clone() };
+            assert_eq!(validate_human_publish(&principal(), &request).unwrap_err().kind(), ServerConversationErrorKind::InvalidInput);
+        }
     }
 
     #[test]

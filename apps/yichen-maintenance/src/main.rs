@@ -123,19 +123,29 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
         else { println!("{}", report.render_text()); }
         return if report.core_ready { Ok(()) } else { Err("maintenance.core_dependencies_not_ready".into()) };
     }
-    if args.first().is_some_and(|arg| arg == "recover-p17-bootstrap") {
-        if args.len() != 4 || args[3] != "--confirm-restore-pre-bootstrap-data" {
-            return Err("Usage: yichen-updater recover-p17-bootstrap <committed-journal.json> <approved-journal-sha256> --confirm-restore-pre-bootstrap-data".into());
+    let recovery = match args.first().and_then(|arg| arg.to_str()) {
+        Some(command @ "recover-p17-bootstrap") => Some((command, "--confirm-restore-pre-bootstrap-data", "p17_recovery")),
+        Some(command @ "recover-local-023-to-024") => Some((command, "--confirm-restore-pre-upgrade-data", "local_023_to_024_recovery")),
+        _ => None,
+    };
+    if let Some((command, confirmation, scope)) = recovery {
+        if args.len() != 4 || args[3] != confirmation {
+            return Err(format!("Usage: yichen-updater {command} <committed-journal.json> <approved-journal-sha256> {confirmation}"));
         }
         #[cfg(windows)]
         {
-            let receipt = yichen_maintenance::recover_p17_bootstrap(&PathBuf::from(&args[1]),
-                args[2].to_str().ok_or("maintenance.p17_recovery_not_available")?, Duration::from_secs(180))?;
+            let recover = if command == "recover-p17-bootstrap" {
+                yichen_maintenance::recover_p17_bootstrap
+            } else {
+                yichen_maintenance::recover_local_023_to_024
+            };
+            let digest = args[2].to_str().ok_or_else(|| format!("maintenance.{scope}_not_available"))?;
+            let receipt = recover(&PathBuf::from(&args[1]), digest, Duration::from_secs(180))?;
             println!("{}", serde_json::to_string_pretty(&receipt).map_err(|_| "maintenance.output_failed")?);
             return Ok(());
         }
         #[cfg(not(windows))]
-        return Err("maintenance.p17_recovery_platform_unsupported".into());
+        return Err(format!("maintenance.{scope}_platform_unsupported"));
     }
     let fresh_verification = args.len() == 3 && args[0] == "verify" && args[2] == "--fresh-install";
     if args.len() != 2 && !fresh_verification {
@@ -236,7 +246,7 @@ mod tests {
             "install-fresh", "prepare-installer-cpu-data", "prepare-installer-program",
             "installer-preview", "installer-update", "update-online-desktop", "update-online",
             "update-offline", "repair-online", "repair-installer", "check-deps", "update-deps",
-            "github-login", "apply", "seal", "complete", "rollback", "recover-p17-bootstrap",
+            "github-login", "apply", "seal", "complete", "rollback", "recover-p17-bootstrap", "recover-local-023-to-024",
             "dependencies", "check-dependencies", "future-command",
         ] {
             let args = [command, "unopened-root"].map(OsString::from);
@@ -266,6 +276,18 @@ mod tests {
     fn p17_recovery_requires_the_explicit_restore_confirmation() {
         let args = ["recover-p17-bootstrap", "unopened-journal.json", "wrong-digest", "--confirm"].map(std::ffi::OsString::from);
         assert!(run(args.into()).unwrap_err().starts_with("Usage: yichen-updater recover-p17-bootstrap"));
+    }
+
+    #[test]
+    fn local_023_to_024_recovery_cannot_reuse_a_different_approval() {
+        for (command, wrong) in [
+            ("recover-local-023-to-024", "--confirm-restore-pre-bootstrap-data"),
+            ("recover-p17-bootstrap", "--confirm-restore-pre-upgrade-data"),
+            ("recover-local-023-to-024", "--confirm"),
+        ] {
+            let args = [command, "unopened-journal.json", "wrong-digest", wrong].map(OsString::from);
+            assert!(run(args.into()).unwrap_err().starts_with(&format!("Usage: yichen-updater {command} ")));
+        }
     }
 
     #[test]

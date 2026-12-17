@@ -21,12 +21,79 @@ BROWSER_CAPTURE_HANDOFF_TTL_MS = 5 * 60 * 1_000
 LOCAL_DOCUMENT_CAPTURE_MAX_BYTES = 1_048_576
 LOCAL_DOCUMENT_CAPTURE_TTL_MS = 60_000
 PAGE_CAPTURE_ONCE_MARKER = "beichen_one_time_page_capture"
+COMPUTER_USE_HANDOFF = "beichen_computer_use_frame_handoff"
+COMPUTER_USE_READ_ONLY_HANDOFF = "beichen_computer_use_read_only_capture_handoff"
+COMPUTER_USE_READ_ONLY_ATTACHMENT_MARKER = "yichen_computer_use_read_only_capture"
+COMPUTER_USE_HANDOFF_MARKERS = (COMPUTER_USE_HANDOFF, COMPUTER_USE_READ_ONLY_HANDOFF)
+DESKTOP_PAGE_HANDOFF = "beichen_desktop_page_handoff"
+DESKTOP_CAPTURE_HANDOFF_MARKERS = (*COMPUTER_USE_HANDOFF_MARKERS, DESKTOP_PAGE_HANDOFF)
+COMPUTER_USE_PIXEL_SIZE = "beichen_computer_use_delivered_size"
 VISION_CAPTURE_MODE_METADATA = "beichen_vision_capture_mode"
 VISION_CAPTURE_MODES = frozenset({"vision_only", "full_control"})
+VISION_OBSERVER_SCOPE_KEY = "vision_observer"
 
 
-def trusted_desktop_capture_scope(value: object) -> tuple[str, str, int] | None:
-    if not isinstance(value, dict) or value.keys() - {"host_command_operator"} != {
+def retired_vision_tool_handoff(metadata: dict) -> bool:
+    return metadata.get(PAGE_CAPTURE_ONCE_MARKER) is True and VISION_CAPTURE_MODE_METADATA in metadata
+
+
+def computer_use_attachment_id(frame: object) -> str | None:
+    if not isinstance(frame, str) or re.fullmatch(r"frame:[0-9a-f]{32}", frame) is None:
+        return None
+    return "att_" + frame[6:]
+
+
+def valid_computer_use_read_only_target(target: object) -> bool:
+    if not isinstance(target, dict) or not isinstance(kind := target.get("kind"), str):
+        return False
+    key = {"window": "application", "display": "display"}.get(kind)
+    return key is not None and set(target) == {"kind", key} and isinstance(target[key], str) and bool(target[key])
+
+
+def computer_use_read_only_view(view: object) -> bool:
+    return isinstance(view, str) and re.fullmatch(r"cu-observe-[0-9a-f]{32}", view) is not None
+
+
+def desktop_capture_scope_digest(scope: tuple[str, str, int] | tuple[str, int]) -> str:
+    return hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def current_desktop_capture(handoff, *, scope, run_id, now_ms) -> bool:
+    return (
+        isinstance(handoff, dict) and scope is not None and bool(run_id)
+        and handoff.get("run") == run_id
+        and handoff.get("scope") == desktop_capture_scope_digest(scope)
+        and type(handoff.get("captured_at")) is int and type(handoff.get("expires_at")) is int
+        and 0 < handoff["captured_at"] <= now_ms < handoff["expires_at"]
+        and re.fullmatch(r"[0-9a-f]{64}", str(handoff.get("digest", ""))) is not None
+    )
+
+
+def desktop_capture_path(*, artifact_dir: Path, scope: tuple[str, str, int],
+                         handoff: dict, source: str) -> Path | None:
+    """Resolve only the file named by DesktopPageCaptureState's consumed receipt."""
+    owner, _, generation = scope
+    profile = artifact_dir.parent
+    if (artifact_dir.name != "artifacts" or profile.name != owner
+            or not re.fullmatch(r"[a-f0-9]{64}", owner)):
+        return None
+    prefix = f"page-capture-{handoff['digest'][:16]}-"
+    reference = handoff.get("artifact_ref")
+    if not isinstance(reference, str) or not reference.startswith(prefix):
+        return None
+    nonce = reference[len(prefix):]
+    if not re.fullmatch(r"[a-fA-F0-9]{32}", nonce):
+        return None
+    expected = profile.parent / "page-captures" / owner / str(generation) / f"pending-{nonce}.png"
+    # The packaged Windows host canonicalizes both the sidecar root and the
+    # capture. Compare like spellings but open only the host-derived path.
+    return expected if _normal_local_path(source) == _normal_local_path(str(expected)) else None
+
+
+def trusted_desktop_capture_scope(
+    value: object, *, allow_vision_observer: bool = False,
+) -> tuple[str, str, int] | None:
+    if not isinstance(value, dict) or value.keys() - {"host_command_operator", VISION_OBSERVER_SCOPE_KEY} != {
         "owner_id",
         "principal_id",
         "workspace_id",
@@ -37,6 +104,10 @@ def trusted_desktop_capture_scope(value: object) -> tuple[str, str, int] | None:
     # The native desktop alone may stamp a fresh operator action. Other
     # consumers continue to interpret only the original owner/workspace scope.
     if "host_command_operator" in value and value["host_command_operator"] is not True:
+        return None
+    if VISION_OBSERVER_SCOPE_KEY in value and (
+        not allow_vision_observer or value[VISION_OBSERVER_SCOPE_KEY] is not True or "host_command_operator" in value
+    ):
         return None
     if any(
         not isinstance(value.get(field), str) or not value[field]

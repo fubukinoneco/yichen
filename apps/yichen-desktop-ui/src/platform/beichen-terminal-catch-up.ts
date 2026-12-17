@@ -55,6 +55,48 @@ export function listenForDesktopForeground(
   };
 }
 
+// Only a visible native conversation with a tracked turn needs a fallback for
+// a lost wake or transient pull failure. Use the same single-flight inbox read.
+const visibleRecoveryDelays = [5_000, 10_000, 20_000, 30_000, 60_000, 90_000] as const;
+
+export function watchVisibleNativeTerminal(port: Readonly<{
+  document: EventTarget & Pick<Document, "visibilityState">;
+  isCurrent: () => boolean;
+  hasPending: () => boolean;
+  wake: () => void;
+  schedule: (callback: () => void, delayMs: number) => () => void;
+}>): () => void {
+  let disposed = false;
+  let cancelTimer: (() => void) | undefined;
+  let next = 0;
+  const isVisible = () => !disposed && port.isCurrent() && port.document.visibilityState === "visible";
+  const schedule = () => {
+    const delay = visibleRecoveryDelays[next++];
+    if (delay === undefined || !port.hasPending()) return;
+    cancelTimer = port.schedule(() => {
+      cancelTimer = undefined;
+      if (!isVisible() || !port.hasPending()) return;
+      port.wake();
+      schedule();
+    }, delay);
+  };
+  const sync = () => {
+    cancelTimer?.();
+    cancelTimer = undefined;
+    next = 0;
+    if (!isVisible()) return;
+    port.wake();
+    schedule();
+  };
+  port.document.addEventListener("visibilitychange", sync);
+  sync();
+  return () => {
+    disposed = true;
+    cancelTimer?.();
+    port.document.removeEventListener("visibilitychange", sync);
+  };
+}
+
 type TerminalDeliveryAckResult = Readonly<{ acknowledged: boolean }>;
 
 export function createTerminalDeliveryAcknowledger<Scope extends object>(

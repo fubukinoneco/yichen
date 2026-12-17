@@ -158,6 +158,8 @@ def test_received_and_sent_boundaries_are_durable_before_projection(tmp_path) ->
         assert admitted is not None
         assert admitted.status == InformationRecordStatus.ADMITTED
         assert admitted.boundary_at is None
+        with pytest.raises(HubRuntimeError):
+            information.project_journaled_root(event.event_id, submitted.run_id)
 
         claimed_run = runtime_state.run_repository.claim_for_execution(
             submitted.run_id,
@@ -171,6 +173,9 @@ def test_received_and_sent_boundaries_are_durable_before_projection(tmp_path) ->
             claimed_run.state.started_at
         )
         assert prepared.record.journal_receipt is not None
+        assert information.project_journaled_root(event.event_id, submitted.run_id) == prepared.model_visible_information
+        with pytest.raises(HubRuntimeError):
+            information.project_journaled_root(event.event_id, "unrelated-run")
         assert information.prepare_inbound(event, submitted.run_id).record == (
             prepared.record
         )
@@ -298,6 +303,8 @@ def test_silent_napcat_input_is_journaled_without_identity_governance_or_mvi(
             ProjectionStatus.NOT_REQUESTED
         )
         assert prepared.model_visible_information is None
+        with pytest.raises(HubRuntimeError):
+            information.project_journaled_root(event.event_id, submitted.run_id)
         assert identity_port.calls == []
         assert governance_port.calls == []
         assert prepared.final_information.extensions[0].value == {

@@ -8,7 +8,7 @@ use yichen_postgres_runtime::{
 };
 use yichen_runtime::StopReason;
 use yichen_xingshi_runtime::{
-    FormalMemoryM01PageEntry, FormalMemoryM01PageRequest, OrganizerWriteLeaseRequest,
+    FormalMemoryM01PageEntry, FormalMemoryM01PageRequest, FormalMemoryRecallSourcePath, OrganizerWriteLeaseRequest,
     OrganizerWriteScope, PostgresXingshiFormalStore, RuntimeBusinessGetRequest,
     RuntimeBusinessQueryRequest, XINGSHI_FORMAL_BINDING_PROFILE_ID, xingshi_formal_migration_set,
 };
@@ -588,6 +588,7 @@ fn dialogue_count_pages_and_provenance_are_filtered_in_postgres() {
     let input_count: i64 = inspect.query_one("SELECT count(*) FROM yichen_xingshi.formal_memory_organizer_inputs WHERE workspace_id=$1", &[&"workspace-dialogue"]).expect("organizer unchanged").get(0);
     assert_eq!(input_count, 23);
     stable_recall_survives_backdated_arrivals(&store, now);
+    explicit_recall_respects_source_paths_and_owner_workspace(&store, &mut inspect, now);
     let business = yichen_xingshi_runtime::PostgresHostBusinessBundleService::new(
         catalog.connect(&target).expect("daily source connection"),
     );
@@ -704,6 +705,104 @@ fn stable_recall_survives_backdated_arrivals(store: &PostgresXingshiFormalStore,
                 .is_err()
         );
     }
+}
+
+fn explicit_recall_respects_source_paths_and_owner_workspace(
+    store: &PostgresXingshiFormalStore,
+    inspect: &mut postgres::Client,
+    now: u64,
+) {
+    const OWNER: &str = "workspace-recall-owner";
+    const OTHER: &str = "workspace-recall-other";
+    let record = |seq, domain, endpoint, scope, text: &str| {
+        let mut row = entry(seq, "human_message", json!({"kind":"human", "channel_account_id":"user"}),
+            json!([{"kind":"text", "part_id":"p1", "text":text}]));
+        row.inline_snapshot["path"] = json!({"ingress_domain":domain, "stable_endpoint":endpoint, "activity_scope":scope});
+        row
+    };
+    let long = format!("{}historical 100%_literal", "long source content ".repeat(4_000));
+    let mut owner_entries = vec![
+        record(1, "yichen_native", "beichen-global", "conversation:shared", "native 100%_literal"),
+        record(2, "external_channel", "qq:bot-a", "direct:shared", "QQ 100%_literal"),
+        record(3, "external_channel", "qq:bot-b", "direct:shared", "same scope on a different bot 100%_literal"),
+        record(4, "external_channel", "qq:bot-a", "group:shared", "different conversation 100%_literal"),
+        record(5, "external_channel", "qq:bot-a", "direct:shared", "100XYZliteral is not a literal match"),
+        record(6, "external_channel", "qq:bot-a", "direct:shared", &long),
+    ];
+    owner_entries.extend((7..=22).map(|seq| {
+        record(seq, "external_channel", "qq:bot-b", "group:newer", "Newer turn unrelated to the queried phrase")
+    }));
+    let other_entries = vec![record(1, "external_channel", "qq:bot-a", "direct:shared", "other owner 100%_literal")];
+    for (workspace, entries) in [(OWNER, owner_entries), (OTHER, other_entries)] {
+        inspect.execute("INSERT INTO yichen_xingshi.formal_settings (workspace_id, enabled, timezone_name, binding_profile_id, revision, created_at_unix_ms, updated_at_unix_ms) VALUES ($1,false,'Asia/Hong_Kong',$2,1,$3,$3)", &[&workspace, &XINGSHI_FORMAL_BINDING_PROFILE_ID, &(now as i64)]).expect("recall settings");
+        store.acquire_organizer_write_lease(OrganizerWriteLeaseRequest {
+            workspace_id: workspace.to_owned(), lease_id: "precision-ingest".to_owned(),
+            holder_id: "acceptance".to_owned(), scope: OrganizerWriteScope::FormalMemory,
+            lease_duration_ms: 30_000, now_unix_ms: now,
+        }).expect("recall lease");
+        let high = entries.len() as u64;
+        store.ingest_formal_memory_page(FormalMemoryM01PageRequest {
+            workspace_id: workspace.to_owned(), write_lease_id: "precision-ingest".to_owned(),
+            source_cursor: 0, next_source_cursor: high, source_high_watermark: high,
+            entries, ingested_at_unix_ms: now,
+        }).expect("recall entries");
+    }
+    // The editable memory zone does not redefine the channel that supplied it.
+    assert_eq!(inspect.execute(
+        "UPDATE yichen_xingshi.formal_memory_records
+         SET path_json = jsonb_set(path_json, '{activity_scope}', to_jsonb('group:edited'::text)),
+             payload_write_fields = ARRAY['path_json']::text[]
+         WHERE workspace_id=$1 AND origin_m01_seq=2", &[&OWNER],
+    ).expect("synthetic edited zone"), 1);
+
+    let exact_path = FormalMemoryRecallSourcePath {
+        ingress_domain: "external_channel".to_owned(),
+        stable_endpoint: Some("qq:bot-a".to_owned()),
+        activity_scope: Some("direct:shared".to_owned()),
+    };
+    for dataset in ["formal_memory", "formal_memory_dialogue"] {
+        let request = RuntimeBusinessQueryRequest {
+            workspace_id: OWNER.to_owned(), query_text: Some("100%_literal".to_owned()),
+            limit: 10, ..query(dataset, 0)
+        };
+        let latest = RuntimeBusinessQueryRequest { query_text: None, limit: 12, ..request.clone() };
+        let page = store.query_business_for_model_with_cursor(&latest, None).expect("latest twelve");
+        assert_eq!(page["records"].as_array().unwrap().len(), 12);
+        assert!(page["records"].as_array().unwrap().iter().all(|row| row["origin_m01_seq"].as_u64().unwrap() > 6));
+        let all = store.query_business_for_model_with_cursor(&request, None).expect("all sources in one workspace");
+        assert_eq!(all["records"].as_array().unwrap().iter().map(|row| row["origin_m01_seq"].as_u64().unwrap()).collect::<Vec<_>>(), vec![6, 4, 3, 2, 1]);
+        assert_eq!(all["records"][4]["source_path"]["ingress_domain"], "yichen_native");
+        let old = &all["records"][4];
+        let record_id = old["record_id"].as_str().unwrap();
+        let revision = store.resolve_business_record_revision_at_modified_time(
+            OWNER, "formal_memory", record_id,
+            chrono::DateTime::parse_from_rfc3339(old["modified_at"].as_str().unwrap()).unwrap().timestamp_millis() as u64,
+        ).expect("old cross-source version");
+        let chunk = store.get_business_chunk_for_model(&RuntimeBusinessGetRequest {
+            workspace_id: OWNER.to_owned(), dataset: "formal_memory".to_owned(), record_id: record_id.to_owned(),
+            revision, byte_offset: 0, max_output_bytes: 32_768,
+        }).expect("read old native text found by cross-source query");
+        assert!(chunk["chunk_text"].as_str().unwrap().contains("native 100%_literal"));
+        let endpoint_path = FormalMemoryRecallSourcePath { activity_scope: None, ..exact_path.clone() };
+        let endpoint = store.query_business_for_model_with_source_path(&request, None, Some(&endpoint_path)).expect("exact endpoint");
+        assert_eq!(endpoint["records"].as_array().unwrap().iter().map(|row| row["origin_m01_seq"].as_u64().unwrap()).collect::<Vec<_>>(), vec![6, 4, 2]);
+        let narrow = RuntimeBusinessQueryRequest { limit: 1, ..request.clone() };
+        let page = store.query_business_for_model_with_source_path(&narrow, None, Some(&exact_path)).expect("exact path first page");
+        assert_eq!(page["records"][0]["origin_m01_seq"], 6);
+        assert_eq!(page["records"][0]["source_path"], serde_json::to_value(&exact_path).unwrap());
+        assert_eq!(page["records"][0]["content_preview_truncated"], true);
+        let cursor = page["next_cursor"].as_str().expect("exact path continuation");
+        assert!(store.query_business_for_model_with_cursor(&narrow, Some(cursor)).is_err());
+        assert!(store.query_business_for_model_with_source_path(&narrow, Some(cursor), Some(&endpoint_path)).is_err());
+        let other = RuntimeBusinessQueryRequest { workspace_id: OTHER.to_owned(), ..narrow.clone() };
+        assert!(store.query_business_for_model_with_source_path(&other, Some(cursor), Some(&exact_path)).is_err());
+        let second = store.query_business_for_model_with_source_path(&narrow, Some(cursor), Some(&exact_path)).expect("exact path older page");
+        assert_eq!(second["records"][0]["content_preview"], "QQ 100%_literal");
+        assert!(second["next_cursor"].is_null());
+        let other = store.query_business_for_model_with_source_path(&other, None, Some(&exact_path)).expect("other workspace's independent view");
+        assert_eq!(other["records"][0]["content_preview"], "other owner 100%_literal");
+    }
+    assert_eq!(inspect.query_one("SELECT payload_storage FROM yichen_xingshi.formal_memory_records WHERE workspace_id=$1 AND origin_m01_seq=6", &[&OWNER]).expect("physical form").get::<_, &str>(0), "segmented");
 }
 
 fn daily_sources_exclude_operational_and_formal_audit(

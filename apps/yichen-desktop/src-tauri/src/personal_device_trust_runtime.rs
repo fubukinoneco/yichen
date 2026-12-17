@@ -14,7 +14,7 @@ use yichen_contracts::{
     PdiPersonalRosterSourceV1,
     REMOTE_PERSONAL_TRUST_MAX_BUNDLE_BYTES, RemoteHandshakeHello,
 };
-use yichen_identity::{DeviceLicense, IdentityLocalProfile, PublicSigningKey, RegisteredDevice};
+use yichen_identity::{DeviceLicense, DeviceType, IdentityLocalProfile, PublicSigningKey, RegisteredDevice};
 use yichen_interconnect::{
     create_personal_device_revocation, create_personal_device_trust_proof,
     create_personal_workspace_descriptor, merge_personal_trust_bundles,
@@ -70,6 +70,7 @@ pub(crate) struct AuthenticatedPersonalAuthority {
     host_workspace_id: String,
     person_id: String,
     device_id: String,
+    device_type: DeviceType,
     device_public_key: String,
     source_workspace_id: String,
     source_kind: PersonalDeviceSourceKind,
@@ -93,6 +94,9 @@ impl AuthenticatedPersonalAuthority {
     }
     pub(crate) fn device_id(&self) -> &str {
         &self.device_id
+    }
+    pub(crate) const fn device_type(&self) -> DeviceType {
+        self.device_type
     }
     pub(crate) fn device_public_key(&self) -> &str {
         &self.device_public_key
@@ -1354,6 +1358,7 @@ fn authority_for_source(
         host_workspace_id: context.profile.personal_workspace_id().to_owned(),
         person_id: record.person_id,
         device_id: record.device_id,
+        device_type: license.device_type(),
         device_public_key: record.device_public_key,
         source_workspace_id: source_workspace_id.to_owned(),
         source_kind,

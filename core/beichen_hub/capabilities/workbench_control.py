@@ -16,10 +16,15 @@ from .provider import CapabilityRegistration
 
 _READS = frozenset({"targets", "projects", "status", "history", "agents", "receipt", "presentation_receipt",
                     "draft_read", "reload_receipt", "task_list", "task_get", "task_logs",
-                    "schedule_list", "schedule_get", "schedule_receipt"})
+                    "schedule_list", "schedule_get", "schedule_receipt", "cards", "progress", "queue_list"})
 _ADMIN = {"delete": HardPermission.WORKSPACE_WRITE, "reload": HardPermission.SYSTEM_MAINTENANCE,
           "task_cancel": HardPermission.WORKSPACE_WRITE}
+_LOCAL_WRITES = frozenset({"decide", "answer", "queue_update", "queue_remove", "queue_reorder"})
+_LOCAL_WRITE_FIELDS = {"send": ("attachment_ids",), "queue": ("attachment_ids",),
+                       "resume_queue": ("expected_turn_id", "expected_turn_epoch")}
 _APPROVAL_REQUIRED = "conversation.framework.beichen_control_core_approval_required"
+_CONTROL_DENIED = "conversation.framework.beichen_control_denied"
+_LOCAL_WRITE_REQUIRED = "This Workbench change requires the current authenticated owner in the main Beichen conversation."
 _DESCRIPTIONS = {
     "targets": "查找本机主人获准的普通或项目工作台会话，返回可复制的同源会话链接。",
     "projects": "列出本机主人的工作台普通项目和项目插件，不返回目录路径。",
@@ -28,12 +33,21 @@ _DESCRIPTIONS = {
     "history": "分页阅读获准会话的用户和助理正文摘录；不返回隐藏推理、工具记录或附件内容。",
     "agents": "分页查看获准会话的主智能体和直属子智能体的身份、归属及状态。",
     "delete": "按会话修订请求删除明确授权的工作台会话；当前是否允许仍由原生所有者决定。",
-    "send": "在获准工作台会话发起或继续一轮。",
-    "queue": "给获准工作台会话排入一条消息。",
+    "send": "在获准工作台会话发起或继续一轮。本机主人可按 ID 附带该工作台会话中已授权的附件，不接收文件路径。",
+    "queue": "给获准工作台会话排入一条消息。本机主人可按 ID 附带该工作台会话中已授权的附件。",
     "steer": "向精确当前轮递交安全点插话。",
-    "resume_queue": "按当前队列修订启动已排队的消息。",
+    "resume_queue": "按当前队列修订启动已排队的消息。若要在活动轮插入，须同时指定队列条目、该轮 ID 和轮代。",
     "stop": "请求停止获准会话的精确当前轮。",
-    "receipt": "查询同一获准会话的原操作回执，不重发。",
+    "receipt": "按原操作号查消息、队列、审批或答卡回执，不重发。decide 可用上页 previous_before_sequence 作为 before_sequence 继续查。",
+    "cards": "按用户要求读取精确项目会话的审批卡和问题卡、状态及当前可操作性；不作决定。",
+    "decide": ("按用户明确委托批准或拒绝精确审批卡，可附简短理由。普通卡可由获准本机北辰处理；"
+               "须核心的卡仅限经当前治理确认的北辰核心角色，不借用真人核心身份。"),
+    "answer": "按用户明确委托回答精确问题卡；从卡选项中择一或填写文本。不把答复当审批。",
+    "progress": "查看获准会话公开阶段、工具、用量和附件 ID。默认读末尾，向前给 before_sequence，向后给 after_sequence，不能同时给。",
+    "queue_list": "查看获准工作台会话的排队条目、顺序和当前修订。",
+    "queue_update": "按当前队列修订更新获准会话中指定条目的正文，保留原有附件。",
+    "queue_remove": "按当前队列修订移除获准会话中的指定排队条目，不停止当前轮。",
+    "queue_reorder": "按当前队列修订重排获准会话的全部排队条目，不删除条目。",
     "sidebar_show": "将获准会话的右侧栏设为指定视图。pending 仅表示已登记，applied 才表示已呈现。",
     "sidebar_hide": "请求隐藏获准工作台会话的右侧栏。pending 不代表已经呈现。",
     "sidebar_preview": "请求预览获准会话中按 ID 指定的本有附件，不读取任意本机路径。",
@@ -60,19 +74,24 @@ _DESCRIPTIONS = {
 }
 
 
+def _has_local_operator(bridge, context):
+    try:
+        if context.is_cancelled() or local_host_command_scope(context) is None:
+            return False
+        caller = context.execution_caller_binding()
+        return (caller.origin_kind == ToolExecutionOriginKind.MODEL and caller.origin_operation_id is None
+                and caller.parent_operation_id is None and context.monitoring_parent_invocation_id is None
+                and bridge.verify_host_command_operator(context) is True and not context.is_cancelled())
+    except SidecarHostGatewayError:
+        return False
+
+
 class _AdminGuard:
     def __init__(self, bridge, software_authorizer, action):
         self._bridge, self._software_authorizer, self._action = bridge, software_authorizer, action
 
     def _local(self, context):
-        try:
-            caller = context.execution_caller_binding()
-            return (not context.is_cancelled() and local_host_command_scope(context) is not None
-                    and caller.origin_kind == ToolExecutionOriginKind.MODEL and caller.origin_operation_id is None
-                    and caller.parent_operation_id is None and context.monitoring_parent_invocation_id is None
-                    and self._bridge.verify_host_command_operator(context) is True)
-        except SidecarHostGatewayError:
-            return False
+        return _has_local_operator(self._bridge, context)
 
     def _software_core(self):
         try:
@@ -124,19 +143,41 @@ class _AdminGuard:
 
 
 class _Handler:
-    def __init__(self, bridge, action, guard=None):
-        self._bridge, self._action, self._guard = bridge, action, guard
+    def __init__(self, bridge, action, admin_guard=None):
+        self._bridge, self._action, self._admin_guard = bridge, action, admin_guard
+
+    def _needs_operator(self, arguments):
+        return self._action in _LOCAL_WRITES or any(
+            key in arguments for key in _LOCAL_WRITE_FIELDS.get(self._action, ()))
+
+    def _autonomous_available(self, context):
+        can_use = getattr(self._bridge, "can_use_autonomous_tool", None)
+        return (self._admin_guard is None and callable(can_use)
+                and can_use(context, workbench_control_package_id(self._action), self._action) is True)
+
+    def evaluate(self, request, definition, context):
+        if (not self._needs_operator(request.arguments) or _has_local_operator(self._bridge, context)
+                or self._autonomous_available(context)):
+            return CapabilityPolicyDecision(outcome=CapabilityPolicyOutcome.ALLOW)
+        return CapabilityPolicyDecision(outcome=CapabilityPolicyOutcome.DENY, code=_CONTROL_DENIED,
+                                        message=_LOCAL_WRITE_REQUIRED)
 
     def execute(self, arguments, context):
         if context.current_execution_id is None or context.is_cancelled():
             raise HubRuntimeError("HUB-WORKBENCH-CONTROL-DENIED", "No live local Workbench control invocation.")
+        autonomous = self._autonomous_available(context)
+        if self._needs_operator(arguments) and not autonomous and not _has_local_operator(self._bridge, context):
+            raise HubRuntimeError(_CONTROL_DENIED, _LOCAL_WRITE_REQUIRED)
         operation_id = canonical_json_hash(["beichen.workbench.control.v1", str(context.current_execution_id)])[:32]
-        approval = self._guard.approval(arguments, context) if self._guard is not None else None
+        approval = self._admin_guard.approval(arguments, context) if self._admin_guard is not None else None
 
         def uncertain():
-            message = ("Task cancellation outcome is unknown. Query this exact Workbench Task; do not repeat the cancellation blindly."
-                       if self._action == "task_cancel" else
-                       "The exact Workbench receipt is unknown. Observe the original operation; do not send it again.")
+            if self._action == "task_cancel":
+                message = "Task cancellation outcome is unknown. Query this exact Workbench Task; do not repeat the cancellation blindly."
+            elif self._action == "decide":
+                message = "The approval result is unknown. Query workbench_receipt for the original decide operation; never repeat it."
+            else:
+                message = "The exact Workbench receipt is unknown. Observe the original operation; do not send it again."
             return HubRuntimeError(HUB_CAPABILITY_EXECUTION_UNCERTAIN,
                 message, details={"operation_id": operation_id, "status": "outcome_unknown"})
 
@@ -144,10 +185,13 @@ class _Handler:
             packet = {"action": self._action, "arguments": arguments, "operation_id": operation_id}
             if approval is not None:
                 packet["approval"] = approval
-            result = self._bridge.request_workbench_control(context.run_id, packet)
+            if autonomous:
+                result = self._bridge.request_autonomous_tool(context, workbench_control_package_id(self._action), packet)
+            else:
+                result = self._bridge.request_workbench_control(context.run_id, packet)
         except SidecarHostGatewayError as error:
             # Native pre-dispatch busy/denial remains distinct from lost receipts.
-            exact = {"conversation.framework.beichen_control_busy", "conversation.framework.beichen_control_denied",
+            exact = {"conversation.framework.beichen_control_busy", _CONTROL_DENIED,
                      "conversation.framework.beichen_headless_task_request_invalid", _APPROVAL_REQUIRED,
                      "beichen.workbench.binding_not_found", "beichen.workbench.delivery_storage_unavailable",
                      "beichen.workbench.task_not_admitted", "llm.workbench.task_interrupted_by_restart",
@@ -172,12 +216,14 @@ class WorkbenchControlCapabilityProvider:
     def load(self):
         entries = []
         for action, description in _DESCRIPTIONS.items():
-            guard = _AdminGuard(self._bridge, self._software_authorizer, action) if action in _ADMIN else None
+            admin_guard = _AdminGuard(self._bridge, self._software_authorizer, action) if action in _ADMIN else None
+            handler = _Handler(self._bridge, action, admin_guard)
+            guard = handler if action in _LOCAL_WRITES or action in _LOCAL_WRITE_FIELDS else admin_guard
             entries.append(CapabilityRegistration(definition=CapabilityDefinition(
                 capability_id=f"beichen.workbench.control.{action}", llm_name=f"workbench_{action}",
-                description=description, input_schema=action_schema(action),
+                description=description, input_schema=action_schema(action, beichen=True),
                 package_id=workbench_control_package_id(action),
                 strict=False, side_effect=CapabilitySideEffect.READ if action in _READS else CapabilitySideEffect.WRITE,
                 timeout_seconds=15.0 if guard is not None else 10.0),
-                handler=_Handler(self._bridge, action, guard), guard=guard, manual_confirmation_only=guard is not None))
+                handler=handler, guard=guard, manual_confirmation_only=admin_guard is not None))
         return tuple(entries)

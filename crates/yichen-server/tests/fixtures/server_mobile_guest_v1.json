@@ -1,0 +1,393 @@
+{
+  "version": 1,
+  "remote_protocol_version": {
+    "major": 0,
+    "minor": 1
+  },
+  "scenario": {
+    "description": "Synthetic Server guest relay. Scenario metadata is not a wire field or a claim of live delivery.",
+    "owner_member_id": "33333333333333333333333333333333",
+    "public_room_message": {
+      "message_id": "66666666666666666666666666666666",
+      "group_require_trigger": true,
+      "group_regex_triggers": [],
+      "expected_local_reply": false
+    },
+    "accepted_direct_message": {
+      "message_id": "88888888888888888888888888888888",
+      "workspace_event_sequence": 102,
+      "expected_local_reply": true,
+      "explicit_reply_reference_on_wire": false
+    },
+    "after_disable": {
+      "new_pull_error": "remote.capability_forbidden",
+      "expected_publish_of_already_accepted_reply": true
+    }
+  },
+  "steps": [
+    {
+      "name": "probe",
+      "required_capability": "conversation.read",
+      "request": {
+        "workspace_id": "11111111111111111111111111111111",
+        "content_id": "server.conversation",
+        "action": "conversation.guest_media_capabilities_v1",
+        "effect": "read_only",
+        "arguments": {}
+      },
+      "response_data": {
+        "capabilities": {
+          "version": 1,
+          "capability": "conversation.guest-media.v1"
+        }
+      }
+    },
+    {
+      "name": "register_enabled",
+      "required_capability": "conversation.write",
+      "request": {
+        "workspace_id": "11111111111111111111111111111111",
+        "content_id": "server.conversation",
+        "action": "conversation.guest_ai_register",
+        "effect": "mutation",
+        "idempotency_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "arguments": {
+          "mutation_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_workspace_id": "22222222222222222222222222222222",
+          "display_name": "Fixture Phone Beichen",
+          "avatar_data_url": null,
+          "enabled": true
+        }
+      },
+      "response_data": {
+        "actor": {
+          "actor_id": "44444444444444444444444444444444",
+          "owner_member_id": "33333333333333333333333333333333",
+          "source_workspace_id": "22222222222222222222222222222222",
+          "display_name": "Fixture Phone Beichen",
+          "avatar_data_url": null,
+          "enabled": true
+        },
+        "watermark": 100
+      },
+      "wire_idempotency": {
+        "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "request_fingerprint": "439f0fddb9c920101cc31e3f4be2a6f660b567ed0cdcb42db83ad456df264520",
+        "scope": "workspace.capability.invoke"
+      }
+    },
+    {
+      "name": "pull",
+      "required_capability": "conversation.read",
+      "request": {
+        "workspace_id": "11111111111111111111111111111111",
+        "content_id": "server.conversation",
+        "action": "conversation.guest_ai_pull",
+        "effect": "read_only",
+        "arguments": {
+          "source_workspace_id": "22222222222222222222222222222222"
+        }
+      },
+      "response_data": {
+        "actor_id": "44444444444444444444444444444444",
+        "watermark": 100,
+        "deliveries": [
+          {
+            "message": {
+              "message_id": "66666666666666666666666666666666",
+              "thread_id": "55555555555555555555555555555555",
+              "author_member_id": "abc1abc1abc1abc1abc1abc1abc1abc1",
+              "author_display_name": "Fixture Host Member",
+              "author_role_id": "member",
+              "author_role_label": "Member",
+              "author_role_kind": "member",
+              "reply_to_message_id": null,
+              "body_text": "The shared room is open.",
+              "thread_sequence": 4,
+              "workspace_event_sequence": 101,
+              "created_at_unix_ms": 1700000000101
+            },
+            "group": true,
+            "local_owner": false,
+            "author_kind": "user"
+          },
+          {
+            "message": {
+              "message_id": "88888888888888888888888888888888",
+              "thread_id": "77777777777777777777777777777777",
+              "author_member_id": "33333333333333333333333333333333",
+              "author_display_name": "Fixture Phone Human",
+              "author_role_id": "member",
+              "author_role_label": "Member",
+              "author_role_kind": "member",
+              "reply_to_message_id": null,
+              "body_text": "Please check \u6c49\u5b57.",
+              "thread_sequence": 2,
+              "workspace_event_sequence": 102,
+              "created_at_unix_ms": 1700000000102
+            },
+            "group": false,
+            "local_owner": true,
+            "author_kind": "user"
+          }
+        ]
+      }
+    },
+    {
+      "name": "source_public",
+      "required_capability": "conversation.read",
+      "request": {
+        "workspace_id": "11111111111111111111111111111111",
+        "content_id": "server.conversation",
+        "action": "conversation.guest_media_source_v1",
+        "effect": "read_only",
+        "arguments": {
+          "version": 1,
+          "source_workspace_id": "22222222222222222222222222222222",
+          "actor_id": "44444444444444444444444444444444",
+          "conversation_id": "55555555555555555555555555555555",
+          "message_id": "66666666666666666666666666666666",
+          "workspace_event_sequence": 101
+        }
+      },
+      "response_data": {
+        "version": 1,
+        "request": {
+          "version": 1,
+          "source_workspace_id": "22222222222222222222222222222222",
+          "actor_id": "44444444444444444444444444444444",
+          "conversation_id": "55555555555555555555555555555555",
+          "message_id": "66666666666666666666666666666666",
+          "workspace_event_sequence": 101
+        },
+        "content": {
+          "version": 1,
+          "parts": [
+            {
+              "kind": "text",
+              "part_id": "legacy-66666666666666666666666666666666",
+              "text": "The shared room is open."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "ack_public",
+      "required_capability": "conversation.write",
+      "request": {
+        "workspace_id": "11111111111111111111111111111111",
+        "content_id": "server.conversation",
+        "action": "conversation.guest_ai_ack",
+        "effect": "mutation",
+        "idempotency_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "arguments": {
+          "mutation_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "source_workspace_id": "22222222222222222222222222222222",
+          "actor_id": "44444444444444444444444444444444",
+          "sequence": 101
+        }
+      },
+      "response_data": {
+        "actor_id": "44444444444444444444444444444444",
+        "watermark": 101
+      },
+      "wire_idempotency": {
+        "key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "request_fingerprint": "15bd1d87485b5db04d9b8377317be62e38d1df997cdd9c5f2996e02efc121fc8",
+        "scope": "workspace.capability.invoke"
+      }
+    },
+    {
+      "name": "source_direct",
+      "required_capability": "conversation.read",
+      "request": {
+        "workspace_id": "11111111111111111111111111111111",
+        "content_id": "server.conversation",
+        "action": "conversation.guest_media_source_v1",
+        "effect": "read_only",
+        "arguments": {
+          "version": 1,
+          "source_workspace_id": "22222222222222222222222222222222",
+          "actor_id": "44444444444444444444444444444444",
+          "conversation_id": "77777777777777777777777777777777",
+          "message_id": "88888888888888888888888888888888",
+          "workspace_event_sequence": 102
+        }
+      },
+      "response_data": {
+        "version": 1,
+        "request": {
+          "version": 1,
+          "source_workspace_id": "22222222222222222222222222222222",
+          "actor_id": "44444444444444444444444444444444",
+          "conversation_id": "77777777777777777777777777777777",
+          "message_id": "88888888888888888888888888888888",
+          "workspace_event_sequence": 102
+        },
+        "content": {
+          "version": 1,
+          "parts": [
+            {
+              "kind": "text",
+              "part_id": "query-text-1",
+              "text": "Please check "
+            },
+            {
+              "kind": "text",
+              "part_id": "query-text-2",
+              "text": "\u6c49\u5b57."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "ack_direct",
+      "required_capability": "conversation.write",
+      "request": {
+        "workspace_id": "11111111111111111111111111111111",
+        "content_id": "server.conversation",
+        "action": "conversation.guest_ai_ack",
+        "effect": "mutation",
+        "idempotency_key": "cccccccccccccccccccccccccccccccc",
+        "arguments": {
+          "mutation_id": "cccccccccccccccccccccccccccccccc",
+          "source_workspace_id": "22222222222222222222222222222222",
+          "actor_id": "44444444444444444444444444444444",
+          "sequence": 102
+        }
+      },
+      "response_data": {
+        "actor_id": "44444444444444444444444444444444",
+        "watermark": 102
+      },
+      "wire_idempotency": {
+        "key": "cccccccccccccccccccccccccccccccc",
+        "request_fingerprint": "6a709ea6886307cb6aeeafd078c7b57bda832954d79ee7f7ff674c382abccf92",
+        "scope": "workspace.capability.invoke"
+      }
+    },
+    {
+      "name": "register_disabled",
+      "required_capability": "conversation.write",
+      "request": {
+        "workspace_id": "11111111111111111111111111111111",
+        "content_id": "server.conversation",
+        "action": "conversation.guest_ai_register",
+        "effect": "mutation",
+        "idempotency_key": "dddddddddddddddddddddddddddddddd",
+        "arguments": {
+          "mutation_id": "dddddddddddddddddddddddddddddddd",
+          "source_workspace_id": "22222222222222222222222222222222",
+          "display_name": "Fixture Phone Beichen",
+          "avatar_data_url": null,
+          "enabled": false
+        }
+      },
+      "response_data": {
+        "actor": {
+          "actor_id": "44444444444444444444444444444444",
+          "owner_member_id": "33333333333333333333333333333333",
+          "source_workspace_id": "22222222222222222222222222222222",
+          "display_name": "Fixture Phone Beichen",
+          "avatar_data_url": null,
+          "enabled": false
+        },
+        "watermark": 102
+      },
+      "wire_idempotency": {
+        "key": "dddddddddddddddddddddddddddddddd",
+        "request_fingerprint": "9a451101282d52b5cc487bc6fc5749f45941c7929823de7690b94d86d7aad949",
+        "scope": "workspace.capability.invoke"
+      }
+    },
+    {
+      "name": "receipt_before_publication",
+      "required_capability": "conversation.read",
+      "request": {
+        "workspace_id": "11111111111111111111111111111111",
+        "content_id": "server.conversation",
+        "action": "conversation.guest_media_receipt_v1",
+        "effect": "read_only",
+        "arguments": {
+          "version": 1,
+          "source_workspace_id": "22222222222222222222222222222222",
+          "actor_id": "44444444444444444444444444444444",
+          "conversation_id": "77777777777777777777777777777777",
+          "publication_id": "fixture:phone-direct:1",
+          "content_sha256": "4cfca812f90e7939d83168a398e679b9b69c88b5bac8ade3917a54897db68d03"
+        }
+      },
+      "response_data": {
+        "receipt": null
+      }
+    },
+    {
+      "name": "publish_accepted_after_disable",
+      "required_capability": "conversation.write",
+      "request": {
+        "workspace_id": "11111111111111111111111111111111",
+        "content_id": "server.conversation",
+        "action": "conversation.guest_media_publish_v1",
+        "effect": "mutation",
+        "idempotency_key": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "arguments": {
+          "mutation_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "version": 1,
+          "source_workspace_id": "22222222222222222222222222222222",
+          "actor_id": "44444444444444444444444444444444",
+          "conversation_id": "77777777777777777777777777777777",
+          "publication_id": "fixture:phone-direct:1",
+          "text": "Checked \u6c49\u5b57.\nReady \ud83d\ude00.",
+          "content": {
+            "version": 1,
+            "parts": [
+              {
+                "kind": "text",
+                "part_id": "reply-text-1",
+                "text": "Checked \u6c49\u5b57.\n"
+              },
+              {
+                "kind": "text",
+                "part_id": "reply-text-2",
+                "text": "Ready \ud83d\ude00."
+              }
+            ]
+          }
+        }
+      },
+      "response_data": {
+        "message_id": "99999999999999999999999999999999"
+      },
+      "wire_idempotency": {
+        "key": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "request_fingerprint": "a1a3fcac842d047fdfface6d4530ad7cc7ad77c63fb9f9a663079d614dbe1d0e",
+        "scope": "workspace.capability.invoke"
+      }
+    },
+    {
+      "name": "receipt_after_publication",
+      "required_capability": "conversation.read",
+      "request": {
+        "workspace_id": "11111111111111111111111111111111",
+        "content_id": "server.conversation",
+        "action": "conversation.guest_media_receipt_v1",
+        "effect": "read_only",
+        "arguments": {
+          "version": 1,
+          "source_workspace_id": "22222222222222222222222222222222",
+          "actor_id": "44444444444444444444444444444444",
+          "conversation_id": "77777777777777777777777777777777",
+          "publication_id": "fixture:phone-direct:1",
+          "content_sha256": "4cfca812f90e7939d83168a398e679b9b69c88b5bac8ade3917a54897db68d03"
+        }
+      },
+      "response_data": {
+        "receipt": {
+          "message_id": "99999999999999999999999999999999"
+        }
+      }
+    }
+  ]
+}

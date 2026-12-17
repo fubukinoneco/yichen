@@ -116,7 +116,7 @@ fn claim_incremental_backup_run(
     result.run
 }
 
-fn claim_incremental_backup_step(
+pub(super) fn claim_incremental_backup_step(
     store: &PostgresXingshiFormalStore,
     queue: &PostgresJobQueue,
     run: &FormalRunRecord,
@@ -228,7 +228,7 @@ fn claim_incremental_backup_step(
     fence
 }
 
-fn finalize_incremental_backup_run(
+pub(super) fn finalize_incremental_backup_run(
     store: &PostgresXingshiFormalStore,
     queue: &PostgresJobQueue,
     run: &FormalRunRecord,
@@ -1260,13 +1260,15 @@ fn current_restore_record_replay_boundaries(client: &mut postgres::Client, recor
             &[&INCREMENTAL_BACKUP_WORKSPACE]).expect("whole head boundary").map(|row| row.get::<_, Value>(0));
         assert_eq!(head_before.is_some(), existing_head);
         let metadata = super::load_restore_table_metadata(&mut transaction, "formal_memory_records").expect("actual record metadata");
-        super::apply_restore_row(&mut transaction, "formal_memory_records", &metadata, "update", record, true)
+        super::apply_restore_row(&mut transaction, "formal_memory_records", &metadata, "update", record, true,
+            super::XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION)
             .expect("record replay keeps imported or absent head");
         let head_after = transaction.query_opt("SELECT to_jsonb(head) FROM yichen_xingshi.formal_memory_history_heads AS head WHERE workspace_id=$1",
             &[&INCREMENTAL_BACKUP_WORKSPACE]).expect("whole updated head").map(|row| row.get::<_, Value>(0));
         assert!(head_before == head_after, "record update replay changes imported generation/pending/revision/time or invents a head");
         for _ in 0..2 {
-            super::apply_restore_row(&mut transaction, "formal_memory_records", &metadata, "delete", record, true)
+            super::apply_restore_row(&mut transaction, "formal_memory_records", &metadata, "delete", record, true,
+                super::XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION)
                 .expect("legal current record delete and repeated absent delete");
             assert_eq!(transaction.query_one("SELECT count(*) FROM yichen_xingshi.formal_memory_records WHERE workspace_id=$1 AND canonical_memory_id=$2",
                 &[&INCREMENTAL_BACKUP_WORKSPACE, &memory_id]).expect("deleted record projection").get::<_, i64>(0), 0);
@@ -1293,7 +1295,8 @@ fn current_restore_record_replay_boundaries(client: &mut postgres::Client, recor
     let _guard = CurrentRestoreTestDiagnosticGuard;
     assert!(!super::restore_one_row_with_error_projection(&mut transaction, "formal_memory_records", &metadata, memory_id,
         &invalid, INCREMENTAL_BACKUP_WORKSPACE, &BTreeSet::new(), super::RestoreSourceKind::Incremental,
-        "current-rollback-only-guard", "update", now, false).expect("existing row rejection and quarantine"));
+        "current-rollback-only-guard", super::XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION, "update", now, false)
+        .expect("existing row rejection and quarantine"));
     CURRENT_RESTORE_TEST_DIAGNOSTIC.with(|state| {
         let state = state.borrow();
         let diagnostic = state.as_ref().expect("bounded SQL evidence");

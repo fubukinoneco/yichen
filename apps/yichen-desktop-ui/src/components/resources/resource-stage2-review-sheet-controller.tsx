@@ -36,7 +36,10 @@ import {
   resourceStage2ReviewWorkingDraft,
   validateResourceStage2ReviewIssues,
 } from "./resource-stage2-review-view.js";
+import { RESOURCE_INFORMATION_INDEX_DISABLED_REASON } from "./resource-index-availability.js";
 import "./resource-stage2-review-sheet-controller.css";
+import { useResourceTablePages, WorkListPager } from "./index-workspace/work-list-controls.js";
+import { ResourceTable } from "./resource-table.js";
 
 export type SheetCellTarget = Readonly<{
   row: ResourceManagerStage2ReviewSheetRow;
@@ -50,6 +53,7 @@ type SheetViewProps = Readonly<{
   truncated: boolean;
   loading: boolean;
   busy: boolean;
+  readOnly?: boolean;
   loadError: string;
   cellErrors: Readonly<Record<string, string>>;
   approvalErrors: Readonly<Record<string, string>>;
@@ -65,6 +69,7 @@ type SheetViewProps = Readonly<{
 
 export type ResourceStage2ReviewSheetControllerProps = Readonly<{
   runtime: ResourceManagerRuntimePort;
+  readOnly?: boolean;
   onDirtyChange?: (dirty: boolean) => void;
   onMutation?: () => void | Promise<void>;
 }>;
@@ -524,11 +529,13 @@ function StructuredJsonObjectEditor({
 export function CellEditor({
   target,
   busy,
+  readOnly = false,
   onClose,
   onSave,
 }: Readonly<{
   target: SheetCellTarget;
   busy: boolean;
+  readOnly?: boolean;
   onClose: () => void;
   onSave: (
     decision: ResourceStage2InformationReviewFieldDecision,
@@ -540,6 +547,7 @@ export function CellEditor({
     ResourceManagerStage2ReviewSourceInput[]
   >(() => target.sources.map((source) => ({ ...source })));
   const [saving, setSaving] = useState(false);
+  const editsDisabled = saving || busy || readOnly;
   const invalidSource = sources.some(
     (source) =>
       source.url.trim() !== source.url ||
@@ -548,6 +556,7 @@ export function CellEditor({
   );
   const values = acceptedFieldValues(target.field, decision);
   const save = async () => {
+    if (editsDisabled) return;
     setSaving(true);
     const saved = await onSave(
       { ...decision, replacement_source_refs: [] },
@@ -589,7 +598,7 @@ export function CellEditor({
           <span>处理方式</span>
           <select
             value={decision.decision}
-            disabled={saving || busy}
+            disabled={editsDisabled}
             onChange={(event) => {
               const next = event.target
                 .value as ResourceStage2InformationReviewFieldDecision["decision"];
@@ -619,14 +628,14 @@ export function CellEditor({
               <StructuredJsonObjectEditor
                 field={target.field}
                 decision={decision}
-                disabled={saving || busy}
+                disabled={editsDisabled}
                 onChange={setDecision}
               />
             ) : (
               <DraftValueEditor
                 field={target.field.field_contract}
                 decision={decision}
-                disabled={saving || busy}
+                disabled={editsDisabled}
                 onChange={setDecision}
               />
             )
@@ -645,7 +654,7 @@ export function CellEditor({
                 onClick={() =>
                   setSources([...sources, { url: "", title: null }])
                 }
-                disabled={saving || busy || sources.length >= 64}
+                disabled={editsDisabled || sources.length >= 64}
                 aria-label="添加来源"
                 {...effectAttributes("press_feedback")}
               >
@@ -662,7 +671,7 @@ export function CellEditor({
                   value={source.url}
                   placeholder="https://..."
                   aria-label={`来源网址 ${index + 1}`}
-                  disabled={saving || busy}
+                  disabled={editsDisabled}
                   onChange={(event) =>
                     setSources(
                       sources.map((item, itemIndex) =>
@@ -678,7 +687,7 @@ export function CellEditor({
                   value={source.title ?? ""}
                   placeholder="来源标题"
                   aria-label={`来源标题 ${index + 1}`}
-                  disabled={saving || busy}
+                  disabled={editsDisabled}
                   onChange={(event) =>
                     setSources(
                       sources.map((item, itemIndex) =>
@@ -708,7 +717,7 @@ export function CellEditor({
                       sources.filter((_, itemIndex) => itemIndex !== index),
                     )
                   }
-                  disabled={saving || busy}
+                  disabled={editsDisabled}
                   aria-label="删除来源"
                   {...effectAttributes("press_feedback")}
                 >
@@ -728,7 +737,7 @@ export function CellEditor({
           <span>审核说明</span>
           <textarea
             value={decision.reason}
-            disabled={saving || busy}
+            disabled={editsDisabled}
             onChange={(event) =>
               setDecision({ ...decision, reason: event.target.value })
             }
@@ -743,13 +752,13 @@ export function CellEditor({
             disabled={saving || busy}
             {...effectAttributes("press_feedback")}
           >
-            取消
+            {readOnly ? "关闭" : "取消"}
           </button>
           <button
             type="button"
             className="primary-button"
             onClick={() => void save()}
-            disabled={saving || busy || invalidSource}
+            disabled={editsDisabled || invalidSource}
             {...effectAttributes("press_feedback")}
           >
             <Check aria-hidden="true" size={16} />
@@ -766,6 +775,7 @@ export function ResourceStage2ReviewSheetView({
   truncated,
   loading,
   busy,
+  readOnly = false,
   loadError,
   cellErrors,
   approvalErrors,
@@ -790,14 +800,7 @@ export function ResourceStage2ReviewSheetView({
       counts.set(row.entry_id, (counts.get(row.entry_id) ?? 0) + 1);
     return counts;
   }, [rows]);
-  const packageFirstRows = useMemo(() => {
-    const first = new Set<string>();
-    return rows.map((row) => {
-      if (first.has(row.entry_id)) return false;
-      first.add(row.entry_id);
-      return true;
-    });
-  }, [rows]);
+  const page = useResourceTablePages(rows, { groupBy: (row) => row.entry_id });
   const rowHasRed = useMemo(
     () =>
       new Map(
@@ -824,7 +827,7 @@ export function ResourceStage2ReviewSheetView({
     truncated,
     cellErrors,
   );
-  const approvalEligible = redCellCount === 0;
+  const approvalEligible = !readOnly && redCellCount === 0;
   const openEditor = (
     row: ResourceManagerStage2ReviewSheetRow,
     field: ResourceStage2InformationReviewField,
@@ -836,7 +839,7 @@ export function ResourceStage2ReviewSheetView({
       decision: { ...decision },
       sources: sourceInputsForCell(row, field, decision),
     });
-    onEditingChange?.(true);
+    if (!readOnly) onEditingChange?.(true);
   };
   const closeEditor = () => {
     setTarget(null);
@@ -868,8 +871,9 @@ export function ResourceStage2ReviewSheetView({
             type="button"
             className="primary-button"
             data-approval-eligible={approvalEligible ? "true" : "false"}
-            onClick={() => void onApprove()}
+            onClick={readOnly ? undefined : () => void onApprove()}
             disabled={loading || busy || !approvalEligible || rows.length === 0}
+            title={readOnly ? RESOURCE_INFORMATION_INDEX_DISABLED_REASON : undefined}
             {...effectAttributes("press_feedback")}
           >
             <Check aria-hidden="true" size={17} />
@@ -891,28 +895,22 @@ export function ResourceStage2ReviewSheetView({
         </div>
       ) : null}
 
-      <div className="stage2-sheet-scroll">
-        <table data-red-cell-count={redCellCount}>
-          <thead>
-            <tr>
-              <th className="stage2-sheet-package-column" scope="col">
-                资源包
-              </th>
-              <th className="stage2-sheet-item-column" scope="col">
-                资源项
-              </th>
-              <th className="stage2-sheet-status-column" scope="col">
-                状态
-              </th>
-              {fields.map((field) => (
-                <th scope="col" key={field.field_id}>
-                  {field.field_contract.display_name}
-                </th>
-              ))}
-            </tr>
-          </thead>
+      <ResourceTable
+        label="第二阶段资源审查表格"
+        viewportClassName="stage2-sheet-scroll"
+        data-red-cell-count={redCellCount}
+        loading={loading}
+        scrollKey={page.pageKey}
+        pager={<WorkListPager {...page.pager} label="第二阶段资源审查表分页" loading={loading} />}
+        columns={[
+          { id: "package", label: "资源包", className: "stage2-sheet-package-column", width: 150, min: 84 },
+          { id: "item", label: "资源项", className: "stage2-sheet-item-column", width: 168, min: 98 },
+          { id: "status", label: "状态", className: "stage2-sheet-status-column", width: 146, min: 84 },
+          ...fields.map((field) => ({ id: `field-${field.field_id}`, label: field.field_contract.display_name, width: 156, min: 104 })),
+        ]}
+      >
           <tbody>
-            {rows.map((row, rowIndex) => {
+            {page.rows.map((row, rowIndex) => {
               const state = rowReviewState(row);
               const approvalError =
                 approvalErrors[String(row.session_id)] ?? "";
@@ -926,7 +924,7 @@ export function ResourceStage2ReviewSheetView({
               );
               return (
                 <tr key={row.session_id}>
-                  {packageFirstRows[rowIndex] ? (
+                  {page.rows[rowIndex - 1]?.entry_id !== row.entry_id ? (
                     <th
                       className="stage2-sheet-package"
                       scope="rowgroup"
@@ -994,7 +992,8 @@ export function ResourceStage2ReviewSheetView({
                     const messages = result.issues
                       .filter((issue) => issue.fieldId === field.field_id)
                       .map((issue) => issue.message);
-                    const editable = !busy && row.review?.state === "pending";
+                    const editable = !busy && !readOnly && row.review?.state === "pending";
+                    const canOpen = !busy && (readOnly || editable);
                     const toneLabel = {
                       blocked: "需要修正",
                       uncertain: "需要留意",
@@ -1010,10 +1009,10 @@ export function ResourceStage2ReviewSheetView({
                         <button
                           type="button"
                           className="stage2-sheet-field-cell-content"
-                          disabled={!editable}
+                          disabled={!canOpen}
                           aria-label={`${row.item_display_name} 的 ${field.field_contract.display_name}，${toneLabel}`}
                           title={
-                            editable
+                            readOnly ? `${toneLabel}；双击查看历史详情` : editable
                               ? `${toneLabel}；双击编辑`
                               : `${toneLabel}；等待发布重试`
                           }
@@ -1060,14 +1059,14 @@ export function ResourceStage2ReviewSheetView({
               </tr>
             ) : null}
           </tbody>
-        </table>
-      </div>
+      </ResourceTable>
 
       {target !== null ? (
         <CellEditor
           key={cellKey(target.row.session_id, target.field.field_id)}
           target={target}
           busy={busy}
+          readOnly={readOnly}
           onClose={closeEditor}
           onSave={(decision, sources) =>
             onSaveCell(target.row, decision, sources)
@@ -1116,6 +1115,7 @@ function mergeSavedSources(
 
 export function ResourceStage2ReviewSheetController({
   runtime,
+  readOnly = false,
   onDirtyChange,
   onMutation,
 }: ResourceStage2ReviewSheetControllerProps) {
@@ -1162,6 +1162,7 @@ export function ResourceStage2ReviewSheetController({
       decision: ResourceStage2InformationReviewFieldDecision,
       sources: readonly ResourceManagerStage2ReviewSourceInput[],
     ) => {
+      if (readOnly) return false;
       const key = cellKey(row.session_id, decision.field_id);
       try {
         const saved = await runtime.saveStage2ReviewCell({
@@ -1207,11 +1208,11 @@ export function ResourceStage2ReviewSheetController({
         return false;
       }
     },
-    [runtime],
+    [readOnly, runtime],
   );
 
   const approve = useCallback(async () => {
-    if (resourceStage2SheetRedCellCount(rows, truncated, cellErrors) !== 0) {
+    if (readOnly || resourceStage2SheetRedCellCount(rows, truncated, cellErrors) !== 0) {
       return;
     }
     setBusy(true);
@@ -1237,7 +1238,7 @@ export function ResourceStage2ReviewSheetController({
     } finally {
       setBusy(false);
     }
-  }, [cellErrors, onMutation, rows, runtime, truncated]);
+  }, [cellErrors, onMutation, readOnly, rows, runtime, truncated]);
 
   return (
     <ResourceStage2ReviewSheetView
@@ -1245,6 +1246,7 @@ export function ResourceStage2ReviewSheetController({
       truncated={truncated}
       loading={loading}
       busy={busy}
+      readOnly={readOnly}
       loadError={loadError}
       cellErrors={cellErrors}
       approvalErrors={approvalErrors}

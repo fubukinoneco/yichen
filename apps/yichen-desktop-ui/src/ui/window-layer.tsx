@@ -1,4 +1,4 @@
-import { Lock, Maximize2, Minus, RotateCw, Unlock, X } from "lucide-react";
+import { Lock, Maximize2, Minimize2, Minus, RotateCw, Unlock, X } from "lucide-react";
 import {
   Component,
   Activity as ReactActivity,
@@ -53,9 +53,11 @@ import type { MultimediaRuntime } from "../modules/multimedia/runtime.js";
 import { PixelRoomWorkspaceSurface } from "../modules/pixel-room/index.js";
 import type { WorldRoomPresentationPorts } from "../modules/pixel-room/pixel-room-workspace-surface.js";
 import { publishNotification } from "../notifications/notification-center.js";
+import { DesignWindow } from "../modules/conversation/design/design-window.js";
 import type { AuthenticatedServerRuntimeBundle } from "../platform/authenticated-server-runtime-bundle.js";
 import { browserRuntime } from "../platform/browser-runtime.js";
 import { componentRuntime } from "../platform/component-runtime.js";
+import { remoteComponentRuntime } from "../platform/remote-component-runtime.js";
 import type { ForumOwnerRuntimePort } from "../platform/forum-owner-runtime.js";
 import type { WorkspaceCapabilityRuntimePort } from "../platform/remote-capability-runtime.js";
 import { runtimeLifecycleHostEffectsForWindow } from "../windows/runtime-lifecycle-window-policy.js";
@@ -78,6 +80,7 @@ import type {
 } from "../windows/window-state.js";
 import {
   activeDesktopWindows,
+  isDesignDesktopWindow,
   isWindowPresentationBlockedByLock,
   windowPresentation,
 } from "../windows/window-state.js";
@@ -150,6 +153,7 @@ export function WindowLayer({
   aiConversation = null,
   aiActivityContext = null,
   aiSurfaceActive = true,
+  designSurfaceActive = true,
   suspendedWindowId = null,
   previewWindowId = null,
   onRequestWindowPresentation,
@@ -182,6 +186,7 @@ export function WindowLayer({
   aiConversation?: AiConversationBindings | null;
   aiActivityContext?: ActivityContextEnvelope | null;
   aiSurfaceActive?: boolean;
+  designSurfaceActive?: boolean;
   suspendedWindowId?: string | null;
   previewWindowId?: string | null;
   onRequestWindowPresentation: (
@@ -220,7 +225,12 @@ export function WindowLayer({
       >
     >
   >({});
-  const visibleWindows = activeDesktopWindows(manager);
+  const designWorkspaceId = manager.perDesktopHostWindow && auth.phase === "authenticated" && auth.person_id != null &&
+    modeStatus.capability_policy.desktop_workspace && workspacePage?.kind === "local_personal" &&
+    workspacePage.workspace_id === auth.personal_workspace_id ? workspacePage.workspace_id : null;
+  const visibleWindows = activeDesktopWindows(manager).filter(
+    (window) => designWorkspaceId !== null || !isDesignDesktopWindow(window),
+  );
   const styledWindows = activeDesktopWindows(manager, true).filter(
     (window) => windowPresentation(window) !== "closed",
   );
@@ -352,9 +362,10 @@ export function WindowLayer({
       }
       return;
     }
+    const refreshKey = isDesignDesktopWindow(window) ? JSON.stringify([window.desktopId, window.id]) : window.id;
     setRefreshRevision((current) => ({
       ...current,
-      [window.id]: (current[window.id] ?? 0) + 1,
+      [refreshKey]: (current[refreshKey] ?? 0) + 1,
     }));
   }
 
@@ -421,6 +432,8 @@ export function WindowLayer({
     const editing = manager.layoutMode === "editing";
     if (event.button !== 0 || window.maximized || (!editing && window.locked))
       return;
+    const fullscreen = event.currentTarget.ownerDocument.fullscreenElement;
+    if (fullscreen?.contains(event.currentTarget)) return;
     if (interaction.current !== null) return;
     event.preventDefault();
     event.stopPropagation();
@@ -661,6 +674,9 @@ export function WindowLayer({
         : null}
       {manager.windows.map((window) => {
         const presentation = windowPresentation(window);
+        const designWindow = isDesignDesktopWindow(window);
+        if (designWindow && (designWorkspaceId === null ||
+          (presentation === "closed" && manager.layoutMode !== "editing"))) return null;
         const pixelRoomWindow =
           window.kind === "fixed_module" &&
           fixedModuleWindowDefinition(window.contextRef)?.rendererId ===
@@ -697,6 +713,7 @@ export function WindowLayer({
               data-window-id={window.id}
               data-window-z={window.zIndex}
               data-window-kind={window.kind}
+              data-design-window={designWindow || undefined}
               data-window-active-desktop={onActiveDesktop}
               data-window-presentation={presentation}
               data-window-preview={previewed}
@@ -729,6 +746,13 @@ export function WindowLayer({
               onPointerDown={() =>
                 dispatch({ type: "window.focus", windowId: window.id })
               }
+              onKeyDown={designWindow ? (event) => {
+                if (event.key !== "Escape" || event.defaultPrevented || !window.maximized ||
+                  event.currentTarget.ownerDocument.fullscreenElement === event.currentTarget) return;
+                event.preventDefault();
+                event.stopPropagation();
+                dispatch({ type: "window.maximized_changed", windowId: window.id, maximized: false });
+              } : undefined}
             >
               <header className="window-titlebar">
                 <button
@@ -743,6 +767,11 @@ export function WindowLayer({
                   onPointerUp={endInteraction}
                   onPointerCancel={cancelInteraction}
                   onLostPointerCapture={cancelInteraction}
+                  onDoubleClick={designWindow ? (event) => {
+                    if (manager.layoutMode === "editing" ||
+                      event.currentTarget.ownerDocument.fullscreenElement?.contains(event.currentTarget)) return;
+                    dispatch({ type: "window.maximized_changed", windowId: window.id, maximized: !window.maximized });
+                  } : undefined}
                   {...effectAttributes("press_feedback")}
                 >
                   <span>{window.title}</span>
@@ -755,6 +784,7 @@ export function WindowLayer({
                     type="button"
                     aria-label="刷新视窗内容"
                     title="刷新"
+                    disabled={designWindow && manager.layoutMode === "editing"}
                     onClick={() => void refreshWindowContent(window)}
                     {...effectAttributes("press_feedback")}
                   >
@@ -782,6 +812,17 @@ export function WindowLayer({
                       {...effectAttributes("press_feedback")}
                     >
                       <Maximize2 size={14} aria-hidden="true" />
+                    </button>
+                  )}
+                  {designWindow && (
+                    <button type="button" className="window-app-fullscreen"
+                      aria-label={window.maximized ? "还原窗口" : "软件内全屏"}
+                      title={window.maximized ? "还原窗口" : "软件内全屏"}
+                      aria-pressed={window.maximized}
+                      disabled={manager.layoutMode === "editing"}
+                      onClick={() => dispatch({ type: "window.maximized_changed", windowId: window.id, maximized: !window.maximized })}
+                      {...effectAttributes("press_feedback")}>
+                      {window.maximized ? <Minimize2 size={14} aria-hidden="true" /> : <Maximize2 size={14} aria-hidden="true" />}
                     </button>
                   )}
                   <button
@@ -842,7 +883,7 @@ export function WindowLayer({
                   presentation !== "desktop"
                 }
                 key={`${window.id}:${
-                  window.kind === "component_view"
+                  designWindow ? "design" : window.kind === "component_view"
                     ? `${window.viewId}:${window.viewportStyleId}:${window.styleProfileRef}:${
                         refreshRevision[window.id] ?? 0
                       }`
@@ -852,7 +893,14 @@ export function WindowLayer({
                 <ReactActivity
                   mode={suspendedWindowId === window.id ? "hidden" : "visible"}
                 >
-                  {instanceModuleWindow && (!onActiveDesktop || presentation !== "desktop" || suspendedWindowId === window.id) ? null :
+                  {designWindow && designWorkspaceId !== null ? (
+                    <DesignWindow key={JSON.stringify([auth.person_id, designWorkspaceId])}
+                      workspaceId={designWorkspaceId}
+                      appFullscreen={window.maximized}
+                      refreshRevision={refreshRevision[JSON.stringify([window.desktopId, window.id])] ?? 0}
+                      active={designSurfaceActive && manager.layoutMode !== "editing" &&
+                        onActiveDesktop && presentation === "desktop"} />
+                  ) : instanceModuleWindow && (!onActiveDesktop || presentation !== "desktop" || suspendedWindowId === window.id) ? null :
                     localFilesWindow && suspendedWindowId === window.id ? null : pixelRoomWindow &&
                   (!aiSurfaceActive ||
                     !onActiveDesktop ||
@@ -1110,10 +1158,23 @@ export function WindowContentHost({
     );
   }
   if (window.kind === "component_view") {
+    const remote = remoteComponentRuntime.isRemoteInstance(window.instanceId);
+    if (remote || (workspacePage && workspacePage.kind !== "local_personal")) {
+      const target = window.renderTarget;
+      const renderer = target.kind === "host_builtin" ? resolveComponentRenderer(target.renderer_id) : null;
+      const offered = workspacePage && workspacePage.kind !== "local_personal" &&
+        workspacePage.components.some(slot => slot.component_id === window.componentId &&
+          slot.availability === "available" && slot.service_mode === "workspace_service");
+      if (!remote || !offered || renderer?.metadata.featureId !== window.componentId) {
+        return <ComponentRendererState kind="error" window={window}
+          rendererRef={target.kind === "host_builtin" ? target.renderer_id : window.componentId}
+          label="远程视图不可用" detail="此设备不支持该远程视图；其他组件仍可使用" />;
+      }
+    }
     return (
       <ComponentViewHost
         window={window}
-        workspaceId={auth.personal_workspace_id ?? null}
+        workspaceId={workspacePage?.workspace_id ?? null}
         sourcePersonId={auth.person_id ?? null}
         localPersonalView={auth.phase === "authenticated" && auth.person_id != null &&
           workspacePage?.kind === "local_personal" && workspacePage.workspace_id === auth.personal_workspace_id}
@@ -1407,7 +1468,7 @@ function ComponentViewHost({
     return <BlankComponentSurface key={JSON.stringify([sourcePersonId, workspaceId, window.componentId, window.bindingId, window.bindingRevision])}
       componentId={window.componentId} bindingId={window.bindingId} revision={window.bindingRevision} />;
   }
-  if (target.kind === "trusted_local_bundle") {
+  if (target.kind === "trusted_local_bundle" && localPersonalView) {
     return <ComponentLocalBundleSurface bindingId={window.bindingId} bindingRevision={window.bindingRevision}
       componentId={window.componentId} instanceId={window.instanceId} />;
   }
@@ -1469,10 +1530,8 @@ function ComponentViewHost({
       );
     }
   }
-  const rendererRef =
-    target.kind === "host_builtin"
-      ? target.renderer_id
-      : target.schema_id;
+  const rendererRef = target.kind === "host_builtin" ? target.renderer_id
+    : target.kind === "declarative" ? target.schema_id : window.componentId;
   return (
     <ComponentRendererState
       kind="error"

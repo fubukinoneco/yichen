@@ -673,6 +673,9 @@ class ProjectFiles:
         return bom + _encoded(text)
 
     def _create(self, data, commit_guard):
+        return self._create_using(lambda handle: _write_bytes(handle, data), commit_guard)
+
+    def _create_using(self, write_and_verify, commit_guard):
         self._protect(self.path)
         with self._directory(self.path.parent) as (parent, descriptor):
             temporary = self.path.with_name(f".yichen-engineering-{uuid4().hex}.tmp")
@@ -684,7 +687,7 @@ class ProjectFiles:
                               os.fdopen(os.open(temporary.name, flags, 0o600, dir_fd=descriptor), "r+b", buffering=0))
                 with output_cap as output:
                     temp_identity = _signature(os.fstat(output.fileno()))
-                    _write_bytes(output, data)
+                    write_and_verify(output)
                     proof = _signature(os.fstat(output.fileno()))
                 with commit_guard():
                     parent.verify_live_epoch_hold()
@@ -703,12 +706,14 @@ class ProjectFiles:
                     except FileExistsError as error:
                         raise EngineeringUnavailable("engineering_revision_conflict") from error
                     if inspect_target(self.path) != ("file", proof):
-                        raise FrameworkError("engineering_result_unknown")
+                        raise EngineeringUncertain()
                     _fsync_directory(self.path.parent)
                     return proof
-            except OSError as error:
+            except (EngineeringUnavailable, OSError) as error:
                 if published:
-                    raise FrameworkError("engineering_result_unknown") from error
+                    raise EngineeringUncertain() from error
+                if isinstance(error, EngineeringUnavailable):
+                    raise
                 raise EngineeringUnavailable("engineering_path_unavailable") from error
             finally:
                 if not published and temp_identity is not None and _temporary_is_current(temporary, temp_identity, descriptor):
@@ -719,6 +724,28 @@ class ProjectFiles:
                             os.unlink(temporary.name, dir_fd=descriptor)
                         except FileNotFoundError:
                             pass
+
+    def create_note_output(self, staged, *, running, commit_guard):
+        from core.shared.note_skill_documents import MAX_NOTE_RESULT_BYTES, NoteToolError, copy_note_bytes
+
+        def write_and_verify(handle):
+            size = staged.stat().st_size
+            with staged.open("rb") as reader:
+                checksum = copy_note_bytes(reader, handle, size, limit=MAX_NOTE_RESULT_BYTES, assert_current=running)
+            handle.flush()
+            os.fsync(handle.fileno())
+            handle.seek(0)
+            verify = hashlib.sha256()
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                running()
+                verify.update(chunk)
+            if verify.hexdigest() != checksum:
+                raise NoteToolError("note_output_readback_failed")
+            receipt[:] = [checksum, size]
+
+        receipt = []
+        proof = self._create_using(write_and_verify, commit_guard)
+        return proof, *receipt
 
     def edit(self, action, arguments, *, target, native_file_id, commit_guard, backup, restore, created=None):
         expected = arguments["expected_sha256"]

@@ -15,6 +15,7 @@ use crate::private_tool_host::PrivateToolBinding;
 use crate::private_tool_runtime::readonly_input::{
     CapturedReadonlyInput, NativeReadonlyInputGrant,
 };
+use crate::private_tool_runtime::task_draft::{NATIVE_TASK_DRAFT_OPERATION, NativeTaskDraftGrant};
 use crate::private_tool_runtime::{
     AuthorizedPrivateToolCaller, DesktopPrivateToolState, PrivateToolLoanRegistration,
     RuntimeResourceHoldings,
@@ -318,6 +319,15 @@ pub(crate) trait ModuleWorkbenchOwnerPort: Send + Sync {
         _prepared_bindings: &[PrivateToolBinding],
     ) -> Result<Vec<NativeReadonlyInputGrant>, &'static str> {
         Ok(Vec::new())
+    }
+
+    fn capture_private_task_draft(
+        &self,
+        _scope: &AuthenticatedInterconnectScope,
+        _loan_id: &str,
+        _prepared_bindings: &[PrivateToolBinding],
+    ) -> Result<Option<NativeTaskDraftGrant>, &'static str> {
+        Ok(None)
     }
 }
 
@@ -758,6 +768,7 @@ impl AuthorizedModuleWorkbenchScope {
                     || holdings.task_source.is_some()
                     || holdings.handoff_source.is_some()
                     || !holdings.readonly_inputs.is_empty()
+                    || holdings.task_draft.is_some()
                 {
                     return Err("llm.workbench.module_resource_adapter_unavailable");
                 }
@@ -774,6 +785,11 @@ impl AuthorizedModuleWorkbenchScope {
                     &prepared_bindings,
                     grants,
                 )?;
+                if prepared_bindings.iter().any(|binding| binding.host_operation == NATIVE_TASK_DRAFT_OPERATION) {
+                    holdings.task_draft = self.0.owner.capture_private_task_draft(
+                        &self.0.identity, loan_id, &prepared_bindings,
+                    )?;
+                }
                 self.authorize(identity, ModuleWorkbenchTaskOperation::Submit, task_type_id)?;
                 if !holdings.readonly_inputs.is_empty() {
                     let worker = worker.as_ref().ok_or(WORKER_UNAVAILABLE)?;

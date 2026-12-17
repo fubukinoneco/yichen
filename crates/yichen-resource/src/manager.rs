@@ -33,18 +33,20 @@ use crate::temporary_index_commit::{
 };
 use crate::{
     CredentialFileLock, ResourceCredentialErrorKind, ResourceCredentialPackage,
-    ResourceIndexDocumentCodecErrorKind, decode_resource_index_document, metadata_is_link_like,
-    package_files, read_package, reassign_imported_package, rebind_package_index_document,
-    recover_backup, replace_package, write_new_package,
+    ResourceIndexDocumentCodecErrorKind, credential_destination_is_reserved,
+    decode_resource_index_document, existing_backup_path, metadata_is_link_like, package_files,
+    read_package, reassign_imported_package, rebind_package_index_document, recover_backup,
+    replace_package, write_new_package,
 };
 
 /// Legacy fixed file name retained for compatibility. Discovery accepts every
-/// `.ycr` file name and normalizes claimed credentials at the manager boundary.
+/// `.ycr` file name; new credentials do not use this fixed name.
 pub const RESOURCE_CREDENTIAL_ARCHIVE_FILE: &str = "yichen-resource.ycr";
 /// Stable, copy-only credential template kept in each person's managed outbox.
 pub const RESOURCE_CREDENTIAL_TEMPLATE_FILE: &str = "resource-credential-template.ycr";
 const RESOURCE_CREDENTIAL_FALLBACK_STEM: &str = "resource";
 const RESOURCE_CREDENTIAL_EXTENSION: &str = ".ycr";
+const MAX_CREDENTIAL_NAME_ATTEMPTS: u32 = 1_024;
 // PostgreSQL-backed identities are positive signed BIGINT values, so this
 // marker can never collide with a durable allocation.
 const RESOURCE_CREDENTIAL_TEMPLATE_ID: u64 = u64::MAX;
@@ -214,8 +216,12 @@ impl ResourceManagerCredentialAcquirer {
             return Err(manager_error(ResourceManagerErrorKind::InvalidRequest));
         }
 
-        let file_name = credential_file_name_for_package(&expected_display_name);
-        let target = root.join(&file_name);
+        let target = managed_credential_destination(
+            &root,
+            &expected_display_name,
+            package.credential.resource_id,
+        )?;
+        let file_name = file_name(&target)?;
         let _lock = CredentialFileLock::acquire(&target)
             .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
         recover_backup(&target)
@@ -272,7 +278,12 @@ impl ResourceManagerCredentialAcquirer {
         let root = output_directory
             .canonicalize()
             .map_err(|_| manager_error(ResourceManagerErrorKind::RootDirectoryUnavailable))?;
-        let file_name = credential_file_name_for_package(&expected_display_name);
+        let target = managed_credential_destination(
+            &root,
+            &expected_display_name,
+            package.credential.resource_id,
+        )?;
+        let file_name = file_name(&target)?;
         let expected_files = package
             .manifest
             .entries
@@ -303,7 +314,6 @@ impl ResourceManagerCredentialAcquirer {
                 return Err(manager_error(ResourceManagerErrorKind::InvalidRequest));
             }
         }
-        let target = root.join(&file_name);
         let _lock = CredentialFileLock::acquire(&target)
             .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
         recover_backup(&target)
@@ -333,6 +343,22 @@ impl ResourceManagerCredentialAcquirer {
         }
         Ok(file_name)
     }
+}
+
+fn managed_credential_destination(
+    folder: &Path,
+    display_name: &str,
+    resource_id: u64,
+) -> Result<PathBuf, ResourceManagerError> {
+    let preferred = folder.join(numbered_credential_file_name(resource_id, 1));
+    let legacy = folder.join(legacy_credential_file_name_for_package(display_name));
+    if legacy == preferred || !credential_name_reserved(&legacy)? {
+        return Ok(preferred);
+    }
+    if credential_name_reserved(&preferred)? {
+        return Err(manager_error(ResourceManagerErrorKind::CredentialAlreadyExists));
+    }
+    Ok(legacy)
 }
 
 #[cfg(feature = "temporary-auth-bypass")]
@@ -566,8 +592,7 @@ pub const fn is_manager_credential_template(resource: &ResourceManagerResourceIn
     resource.resource_id == RESOURCE_CREDENTIAL_TEMPLATE_ID
 }
 
-/// Atomically turns one copied blank template into a normal resource
-/// credential, including the resource folder's display name and canonical file
+/// Turns one copied blank template into a normal credential with a short file
 /// name. The caller owns durable identity reservation/activation.
 pub fn claim_manager_credential_template(
     resource: &ResourceManagerResourceInfo,
@@ -583,12 +608,17 @@ pub fn claim_manager_credential_template(
         return Err(manager_error(ResourceManagerErrorKind::InvalidRequest));
     }
     let folder = Path::new(&resource.absolute_folder_path);
-    let source = Path::new(&resource.credential_absolute_path);
+    let source = validate_explicit_credential_target(resource)?;
+    let source = source.as_path();
     let display_name = package_name_for_directory(folder);
-    let desired_file_name = credential_file_name_for_package(&display_name);
-    let target = folder.join(&desired_file_name);
-    let _locks = acquire_manager_credential_rewrite_locks(source, &target)?;
+    let (target, _locks) = acquire_template_claim_destination(folder, source, new_resource_id)?;
     validate_explicit_credential_stamp(resource, source)?;
+    if existing_backup_path(source)
+        .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?
+        .is_some()
+    {
+        return Err(manager_error(ResourceManagerErrorKind::CredentialWriteFailed));
+    }
     let package = read_package(source)
         .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
     if !is_exact_manager_credential_template(&package)
@@ -598,31 +628,23 @@ pub fn claim_manager_credential_template(
             ResourceManagerErrorKind::ResultIntegrityFailure,
         ));
     }
-    let same_location = normalized_filesystem_path(source) == normalized_filesystem_path(&target);
-    if !same_location && target.exists() {
-        return Err(manager_error(
-            ResourceManagerErrorKind::CredentialAlreadyExists,
-        ));
-    }
-
     let mut claimed = package;
     claimed.credential.resource_id = new_resource_id;
     claimed.credential.created_at_unix_ms = now_unix_ms;
     claimed.credential.updated_at_unix_ms = now_unix_ms;
     claimed.credential.display_name = display_name.clone();
     claimed.manifest.resource_id = new_resource_id;
-    if same_location {
+    if source == target {
         replace_package(source, &claimed)
             .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
     } else {
-        fs::rename(source, &target)
+        // Publish first: after interruption the formal credential is still
+        // discoverable and wins over an extra blank copy in the same folder.
+        write_new_package(&target, &claimed)
             .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
-        if replace_package(&target, &claimed).is_err() {
-            let _ = fs::rename(&target, source);
-            return Err(manager_error(
-                ResourceManagerErrorKind::CredentialWriteFailed,
-            ));
-        }
+        validate_explicit_credential_stamp(resource, source)?;
+        fs::remove_file(source)
+            .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
     }
 
     let stamp = credential_stamp(&target)
@@ -632,7 +654,7 @@ pub fn claim_manager_credential_template(
     next.record_revision = next_record_revision(resource.record_revision)?;
     next.package_name = display_name;
     next.credential_absolute_path = absolute_path(&target)?;
-    next.credential_file_name = desired_file_name;
+    next.credential_file_name = file_name(&target)?;
     next.credential_revision = claimed.credential.credential_revision;
     next.credential_updated_at_unix_ms = now_unix_ms;
     let old_size = next.credential_size_bytes.unwrap_or(0);
@@ -665,6 +687,38 @@ pub fn claim_manager_credential_template(
     next.validate()
         .map_err(|_| manager_error(ResourceManagerErrorKind::ResultIntegrityFailure))?;
     Ok(next)
+}
+
+fn credential_name_reserved(path: &Path) -> Result<bool, ResourceManagerError> {
+    credential_destination_is_reserved(path)
+        .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))
+}
+
+fn acquire_template_claim_destination(
+    folder: &Path,
+    source: &Path,
+    resource_id: u64,
+) -> Result<(PathBuf, Vec<CredentialFileLock>), ResourceManagerError> {
+    for attempt in 1..=MAX_CREDENTIAL_NAME_ATTEMPTS {
+        let target = folder.join(numbered_credential_file_name(resource_id, attempt));
+        let target = if target == source
+            || (cfg!(windows)
+                && normalized_filesystem_path(&target) == normalized_filesystem_path(source)
+                && target.canonicalize().is_ok_and(|path| path == source))
+        {
+            source.to_path_buf()
+        } else {
+            target
+        };
+        if target != source && credential_name_reserved(&target)? {
+            continue;
+        }
+        let locks = acquire_manager_credential_rewrite_locks(source, &target)?;
+        if target == source || !credential_name_reserved(&target)? {
+            return Ok((target, locks));
+        }
+    }
+    Err(manager_error(ResourceManagerErrorKind::CredentialAlreadyExists))
 }
 
 /// Rewrites an imported duplicate credential with its newly reserved numeric
@@ -759,7 +813,7 @@ pub fn reassign_manager_resource_identity(
     Ok(next)
 }
 
-/// Claims the resource folder's display name and canonical `.ycr` file name.
+/// Updates the package display name without changing the discovered file path.
 /// The package revision and catalog projection are prepared together. The
 /// caller's index-staging transaction owns the single catalog record revision
 /// increment, so this helper intentionally preserves `record_revision`.
@@ -771,11 +825,10 @@ pub fn normalize_manager_credential_for_index(
         return Err(manager_error(ResourceManagerErrorKind::InvalidRequest));
     }
     let folder = Path::new(&resource.absolute_folder_path);
-    let source = Path::new(&resource.credential_absolute_path);
+    let source = validate_explicit_credential_target(resource)?;
+    let source = source.as_path();
     let display_name = package_name_for_directory(folder);
-    let desired_file_name = credential_file_name_for_package(&display_name);
-    let target = folder.join(&desired_file_name);
-    let _locks = acquire_manager_credential_rewrite_locks(source, &target)?;
+    let _locks = acquire_manager_credential_rewrite_locks(source, source)?;
     validate_explicit_credential_stamp(resource, source)?;
     let mut package = read_package(source)
         .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
@@ -786,14 +839,8 @@ pub fn normalize_manager_credential_for_index(
             ResourceManagerErrorKind::ResultIntegrityFailure,
         ));
     }
-    let same_location = normalized_filesystem_path(source) == normalized_filesystem_path(&target);
-    if same_location && package.credential.display_name == display_name {
+    if package.credential.display_name == display_name {
         return Ok(resource.clone());
-    }
-    if !same_location && target.exists() {
-        return Err(manager_error(
-            ResourceManagerErrorKind::CredentialAlreadyExists,
-        ));
     }
 
     package.credential.display_name = display_name.clone();
@@ -808,26 +855,13 @@ pub fn normalize_manager_credential_for_index(
     rebind_package_index_document(&mut package, &display_name, normalized_credential_revision)
         .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
 
-    if same_location {
-        replace_package(source, &package)
-            .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
-    } else {
-        fs::rename(source, &target)
-            .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
-        if replace_package(&target, &package).is_err() {
-            let _ = fs::rename(&target, source);
-            return Err(manager_error(
-                ResourceManagerErrorKind::CredentialWriteFailed,
-            ));
-        }
-    }
+    replace_package(source, &package)
+        .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
 
-    let stamp = credential_stamp(&target)
+    let stamp = credential_stamp(source)
         .map_err(|_| manager_error(ResourceManagerErrorKind::CredentialWriteFailed))?;
     let mut next = resource.clone();
     next.package_name = display_name;
-    next.credential_absolute_path = absolute_path(&target)?;
-    next.credential_file_name = desired_file_name;
     next.credential_revision = package.credential.credential_revision;
     next.credential_updated_at_unix_ms = now_unix_ms;
     let old_size = next.credential_size_bytes.unwrap_or(0);
@@ -1281,9 +1315,11 @@ fn validate_explicit_credential_stamp(
 }
 
 fn normalized_filesystem_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase()
+    if cfg!(windows) {
+        path.to_string_lossy().replace('\\', "/").to_lowercase()
+    } else {
+        path.to_string_lossy().into_owned()
+    }
 }
 
 fn acquire_manager_credential_rewrite_locks(
@@ -2321,7 +2357,7 @@ fn resource_info(
 ) -> Result<ResourceManagerResourceInfo, ResourceManagerError> {
     let absolute_folder_path = absolute_path(container)?;
     let credential_absolute_path = absolute_path(credential_path)?;
-    let package_name = file_name(container)?;
+    let package_name = package_name_for_directory(container);
     let script_facts = ResourceManagerPackageScriptFacts {
         boundary_kind: package.credential.boundary_kind,
         primary_entry_ref: package.credential.primary_entry.clone(),
@@ -2421,7 +2457,7 @@ pub(crate) fn project_manager_item_icon_descriptors(
         .collect()
 }
 
-fn icon_fallback_kind_for_source_name(
+pub(crate) fn icon_fallback_kind_for_source_name(
     source_name: Option<&str>,
 ) -> ResourceManagerIconFallbackKind {
     let extension = source_name
@@ -2502,7 +2538,7 @@ fn restore_embedded_index_projection(
         project_resource_stage2_information_previews(&document, package.credential.resource_id);
     let stage2_admissions =
         project_resource_stage2_admissions(&document, package.credential.resource_id);
-    let database_completed_item_ids = project_resource_database_gate_items(&document)
+    let database_completed_item_ids = project_resource_database_gate_items(&document, package.credential.resource_id)
         .map(|items| {
             items
                 .into_iter()
@@ -2558,7 +2594,7 @@ fn restore_embedded_index_projection(
     resource.update_detected = None;
 }
 
-fn index_document_matches_credential(
+pub(crate) fn index_document_matches_credential(
     document: &ResourceIndexDocument,
     package: &ResourceCredentialPackage,
     authoritative_package_name: &str,
@@ -2612,17 +2648,33 @@ fn file_name(path: &Path) -> Result<String, ResourceManagerError> {
 pub(crate) fn package_name_for_directory(path: &Path) -> String {
     path.file_name()
         .and_then(|value| value.to_str())
-        .filter(|value| !value.is_empty())
+        .map(|value| {
+            let mut end = value.len().min(255);
+            while !value.is_char_boundary(end) {
+                end -= 1;
+            }
+            &value[..end]
+        })
+        .filter(|value| !value.trim().is_empty())
         .unwrap_or(RESOURCE_CREDENTIAL_FALLBACK_STEM)
         .to_owned()
 }
 
-fn credential_file_name_for_package(package_name: &str) -> String {
-    const MAX_STEM_UTF16_UNITS: usize =
+fn numbered_credential_file_name(resource_id: u64, attempt: u32) -> String {
+    if attempt == 1 {
+        format!("{resource_id}{RESOURCE_CREDENTIAL_EXTENSION}")
+    } else {
+        format!("{resource_id}-{attempt}{RESOURCE_CREDENTIAL_EXTENSION}")
+    }
+}
+
+fn legacy_credential_file_name_for_package(package_name: &str) -> String {
+    // The catalog bounds the file label in UTF-8 bytes, which is also no wider
+    // than the filesystem's UTF-16 limit for generated names on Windows.
+    const MAX_STEM_BYTES: usize =
         WINDOWS_MAX_FILE_NAME_UTF16_UNITS - RESOURCE_CREDENTIAL_EXTENSION.len();
 
     let mut stem = String::with_capacity(package_name.len());
-    let mut utf16_units = 0_usize;
     for character in package_name.chars() {
         let replacement = if character <= '\u{1f}'
             || matches!(
@@ -2633,12 +2685,10 @@ fn credential_file_name_for_package(package_name: &str) -> String {
         } else {
             character
         };
-        let units = replacement.len_utf16();
-        if utf16_units.saturating_add(units) > MAX_STEM_UTF16_UNITS {
+        if stem.len() + replacement.len_utf8() > MAX_STEM_BYTES {
             break;
         }
         stem.push(replacement);
-        utf16_units += units;
     }
     let stem = stem.trim_end_matches([' ', '.']);
     let safe_stem = if stem.is_empty() || is_windows_reserved_file_stem(stem) {
@@ -3146,10 +3196,7 @@ mod tests {
 
         assert_eq!(claimed.resource_id, 77);
         assert_eq!(claimed.package_name, folder_name);
-        assert_eq!(
-            claimed.credential_file_name,
-            credential_file_name_for_package(folder_name)
-        );
+        assert_eq!(claimed.credential_file_name, "77.ycr");
         assert!(!is_manager_credential_template(&claimed));
         assert!(!source.exists());
         let package =
@@ -3159,6 +3206,123 @@ mod tests {
         assert_eq!(package.credential.display_name, folder_name);
         assert_eq!(package.credential.created_at_unix_ms, 4_000);
 
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    fn assert_issued_credential_imports_from_folder(folder_name: &str) {
+        let root = fixture("issued-credential");
+        let outbox = root.join("outbox");
+        let file_name = ResourceManagerCredentialAcquirer::new()
+            .acquire_managed(&outbox)
+            .expect("issue the real managed template");
+        let issued = outbox.join(&file_name);
+        let issued_bytes = fs::read(&issued).expect("read issued template for comparison");
+        let folder = root.join(folder_name);
+        fs::create_dir(&folder).expect("create a legal long resource folder");
+        let copied = folder.join(&file_name);
+        fs::copy(&issued, &copied).expect("copy the issued template as the user would");
+        let (registry, scope, request) = registered_root(&folder);
+        let discovery = ResourceManagerDiscovery::new(&registry);
+        let retained = registry
+            .retain_readonly_directory_reference(&request.directory_reference_id, &scope, 3_000)
+            .expect("retain the same read-only selection as the desktop scan");
+        let request = ResourceManagerScanRequest {
+            directory_reference_id: retained.reference_id,
+        };
+        let report = discovery
+            .scan(&request, &scope, 3_000)
+            .expect("discover copied template");
+        assert_eq!(
+            report.rejected_credential_count, 0,
+            "{:?}", report.import_diagnostics,
+        );
+        assert_eq!(report.resources.len(), 1);
+        let resource = &report.resources[0];
+        assert!(is_manager_credential_template(resource));
+        assert_eq!(Path::new(&resource.absolute_folder_path), folder);
+
+        let claimed = claim_manager_credential_template(resource, 77, 4_000)
+            .expect("atomically claim the template and write its final name");
+        assert_eq!(claimed.resource_id, 77);
+        assert_eq!(claimed.package_name, resource.package_name);
+        assert!(folder_name.starts_with(&claimed.package_name));
+        assert_eq!(claimed.credential_file_name, "77.ycr");
+        assert!(!copied.exists());
+        let final_report = discovery
+            .scan(&request, &scope, 5_000)
+            .expect("read claimed credential");
+        assert_eq!(final_report.resources.len(), 1);
+        assert_eq!(final_report.resources[0].resource_id, claimed.resource_id);
+        assert_eq!(fs::read(&issued).expect("outbox is untouched"), issued_bytes);
+
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn issued_credential_scans_and_claims_short_ascii_and_chinese_folders() {
+        assert_issued_credential_imports_from_folder("Research Pack");
+        assert_issued_credential_imports_from_folder("\u{8d44}\u{6599}\u{5305}");
+    }
+
+    #[test]
+    fn issued_credential_claim_keeps_room_for_the_atomic_backup_name() {
+        assert_issued_credential_imports_from_folder(&"a".repeat(245));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn issued_credential_discovery_accepts_a_legal_windows_unicode_folder() {
+        let folder_name = "\u{754c}".repeat(86);
+        assert!(folder_name.len() > 255 && folder_name.encode_utf16().count() < 255);
+        assert_issued_credential_imports_from_folder(&folder_name);
+    }
+
+    #[test]
+    fn issued_credentials_skip_occupied_names_without_rewriting_or_blocking_siblings() {
+        let root = fixture("occupied-template-target");
+        let outbox = root.join("outbox");
+        let issued_name = ResourceManagerCredentialAcquirer::new()
+            .acquire_managed(&outbox)
+            .expect("issue the real managed template");
+        let issued = outbox.join(&issued_name);
+        let scan_root = root.join("library");
+        let blocked = scan_root.join("A blocked");
+        let available = scan_root.join("B available");
+        fs::create_dir_all(&blocked).expect("blocked package folder");
+        fs::create_dir(&available).expect("available package folder");
+        let blocked_copy = blocked.join(&issued_name);
+        fs::copy(&issued, &blocked_copy).expect("copy real blank to the blocked folder");
+        fs::copy(&issued, available.join(&issued_name)).expect("copy real blank to its sibling");
+        let occupied = blocked.join("77.ycr");
+        let existing_bytes = b"known bad old credential bytes";
+        fs::write(&occupied, existing_bytes).expect("damaged canonical destination");
+        let old_journal = crate::legacy_backup_path(&blocked.join("77-2.ycr"))
+            .expect("legacy journal path");
+        fs::write(&old_journal, b"interrupted old transaction").expect("reserved journal slot");
+
+        let (registry, scope, request) = registered_root(&scan_root);
+        let report = ResourceManagerDiscovery::new(&registry)
+            .scan(&request, &scope, 3_000)
+            .expect("discovery preserves other valid copies");
+        assert_eq!(report.credential_candidate_count, 3);
+        assert_eq!(report.rejected_credential_count, 1);
+        let diagnostics = report.import_diagnostics.expect("import diagnostics");
+        assert_eq!(diagnostics.duplicate_credential_count, 0);
+        assert_eq!(diagnostics.source_rejections.len(), 1);
+        assert_eq!(report.resources.len(), 2);
+        for (folder, id, file_name) in [(&blocked, 77, "77-3.ycr"), (&available, 78, "78.ycr")] {
+            let template = report.resources.iter().find(|candidate| {
+                Path::new(&candidate.absolute_folder_path) == folder
+            }).expect("candidate in the chosen folder");
+            let claimed = claim_manager_credential_template(template, id, 4_000)
+                .expect("claim without overwriting an occupied destination");
+            assert_eq!(claimed.resource_id, id);
+            assert_eq!(claimed.credential_file_name, file_name);
+            assert_eq!(read_package(&folder.join(file_name)).expect("new package").credential.resource_id, id);
+        }
+        assert_eq!(fs::read(&occupied).expect("no overwrite"), existing_bytes);
+        assert_eq!(fs::read(&old_journal).expect("no journal overwrite"), b"interrupted old transaction");
+        assert!(!blocked_copy.exists());
         fs::remove_dir_all(root).expect("cleanup");
     }
 
@@ -3188,12 +3352,20 @@ mod tests {
         let credential_name = acquirer
             .persist_single_file_managed(&folder, &package)
             .expect("persist credential");
+        assert_eq!(credential_name, "77.ycr");
         assert_eq!(
             acquirer
                 .persist_single_file_managed(&folder, &package)
                 .expect("idempotent persistence"),
             credential_name
         );
+        let legacy = legacy_credential_file_name_for_package(&package.credential.display_name);
+        fs::rename(folder.join(&credential_name), folder.join(&legacy)).expect("legacy layout");
+        assert_eq!(
+            acquirer.persist_single_file_managed(&folder, &package).expect("legacy retry"),
+            legacy
+        );
+        assert!(!folder.join(&credential_name).exists());
 
         let (registry, scope, request) = registered_root(&root);
         let report = ResourceManagerDiscovery::new(&registry)
@@ -3249,6 +3421,7 @@ mod tests {
         let credential_name = acquirer
             .persist_directory_managed(&folder, &package)
             .expect("persist credential");
+        assert_eq!(credential_name, "78.ycr");
         assert_eq!(
             acquirer
                 .persist_directory_managed(&folder, &package)
@@ -3534,7 +3707,7 @@ mod tests {
             .published_sections
             .push(serde_json::to_value(database_section).expect("database section JSON"));
         assert!(
-            crate::database_index_authority::project_resource_database_gate_items(&document)
+            crate::database_index_authority::project_resource_database_gate_items(&document, package.credential.resource_id)
                 .expect("combined database projection")[0]
                 .database_indexed
         );
@@ -3749,23 +3922,21 @@ mod tests {
     }
 
     #[test]
-    fn indexing_normalizes_credential_name_and_embedded_display_name_atomically() {
+    fn indexing_normalizes_embedded_display_name_without_renaming_the_credential() {
         let (root, resource) = discovered_resource("normalize-name");
         let folder_name = root
             .file_name()
             .and_then(|value| value.to_str())
             .expect("folder name")
             .to_owned();
-        let expected_file_name = credential_file_name_for_package(&folder_name);
-
         let normalized =
             normalize_manager_credential_for_index(&resource, 4_000).expect("normalize credential");
         assert_eq!(normalized.resource_id, resource.resource_id);
         assert_eq!(normalized.record_revision, resource.record_revision);
         assert_eq!(normalized.package_name, folder_name);
-        assert_eq!(normalized.credential_file_name, expected_file_name);
+        assert_eq!(normalized.credential_file_name, resource.credential_file_name);
+        assert_eq!(normalized.credential_absolute_path, resource.credential_absolute_path);
         assert_eq!(normalized.credential_revision, 2);
-        assert!(!root.join("resource.ycr").exists());
         let package = read_package(Path::new(&normalized.credential_absolute_path))
             .expect("normalized package");
         assert_eq!(package.credential.resource_id, resource.resource_id);
@@ -4466,27 +4637,125 @@ mod tests {
     }
 
     #[test]
-    fn indexed_credential_name_follows_and_safely_normalizes_the_folder_name() {
+    fn invalid_credential_legacy_journal_proves_only_the_exact_installed_replacement() {
+        let (root, known) = discovered_resource("intent-legacy-journal");
+        let target = PathBuf::from(&known.credential_absolute_path);
+        let damaged = b"frozen damaged credential bytes";
+        fs::write(&target, damaged).expect("damage only the fixture");
+        let modified = fs::metadata(&target).unwrap().modified().unwrap();
+        let invalid = refresh_known_resources(&[known], 4_000).unwrap().resources.remove(0);
+        let scope = ResourceManagerScanScope {
+            scan_scope_id: "scope-intent-legacy-journal".to_owned(),
+            root_display_name: "Resources".to_owned(),
+            activated_at_unix_ms: 1_000,
+            generation: 1,
+        };
+        let build = || {
+            crate::build_invalid_credential_resolution_intent(
+                &invalid,
+                &scope,
+                ResourceManagerInvalidCredentialAction::ReplaceEmpty,
+                "legacy-journal-token".to_owned(),
+                5_000,
+            )
+        };
+        let intent = build().unwrap();
+        let legacy = crate::legacy_backup_path(&target).unwrap();
+        let current = crate::backup_path(&target).unwrap();
+        fs::rename(&target, &legacy).unwrap();
+        let foreign = b"unrelated file created after the original journal";
+        fs::write(&target, foreign).unwrap();
         assert_eq!(
-            credential_file_name_for_package("Research Pack"),
+            build().unwrap_err().kind(),
+            ResourceManagerErrorKind::CredentialSourceChanged
+        );
+        assert_eq!(
+            crate::inspect_invalid_credential_resolution_file(&intent).unwrap(),
+            crate::ResourceManagerInvalidCredentialFileReconcileResult::Conflict
+        );
+        assert_eq!(
+            crate::apply_invalid_credential_resolution_file(&intent)
+                .unwrap_err()
+                .kind(),
+            ResourceManagerErrorKind::CredentialSourceChanged
+        );
+        assert_eq!(fs::read(&target).unwrap(), foreign);
+        assert_eq!(fs::read(&legacy).unwrap(), damaged);
+
+        fs::remove_file(&target).unwrap();
+        assert_eq!(
+            crate::inspect_invalid_credential_resolution_file(&intent)
+                .unwrap()
+                .disposition(),
+            yichen_contracts::ResourceManagerInvalidCredentialReconcileDisposition::FreezeFailed
+        );
+        assert!(!target.exists());
+        let mut applied = crate::apply_invalid_credential_resolution_file(&intent).unwrap();
+        let installed = fs::read(&target).unwrap();
+        assert_ne!(installed, damaged);
+        assert!(!legacy.exists());
+
+        fs::write(&legacy, damaged).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&legacy)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        let crate::ResourceManagerInvalidCredentialFileReconcileResult::FinalizeDb {
+            replacement_resource: Some(replacement),
+            ..
+        } = &mut applied else {
+            panic!("explicit retry must prove installation");
+        };
+        // Simulating an interrupted unlink changes only the directory observation.
+        replacement.script_facts.folder_modified_at_unix_ms =
+            directory_modified_time(&root).unwrap();
+        assert_eq!(
+            crate::inspect_invalid_credential_resolution_file(&intent).unwrap(),
+            applied,
+            "a read-only restart may finalize the DB after the exact file was installed"
+        );
+        assert_eq!(crate::apply_invalid_credential_resolution_file(&intent).unwrap(), applied);
+        assert_eq!(
+            fs::read(&legacy).unwrap(),
+            damaged,
+            "a proof read leaves the old bytes intact"
+        );
+        assert_eq!(fs::read(&target).unwrap(), installed);
+        fs::write(&current, b"another backup").unwrap();
+        assert_eq!(
+            crate::inspect_invalid_credential_resolution_file(&intent).unwrap(),
+            crate::ResourceManagerInvalidCredentialFileReconcileResult::Conflict
+        );
+        assert_eq!(fs::read(&target).unwrap(), installed);
+        assert_eq!(fs::read(&legacy).unwrap(), damaged);
+        assert_eq!(fs::read(&current).unwrap(), b"another backup");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn historical_managed_credential_names_are_available_for_idempotent_retries() {
+        assert_eq!(
+            legacy_credential_file_name_for_package("Research Pack"),
             "Research Pack.ycr"
         );
         assert_eq!(
-            credential_file_name_for_package("A: Study?"),
+            legacy_credential_file_name_for_package("A: Study?"),
             "A_ Study_.ycr"
         );
-        assert_eq!(credential_file_name_for_package("CON"), "resource.ycr");
+        assert_eq!(legacy_credential_file_name_for_package("CON"), "resource.ycr");
         assert_eq!(
-            credential_file_name_for_package("lpt9.notes"),
+            legacy_credential_file_name_for_package("lpt9.notes"),
             "resource.ycr"
         );
         assert_eq!(
-            credential_file_name_for_package("COM\u{b9}"),
+            legacy_credential_file_name_for_package("COM\u{b9}"),
             "resource.ycr"
         );
-        assert_eq!(credential_file_name_for_package("..."), "resource.ycr");
+        assert_eq!(legacy_credential_file_name_for_package("..."), "resource.ycr");
         let long_name = "界".repeat(300);
-        let generated = credential_file_name_for_package(&long_name);
+        let generated = legacy_credential_file_name_for_package(&long_name);
         assert!(generated.encode_utf16().count() <= WINDOWS_MAX_FILE_NAME_UTF16_UNITS);
         assert!(generated.ends_with(RESOURCE_CREDENTIAL_EXTENSION));
         assert_eq!(package_name_for_directory(Path::new("/")), "resource");

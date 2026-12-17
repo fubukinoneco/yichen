@@ -22,6 +22,7 @@ const v3Routes = {
   "model-video_generation": "/channels",
   "model-ocr": "/channels",
   "model-search": "/channels",
+  "model-external-cli": "/channels",
   "sequence-home": "/sequence",
   "sequence-details": "/sequence",
   "sequence-canvas": "/sequence",
@@ -94,6 +95,7 @@ const v3Sections = {
           ["model-search", "搜索渠道", 3],
         ],
       },
+      ...(embedded ? [{ label: "外部智能体", items: [["model-external-cli", "外部cli介入", 3]] }] : []),
     ],
   },
   sequence: {
@@ -431,7 +433,7 @@ function updateV3Directory(directory, category = v3Category()) {
 const persistentSettingsViews = new Set([
   "basic-status", "basic-debug", "basic-errors", "persona-main", "persona-runtime",
   "model-home", "model-chat", "model-vision", "model-stt", "model-tts",
-  "model-embedding", "model-rerank", "model-image_generation", "model-video_generation", "model-ocr", "model-search", "sequence-home", "sequence-development",
+  "model-embedding", "model-rerank", "model-image_generation", "model-video_generation", "model-ocr", "model-search", "model-external-cli", "sequence-home", "sequence-development",
   "xingshi-overview", "xingshi-canvas", "external-framework",
   "qq-connection", "qq-reply", "qq-routing", "qq-diagnostics",
   "automation-system", "automation-free",

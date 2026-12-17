@@ -19,6 +19,16 @@ type Read = (signal: AbortSignal) => Promise<ConversationPreviewBytes>;
 const rasterEdgeLimit = 4096;
 const longImageHeightLimit = 16_384;
 const rasterPixelLimit = 8_000_000;
+const inlineMediaTypes = new Map([
+  ["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"],
+  ["wav", "audio/wav"], ["flac", "audio/flac"], ["mp3", "audio/mpeg"], ["m4a", "audio/mp4"],
+  ["ogg", "audio/ogg"], ["oga", "audio/ogg"], ["opus", "audio/ogg"],
+  ["mp4", "video/mp4"], ["m4v", "video/mp4"], ["webm", "video/webm"], ["ogv", "video/ogg"],
+]);
+
+export function conversationInlineMediaType(name: string): string | undefined {
+  return inlineMediaTypes.get(/\.([a-z0-9]+)$/iu.exec(name)?.[1]?.toLowerCase() ?? "");
+}
 
 export function isConversationLongImage(width: number, height: number): boolean {
   return height > width && (height > rasterEdgeLimit || width * height > rasterPixelLimit);
@@ -105,51 +115,98 @@ export function classifyConversationPreview({ bytes, truncated }: ConversationPr
   } catch { return { kind: "unsupported" }; }
 }
 
-export function ConversationBoundedPreview({ title, read, readVisual, onDisplay, embedded = false }: Readonly<{
-  title: string; read: Read; readVisual?: Read; onDisplay?: (loaded: boolean) => void; embedded?: boolean;
-}>) {
-  const [result, setResult] = useState<Readonly<{ read: Read; title: string; preview: Preview }> | null>(null);
+export function useBoundedPreview(title: string, read: Read | undefined, readVisual?: Read, inlineMime?: string) {
+  const [result, setResult] = useState<Readonly<{
+    read: Read; readVisual: Read | undefined; title: string; inlineMime: string | undefined; preview: Preview; release: () => void;
+  }> | null>(null);
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
   useEffect(() => {
+    if (read === undefined) return;
     const controller = new AbortController();
     let url: string | null = null;
+    const release = () => { if (url !== null) { URL.revokeObjectURL(url); url = null; } };
+    const publish = (preview: Preview) => setResult({ read, readVisual, title, inlineMime, preview, release });
+    // A filename may narrow automatic display; it is not evidence for an ambiguous container.
+    const signatureName = inlineMime === undefined ? title : "";
     void (async () => {
       let longImage: LongImage | undefined;
       try {
         let data = await read(controller.signal);
         if (controller.signal.aborted) return;
-        let content = classifyConversationPreview(data, title);
+        let content = classifyConversationPreview(data, signatureName);
         if (content.kind === "long-image") longImage = content;
-        if (readVisual !== undefined && data.truncated && (longImage === undefined || canRenderLongImage(longImage)) &&
-          (imageSignature(data.bytes) !== null || mediaSignature(data.bytes, title) !== null)) {
-          data = await readVisual(controller.signal);
-          if (controller.signal.aborted) return;
-          content = classifyConversationPreview(data, title);
+        if (data.truncated) {
+          const image = imageSignature(data.bytes);
+          const mime = image === "png" ? "image/png" : image === "jpg" ? "image/jpeg" : mediaSignature(data.bytes, signatureName)?.mime;
+          const canReadVisual = inlineMime === undefined
+            ? mime !== undefined && (longImage === undefined || canRenderLongImage(longImage))
+            : mime === inlineMime && longImage === undefined;
+          if (readVisual !== undefined && canReadVisual) {
+            data = await readVisual(controller.signal);
+            if (controller.signal.aborted) return;
+            content = classifyConversationPreview(data, signatureName);
+          }
+        }
+        if (inlineMime !== undefined && (content.kind === "long-image" || !("mime" in content) || content.mime !== inlineMime)) {
+          publish({ kind: "unsupported" });
+          return;
         }
         if (content.kind === "long-image") {
           if (content.mime !== undefined) url = URL.createObjectURL(new Blob([data.bytes], { type: content.mime }));
-          setResult({ read, title, preview: {
+          publish({
             kind: "long-image", width: content.width, height: content.height, ...(url === null ? {} : { url }),
-          } });
+          });
         } else if ("mime" in content) {
           url = URL.createObjectURL(new Blob([data.bytes], { type: content.mime }));
-          setResult({ read, title, preview: { kind: content.kind, url } });
-        } else setResult({ read, title, preview: content });
+          publish({ kind: content.kind, url });
+        } else publish(content);
       } catch (cause) {
-        if (!controller.signal.aborted) setResult({ read, title, preview: longImage ?? { kind: "error", code: interactiveErrorCode(cause) } });
+        if (!controller.signal.aborted) publish(longImage ?? { kind: "error", code: interactiveErrorCode(cause) });
       }
     })();
-    return () => { controller.abort(); if (url !== null) URL.revokeObjectURL(url); };
-  }, [read, readVisual, title]);
-  const preview = result?.read === read && result.title === title ? result.preview : null;
+    return () => { controller.abort(); release(); };
+  }, [read, readVisual, title, inlineMime]);
+  const current = result && result.read === read && result.readVisual === readVisual && result.title === title && result.inlineMime === inlineMime
+    ? result : null;
+  const preview = current?.preview ?? null;
+  const ready = preview !== null && "url" in preview && preview.url === loadedUrl;
+  const loaded = () => { if (preview !== null && "url" in preview) setLoadedUrl(preview.url ?? null); };
+  const failed = () => {
+    if (current === null) return;
+    current.release();
+    setResult((latest) => latest !== current ? latest : { ...current, preview: preview?.kind === "long-image"
+      ? { kind: "long-image", width: preview.width, height: preview.height } : { kind: "unsupported" } });
+  };
+  return { preview, ready, loaded, failed };
+}
+
+export function useConversationInlineMedia(title: string, mime: string | undefined, read: Read | undefined, readVisual?: Read) {
+  const { preview, ready, loaded, failed } = useBoundedPreview(title, mime === undefined ? undefined : read, readVisual, mime);
+  const media = preview?.kind === "image" || preview?.kind === "audio" || preview?.kind === "video" ? preview : null;
+  return { media, ready, loaded, failed };
+}
+
+export function ConversationPreviewMedia({ media, title, onLoad, onError, requireVideoTrack = false }: Readonly<{
+  media: VisualAsset<{ url: string }>; title: string; onLoad?: () => void; onError: () => void; requireVideoTrack?: boolean;
+}>) {
+  if (media.kind === "image") return <img src={media.url} alt={title} onLoad={onLoad} onError={onError} />;
+  if (media.kind === "audio") return <audio controls preload="metadata" aria-label={title} src={media.url} onLoadedMetadata={onLoad} onError={onError} />;
+  return <video controls playsInline preload="metadata" aria-label={title} src={media.url} onError={onError}
+    onLoadedMetadata={({ currentTarget }) => {
+      if (requireVideoTrack && (currentTarget.videoWidth === 0 || currentTarget.videoHeight === 0)) onError();
+      else onLoad?.();
+    }} />;
+}
+
+export function ConversationBoundedPreview({ title, read, readVisual, onDisplay, embedded = false }: Readonly<{
+  title: string; read: Read; readVisual?: Read; onDisplay?: (loaded: boolean) => void; embedded?: boolean;
+}>) {
+  const { preview, ready, loaded, failed } = useBoundedPreview(title, read, readVisual);
   useEffect(() => {
-    if (preview?.kind === "text" || preview !== null && "url" in preview && loadedUrl === preview.url) onDisplay?.(true);
+    if (preview?.kind === "text" || ready) onDisplay?.(true);
     else if (preview?.kind === "unsupported" || preview?.kind === "error" ||
       preview?.kind === "long-image" && preview.url === undefined) onDisplay?.(false);
-  }, [preview, loadedUrl, onDisplay]);
-  const loaded = () => { if (preview !== null && "url" in preview) setLoadedUrl(preview.url ?? null); };
-  const failed = () => setResult({ read, title, preview: preview?.kind === "long-image"
-    ? { kind: "long-image", width: preview.width, height: preview.height } : { kind: "unsupported" } });
+  }, [preview, ready, onDisplay]);
   return <section className="conversation-file-preview" aria-label={title} style={embedded ? { marginTop: 0, borderBlockStart: 0 } : undefined}>
     {embedded ? null : <h3>{title}</h3>}
     {preview === null ? <p role="status">正在读取预览</p>
@@ -162,9 +219,7 @@ export function ConversationBoundedPreview({ title, read, readVisual, onDisplay,
             <img src={preview.url} alt={title} onLoad={loaded} onError={failed} style={{ width: "100%", maxHeight: "none" }} />
           </div>}
       </>
-      : preview.kind === "image" ? <img src={preview.url} alt={title} onLoad={loaded} onError={failed} />
-      : preview.kind === "audio" ? <audio controls preload="metadata" aria-label={title} src={preview.url} onLoadedMetadata={loaded} onError={failed} />
-      : preview.kind === "video" ? <video controls playsInline preload="metadata" aria-label={title} src={preview.url} onLoadedMetadata={loaded} onError={failed} />
+      : "url" in preview ? <ConversationPreviewMedia key={preview.url} media={preview} title={title} onLoad={loaded} onError={failed} />
       : <><pre><ConversationText text={preview.text || "空文件"} /></pre>{preview.truncated ? <small>仅显示文件开头的 64 KiB</small> : null}</>}
   </section>;
 }

@@ -71,19 +71,21 @@ def test_copy_does_not_trust_filename_plan_to_include_excluded_private_state(tmp
 
 
 def test_source_export_binds_exact_compiled_review_handbooks_not_their_directory(tmp_path, monkeypatch):
-    names = ["00_project_guidance/handbooks/beichen_capability_protocol_install.md",
-             "00_project_guidance/handbooks/conversation_plugin_install.md"]
-    unrelated = "00_project_guidance/handbooks/component_install.md"
-    for name in [*names, unrelated]:
+    names = ["assets/help/beichen-capability-protocol-install.md",
+             "assets/help/conversation-plugin-install.md"]
+    engineering = ["00_project_guidance/handbooks/component_install.md",
+                   "00_project_guidance/handbooks/beichen_capability_protocol_install.md",
+                   "00_project_guidance/handbooks/conversation_plugin_install.md"]
+    for name in [*names, *engineering]:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes((ROOT / name).read_bytes())
-    report = EXPORT.audit(tmp_path, [*names, unrelated])
+        path.write_bytes((ROOT / name).read_bytes() if name in names else b"internal manual")
+    report = EXPORT.audit(tmp_path, [*names, *engineering])
     assert {row["path"] for row in report["candidates"]} == set(names)
-    assert report["excluded_categories"] == {"engineering_or_agent_material": 1}
+    assert report["excluded_categories"] == {"engineering_or_agent_material": len(engineering)}
     assert not report["source_issues"] and not report["findings"] and not report["manual_review"]
 
-    plan_path, plan_sha, output = plan(tmp_path, [*names, unrelated])
+    plan_path, plan_sha, output = plan(tmp_path, [*names, *engineering])
     with pytest.raises(EXPORT.SnapshotError, match="export_path_not_admitted"):
         EXPORT.copy_reviewed_snapshot(tmp_path, output, plan_path, plan_sha)
     assert not output.exists()

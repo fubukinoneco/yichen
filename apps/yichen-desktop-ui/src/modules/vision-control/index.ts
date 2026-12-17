@@ -2,7 +2,6 @@ export {
   buildVisionControlActivePrompt,
   buildVisionControlUserPrefix,
   VISION_CONTROL_MODULE_ID,
-  VISION_CONTROL_TOOL_TARGET,
 } from "./prompt-contract.js";
 export {
   defaultVisionControlSettings,

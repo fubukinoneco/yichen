@@ -51,8 +51,8 @@ fn fresh_schema_installs_current_formal_and_governance_contracts() {
         .apply_migrations(&target, &job_migration_set().expect("job migrations"))
         .expect("apply job migrations");
     let migrations = xingshi_formal_migration_set().expect("xingshi migrations");
-    assert_eq!(XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION, 6);
-    assert_eq!(migrations.migrations().len(), 6);
+    assert_eq!(XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION, 8);
+    assert_eq!(migrations.migrations().len() as u32, XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION);
     catalog
         .apply_migrations(&target, &migrations)
         .expect("install fresh schema");

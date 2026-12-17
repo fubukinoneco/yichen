@@ -32,15 +32,21 @@ def test_maintenance_review_does_not_allow_unrelated_business_dependencies(tmp_p
     allowed = policy["internal_dependencies"]["yichen-maintenance"]
     assert set(allowed) == {
         "yichen-file-native", "yichen-webview-native", "yichen-identity",
-        "yichen-platform-credentials", "yichen-sqlite-native",
+        "yichen-platform-credentials", "yichen-sqlite-native", "yichen-runtime", "yichen-process-native",
     }
     manifests = {name: "" for name in [*allowed, "yichen-resource"]}
-    manifests["yichen-maintenance"] = "[dependencies]\n" + "\n".join(
-        f'{name} = {{ path = "../{name}" }}' for name in allowed
+    manifests["yichen-maintenance"] = (
+        "[target.'cfg(windows)'.dependencies]\n"
+        'yichen-file-native = { path = "../yichen-file-native" }\n'
+        'yichen-process-native = { path = "../yichen-process-native", features = ["atomic-owned-process"] }\n'
+        "[dependencies]\n" + "\n".join(f'{name} = {{ path = "../{name}" }}' for name in allowed
+                                      if name not in {"yichen-process-native", "yichen-file-native"})
     )
     root = make_workspace(tmp_path, manifests)
     bounded = make_policy({name: allowed if name == "yichen-maintenance" else []
-                           for name in manifests}, composition=["yichen-maintenance", "yichen-resource"])
+                           for name in manifests},
+                          [e for e in policy["dependency_edges"] if e["source"] == "yichen-maintenance"],
+                          composition=["yichen-maintenance", "yichen-resource"])
     assert checker.check_policy(root, bounded)[0] == []
     manifest = root / "yichen-maintenance/Cargo.toml"
     manifest.write_text(manifest.read_text(encoding="utf-8") +
@@ -263,9 +269,11 @@ def u97_workspace(tmp_path: Path) -> tuple[Path, dict]:
     policy = json.loads((ROOT / "architecture/rust_dependency_policy.json").read_text(encoding="utf-8"))
     manifests = {
         "yichen-desktop": (
+            '[features]\nbrowser-service-real-e2e = ["yichen-webview-native/browser-profile-e2e"]\n'
             '[dependencies]\n'
             'yichen-component-realm = { path = "../yichen-component-realm" }\n'
             'yichen-file-native = { path = "../yichen-file-native" }\n'
+            'yichen-process-native = { path = "../yichen-process-native" }\n'
             'yichen-webview-native = { path = "../yichen-webview-native" }\n'
         ),
         "yichen-data-chart-renderer": (
@@ -277,6 +285,7 @@ def u97_workspace(tmp_path: Path) -> tuple[Path, dict]:
         ),
         "yichen-component-realm": (
             '[target.\'cfg(windows)\'.dependencies]\n'
+            'yichen-file-native = { path = "../yichen-file-native" }\n'
             'yichen-webview-native = { path = "../yichen-webview-native" }\n'
         ),
         "yichen-file-native": "",
@@ -299,7 +308,7 @@ def test_u97_standalone_renderer_only_uses_the_explicit_composition_exemption(
     u97_workspace: tuple[Path, dict],
 ) -> None:
     root, policy = u97_workspace
-    assert checker.check_policy(root, policy) == ([], 6, 8)
+    assert checker.check_policy(root, policy) == ([], 6, 10)
     policy["composition_packages"].remove("yichen-data-chart-renderer")
     assert checker.check_policy(root, policy)[0] == [
         "workspace package has no reviewed runtime consumer: yichen-data-chart-renderer",
@@ -316,8 +325,18 @@ def assert_u97_edge_drift_is_rejected(root: Path, policy: dict, source: str, pac
     assert f"missing reviewed internal dependency edge: {reviewed.describe()}" in failures, failures
 
 
+def test_desktop_browser_test_profile_cannot_become_default(u97_workspace: tuple[Path, dict]) -> None:
+    root, policy = u97_workspace
+    manifest = root / "yichen-desktop/Cargo.toml"
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+        "[features]", '[features]\ndefault = ["browser-service-real-e2e"]'), encoding="utf-8")
+    assert_u97_edge_drift_is_rejected(root, policy, "yichen-desktop", "yichen-webview-native")
+
+
 @pytest.mark.parametrize("source,package", [
     ("yichen-desktop", "yichen-component-realm"),
+    ("yichen-desktop", "yichen-process-native"),
+    ("yichen-desktop", "yichen-webview-native"),
     ("yichen-data-chart-renderer", "yichen-file-native"),
     ("yichen-data-chart-renderer", "yichen-process-native"),
     ("yichen-data-chart-renderer", "yichen-webview-native"),

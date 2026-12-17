@@ -1590,18 +1590,23 @@ def test_system_event_tool_cursor_keeps_original_scope_during_query_logging(tmp_
 
 
 def test_xingshi_network_search_is_real_only_and_default_registered(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from .runtime_factories import message_event
+
     calls = []
 
     def search(**values):
         calls.append(values)
+        row = {"title": "source", "href": "https://example.test"}
         return {
             "success": True,
             "query": values["query"],
             "search_source": "test_real_provider",
             "is_mock": False,
             "result_count": 1,
-            "top_5": [{"title": "source", "href": "https://example.test"}],
-            "_full_results": [],
+            "top_5": [row],
+            "_full_results": [row],
             "warning": "",
         }
 
@@ -1611,13 +1616,16 @@ def test_xingshi_network_search_is_real_only_and_default_registered(tmp_path) ->
         for item in XingshiCapabilityProvider(workspace, search_provider=search).load()
     }["xsy.network.search"]
 
-    result = registration.handler.execute(
-        {"query": "红楼梦", "limit": 5},
-        None,  # type: ignore[arg-type]
+    event = message_event("xingshi-search:registration")
+    context = SimpleNamespace(
+        run_id="synthetic-search-run", runtime_generation=1, logical_work_thread=None,
+        source=event.source, session=event.session,
     )
+    result = registration.handler.execute({"query": "红楼梦", "limit": 5}, context)
 
     assert registration.definition.side_effect == "read"
     assert result["is_mock"] is False
+    assert result["result_count"] == 1
     assert calls == [{"query": "红楼梦", "limit": 5}]
 
 

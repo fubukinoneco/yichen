@@ -202,6 +202,9 @@ import { CommandButton, IconButton, Modal } from "./ui-controls.js";
 import { NotebookOfficeWorkspace } from "./office-workspace.js";
 import { OfficeRecoveryList } from "./office-recovery.js";
 import { NotebookFileBar } from "./file-workspace.js";
+import { getNotebookFileImportPort } from "./host-ports.js";
+import { NotebookImportDialog } from "./notebook-import-dialog.js";
+import { useNotebookFileImport } from "./use-notebook-import.js";
 import "./file-workspace.css";
 
 const safeName = (name: string) =>
@@ -301,6 +304,10 @@ export function NotebookView(props: NotebookViewProps) {
     presentation: props.presentation,
     projection: props.projection,
   });
+  const fileImport = useNotebookFileImport(
+    props.presentation === "full" ? getNotebookFileImportPort() : undefined,
+    book.controller.sessionId,
+  );
   const inputSurface = useId();
   const interactionState = book.controller.retainResource(
     "ui:moduleInteraction",
@@ -330,11 +337,12 @@ export function NotebookView(props: NotebookViewProps) {
         interactionState.setComposing(inputSurface, false)
       }
     >
-      {book.office ? <NotebookOfficeWorkspace {...props} book={book} /> : book.sourceSession ? (
+      {book.office ? <NotebookOfficeWorkspace {...props} book={book} onImportFile={fileImport.open} /> : book.sourceSession ? (
         <OriginalSourceWorkspace
           key={book.controller.sessionId}
           {...props}
           book={book}
+          onImportFile={fileImport.open}
           renderDesignReview={(current, viewOwner) => (
             <NotebookDesignReview current={current} viewOwner={viewOwner} />
           )}
@@ -344,9 +352,12 @@ export function NotebookView(props: NotebookViewProps) {
           key={book.controller.sessionId}
           {...props}
           book={book}
+          onImportFile={fileImport.open}
           interactionState={interactionState}
         />
       )}
+      {fileImport.screen && <NotebookImportDialog screen={fileImport.screen} close={fileImport.close}
+        save={fileImport.save} chooseAgain={fileImport.chooseAgain} />}
     </div>
   );
 }
@@ -419,9 +430,11 @@ function NotebookWorkspace({
   presentation,
   onTitleChange,
   book,
+  onImportFile,
   interactionState,
 }: NotebookViewProps & {
   book: ReturnType<typeof useNotebook>;
+  onImportFile?: (() => void) | undefined;
   interactionState: DocumentEditorInteractionState;
 }) {
   const viewOwner = useMemo(
@@ -2306,7 +2319,7 @@ function NotebookWorkspace({
     return (
       <div className={`app office-workspace notebook-${presentation}`}>
         {full && (
-          <NotebookFileBar title="笔记本" home={surface !== "review"} onLibrary={() => setSurface("library")}
+          <NotebookFileBar title="笔记本" home={surface !== "review"} onLibrary={() => setSurface("library")} onImportFile={onImportFile}
             actions={[{ icon: ClipboardCheck, label: "设计审查", onClick: () => setSurface("review") }]} />
         )}
         <main className="workspace">
@@ -2330,7 +2343,7 @@ function NotebookWorkspace({
               }
             })}
             {...(book.officeAvailable ? { onNewOffice: (kind: "workbook" | "deck") => void run(() => book.addOffice(kind, kind === "workbook" ? "新工作簿" : "新演示文稿")) } : {})}
-            onOpenSnapshot={nativeOpen} onOpenOriginalSource={() => void run(book.openOriginalSource)} openingOriginalSource={book.openingOriginalSource}
+            onImportFile={onImportFile} onOpenSnapshot={nativeOpen} onOpenOriginalSource={() => void run(book.openOriginalSource)} openingOriginalSource={book.openingOriginalSource}
             onReviewFormats={() => setSurface("review")} reviewLabel="设计审查" canSaveTemplate={false} />
           : <section className="notebook-empty-projection" aria-label="笔记本文档库">
             <p role={book.error ? "alert" : "status"}>{book.error || (book.saveState === "loading" ? "正在打开本机文档库…" : "尚未绑定可呈现的文档。")}</p>
@@ -2767,6 +2780,7 @@ function NotebookWorkspace({
       {full && (
         <NotebookFileBar title={surface === "library" ? "笔记本" : activeDoc.title} kind={isCanvas ? "canvas" : "document"}
           home={surface === "library"} onLibrary={() => { book.showLibrary(); setSurface("library"); }}
+          onImportFile={onImportFile}
           actions={[
             { icon: FileText, label: "返回当前文档", onClick: () => { book.restoreCurrentBinding(); setSurface("editor"); } },
             { icon: Settings2, label: "文档属性", onClick: openProperties },
@@ -3310,6 +3324,7 @@ function NotebookWorkspace({
             onRetryTemplates={() => void run(book.refreshTemplates)}
             onOpenDoc={changeDoc}
             onNew={openNew}
+            onImportFile={onImportFile}
             onOpenSnapshot={nativeOpen}
             onOpenOriginalSource={() => void run(book.openOriginalSource)}
             openingOriginalSource={book.openingOriginalSource}

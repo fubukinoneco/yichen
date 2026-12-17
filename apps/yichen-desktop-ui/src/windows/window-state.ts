@@ -186,11 +186,16 @@ export type DesktopDefinition = Readonly<{
 export const MAX_WORKSPACE_DESKTOPS = 5;
 // Mirrors DESKTOP_LAYOUT_MAX_WINDOWS in yichen-contracts.
 export const MAX_DESKTOP_LAYOUT_WINDOWS = 128;
+const DESIGN_DESKTOP_WINDOW_TARGET = "system.design_window";
+const DESIGN_DESKTOP_WINDOW_ID = `fixed-module:${DESIGN_DESKTOP_WINDOW_TARGET}`;
 export const DEFAULT_DESKTOP_HOST_SIZE: WindowViewport = { width: 1_280, height: 800 };
 export const MIN_DESKTOP_UI_SCALE = 0.75;
 export const MAX_DESKTOP_UI_SCALE = 1.5;
 
-export function conversationDesktopWindowInput(): DesktopWindowInput {
+export function conversationDesktopWindowInput(): Extract<
+  DesktopWindowInput,
+  { kind: "ai_conversation" }
+> {
   return {
     id: AI_DESKTOP_WINDOW_ID,
     kind: "ai_conversation",
@@ -200,6 +205,23 @@ export function conversationDesktopWindowInput(): DesktopWindowInput {
     minWidth: 420,
     minHeight: 320,
   };
+}
+
+// A local desktop projection of the private workbench, not a workspace module capability.
+export function designDesktopWindowInput(): Extract<DesktopWindowInput, { kind: "fixed_module" }> {
+  return {
+    id: DESIGN_DESKTOP_WINDOW_ID,
+    kind: "fixed_module",
+    contextRef: DESIGN_DESKTOP_WINDOW_TARGET,
+    title: "设计窗口",
+    rect: { x: 24, y: 24, width: 1080, height: 680 },
+    minWidth: 540,
+    minHeight: 400,
+  };
+}
+
+export function isDesignDesktopWindow(window: Pick<DesktopWindowInput, "kind" | "contextRef">): boolean {
+  return window.kind === "fixed_module" && window.contextRef === DESIGN_DESKTOP_WINDOW_TARGET;
 }
 
 function newDesktopDefaultWindows(): ReadonlyArray<DesktopWindowInput> {
@@ -223,6 +245,7 @@ export type WindowAction =
       businessObjectRef?: string | null;
     }>
   | Readonly<{ type: "window.focus"; windowId: WindowId }>
+  | Readonly<{ type: "window.maximized_changed"; windowId: WindowId; maximized: boolean }>
   | Readonly<{ type: "window.module_style_changed"; windowId: WindowId; presentation: ModuleInstancePresentation }>
   | Readonly<{ type: "window.module_instance_named"; moduleId: string; instanceId: string; title: string }>
   | Readonly<{ type: "window.module_instance_bound"; moduleId: string; instanceId: string; binding: ModuleInstanceBinding }>
@@ -411,6 +434,9 @@ export function windowReducer(
       );
     }
     case "window.open": {
+      if (isDesignDesktopWindow(action.window)
+        ? (!state.perDesktopHostWindow || action.window.id !== DESIGN_DESKTOP_WINDOW_ID)
+        : action.window.id === DESIGN_DESKTOP_WINDOW_ID) return state;
       if (action.window.kind === "fixed_module" &&
         (fixedModuleWindowDefinition(action.window.contextRef)?.instanceProjection !== undefined || action.window.moduleInstance !== undefined) &&
         !fixedModuleInstanceProjectionSupported(action.window.contextRef, action.window.moduleInstance)) return state;
@@ -649,6 +675,24 @@ export function windowReducer(
     }
     case "window.focus":
       return focusWindow(state, action.windowId);
+    case "window.maximized_changed": {
+      const updated = updateWindow(state, action.windowId, window => {
+        if (windowPresentation(window) !== "desktop" || !window.resizable ||
+          window.maximized === action.maximized) return window;
+        return action.maximized
+          ? { ...window, maximized: true, restoreRect: window.rect, rect: viewportRect(state.viewport) }
+          : {
+            ...window,
+            maximized: false,
+            restoreRect: null,
+            rect: clampWindowRect(
+              window.restoreRect ?? window.rect, window.minWidth, window.minHeight,
+              state.viewport, window.maxWidth, window.maxHeight,
+            ),
+          };
+      });
+      return updated === state ? state : focusWindow(updated, action.windowId);
+    }
     case "window.visibility_toggled": {
       const target = state.windows.find(
         (window) =>
@@ -1222,6 +1266,13 @@ export function windowReducer(
             : fallbackHostSize;
           const restoreViewport = desktopHostViewport(hostWindowSize, uiScale);
           for (const window of desktop.windows) {
+            const designTarget = window.kind === "fixed_module" && window.target_id === DESIGN_DESKTOP_WINDOW_TARGET;
+            if (designTarget || window.window_id === DESIGN_DESKTOP_WINDOW_ID) {
+              if (perDesktopHostWindow && designTarget && window.window_id === DESIGN_DESKTOP_WINDOW_ID && window.module_instance == null) {
+                windows.push(restoredWindowRecord(desktop.desktop_id, window, restoreViewport, designDesktopWindowInput()));
+              }
+              continue;
+            }
             if (window.kind === "component_view") {
               pendingLayoutWindows.push({
                 desktopId: desktop.desktop_id,
@@ -1709,7 +1760,8 @@ export function createLayoutSnapshot(
     active_desktop_id: state.activeDesktopId,
     desktops: state.desktops.map((desktop) => {
       const records = state.windows
-        .filter((window) => window.desktopId === desktop.desktopId)
+        .filter((window) => window.desktopId === desktop.desktopId &&
+          (desktopId === "desktop.personal" || !isDesignDesktopWindow(window)))
         .sort((left, right) => left.zIndex - right.zIndex);
       const materializedComponentTargets = new Set(
         records

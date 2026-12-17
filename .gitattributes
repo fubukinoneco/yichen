@@ -5,3 +5,6 @@ core/yichen_llm_workbench/local_deploy/local_llm_assets.json -text
 third_party/windows-command-sandbox/notices/*.txt -text
 third_party/furnace-reviewer/notices/* -text
 third_party/furnace-reviewer/llvm-openmp-windows-x64.json -text
+third_party/note-conversion/samsung/LICENSE -text
+core/shared/note_conversion/inkimage/licenses/* -text
+core/shared/note_conversion/inkimage/vendor/**/*.py -text

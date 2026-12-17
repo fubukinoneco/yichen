@@ -21,6 +21,7 @@ from tests.yichen_llm_workbench.v2.test_sidecar_runtime import _call
 _NAMES = {action: "wb_" + hashlib.sha256(ref.encode()).hexdigest()[:32]
           for ref, action in {**ACTION_REFS, SELECT_REF: "select"}.items()}
 _COMMON = {*DEFAULT_ACTIONS, "select"}
+_HISTORY_REF = next(ref for ref, action in ACTION_REFS.items() if action == "history")
 
 
 def _sample(wire):
@@ -73,15 +74,15 @@ class _Workbench:
     def project(self, title):
         return self.call("conversation.framework.project.create", title=title, mutation_id=uuid4().hex)["project"]["project_id"]
 
-    def session(self, project, title):
+    def session(self, project, title, *, mode="full"):
         return self.call("conversation.framework.session.create", mutation_id=uuid4().hex,
-            project_id=project, title=title, permission_mode="full")["session"]
+            project_id=project, title=title, permission_mode=mode)["session"]
 
     def start(self, row, text):
         return self.call("llm.interactive.turn.start", **scope(row), request_id=uuid4().hex, text=text)
 
-    def events(self, row, predicate):
-        cursor, events = 0, []
+    def events(self, row, predicate, *, after_sequence=0):
+        cursor, events = after_sequence, []
         deadline = monotonic() + 40
         while monotonic() < deadline:
             page = self.call("llm.interactive.events.read", **scope(row), after_sequence=cursor, wait_ms=500)
@@ -93,12 +94,25 @@ class _Workbench:
                 "failed", "unknown", "interrupted"} for event in events), events[-12:]
         pytest.fail(f"Missing event; last events: {events[-12:]}")
 
-    def terminal(self, row, state="completed"):
-        return self.events(row, lambda event: event["kind"] == "turn.state" and event["payload"]["state"] == state)
+    def terminal(self, row, state="completed", *, after_sequence=0):
+        return self.events(row, lambda event: event["kind"] == "turn.state" and event["payload"]["state"] == state,
+                           after_sequence=after_sequence)
 
     def resolve(self, row, requires, decision="approve"):
         return self.call("conversation.framework.approval.resolve", **scope(row), decision=decision,
             **{key: requires[key] for key in ("approval_id", "permission_revision", "action_sha256")})["status"]
+
+    def select_fixture_reviewer(self):
+        def control(operation, **payload):
+            result = _call(self.sidecar, operation, {"schema_version": "2.0", "operation": operation, **payload})
+            assert result.failure is None, (operation, result.failure)
+            return result.completed
+
+        snapshot = control("llm.control.snapshot")
+        reference = snapshot["model_settings"]["default_main_model_ref"]
+        assert reference
+        assert control("llm.control.apply", expected_settings_revision=snapshot["settings"]["settings_revision"],
+            caller_idempotency_key=uuid4().hex, patch={"default_approval_model_ref": reference})["disposition"] == "applied"
 
 
 def test_common_direct_tail_scoped_and_draft_submitted_via_original_start(tmp_path, monkeypatch):
@@ -189,7 +203,7 @@ def test_common_direct_tail_scoped_and_draft_submitted_via_original_start(tmp_pa
 
 
 @pytest.mark.parametrize("withdrawn", [False, True])
-def test_cross_project_full_requires_exact_approval_before_lookup_and_rechecks_switch(tmp_path, monkeypatch, withdrawn):
+def test_cross_project_read_requires_exact_approval_before_lookup_and_rechecks_switch(tmp_path, monkeypatch, withdrawn):
     seen = []
     proposed = {}
 
@@ -203,7 +217,7 @@ def test_cross_project_full_requires_exact_approval_before_lookup_and_rechecks_s
 
     with current_kernel_fixture(tmp_path, monkeypatch, respond, sidecar_facade=True) as fixture:
         wb = _Workbench(fixture, monkeypatch)
-        source = wb.session(wb.project("Scope source"), "Source")
+        source = wb.session(wb.project("Scope source"), "Source", mode="user_approval")
         foreign = wb.project("Approved foreign project title")
         wb.session(foreign, "Authorized target")
         proposed.update(project_id=foreign)
@@ -224,6 +238,131 @@ def test_cross_project_full_requires_exact_approval_before_lookup_and_rechecks_s
                        "llm.interactive.sequence_catalog_changed" for event in records)
         else:
             assert [row["title"] for row in seen[0]["result"]["targets"]] == ["Authorized target"]
+
+
+@pytest.mark.parametrize(("mode", "relationship", "decision"), [
+    pytest.param("user_approval", "current", None, id="current-ordinary-no-approval"),
+    pytest.param("user_approval", "sibling", "approve", id="same-project-ordinary-approved"),
+    pytest.param("user_approval", "sibling", "deny", id="same-project-ordinary-denied"),
+    pytest.param("auto_review", "sibling", None, id="same-project-reviewer-approved"),
+    pytest.param("full", "sibling", None, id="same-project-full-no-approval"),
+    pytest.param("full", "stale_epoch", None, id="full-does-not-override-target-epoch"),
+])
+def test_legacy_history_read_modes_and_private_result_lifetime(tmp_path, monkeypatch, mode, relationship, decision):
+    seed = "History fixture user marker 1315-D"
+    reply = "History fixture assistant marker 9463-B"
+    question = "Read the exact conversation history"
+    answer = "Finished checking the requested history."
+    next_question = "Continue without issuing a new read"
+    readable = relationship != "stale_epoch" and decision != "deny"
+    transient = readable and relationship == "sibling"
+    exact, own = {}, {}
+    requests, results, reviews, resumed = [], [], [], []
+
+    def assert_no_target_text(value):
+        encoded = json.dumps(value)
+        assert seed not in encoded and reply not in encoded
+
+    def respond(request):
+        wire = json.loads(request.content)
+        last = wire["messages"][-1]
+        if last["role"] == "tool":
+            results.append(wire)
+            if transient and len(results) == 1:
+                return _tool(wire, "status", own)
+            return _answer(answer)
+        assert last["role"] == "user"
+        if last["content"] == seed:
+            return _answer(reply)
+        if last["content"] == question:
+            requests.append(wire)
+            return _tool(wire, "history", {**exact, "limit": 24})
+        if last["content"] == next_question:
+            resumed.append(wire)
+            return _answer("Continued using the source conversation only.")
+        assert mode == "auto_review" and not wire.get("tools")
+        review = json.loads(last["content"])
+        assert review["tool"] == _HISTORY_REF and review["owner_authorization"] == "within_owner_ceiling"
+        assert_no_target_text(wire)
+        reviews.append(review)
+        return _answer(json.dumps({"decision": "approve", **{
+            key: review[key] for key in ("approval_id", "permission_revision", "action_sha256")}}))
+
+    with current_kernel_fixture(tmp_path, monkeypatch, respond, sidecar_facade=True) as fixture:
+        wb = _Workbench(fixture, monkeypatch)
+        project = wb.project("Shared project, distinct conversations")
+        source = wb.session(project, "Reader", mode=mode)
+        target = source if relationship == "current" else wb.session(project, "Target with prior content")
+        own.update(**scope(source), owner_epoch=source["owner_epoch"])
+        exact.update(**scope(target), owner_epoch=target["owner_epoch"] + int(relationship == "stale_epoch"))
+        wb.start(target, seed)
+        seeded = wb.terminal(target)
+        after = seeded[-1]["sequence"] if target is source else 0
+        if mode == "auto_review":
+            wb.select_fixture_reviewer()
+
+        started = wb.start(source, question)
+        if decision is not None:
+            waiting = wb.events(source, lambda event: event["kind"] == "approval.requested", after_sequence=after)
+            pending = next(event["payload"] for event in waiting if event["kind"] == "approval.requested")
+            assert pending["turn_id"] == started["turn_id"] and pending["mode"] == "user_approval"
+            assert not results
+            assert_no_target_text(pending)
+            assert wb.resolve(source, pending, decision) == ("approved" if decision == "approve" else "denied")
+
+        records = wb.terminal(source, after_sequence=after)
+        approvals = [event["payload"] for event in records if event["kind"] == "approval.requested"]
+        if decision is not None or mode == "auto_review":
+            [approval] = approvals
+            assert approval["turn_id"] == started["turn_id"] and approval["mode"] == mode
+            assert approval["preview"]["scope"] == "cross_conversation"
+            assert {key: approval["preview"][key] for key in exact} == exact
+            assert_no_target_text(approval)
+            expected = ["denied"] if decision == "deny" else ["approved", "consumed"]
+            assert [event["payload"]["status"] for event in records if event["kind"] == "approval.resolved"] == expected
+            if mode == "auto_review":
+                [review] = reviews
+                assert review["approval_id"] == approval["approval_id"] and review["preview"] == approval["preview"]
+        else:
+            assert not approvals
+        if mode != "auto_review":
+            assert not reviews
+
+        [first] = requests
+        initial, *later = results
+        first_tool = initial["messages"][-1]
+        result = json.loads(first_tool["content"])
+        if relationship != "current":
+            assert_no_target_text(first)
+            assert_no_target_text(records)
+        if readable:
+            assert result["status"] == "succeeded" and result["executed"] is True
+            content = [(row["role"], row["text"]) for row in result["result"]["messages"]]
+            assert [(role, text) for role, text in content if text in {seed, reply}] == [("user", seed), ("assistant", reply)]
+        elif decision == "deny":
+            assert result["error"] == "tool_denied" and result["reason_code"] == "approval_denied"
+            assert result["executed"] is False
+            assert_no_target_text(initial)
+        else:
+            assert result["error"]["code"] == "conversation.framework.workbench_control_target_denied"
+            assert result["executed"] is False and result["outcome_known"] is True
+            assert_no_target_text(initial)
+
+        if transient:
+            [same_turn] = later
+            [removed] = [part for part in same_turn["messages"] if part.get("tool_call_id") == first_tool["tool_call_id"]]
+            assert json.loads(removed["content"]) == {"status": "private_history_read_not_retained"}
+            assert_no_target_text(same_turn)
+
+            wb.access = {"state": "unavailable"}
+            wb.start(source, next_question)
+            wb.terminal(source, after_sequence=records[-1]["sequence"])
+            [replayed] = resumed
+            assert not _sample(replayed)
+            assert any(part.get("content") == answer for part in replayed["messages"])
+            assert_no_target_text(replayed)
+        else:
+            assert not later and not resumed
 
 
 @pytest.mark.parametrize("legacy_explicit_off", [False, True])

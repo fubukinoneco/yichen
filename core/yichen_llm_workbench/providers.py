@@ -952,7 +952,7 @@ class ProviderClient:
         live_text = ""
         physical_started = None
         from .v2.agent_runtime.provider_items import InvalidStream, ResponsesStream
-        exchange = ModelHttpExchange("POST")
+        exchange = ModelHttpExchange("POST", json_payload=payload, native_ollama=True)
         try:
             stream_error: ProviderExecutionError | None = None
             url = self._url(path)
@@ -1736,7 +1736,8 @@ class ProviderClient:
             physical_started = None
             responses_stream = None
             stream_result = None
-            exchange = ModelHttpExchange(method)
+            exchange = ModelHttpExchange(method, json_payload=payload if form_data is None else None,
+                                         native_ollama=self.channel.adapter == "ollama")
             try:
                 response_content: bytes
                 stream_error: ProviderExecutionError | None = None

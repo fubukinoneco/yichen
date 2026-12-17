@@ -46,6 +46,7 @@ from ...base import (
     is_private_model_invocation,
     parse_tool_arguments,
     tool_message_text,
+    uses_assembled_chat_stream,
 )
 from ...http_transport import HttpTransport
 from ...chat_events import assembled_events, chat_provider_items
@@ -101,7 +102,7 @@ class OpenAIAdapter(ProviderAdapter):
         self._require_key()
         if request.operation != Operation.CHAT:
             raise self._unsupported("OpenAI streaming is implemented for chat only")
-        if is_private_model_invocation():
+        if uses_assembled_chat_stream():
             if self._uses_responses(request):
                 payload = self._responses_payload(request)
                 payload["stream"] = True

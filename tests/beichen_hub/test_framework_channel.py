@@ -262,17 +262,34 @@ def test_channel_role_does_not_transfer_into_personal_or_incomplete_scope(overri
         message(**overrides)
 
 
-@pytest.mark.parametrize(("text", "required", "patterns", "reason"), [
-    ("@Current hello", True, [], "group_mention"),
-    ("@Previous hello", True, [], "no_trigger"),
-    ("urgent please", True, ["^urgent"], "group_regex"),
-    ("normal speech", False, [], "group_always"),
-    ("@CurrentOther", True, [], "no_trigger"),
+@pytest.mark.parametrize("actor_kind", ["user", "bot"])
+@pytest.mark.parametrize(("text", "display_name", "patterns", "reason"), [
+    ("@Current", "Current", [], "group_mention"),
+    ("请看：@Current，继续", "Current", [], "group_mention"),
+    ("(@Current)", "Current", [], "group_mention"),
+    ("@Current.", "Current", [], "group_mention"),
+    ("@North (Ops): ready", "North (Ops)", [], "group_mention"),
+    ("（@北辰）", "北辰", [], "group_mention"),
+    ("@北辰！", "北辰", [], "group_mention"),
+    ("urgent @Current", "Current", ["^urgent"], "group_mention"),
+    ("urgent please", "Current", ["^urgent"], "group_regex"),
+    ("@Previous hello", "Current", [], "no_trigger"),
+    ("normal speech", "Current", [], "no_trigger"),
+    ("user@Current.example", "Current", [], "no_trigger"),
+    ("@CurrentOther", "Current", [], "no_trigger"),
+    ("@Current-2", "Current", [], "no_trigger"),
+    ("@Current.ops", "Current", [], "no_trigger"),
+    ("@@Current", "Current", [], "no_trigger"),
+    (r"\@Current", "Current", [], "no_trigger"),
+    ("@北辰助手", "北辰", [], "no_trigger"),
+    ("人@北辰.example", "北辰", [], "no_trigger"),
 ])
-def test_group_trigger_uses_current_name_and_independent_settings(text, required, patterns, reason):
-    info = FrameworkConnector().information(message(conversation_kind="group", text=text),
-        display_name="Current", settings=FrameworkSettings(group_require_trigger=required, group_regex_triggers=patterns))
+def test_group_trigger_uses_current_exact_name_or_configured_pattern(actor_kind, text, display_name, patterns, reason):
+    info = FrameworkConnector().information(message(conversation_kind="group", actor_kind=actor_kind, text=text),
+        display_name=display_name, settings=FrameworkSettings(group_require_trigger=False, group_regex_triggers=patterns))
     assert info.reply_decision.reason.value == reason
+    assert info.reply_decision.should_reply is (reason != "no_trigger")
+    assert info.direct_user_interaction is (reason != "no_trigger")
     assert info.memory_policy.value == "write"
     assert info.actor.external_id == "b" * 32
 
@@ -289,18 +306,24 @@ def test_settings_revision_and_restart(tmp_path):
     path = tmp_path / "settings.json"
     store = FrameworkSettingsStore(path)
     assert store.load().group_require_trigger
-    result = store.update({"expected_revision": 0, "group_require_trigger": False, "group_regex_triggers": ["help"]})
-    assert result["revision"] == 1
-    assert FrameworkSettingsStore(path).load().group_require_trigger is False
-    assert FrameworkSettingsStore(path).load().join_connected_servers is False
-    store.update({"expected_revision": 1, "group_require_trigger": False,
-                  "group_regex_triggers": ["help"], "join_connected_servers": True})
-    assert FrameworkSettingsStore(path).load().join_connected_servers is True
-    store.update({"expected_revision": 2, "group_require_trigger": True,
-                  "group_regex_triggers": []})
-    assert FrameworkSettingsStore(path).load().join_connected_servers is True
+    legacy = {"revision": 3, "group_require_trigger": False, "group_regex_triggers": ["help"],
+              "join_connected_servers": True, "meme_enabled": False, "tts_reply_policy": "always_text"}
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+    assert store.load().model_dump() == {**legacy, "group_require_trigger": True}
+    assert json.loads(path.read_text(encoding="utf-8")) == legacy  # Reading does not rewrite settings.
+
+    result = store.update({"expected_revision": 3, "group_regex_triggers": ["^help"]})
+    assert result == {**legacy, "revision": 4, "group_require_trigger": True, "group_regex_triggers": ["^help"]}
+    assert FrameworkSettingsStore(path).load().model_dump() == result
+    assert json.loads(path.read_text(encoding="utf-8")) == result
+
+    old_client = store.update({"expected_revision": 4, "group_require_trigger": False, "group_regex_triggers": []})
+    assert old_client == {**result, "revision": 5, "group_regex_triggers": []}
+    with pytest.raises(ValueError, match="group_require_trigger"):
+        store.update({"expected_revision": 5, "group_require_trigger": "false", "group_regex_triggers": []})
     with pytest.raises(ValueError, match="settings_conflict"):
-        store.update({"expected_revision": 0, "group_require_trigger": True, "group_regex_triggers": []})
+        store.update({"expected_revision": 4, "group_regex_triggers": []})
+    assert FrameworkSettingsStore(path).load().model_dump() == old_client
 
 
 def test_silent_group_is_journaled_without_main_prompt_or_identity_lookup(channel):
@@ -320,10 +343,15 @@ def test_silent_group_is_journaled_without_main_prompt_or_identity_lookup(channe
 
 
 @pytest.mark.parametrize("trigger", [False, True])
-def test_framework_bot_keeps_external_identity_and_explicit_trigger_gate(channel, trigger):
+@pytest.mark.parametrize("role", [{}, {"channel_role_id": "framework", "channel_role_label": "Beichen",
+                                    "channel_role_kind": "custom"},
+                                  {"channel_role_id": "guest_framework", "channel_role_label": "Guest Beichen",
+                                   "channel_role_kind": "custom"}], ids=["legacy", "host", "guest"])
+def test_framework_bot_keeps_external_identity_and_explicit_trigger_gate(channel, trigger, role):
     service, processor, journal = channel
-    submit_complete(service, message(actor_kind="bot", conversation_kind="group",
-                                    text="@Current hello" if trigger else "silent bot"))
+    incoming = message(actor_kind="bot", conversation_kind="group",
+                       text="@Current hello" if trigger else "silent bot", **role)
+    submit_complete(service, incoming)
     context = processor.contexts[0]
     assert context.trigger_event.actor.kind.value == "service"
     assert context.trigger_event.actor.external_id == "b" * 32
@@ -332,6 +360,11 @@ def test_framework_bot_keeps_external_identity_and_explicit_trigger_gate(channel
     assert snapshot["category"] == "system_notification"
     assert snapshot["extensions"][0]["value"]["main_prompt_eligible"] is trigger
     assert snapshot["path"]["ingress_domain"] == "external_channel"
+    deliveries = service.claim(incoming.workspace_id)["deliveries"]
+    assert len(deliveries) == int(trigger)
+    if trigger:
+        assert deliveries[0]["conversation_id"] == incoming.conversation_id
+        assert deliveries[0]["text"] == "reply:" + incoming.account_id
 
 
 def test_personal_channel_cannot_claim_to_be_a_remote_ai():
@@ -504,7 +537,13 @@ def test_managed_framework_session_admission_close_and_original_replay(channel):
     assert received["second"]["event"] is None
 
 
-def test_known_targets_support_proactive_delivery_from_other_channel_after_restart(channel, tmp_path):
+@pytest.mark.parametrize(("text", "mention", "wire"), [
+    ("proactive", None, "proactive"),
+    ("请确认", "北辰", "@北辰 请确认"),
+    ("@北辰 已收到", "北辰", "@北辰 已收到"),
+    ("a" * 4000, "North (Ops)", "@North (Ops) " + "a" * 4000),
+], ids=["plain", "mention", "already-mentioned", "mention-crosses-segment"])
+def test_known_targets_support_proactive_delivery_from_other_channel_after_restart(channel, tmp_path, text, mention, wire):
     service, _, _ = channel
     submit_complete(service, message(conversation_kind="group"))
     reopened = FrameworkChannelService(service.application, data_root=tmp_path, submit_connector_event=None)
@@ -516,12 +555,18 @@ def test_known_targets_support_proactive_delivery_from_other_channel_after_resta
     controller._routes.replace(owner_id="owner", principal_id="principal", routes=routes)
     intent = controller.request_send(owner_id="owner", principal_id="principal", request=OutboundSendRequest(
         route_id=route.route_id, expected_route_revision=route.route_revision,
-        text="proactive", idempotency_key="send1", reason="notify known group",
+        text=text, mention_target=mention, idempotency_key="send1", reason="notify known group",
     ))
     delivery = reopened.claim("a" * 32)["deliveries"][0]
     assert delivery["response_id"] == "intent:" + intent.intent_id
     assert delivery["conversation_id"] == "c" * 32
-    reopened.settle(response_id=delivery["response_id"], lease_token=delivery["lease_token"], status="delivered")
+    assert "".join(part["text"] for part in delivery["segments"]) == wire
+    assert delivery["text"] == (wire if len(wire) <= 4000 else "")
+    if len(wire) > 4000:
+        assert [part["ordinal"] for part in delivery["segments"]] == [0, 1]
+        settle_parts(reopened, delivery)
+    else:
+        reopened.settle(response_id=delivery["response_id"], lease_token=delivery["lease_token"], status="delivered")
     assert service.application.runtime_state.outbound_intents.inspect(intent.intent_id).status == OutboundIntentStatus.ACKED
 
 
@@ -538,6 +583,10 @@ def test_profile_reads_current_appearance_and_compresses_avatar(channel):
     assert service.profile("rev2") == {"not_modified": True}
     with Image.open(io.BytesIO(base64.b64decode(profile["avatar_data_url"].split(",", 1)[1]))) as image:
         assert max(image.size) <= 128
+    avatar = "data:image/png;base64," + base64.b64encode(b"not a png").decode("ascii")
+    service.application.persona_store.snapshot_with_static_revision = lambda: (SimpleNamespace(appearance=appearance), "rev3")
+    assert service.profile("rev2") == {"display_name": "Renamed", "avatar_data_url": None, "revision": "rev3"}
+    assert service.profile("rev3") == {"not_modified": True}
 
 
 def test_legacy_appearance_is_not_validated_by_unrelated_persona_revision(channel):
@@ -547,7 +596,10 @@ def test_legacy_appearance_is_not_validated_by_unrelated_persona_revision(channe
     service.application.hub_settings = SimpleNamespace(load_legacy_appearance=lambda: dict(appearance))
     assert service.profile()["display_name"] == "Legacy"
     appearance["ai_name"] = "Changed legacy"
-    assert service.profile("unchanged")["display_name"] == "Changed legacy"
+    appearance["avatar_data_url"] = "data:image/png;base64,!"
+    assert service.profile("unchanged") == {
+        "display_name": "Changed legacy", "avatar_data_url": None, "revision": "unchanged",
+    }
 
 
 def test_legal_long_reply_is_segmented_without_relaxing_user_input(channel):
@@ -1344,7 +1396,7 @@ const mountV3PageFrame = () => {};
 let refresh;
 const createRefreshController = value => { refresh = value; return {bind() {}}; };
 const jsonBody = value => ({method: "POST", body: JSON.stringify(value)});
-let settings = {revision: 0, group_require_trigger: true, group_regex_triggers: [], join_connected_servers: false,
+let settings = {revision: 0, group_require_trigger: false, group_regex_triggers: [], join_connected_servers: false,
                 tts_reply_policy: "voice_input_only", meme_enabled: true};
 let failSave = false, mismatchReadback = false;
 const api = async (url, request) => {
@@ -1354,7 +1406,8 @@ const api = async (url, request) => {
     if (failSave) throw new Error("synthetic save failure");
     const candidate = JSON.parse(request.body);
     assert.equal(candidate.expected_revision, settings.revision);
-    settings = {revision: settings.revision + 1, group_require_trigger: candidate.group_require_trigger,
+    assert(!Object.hasOwn(candidate, "group_require_trigger"));
+    settings = {revision: settings.revision + 1, group_require_trigger: true,
                 group_regex_triggers: candidate.group_regex_triggers, join_connected_servers: candidate.join_connected_servers,
                 tts_reply_policy: candidate.tts_reply_policy, meme_enabled: candidate.meme_enabled};
   }
@@ -1364,7 +1417,7 @@ const api = async (url, request) => {
 ''' + source + r'''
 (async () => {
   await loadExternalFrameworkV3();
-  assert(app.innerHTML.includes("frameworkRequireTrigger"));
+  assert(!app.innerHTML.includes("frameworkRequireTrigger"));
   assert(app.innerHTML.includes("frameworkJoinServers"));
   assert(app.innerHTML.includes("frameworkMemeEnabled"));
   assert(app.innerHTML.includes('aria-describedby="frameworkTtsReplyNote"'));
@@ -1374,15 +1427,13 @@ const api = async (url, request) => {
   assert.equal(byId("frameworkTtsReplyPolicy").value, "voice_input_only");
   byId("frameworkJoinServers").checked = true;
   byId("frameworkJoinServers").onchange();
-  byId("frameworkRequireTrigger").checked = false;
-  byId("frameworkRequireTrigger").onchange();
   byId("frameworkMemeEnabled").checked = false;
   byId("frameworkMemeEnabled").onchange();
   byId("frameworkRegex").value = "^help\nurgent";
   byId("frameworkRegex").oninput();
   assert(refresh.hasDraft());
   await byId("frameworkSave").onclick();
-  assert.equal(settings.group_require_trigger, false);
+  assert.equal(settings.group_require_trigger, true);
   assert.equal(settings.join_connected_servers, true);
   assert.equal(settings.meme_enabled, false);
   assert.equal(settings.revision, 1);
@@ -1443,8 +1494,15 @@ def test_native_framework_configuration_api_is_independent_and_read_back(tmp_pat
             "tts_reply_policy": "always_text", "meme_enabled": False,
         })
         assert request_json(frontend.url + "/api/framework/settings")[1] == saved
+        assert saved["group_require_trigger"] is True
         assert saved["tts_reply_policy"] == "always_text"
         assert saved["meme_enabled"] is False
+        _, saved_without_legacy_flag = request_json(frontend.url + "/api/framework/settings", method="POST", payload={
+            "expected_revision": saved["revision"], "group_regex_triggers": ["^urgent"],
+        })
+        assert saved_without_legacy_flag == {**saved, "revision": saved["revision"] + 1,
+                                             "group_regex_triggers": ["^urgent"]}
+        assert request_json(frontend.url + "/api/framework/settings")[1] == saved_without_legacy_flag
         assert request_json(frontend.url + "/api/framework/profile")[1]["display_name"]
         assert application.napcat_settings.load().model_dump(mode="json") == qq_before
         assert application.model_role_settings.get()["roles"] == roles_before

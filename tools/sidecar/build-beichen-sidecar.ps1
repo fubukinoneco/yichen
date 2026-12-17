@@ -2,7 +2,8 @@
 
 param(
     [switch]$SkipInstall,
-    [switch]$SkipSpeechModels
+    [switch]$SkipSpeechModels,
+    [string]$NoteConversionWheelhouse
 )
 
 $ErrorActionPreference = "Stop"
@@ -19,6 +20,8 @@ $spec = Join-Path $root "tools\sidecar\beichen-sidecar.spec"
 $lock = Join-Path $root "tools\sidecar\requirements-sidecar-build.lock"
 $bootstrapLock = Join-Path $root "tools\sidecar\requirements-build-bootstrap.lock"
 $bootstrapWheels = Join-Path $root "var\build-tools\security-wheels"
+$noteWheels = if ([string]::IsNullOrWhiteSpace($NoteConversionWheelhouse)) { 'var/build-tools/note-conversion-wheels' } else { $NoteConversionWheelhouse }
+$noteWheels = [IO.Path]::GetFullPath($noteWheels, $root)
 
 if (-not $SkipSpeechModels) {
     & pwsh -NoProfile -ExecutionPolicy Bypass -File `
@@ -53,6 +56,10 @@ if (-not $SkipInstall) {
         -r $lock
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to install pinned Beichen sidecar build dependencies."
+    }
+    & $python -I -B (Join-Path $PSScriptRoot 'note_conversion_wheels.py') install --wheelhouse $noteWheels
+    if ($LASTEXITCODE -ne 0) {
+        throw 'The locked offline note conversion wheels are required. Use note_conversion_wheels.py prepare.'
     }
     & $python -m pip install `
         --disable-pip-version-check `

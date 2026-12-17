@@ -1,4 +1,4 @@
-import { RefreshCw, Sparkles } from "lucide-react";
+import { AlertTriangle, RefreshCw, Sparkles } from "lucide-react";
 import { type FormEvent, Suspense, useEffect, useRef, useState } from "react";
 
 import type {
@@ -321,6 +321,79 @@ function UpdateExitProgress() {
   </dialog>;
 }
 
+function CreateIdentityConfirmation({
+  onCancel,
+  onUseExisting,
+  onConfirm,
+}: Readonly<{
+  onCancel: () => void;
+  onUseExisting: () => void;
+  onConfirm: () => void;
+}>) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (element === null) return;
+    if (!element.open) element.showModal();
+    cancel.current?.focus();
+    return () => { if (element.open) element.close(); };
+  }, []);
+
+  function dismiss(action: () => void) {
+    dialog.current?.close();
+    action();
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="confirmation-layer identity-create-confirmation"
+      aria-labelledby="identity-create-confirmation-title"
+      aria-describedby="identity-create-confirmation-priority"
+      onCancel={(event) => {
+        event.preventDefault();
+        dismiss(onCancel);
+      }}
+      {...effectAttributes("fade_in")}
+    >
+      <header className="confirmation-header">
+        <AlertTriangle size={20} aria-hidden="true" />
+        <h2 id="identity-create-confirmation-title">创建身份前，请确认</h2>
+      </header>
+      <ol className="identity-guide-steps">
+        <li id="identity-create-confirmation-priority">
+          <strong>请确认：你从未在任何设备注册过易辰。</strong>
+          已有身份请选「引用已有身份」，不要重新注册。
+        </li>
+        <li>
+          <strong>身份由你保管。</strong>
+          易辰免费、开源，身份在本机管理，没有官方账号服务器。丢了凭证或忘了密码，官方无法找回。请妥善保管凭证和密码，不要外泄；保管和分享由你负责。
+          <a href="https://github.com/fubukinoneco/yichen" target="_blank" rel="noopener noreferrer"
+            aria-label="GitHub 桌面源码">
+            github.com/fubukinoneco/yichen
+          </a>
+        </li>
+        <li>
+          <strong>请依法使用。</strong>
+          易辰不提供违法用途指引，你需对自己的操作和后果负责。
+        </li>
+      </ol>
+      <footer className="confirmation-actions">
+        <button type="button" onClick={() => dismiss(onUseExisting)} {...effectAttributes("press_feedback")}>
+          引用已有身份
+        </button>
+        <button ref={cancel} type="button" onClick={() => dismiss(onCancel)} {...effectAttributes("press_feedback")}>
+          取消
+        </button>
+        <button type="button" data-confirm="true" onClick={() => dismiss(onConfirm)} {...effectAttributes("press_feedback")}>
+          从未注册，创建身份
+        </button>
+      </footer>
+    </dialog>
+  );
+}
+
 export function IdentityGate({
   status,
   disabled,
@@ -377,6 +450,8 @@ export function IdentityGate({
       : null,
   );
   const [busy, setBusy] = useState(false);
+  const [creationConfirmation, setCreationConfirmation] = useState(false);
+  const existingIdentityTab = useRef<HTMLButtonElement>(null);
   const identityOperationInFlight = useRef(false);
   const identityRequestGeneration = useRef(0);
   const identityGateMounted = useRef(true);
@@ -439,8 +514,12 @@ export function IdentityGate({
     }
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!creationConfirmation) void submitIdentity(false);
+  }
+
+  async function submitIdentity(confirmedCreation: boolean) {
     if (
       identityOperationInFlight.current ||
       busy ||
@@ -455,6 +534,13 @@ export function IdentityGate({
         setError(mismatch);
         return;
       }
+      if (!confirmedCreation) {
+        setError(null);
+        setCreationConfirmation(true);
+        return;
+      }
+    } else if (confirmedCreation) {
+      return;
     }
     identityOperationInFlight.current = true;
     const generation = ++identityRequestGeneration.current;
@@ -593,18 +679,45 @@ export function IdentityGate({
     pendingPackageLocation !== null
   ) {
     return (
-      <section className="identity-gate" aria-label="身份包保存确认">
+      <section
+        className="identity-gate identity-gate--backup"
+        aria-label="身份凭证保存确认"
+      >
         <div className="identity-panel identity-backup-panel">
           <header>
-            <h1>身份包已生成</h1>
-            <p>这是当前账号的正式身份凭证，请妥善保存。</p>
+            <h1>请保存你的身份凭证</h1>
           </header>
           <dl>
             <dt>保存位置</dt>
             <dd>{pendingPackageLocation ?? defaultIdentity?.package_path}</dd>
           </dl>
-          <p className="identity-backup-warning">
-            身份包或个人密码丢失后无法找回当前身份。
+          <details className="identity-backup-guide identity-guide-disclosure">
+            <summary id="identity-backup-guide-label">
+              <strong>查看保存与换机引导</strong>
+            </summary>
+            <div
+              className="identity-guide-body"
+              role="region"
+              aria-labelledby="identity-backup-guide-label"
+              tabIndex={0}
+            >
+              <p>以后换手机或电脑，可用这份凭证继续使用同一个易辰身份。</p>
+              <ol className="identity-guide-steps">
+                <li>
+                  <strong>找到凭证。</strong>易辰已将 .yid 文件保存到上方位置。
+                </li>
+                <li>
+                  <strong>另存一份。</strong>放在只有自己能访问、换设备后也找得到的地方。
+                </li>
+                <li>
+                  <strong>在另一台设备使用。</strong>
+                  选「引用已有身份」，使用这份凭证、原账号名和密码，不要再次选「新用户」。
+                </li>
+              </ol>
+            </div>
+          </details>
+          <p className="identity-guide-warning identity-backup-warning">
+            <strong>注意：</strong>不要把凭证或密码发给别人。丢了凭证或忘了密码，官方无法找回。
           </p>
           {error === null ? null : (
             <p className="auth-error" role="alert">
@@ -637,7 +750,6 @@ export function IdentityGate({
         {firstRegistration ? (
           <header className="identity-first-run-heading">
             <h1>首次建立易辰身份</h1>
-            <p>创建新身份，或引用你已有的正式身份包。</p>
           </header>
         ) : (
           <nav className="auth-tabs" aria-label="身份方式">
@@ -673,6 +785,7 @@ export function IdentityGate({
               新用户
             </button>
             <button
+              ref={existingIdentityTab}
               type="button"
               aria-pressed={registrationMode === "existing_identity"}
               disabled={disabled || busy || initializationRecovery !== null}
@@ -688,6 +801,48 @@ export function IdentityGate({
           data-registration-mode={mode === "register" ? registrationMode : undefined}
           onSubmit={submit}
         >
+          {mode === "register" ? (
+            <div className="identity-registration-guide">
+              <p className="identity-registration-hint">
+                已有身份？请选<strong>「引用已有身份」</strong>。
+              </p>
+              <details className="identity-guide-disclosure">
+                <summary id="identity-registration-guide-label">
+                  <strong>跨设备使用引导</strong>
+                </summary>
+                <div
+                  className="identity-guide-body"
+                  role="region"
+                  aria-labelledby="identity-registration-guide-label"
+                  tabIndex={0}
+                >
+                  <p>
+                    同一个人请用<strong>同一份身份凭证</strong>，这样易辰才能认出是你。
+                    从未注册过易辰，才需要选「新用户」。
+                  </p>
+                  <ol className="identity-guide-steps">
+                    <li>
+                      <strong>带上原凭证。</strong>
+                      把之前保存的 .yid 文件从电脑复制到手机，也可以从手机复制到电脑。
+                    </li>
+                    <li>
+                      <strong>在新设备选「引用已有身份」。</strong>点「选择导入源」，选中这份文件。
+                    </li>
+                    <li>
+                      <strong>填写原账号名和原密码，</strong>并给这台设备取名，再点「引用身份并注册设备」。
+                    </li>
+                  </ol>
+                  <p className="identity-guide-warning">
+                    <strong>注意：</strong>同名新注册也是另一个身份。引用凭证不会自动同步聊天和文件；两台设备首次互联仍需本人确认。
+                  </p>
+                </div>
+              </details>
+            </div>
+          ) : (
+            <p className="identity-login-hint">
+              本机已有这个身份，直接登录即可。只在另一台设备用过？请到「注册身份」选择<strong>「引用已有身份」</strong>，不用重新注册。
+            </p>
+          )}
           <div className="auth-form-field">
             <label htmlFor="identity-account-name">账号名</label>
             {mode === "login" ? (
@@ -760,7 +915,7 @@ export function IdentityGate({
                 </button>
               </span>
               <small>
-                验证成功后，易辰会将身份包复制到项目内固定身份目录。
+                请选择本人之前保存的 .yid 文件。
               </small>
             </label>
           ) : null}
@@ -828,6 +983,20 @@ export function IdentityGate({
           )}
         </form>
       </div>
+      {creationConfirmation && mode === "register" && registrationMode === "new_identity" ? (
+        <CreateIdentityConfirmation
+          onCancel={() => setCreationConfirmation(false)}
+          onUseExisting={() => {
+            setCreationConfirmation(false);
+            switchRegistrationMode("existing_identity");
+            existingIdentityTab.current?.focus();
+          }}
+          onConfirm={() => {
+            setCreationConfirmation(false);
+            void submitIdentity(true);
+          }}
+        />
+      ) : null}
     </section>
   );
 }

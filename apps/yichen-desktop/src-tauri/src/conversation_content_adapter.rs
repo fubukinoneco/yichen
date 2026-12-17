@@ -17,6 +17,51 @@ struct ContentPrepareArguments {mutation_id:String,target:ServerConversationMess
 #[derive(Deserialize)] #[serde(deny_unknown_fields)]
 struct ContentReceiptArguments {mutation_id:String,request_fingerprint:String}
 
+pub(super) fn content_messages_result(
+    request: &WorkspaceRemoteCapabilityInvokeRequest,
+    args: ConversationMessagesListArguments,
+    session: &RemoteCapabilitySession<'_>,
+    mut page: ServerConversationContentMessagePageV1,
+    committed: yichen_server::ConversationMessageParts,
+    framework: Option<&FrameworkOperation>,
+) -> Result<WorkspaceRemoteCapabilityInvokeResult, &'static str> {
+    let request_ids = args.run_request_ids.unwrap_or_else(|| {
+        page.messages
+            .iter()
+            .map(|row| row.message.message_id.clone())
+            .collect()
+    });
+    let reserve = page
+        .messages
+        .last()
+        .and_then(|row| serde_json::to_vec(row).ok())
+        .map_or(0, |bytes| bytes.len());
+    if args.run_cursor.is_some() {
+        page.messages.clear();
+        page.next_before_thread_sequence = None;
+    }
+    let observed = if let Some(operation) = framework {
+        operation(
+            "framework.runs.observe",
+            json!({
+                "workspace_id": session.workspace_id(), "account_id": session.member_id(),
+                "conversation_id": args.thread_id, "transport": "server",
+                "include_runs": args.before_thread_sequence.is_none(),
+                "request_ids": request_ids, "run_cursor": args.run_cursor, "reserve_bytes": reserve,
+                "message_ids": page.messages.iter().map(|row| &row.message.message_id).collect::<Vec<_>>(),
+            }),
+        )
+        .unwrap_or_else(|code| json!({"framework_state_error": code}))
+    } else {
+        json!({"framework_state_error": "remote.capability_operation_unsupported"})
+    };
+    bounded_framework_conversation_message_result(
+        request,
+        FrameworkMessagePage::ContentV1(page, committed),
+        observed,
+    )
+}
+
 impl RemoteCapabilityAdapterRegistry {
     pub(super) fn execute_content(&self,request:&WorkspaceRemoteCapabilityInvokeRequest,idempotency:Option<&IdempotencyContext>,
         session:&RemoteCapabilitySession<'_>,now:u64,execution_origin:ConversationExecutionOrigin)
@@ -34,33 +79,12 @@ impl RemoteCapabilityAdapterRegistry {
             CONVERSATION_CONTENT_MESSAGES_ACTION=>{
                 require_effect(request.effect,RemoteRequestEffect::ReadOnly)?;
                 let args:ConversationMessagesListArguments=serde_json::from_value(request.arguments.clone()).map_err(|_|"remote.capability_arguments_invalid")?;
-                let mut page=self.conversation.content_messages(&ServerConversationMessagesRequest {session:conversation_session(session),thread_id:args.thread_id.clone(),
+                let (page,committed)=self.conversation.content_messages_with_parts(&ServerConversationMessagesRequest {session:conversation_session(session),thread_id:args.thread_id.clone(),
                     before_thread_sequence:args.before_thread_sequence,limit:if args.run_cursor.is_some(){1}else{args.limit},now_unix_ms:now}).map_err(map_conversation_error)?;
-                let request_ids=args.run_request_ids.unwrap_or_else(||page.messages.iter().map(|message|message.message.message_id.clone()).collect());
-                let reserve=page.messages.last().and_then(|message|serde_json::to_vec(message).ok()).map_or(0,|bytes|bytes.len());
-                if args.run_cursor.is_some(){page.messages.clear();page.next_before_thread_sequence=None;}
-                let observed=if let Some(operation)=&self.framework {
-                    operation("framework.runs.observe",json!({"workspace_id":session.workspace_id(),"account_id":session.member_id(),
-                        "conversation_id":args.thread_id,"transport":"server","include_runs":args.before_thread_sequence.is_none(),
-                        "request_ids":request_ids,"run_cursor":args.run_cursor,"reserve_bytes":reserve,
-                        "message_ids":page.messages.iter().map(|message|&message.message.message_id).collect::<Vec<_>>()}))
-                        .unwrap_or_else(|code|json!({"framework_state_error":code}))
-                }else{json!({"framework_state_error":"remote.capability_operation_unsupported"})};
-                let data=loop {
-                    let legacy=yichen_contracts::ServerConversationMessagePage {thread_id:page.thread_id.clone(),messages:page.messages.iter().map(|message|message.message.clone()).collect(),next_before_thread_sequence:page.next_before_thread_sequence};
-                    let mut data=bounded_framework_conversation_message_data(request,legacy,observed.clone())?;
-                    let retained=data.get("message_page").and_then(|page|page.get("messages")).and_then(|messages|messages.as_array())
-                        .map(|messages|messages.iter().filter_map(|message|message.get("message_id").and_then(|id|id.as_str()).map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default();
-                    page.messages.retain(|message|retained.contains(&message.message.message_id));
-                    if data.get("message_page").and_then(|page|page.get("next_before_thread_sequence")).is_some_and(|cursor|!cursor.is_null()) {
-                        page.next_before_thread_sequence=page.messages.first().map(|message|message.message.thread_sequence);
-                    }
-                    if let Some(fields)=data.as_object_mut(){fields.remove("message_page");fields.insert("content_message_page".into(),serde_json::to_value(&page).map_err(|_|"remote.capability_response_invalid")?);}
-                    if serde_json::to_vec(&data).map_err(|_|"remote.capability_response_invalid")?.len()<=yichen_contracts::WORKSPACE_REMOTE_CAPABILITY_MAX_RESULT_BYTES {break data;}
-                    if page.messages.len()<=1{return Err("remote.capability_response_invalid");}
-                    page.messages.remove(0);page.next_before_thread_sequence=page.messages.first().map(|message|message.message.thread_sequence);
-                };
-                (data,None)
+                return Ok(Some((
+                    content_messages_result(request, args, session, page, committed, self.framework.as_ref())?,
+                    None,
+                )));
             }
             CONVERSATION_CONTENT_SEND_ACTION=>{
                 require_effect(request.effect,RemoteRequestEffect::Mutation)?;

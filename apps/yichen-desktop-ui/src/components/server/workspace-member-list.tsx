@@ -15,6 +15,26 @@ const statusLabels = {
   removed: "已移除",
 } as const;
 
+export function useWorkspaceRoster(
+  runtime: WorkspaceRosterRuntime | undefined,
+  source: WorkspaceRosterSource,
+  active: boolean,
+) {
+  const { kind, workspaceId, localHost } = source;
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      active && runtime
+        ? runtime.subscribe({ kind, workspaceId, localHost }, listener)
+        : () => {},
+    [runtime, kind, workspaceId, localHost, active],
+  );
+  const snapshot = useCallback(
+    () => runtime?.snapshot({ kind, workspaceId, localHost }),
+    [runtime, kind, workspaceId, localHost],
+  );
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
+}
+
 export function WorkspaceMemberList({
   runtime,
   source,
@@ -24,19 +44,9 @@ export function WorkspaceMemberList({
   source: WorkspaceRosterSource;
   active?: boolean;
 }>) {
-  const { kind, workspaceId, localHost } = source;
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      active
-        ? runtime.subscribe({ kind, workspaceId, localHost }, listener)
-        : () => {},
-    [runtime, kind, workspaceId, localHost, active],
-  );
-  const snapshot = useCallback(
-    () => runtime.snapshot({ kind, workspaceId, localHost }),
-    [runtime, kind, workspaceId, localHost],
-  );
-  const state = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const { kind } = source;
+  const state = useWorkspaceRoster(runtime, source, active);
+  if (!state) return null;
   return (
     <section
       className="workspace-member-list"

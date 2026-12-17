@@ -206,7 +206,7 @@ pub(super) fn server_listener_material(host: &NativeApp, license: &ServerLicense
 pub(super) fn prepare_host_listener(host: &NativeApp, root: &Path) -> PreparedHostListener {
     let postgres = host.app.state::<DesktopPostgresState>();
     postgres.activate_workspace(host.scope.profile.workspace_database_key()).unwrap();
-    let port_reservation = std::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    let port_reservation = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = port_reservation.local_addr().unwrap().port();
     let mut personal = available_loopback_port();
     while personal == port { personal = available_loopback_port(); }
@@ -227,7 +227,7 @@ pub(super) fn prepare_host_listener(host: &NativeApp, root: &Path) -> PreparedHo
     }).unwrap();
     let clients = postgres.prepare_primary_server_listener_clients(
         &host.app.state::<DesktopIdentityState>(), &initialized.license).unwrap();
-    // Keep the production IPv4 bind address reserved through preparation, not during the real bind.
+    // Reserve the exact loopback endpoint until the real bind.
     drop(port_reservation);
     PreparedHostListener { initialized, material, ports, clients }
 }

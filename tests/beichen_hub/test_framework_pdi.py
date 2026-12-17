@@ -98,6 +98,7 @@ def test_pdi_durable_exact_admission_duplicate_conflict_and_source_isolation(cha
     first = complete(service, processor)
     replay = native_submit(service,pdi_message())
     assert replay["duplicate"] and replay["accepted_event_ids"] == ["d" * 32]
+    assert replay["run_id"] == str(first.run_state.run_id)
     with pytest.raises(ValueError, match="pdi_event_conflict"):
         native_submit(service,pdi_message(text="changed under same native event"))
     assert len(processor.contexts) == 1

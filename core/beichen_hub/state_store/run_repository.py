@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import asdict, replace
 from typing import Any
 
-from ..confirmation_policy import ConfirmationPolicy
+from ..confirmation_policy import ConfirmationPolicy, same_interaction_actor, same_interaction_session
 from ..contracts import (
     ActorKind,
     ConfirmationAuthorization,
@@ -41,7 +41,8 @@ from ..information_control import (
     ChannelNormalizedInformation,
     LegacyInboundEventAdapter,
 )
-from ..information_control.repository import SQLiteInformationControlRepository
+from ..information_control.repository import INFORMATION_STATE_CONFLICT, SQLiteInformationControlRepository
+from ..information_control.state import InformationRecord, InformationRecordStatus
 from ..run_repository import (
     AdmissionAckClassification,
     AdmissionAckConfirmation,
@@ -61,6 +62,7 @@ from ..run_repository import (
     native_response_delivery_closed,
     classify_admission_ack,
 )
+from ..vision_observer import vision_observer_event_scope
 from ..xingshi_graph.codec import EncodedPayload, PayloadCodec
 from ..xingshi_graph.sqlite_database import SQLiteDatabase
 
@@ -420,6 +422,33 @@ class SQLiteRunRepository:
         )
         return self._decode_available_record(row) if row is not None else None
 
+    def find_admitted_conversation_event(self, event_id: str) -> tuple[RunRecord, InboundEvent] | None:
+        row = self._database.read_one(
+            """SELECT r.*, e.payload AS original_payload, e.payload_codec AS original_codec,
+                      e.payload_sha256 AS original_sha256 FROM inbound_events e
+               JOIN runs r ON r.run_id = e.run_id WHERE e.event_id = ?""",
+            (event_id,),
+        )
+        if row is None:
+            return None
+        record = self._decode_available_record(row)
+        original = self._codec.decode(codec=str(row["original_codec"]), payload=bytes(row["original_payload"]),
+                                      sha256=str(row["original_sha256"]))
+        event = InboundEvent.model_validate(original)
+        if event.event_id != event_id:
+            return None
+        root = record.root_event
+        if event.event_id == root.event_id:
+            return (record, root) if event == root else None
+        # Both durable copies must agree. A Run id or a request key alone is not evidence of admission.
+        if (
+            not isinstance(event.payload, InteractionResponsePayload) or event.payload.run_id != record.state.run_id
+            or not same_interaction_actor(root, event) or not same_interaction_session(root, event)
+            or event not in record.interaction_events
+        ):
+            return None
+        return record, event
+
     def register_event(
         self,
         event: InboundEvent,
@@ -522,6 +551,8 @@ class SQLiteRunRepository:
             elif self._admission_ack_resolver is not None:
                 record = classify_admission_ack(record, self._admission_ack_resolver)
             if managed_child_binding is not None:
+                if record.admission_ack_key is not None:
+                    raise ValueError("Managed child admission cannot acknowledge an external delivery.")
                 parent = self._get_in_transaction(connection, managed_child_binding.parent_run_id)
                 if parent.state.status != HubRunStatus.RUNNING:
                     raise ValueError("managed child admission requires its running parent")
@@ -530,12 +561,23 @@ class SQLiteRunRepository:
                 ))
             self._insert_record(connection, record)
             self._insert_event(connection, event, state.run_id)
-            self._register_information(
+            admission = self._register_information(
                 connection,
                 event,
                 state.run_id,
                 normalized_information=normalized_information,
             )
+            if managed_child_binding is not None and self._information_control is not None and (
+                admission is None
+                or admission.event_id != event.event_id
+                or admission.run_id != state.run_id
+                or admission.status != InformationRecordStatus.ADMITTED
+            ):
+                # A conflict can return the original inbound record instead of admitting this child.
+                raise HubRuntimeError(
+                    INFORMATION_STATE_CONFLICT,
+                    "The managed child did not receive its own inbound admission.",
+                )
             if workbench_feedback_check is not None and not self._workbench_feedback_verifier.verify_record(connection,record):
                 raise ValueError("workbench feedback admission mapping is unavailable")
             return SubmissionResult(
@@ -744,6 +786,7 @@ class SQLiteRunRepository:
         *,
         expected_revision: int,
         state: HubRunState,
+        wait_model_binding: str | None = None,
         generation: int | None = None,
         lease_id: str | None = None,
     ) -> RunRecord:
@@ -752,6 +795,7 @@ class SQLiteRunRepository:
             expected_revision=expected_revision,
             state=state,
             terminal_response_intent=None,
+            wait_model_binding=wait_model_binding,
             generation=generation,
             lease_id=lease_id,
         )
@@ -781,6 +825,7 @@ class SQLiteRunRepository:
         *,
         expected_revision: int,
         state: HubRunState,
+        wait_model_binding: str | None = None,
         terminal_response_intent: TerminalResponseIntent | None,
         generation: int | None,
         lease_id: str | None,
@@ -800,6 +845,7 @@ class SQLiteRunRepository:
             updated = replace(
                 record,
                 state=state,
+                wait_model_binding=wait_model_binding if state.pending_interaction is not None else None,
                 terminal_response_intent=terminal_response_intent,
                 execution_lease_id=(
                     record.execution_lease_id
@@ -963,7 +1009,7 @@ class SQLiteRunRepository:
                 event = record.root_event
                 if (
                     event.event_type != EventType.MESSAGE
-                    or not event.direct_user_interaction
+                    or (not event.direct_user_interaction and vision_observer_event_scope(event) is None)
                     or event.actor.kind != ActorKind.USER
                     or event.session.scope != SessionScope.DIRECT
                     or record.managed_child_binding is not None
@@ -1003,7 +1049,9 @@ class SQLiteRunRepository:
             InteractionKind.CONFIRMATION: HubRunStatus.WAITING_FOR_CONFIRMATION,
         }[payload.interaction_kind]
         if (
-            event.session.session_id != record.root_event.session.session_id
+            not same_interaction_session(record.root_event, event)
+            or (payload.interaction_kind == InteractionKind.INPUT
+                and not same_interaction_actor(record.root_event, event))
             or record.state.status != expected_status
             or pending is None
             or pending.interaction_id != payload.interaction_id
@@ -1074,14 +1122,14 @@ class SQLiteRunRepository:
         run_id: RunId,
         *,
         normalized_information: ChannelNormalizedInformation | None = None,
-    ) -> None:
+    ) -> InformationRecord | None:
         if (
             self._information_control is None
             or event.event_type == EventType.SYSTEM_EVENT
         ):
-            return
+            return None
         information = normalized_information or self._information_adapter.adapt(event)
-        self._information_control.register_admission_in_transaction(
+        return self._information_control.register_admission_in_transaction(
             connection,
             information,
             event_id=event.event_id,
@@ -1220,6 +1268,7 @@ class SQLiteRunRepository:
                 "admission_ack_key": asdict(record.admission_ack_key) if record.admission_ack_key is not None else None,
                 "admission_ack_confirmed": record.admission_ack_confirmed,
                 "admission_ack_classified": record.admission_ack_classified,
+                **({"wait_model_binding": record.wait_model_binding} if record.wait_model_binding else {}),
             }
         )
 
@@ -1271,6 +1320,7 @@ class SQLiteRunRepository:
             admission_ack_key=AdmissionAckKey(**payload["admission_ack_key"]) if payload.get("admission_ack_key") is not None else None,
             admission_ack_confirmed=payload.get("admission_ack_confirmed", False),
             admission_ack_classified=payload.get("admission_ack_classified", False),
+            wait_model_binding=payload.get("wait_model_binding"),
         )
         if (record.state.run_id != row["run_id"]
                 or self._ack_index(record) != (row["admission_ack_state"], row["admission_ack_scope"])):

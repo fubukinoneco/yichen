@@ -7,9 +7,13 @@
 pub mod runtime;
 #[cfg(windows)]
 pub mod browser_profile;
+#[cfg(windows)]
+pub mod computer_use;
 mod vision_capture_target;
 
 pub use vision_capture_target::{VisionCaptureTargetError, validate_vision_capture_target};
+#[cfg(windows)]
+pub use vision_capture_target::{VisionDisplayCaptureIdentity, bind_vision_display_capture_target};
 
 /// Show a startup error even when no Tauri or WebView runtime can be started.
 #[cfg(windows)]
@@ -215,7 +219,8 @@ mod windows_native {
         OFFLINE_CAPTURE_SCALE, configure_offline_capture_rasterization,
     };
     mod component_realm_guard;
-    pub use component_realm_guard::{install_component_realm_guard, post_component_realm_json};
+    pub use component_realm_guard::{check_project_page_loaded, install_component_realm_guard, install_project_page_realm_guard,
+        post_component_realm_json, verify_project_page_inputs, verify_project_page_profile};
     mod component_realm_connection_policy;
     pub use component_realm_connection_policy::{
         ComponentRealmConnectionPolicyVerified, verify_component_realm_connection_policy,
@@ -900,13 +905,13 @@ pub use windows_native::local_document_guard::fixture as local_document_fixture;
 pub use windows_native::{
     BrowserEnvironmentExitObservation, ComponentRealmConnectionPolicyVerified,
     NamedInstallationInstance, NamedInstallationInstanceAcquire, OFFLINE_CAPTURE_SCALE,
-    apply_clip_region, apply_window_clip_region, capture_preview_png,
+    apply_clip_region, apply_window_clip_region, capture_preview_png, check_project_page_loaded,
     capture_preview_png_create_new, configure_offline_capture_rasterization, durable_move,
-    enumerate_visible_top_level_windows, filesystem_name, install_component_realm_guard,
+    enumerate_visible_top_level_windows, filesystem_name, install_component_realm_guard, install_project_page_realm_guard,
     install_main_webview_lifecycle_guard, install_web_resource_request_guard,
     observe_browser_environment_exit, post_component_realm_json, primary_mouse_button_pressed,
     request_suspend, resume_if_suspended, set_child_surface_visible,
-    verify_component_realm_connection_policy,
+    verify_component_realm_connection_policy, verify_project_page_inputs, verify_project_page_profile,
 };
 
 #[cfg(windows)]

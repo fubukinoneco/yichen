@@ -385,9 +385,7 @@ impl DesktopBrowserState {
                     .transpose().map_err(|_| "browser.request_invalid")?;
                 if let Some(url) = &destination {
                     require_manual_destination(url.as_str())?;
-                    if !browser_navigation_allowed(url, app.get_webview_window("main")
-                        .and_then(|view| view.url().ok())
-                        .map(|origin| origin.origin().ascii_serialization()).as_deref())
+                    if !browser_navigation_allowed(url, main_renderer_origin(app).as_deref())
                     {
                         return Err("browser.request_invalid");
                     }

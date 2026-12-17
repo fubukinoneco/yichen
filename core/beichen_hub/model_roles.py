@@ -33,6 +33,22 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+class _UnreadableRoleSettings(ValueError):
+    pass
+
+
+def _unique_role_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate model role field")
+    return result
+
+
+def _saved_vision_requested(saved: dict[str, Any] | None) -> bool:
+    raw = (saved or {}).get("roles", {}).get("vision")
+    return raw is not None and (not isinstance(raw, dict) or raw.get("enabled") is not False)
+
+
 class ModelRoleSettings:
     """Persistent specialist bindings plus the unique personality-model binding."""
 
@@ -53,12 +69,26 @@ class ModelRoleSettings:
         with self._lock:
             self._personality_model = service
 
-    def get(self) -> dict[str, Any]:
+    def get(self, *, for_chat_images: bool = False) -> dict[str, Any]:
         with self._lock:
             routes = self._route_provider()
-            roles = self._normalize(self._read(), routes)
+            problem = None
+            try:
+                saved = self._read(strict=True)
+            except _UnreadableRoleSettings:
+                saved = None
+                problem = "settings_unreadable"
+            roles = self._normalize(saved, routes)
             roles = self._with_personality_binding(roles, routes)
-            return self._result(roles, routes)
+            result = self._result(roles, routes)
+            if roles["vision"] is None and _saved_vision_requested(saved):
+                problem = "binding_unavailable"
+            if problem:
+                result["vision_binding_problem"] = problem
+                if for_chat_images:
+                    # A broken or unreadable selection is not permission to send originals elsewhere.
+                    result["roles"] = {**roles, "vision": {"enabled": True}}
+            return result
 
     def update(self, value: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -127,7 +157,10 @@ class ModelRoleSettings:
                     "configuration_revision": snapshot.state.revision,
                 }
                 return binding
-            binding = self._normalize(self._read(), routes)[role]
+            try:
+                binding = self._normalize(self._read(strict=True), routes)[role]
+            except _UnreadableRoleSettings:
+                return None
             return binding if self._binding_runnable(role, binding, routes) else None
 
     def clear_routes(self, routes: set[tuple[str, str]]) -> bool:
@@ -312,9 +345,11 @@ class ModelRoleSettings:
         *,
         require_runnable: bool,
     ) -> dict[str, dict[str, Any] | None]:
-        current = self._normalize(self._read(), routes)
-        current = self._with_personality_binding(current, routes)
         requested = value.get("roles")
+        writes_specialists = isinstance(requested, dict) and bool(set(requested) - {"primary_chat"})
+        saved = self._read(strict=self._personality_model is None or writes_specialists)
+        current = self._normalize(saved, routes)
+        current = self._with_personality_binding(current, routes)
         if not isinstance(requested, dict):
             requested = {
                 "primary_chat": {
@@ -400,10 +435,14 @@ class ModelRoleSettings:
         roles: dict[str, dict[str, Any] | None],
         routes: list[dict[str, Any]],
     ) -> tuple[bool, bool]:
-        current = self._with_personality_binding(self._normalize(self._read(), routes), routes)
+        saved = self._read()
+        current = self._with_personality_binding(self._normalize(saved, routes), routes)
         specialist_changed = any(
             roles[role] != current[role] for role in MODEL_ROLE_OPERATIONS if role != "primary_chat"
         )
+        if (isinstance(value.get("roles"), dict) and "vision" in value["roles"]
+                and current["vision"] is None and _saved_vision_requested(saved)):
+            specialist_changed = True  # An explicit clear must remove even an unresolvable binding.
         primary_changed = roles["primary_chat"] != current["primary_chat"]
         if self._personality_model is not None:
             snapshot = self._personality_model.snapshot()
@@ -431,7 +470,7 @@ class ModelRoleSettings:
         routes: list[dict[str, Any]],
     ) -> dict[str, Any]:
         if self._personality_model is None:
-            self._persist_roles(roles)
+            self._persist_roles(value, roles)
             return self.get()
         primary_changed, specialist_changed = self._check_save_boundary(
             value, roles, routes
@@ -441,13 +480,20 @@ class ModelRoleSettings:
         if primary_changed or "personality_model_expected_revision" in value:
             self._apply_personality_update(value, roles, routes)
         if specialist_changed:
-            self._persist_roles(roles)
+            self._persist_roles(value, roles)
         return self.get()
 
     def _persist_roles(
         self,
+        value: dict[str, Any],
         roles: dict[str, dict[str, Any] | None],
     ) -> None:
+        saved = self._read(strict=True)
+        requested = value.get("roles")
+        if (saved is not None and (not isinstance(requested, dict) or "vision" not in requested)
+                and _saved_vision_requested(saved)):
+            # Saving speech or another role must not grant a new recipient access to images.
+            roles = {**roles, "vision": saved["roles"]["vision"]}
         primary = roles["primary_chat"]
         self._write(
             {
@@ -739,14 +785,19 @@ class ModelRoleSettings:
         )
         return cls._matching_binding(match, routes, operation, enabled=enabled)
 
-    def _read(self) -> dict[str, Any] | None:
-        if not self._path.is_file():
-            return None
+    def _read(self, *, strict: bool = False) -> dict[str, Any] | None:
         try:
-            value = json.loads(self._path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            value = json.loads(self._path.read_text(encoding="utf-8"), object_pairs_hook=_unique_role_object)
+        except FileNotFoundError:
             return None
-        return value if isinstance(value, dict) else None
+        except (OSError, ValueError, RecursionError):
+            value = None
+        if (isinstance(value, dict) and value.get("schema_version", "1.0") == "1.0"
+                and isinstance(value.get("roles", {}), dict)):
+            return value
+        if strict:
+            raise _UnreadableRoleSettings("模型角色配置无法读取，请先恢复配置；原设置未覆盖。")
+        return None
 
     def _write(self, value: dict[str, Any]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -844,7 +895,10 @@ class ModelRoleStatus:
                 "last_error_code": None,
                 **history.get(role, {}),
             }
-            if binding is not None and not binding.get("enabled", True):
+            if role == "vision" and settings.get("vision_binding_problem"):
+                item["enabled"] = settings["vision_binding_problem"] == "binding_unavailable"
+                item["availability"] = "unavailable"
+            elif binding is not None and not binding.get("enabled", True):
                 item["availability"] = "disabled"
             elif binding is not None:
                 route = ModelRoleSettings._find_route(

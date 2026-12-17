@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 SIDECAR_BOOTSTRAP_PROTOCOL = "beichen-sidecar-bootstrap.v1"
 SIDECAR_SUPERVISED_BOOTSTRAP_PROTOCOL = "beichen-sidecar-bootstrap.v2"
-SIDECAR_VERSION = "0.2.3"
+SIDECAR_VERSION = "0.2.4"
 
 _SAFE_BOOTSTRAP_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
@@ -42,6 +42,7 @@ class SidecarRoots:
     channel_permit_root: Path | None = None
     model_asset_root: Path | None = None
     ocr_runtime_root: Path | None = None
+    project_skill_catalog: Path | None = None
 
     def with_ocr_runtime_root(self, path: str | None) -> SidecarRoots:
         if path is None:
@@ -184,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--channel-permit-root")
     parser.add_argument("--model-asset-root")
     parser.add_argument("--ocr-runtime-root")
+    parser.add_argument("--project-skill-catalog")
     parser.add_argument("--worker-mode", choices=("normal", "repair"), default="normal")
     parser.add_argument("--dependency-snapshot")
     parser.add_argument("--incident-id")
@@ -226,6 +228,15 @@ def main(argv: list[str] | None = None) -> int:
         ):
             raise SidecarBootstrapError("sidecar.ocr_runtime_root_invalid")
         roots = roots.with_ocr_runtime_root(arguments.ocr_runtime_root)
+        if arguments.project_skill_catalog is not None:
+            error = "sidecar.project_skill_catalog_invalid"
+            if not arguments.supervised_stdio or arguments.worker_mode != "normal":
+                raise SidecarBootstrapError(error)
+            catalog = _absolute_path_syntax(arguments.project_skill_catalog, error)
+            if catalog.name != "conversation_framework" or any(
+                    _contains(root, catalog) or _contains(catalog, root) for root in (roots.data_root, roots.resource_root)):
+                raise SidecarBootstrapError(error)
+            roots = replace(roots, project_skill_catalog=catalog)
         bootstrap_stage = "health_check"
         if arguments.health_check:
             result = health_check(roots)
@@ -387,14 +398,19 @@ def _run_supervised_stdio(
                            if arguments.worker_mode == "normal" else frozenset())
     reserved_operations.update({operation: controller.handle_workbench_sequence for operation in sequence_operations})
     background_reserved_operations.update(sequence_operations)
+    private_callback_operations = sequence_operations
     furnace_data_operations = furnace_control_operations = frozenset()
     if arguments.worker_mode == "normal":
+        from .autonomous_tool_admission import AUTONOMOUS_TOOL_CHECK_OPERATION
         from .sequence_protocol.repo_install import REPOSITORY_OPERATION
         from .sequence_protocol.project_navigation_owner import OPERATION as PROJECT_NAVIGATION
         from .furnace_private import OPERATIONS as FURNACE_PRIVATE_OPERATIONS
 
         reserved_operations[REPOSITORY_OPERATION] = controller.handle_sequence_repository
         reserved_operations[PROJECT_NAVIGATION] = controller.handle_project_navigation
+        reserved_operations[AUTONOMOUS_TOOL_CHECK_OPERATION] = controller.handle
+        private_callback_operations = sequence_operations | {AUTONOMOUS_TOOL_CHECK_OPERATION}
+        background_reserved_operations.add(AUTONOMOUS_TOOL_CHECK_OPERATION)
         background_reserved_operations.add(PROJECT_NAVIGATION)
         reserved_operations.update({operation: controller.handle_furnace_private for operation in FURNACE_PRIVATE_OPERATIONS})
         background_reserved_operations.update(FURNACE_PRIVATE_OPERATIONS)
@@ -404,7 +420,7 @@ def _run_supervised_stdio(
         controller.handle,
         reserved_operations=reserved_operations,
         background_reserved_operations=background_reserved_operations,
-        sequence_reserved_operations=sequence_operations,
+        sequence_reserved_operations=private_callback_operations,
         furnace_data_operations=furnace_data_operations,
         furnace_control_operations=furnace_control_operations,
         on_authenticated=lambda: controller.mark_core_ready(server.host_gateway),

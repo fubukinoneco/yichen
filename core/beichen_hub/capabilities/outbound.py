@@ -19,6 +19,7 @@ from ..outbound import (
     OutboundMessagingController,
 )
 from ..outbound_event_policy import trusted_outbound_terminal_identity
+from ..vision_observer import is_vision_observer_context, vision_observer_context_scope
 from .packages import BEICHEN_PACKAGE_ID
 from .provider import CapabilityRegistration, ToolExecutionContext
 
@@ -55,6 +56,11 @@ class _ListOutboundRoutesHandler:
         self._additional_routes = additional_routes
 
     def execute(self, arguments: dict[str, Any], context: ToolExecutionContext) -> Any:
+        observer_scope = _vision_observer_route_scope(context)
+        if observer_scope is not None:
+            return {"routes": [_model_route_projection(route) for route in self._controller.project_vision_observer_routes(
+                **observer_scope, query=arguments.get("query"),
+            )]}
         owner_id, principal_id = _scope(context)
         desktop_session_id = _desktop_session_id(context)
         route_scope = {
@@ -91,20 +97,27 @@ class _SendOutboundTextHandler:
         self._additional_routes = additional_routes
 
     def execute(self, arguments: dict[str, Any], context: ToolExecutionContext) -> Any:
-        owner_id, principal_id = _scope(context)
-        desktop_session_id = _desktop_session_id(context)
-        route_scope = {
-            "owner_id": owner_id,
-            "principal_id": principal_id,
-            "session_id": context.session.session_id,
-            "workspace_id": _workspace_id(context),
-            "qq_targets": self._qq_targets(),
-            "qq_available": self._qq_available(),
-            "additional_routes": self._additional_routes(context, owner_id, principal_id),
-        }
-        if desktop_session_id is not None:
-            route_scope["desktop_session_id"] = desktop_session_id
-        routes = self._controller.project_routes(**route_scope)
+        observer_scope = _vision_observer_route_scope(context)
+        if observer_scope is not None:
+            routes = self._controller.project_vision_observer_routes(**observer_scope)
+            send = self._controller.request_vision_observer_send
+            send_scope = observer_scope
+        else:
+            owner_id, principal_id = _scope(context)
+            desktop_session_id = _desktop_session_id(context)
+            send_scope = {"owner_id": owner_id, "principal_id": principal_id}
+            route_scope = {
+                **send_scope,
+                "session_id": context.session.session_id,
+                "workspace_id": _workspace_id(context),
+                "qq_targets": self._qq_targets(),
+                "qq_available": self._qq_available(),
+                "additional_routes": self._additional_routes(context, owner_id, principal_id),
+            }
+            if desktop_session_id is not None:
+                route_scope["desktop_session_id"] = desktop_session_id
+            routes = self._controller.project_routes(**route_scope)
+            send = self._controller.request_send
         route_id = str(arguments["route_id"])
         route = next(
             (item for item in routes if item.get("route_id") == route_id),
@@ -115,13 +128,13 @@ class _SendOutboundTextHandler:
                 OUTBOUND_ROUTE_CHANGED,
                 "The selected outbound route is no longer available.",
             )
-        intent = self._controller.request_send(
-            owner_id=owner_id,
-            principal_id=principal_id,
+        intent = send(
+            **send_scope,
             request=OutboundSendRequest(
                 route_id=route_id,
                 expected_route_revision=int(route["route_revision"]),
                 text=str(arguments["text"]),
+                mention_target=arguments.get("mention_target"),
                 idempotency_key=str(arguments["idempotency_key"]),
                 reason=str(arguments["reason"]),
             ),
@@ -215,7 +228,7 @@ class OutboundMessagingCapabilityProvider:
                     capability_id="beichen.outbound.send_text",
                     llm_name="beichen_outbound_send_text",
                     description=(
-                        "使用当前 route_id 发送一次主动纯文本消息。同步返回真实状态；"
+                        "使用当前 route_id 发送一次主动文本消息。仅 QQ 群或易辰框架群可用可选的 mention_target 点名单个成员。同步返回真实状态；"
                         "QQ 已入队时返回 queued，桌面写入成功返回 acked，失败直接返回错误；"
                         "异步失败或可能已送达会作为受信系统事件返回。"
                     ),
@@ -233,6 +246,18 @@ class OutboundMessagingCapabilityProvider:
                 ),
             ),
         )
+
+
+def _vision_observer_route_scope(context: ToolExecutionContext) -> dict[str, str] | None:
+    if not is_vision_observer_context(context):
+        return None
+    scope = vision_observer_context_scope(context)
+    if scope is None:
+        raise HubRuntimeError(OUTBOUND_ROUTE_CHANGED, "The local vision observer alert route is unavailable.")
+    return {
+        "owner_id": scope["owner_id"], "principal_id": scope["principal_id"],
+        "session_id": scope["desktop_session_id"], "workspace_id": scope["workspace_id"],
+    }
 
 
 def _scope(context: ToolExecutionContext) -> tuple[str, str]:

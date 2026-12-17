@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 from .contracts import (
-    AttachmentLocatorKind, AttachmentMediaType, ResponseAttachmentItem,
+    AttachmentLocatorKind, AttachmentMediaType, InboundEvent, MessagePayload, ResponseAttachmentItem,
     ResponseConfirmationRequestItem, ResponseErrorItem, ResponseInputRequestItem,
     ResponseStatusItem, ResponseTextItem,
 )
@@ -153,6 +153,38 @@ def native_content_text_event(event):
     metadata["standard_information"] = {**standard, "payload_parts": parts[:1]}
     return event.model_copy(update={"payload": event.payload.model_copy(update={"content": values[:1]}),
                                    "metadata": metadata})
+
+
+def native_content_model_order(event: InboundEvent) -> list[str | int] | None:
+    """Read model-only text slices and indices into already admitted media."""
+    content = event.metadata.get("pdi_content_v1")
+    if not isinstance(content, dict) or not isinstance(event.payload, MessagePayload):
+        return None
+    from .connectors.framework import FRAMEWORK_ADAPTER, FRAMEWORK_CONNECTOR_ID
+
+    if event.source.adapter != FRAMEWORK_ADAPTER or event.source.module_id != FRAMEWORK_CONNECTOR_ID:
+        return None
+    try:
+        # The native owner already admitted this event. Reuse its Python shape
+        # check without altering the frozen text proof or attachment sources.
+        native_content_text_event(event)
+        frozen_parts = event.metadata["standard_information"]["payload_parts"]
+        order: list[str | int] = []
+        image_index = 0
+        for part in content["parts"]:
+            if part["kind"] == "text":
+                order.append(part["text"])
+                continue
+            image_index += 1
+            if frozen_parts[image_index]["part_id"] != part["part_id"]:
+                return None
+            if part["attachment"]["metadata"]:
+                # Sticker and meme labels remain visible even without pixels.
+                order.append(legacy_body({"parts": [part]}))
+            order.append(image_index)
+        return order
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def _digest(value: Any) -> str:

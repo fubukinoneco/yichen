@@ -8,6 +8,8 @@ from typing import Any
 
 from jsonschema import Draft202012Validator, ValidationError
 
+from core.shared.project_bound_skill_wire import bound_skill_package
+
 from ..capabilities.provider import CapabilityRegistration, ToolExecutionContext
 from ..capabilities.packages import BEICHEN_PACKAGE_ID
 from ..capabilities.tool_package_contracts import (
@@ -26,6 +28,8 @@ def material_execution_ref(definition: ToolPackageDefinition, manifest: ToolPack
     from ..capabilities.tool_package_author import ToolPackageAuthor
 
     binding = definition.binding
+    if bound_skill_package(definition.package_id):
+        raise ValueError("Complete project Skills require their accepted project binding")
     path = "materials/mcp_connection.json" if binding.kind == ToolBindingKind.MCP else binding.material_path
     if binding.kind not in {ToolBindingKind.SCRIPT, ToolBindingKind.SKILL, ToolBindingKind.MCP} or path is None:
         raise ValueError("Only explicitly owned SCRIPT/SKILL/MCP trees have on-demand material addresses")

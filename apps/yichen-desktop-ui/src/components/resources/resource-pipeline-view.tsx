@@ -40,6 +40,7 @@ export type ResourcePipelineViewProps = Readonly<{
   catalog: ResourceIndexPipelineCatalog;
   classifications?: readonly ResourcePipelineClassificationDraft[];
   busy?: boolean;
+  readOnly?: boolean;
   onDraftChange?: (
     draft: readonly ResourcePipelineClassificationDraft[],
   ) => void;
@@ -74,6 +75,7 @@ export function ResourcePipelineView({
   catalog,
   classifications,
   busy = false,
+  readOnly = false,
   onDraftChange,
   onSave,
   onOpenPromptSettings,
@@ -200,7 +202,7 @@ export function ResourcePipelineView({
           <Workflow size={19} aria-hidden="true" />
           <h1 id="resource-pipeline-title">分类管道</h1>
         </div>
-        {onOpenPromptSettings === undefined ? null : (
+        {readOnly || onOpenPromptSettings === undefined ? null : (
           <button
             type="button"
             className="resource-pipeline__prompt-settings"
@@ -261,14 +263,14 @@ export function ResourcePipelineView({
           <div className="resource-pipeline__sidebar-heading">
             <div>
               <strong>分类目录</strong>
-              <span>{localDraft.length} 项</span>
+              <span>{localDraft.length} 项{readOnly ? " · 历史管道，只读" : ""}</span>
             </div>
             <div className="resource-pipeline__classification-actions">
               <button
                 type="button"
-                title="新建分类"
+                title={readOnly ? "历史分类管道只读" : "新建分类"}
                 aria-label="新建分类"
-                disabled={busy}
+                disabled={busy || readOnly}
                 onClick={createClassification}
                 {...effectAttributes("press_feedback")}
               >
@@ -276,9 +278,9 @@ export function ResourcePipelineView({
               </button>
               <button
                 type="button"
-                title="删除当前分类"
+                title={readOnly ? "历史分类管道只读" : "删除当前分类"}
                 aria-label="删除当前分类"
-                disabled={busy || selectedClassification === null}
+                disabled={busy || readOnly || selectedClassification === null}
                 onClick={deleteClassification}
                 {...effectAttributes("press_feedback")}
               >
@@ -286,10 +288,10 @@ export function ResourcePipelineView({
               </button>
               <button
                 type="button"
-                title="保存分类目录"
+                title={readOnly ? "历史分类管道只读" : "保存分类目录"}
                 aria-label="保存分类目录"
                 disabled={
-                  busy || onSave === undefined || validationErrors.length > 0
+                  busy || readOnly || onSave === undefined || validationErrors.length > 0
                 }
                 onClick={() => void onSave?.(localDraft)}
                 {...effectAttributes("press_feedback")}
@@ -301,7 +303,7 @@ export function ResourcePipelineView({
           {localDraft.length === 0 ? (
             <div className="resource-pipeline__sidebar-empty">
               <p>尚未登记分类。</p>
-              <span>新建分类后，可填写标准解释并选择分类管道。</span>
+              {readOnly ? null : <span>新建分类后，可填写标准解释并选择分类管道。</span>}
             </div>
           ) : (
             <>
@@ -336,6 +338,7 @@ export function ResourcePipelineView({
                     <input
                       value={selectedClassification.classification_id}
                       maxLength={128}
+                      readOnly={readOnly}
                       disabled={busy}
                       onChange={(event) =>
                         updateSelected((current) => ({
@@ -350,6 +353,7 @@ export function ResourcePipelineView({
                     <input
                       value={selectedClassification.display_name}
                       maxLength={128}
+                      readOnly={readOnly}
                       disabled={busy}
                       onChange={(event) =>
                         updateSelected((current) => ({
@@ -365,6 +369,7 @@ export function ResourcePipelineView({
                       rows={4}
                       value={selectedClassification.explanation}
                       maxLength={2_048}
+                      readOnly={readOnly}
                       disabled={busy}
                       onChange={(event) =>
                         updateSelected((current) => ({
@@ -373,13 +378,13 @@ export function ResourcePipelineView({
                         }))
                       }
                     />
-                    <small>该解释会动态引用到各阶段的标准提示词。</small>
+                    {readOnly ? null : <small>该解释会动态引用到各阶段的标准提示词。</small>}
                   </label>
                 </div>
               )}
             </>
           )}
-          {validationErrors.length === 0 ? null : (
+          {readOnly || validationErrors.length === 0 ? null : (
             <div className="resource-pipeline__validation" role="alert">
               <strong>请先修正分类目录</strong>
               <ul>
@@ -392,7 +397,7 @@ export function ResourcePipelineView({
           <section className="resource-pipeline__pipeline-info">
             <h2>管道信息</h2>
             {selectedClassification === null ? (
-              <p>选择或新建分类后，可在这里查看对应的分类管道。</p>
+              <p>{readOnly ? "暂无可查看的历史分类管道。" : "选择或新建分类后，可在这里查看对应的分类管道。"}</p>
             ) : pipeline === undefined ? (
               <p className="resource-pipeline__unbound">
                 当前分类尚未绑定管道。分类仍可保存，但不能运行后续分类管道。
@@ -502,7 +507,7 @@ export function ResourcePipelineView({
                           ? "继承索引方案"
                           : `${selectedNode.max_output_tokens} tokens`}
                       </dd>
-                      {onOpenPromptSettings === undefined ? null : (
+                      {readOnly || onOpenPromptSettings === undefined ? null : (
                         <>
                           <dt>提示词</dt>
                           <dd>
@@ -534,7 +539,7 @@ export function ResourcePipelineView({
             <div className="resource-pipeline__empty-state">
               <p className="resource-pipeline__empty">
                 {selectedClassification === null
-                  ? "新建分类并绑定管道后显示画布"
+                  ? readOnly ? "暂无历史分类管道" : "新建分类并绑定管道后显示画布"
                   : "当前分类尚未绑定管道"}
               </p>
             </div>

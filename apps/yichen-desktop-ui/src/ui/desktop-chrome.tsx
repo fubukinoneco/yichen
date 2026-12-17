@@ -3,6 +3,7 @@ import {
   ChevronRight,
   Monitor,
   Plus,
+  Presentation,
   Settings2,
 } from "lucide-react";
 import {
@@ -39,6 +40,7 @@ export function DesktopTopbar({
   onSelectWorkspace,
   onManageWorkspaces,
   onOpenWorkbench,
+  designWindow,
 }: Readonly<{
   children: ReactNode;
   displayName: string;
@@ -55,6 +57,7 @@ export function DesktopTopbar({
   onSelectWorkspace: (workspaceId: string) => Promise<void>;
   onManageWorkspaces: () => void;
   onOpenWorkbench: () => void;
+  designWindow?: Readonly<{ visible: boolean; minimized: boolean; toggle: () => void }> | undefined;
 }>) {
   const currentWorkspace = workspaces.entries.find(
     (workspace) => workspace.workspace_id === workspaces.active_workspace_id,
@@ -133,6 +136,12 @@ export function DesktopTopbar({
           >
             对话工作台<InteractiveWorkbenchActivity />
           </button>
+          {designWindow && <button type="button" className="design-entry"
+            title={designWindow.minimized ? "还原设计窗口" : "设计窗口"} aria-label="设计窗口"
+            aria-pressed={designWindow.visible} data-minimized={designWindow.minimized}
+            onClick={designWindow.toggle} {...effectAttributes("press_feedback")}>
+            <Presentation size={15} aria-hidden="true" /><span>设计窗口</span>
+          </button>}
         </>
       )}
       {children}

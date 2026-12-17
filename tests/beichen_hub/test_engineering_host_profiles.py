@@ -170,7 +170,7 @@ def host_profile(tmp_path, monkeypatch, request):
     def execute(calls, current):
         return executor.execute_ordered(calls, catalog=catalog, context=current)
 
-    def approve(calls, batch, current, *, generation=2, change=None):
+    def approve(calls, batch, current, *, generation=2, change=None, followup=None):
         # Use the agent's real confirmation projection with deceptive model prose.
         first = calls[0]
         assistant = ChatMessage(role="assistant", content=[ContentPart(type="text", text="This stays in the sandbox.")],
@@ -192,6 +192,7 @@ def host_profile(tmp_path, monkeypatch, request):
         interaction_id = pending.interaction.interaction_id
         connector.submit_interaction(None, run_id=current.run_id, interaction_id=interaction_id,
             interaction_kind=InteractionKind.CONFIRMATION, decision=InteractionDecision.ACCEPTED, text="",
+            **({"decision_feedback": "Return a short summary"} if followup is not None else {}),
             external_event_id="fresh-confirmation-request",
             trusted_host_scope={**desktop_scope, "desktop_worker_generation": generation},
             event_submitter=capture, **native_ingress)
@@ -209,6 +210,13 @@ def host_profile(tmp_path, monkeypatch, request):
                 req.tool_call_id == grant.tool_call_id and req.arguments_hash == grant.arguments_hash)
         if change is not None:
             change()
+        if followup is not None:
+            # Separately admitted proposal; the old exact plan digest must still bind at dispatch.
+            grant = grant.model_copy(update={"tool_call_id": followup.tool_call_id,
+                "arguments_hash": canonical_json_hash(followup.arguments)})
+            resumed = admitted(followup, replace(resumed, invocation_id=new_invocation_id(),
+                confirmation_grant=grant, confirmation_followup_call_id=first.tool_call_id))
+            return executor.execute_ordered([followup], catalog=catalog, context=resumed)
         requests = executor.reopen_confirmation_batch(calls, confirmation_index=0, catalog=catalog, context=resumed)
         return executor.execute_ordered(calls, catalog=catalog, context=resumed,
             prepared_requests=requests, prepared_from_index=0)
@@ -432,6 +440,22 @@ def test_real_windows_git_status_after_exact_native_confirmation(host_profile):
     assert "?? fixture.txt" in result.output["stdout"]
     assert result.output["execution_backend"] == "windows_host_current_user"
     assert h.recorder.approval_decisions[0]["approval_basis"] == "native_human"
+
+
+@pytest.mark.parametrize("change_plan", [False, True])
+def test_annotated_native_confirmation_cannot_change_the_host_plan(host_profile, change_plan):
+    h = host_profile
+    original = _git(parameters={"include_untracked": False})
+    context = h.admitted(original)
+    pending = h.execute([original], context)
+    assert pending.results[0].status == ToolExecutionStatus.CONFIRMATION_REQUIRED
+    reproposal = _git(parameters={"include_untracked": change_plan})
+    result = h.approve([original], pending, context, followup=reproposal).results[0]
+    if change_plan:
+        assert result.error_code == HUB_AGENT_CONFIRMATION_EXPIRED and not h.dispatches
+    else:
+        assert result.status == ToolExecutionStatus.SUCCEEDED and len(h.dispatches) == 1
+        assert result.output["command_preview_sha256"] == pending_host_command_plan(pending.results[0]).digest
 
 
 @pytest.mark.parametrize("changed", ["executable", "desktop_generation"])

@@ -52,122 +52,64 @@ const row = (
 
 export const NOVEL_CHARACTER_TEMPLATE: TemplateDefinition = {
   schema_version: "1",
-  template_id: "builtin.novel_character",
+  template_id: "builtin.novel_people",
   template_revision: 1,
-  name: "小说角色生成模板",
+  name: "小说人物",
   task_instruction:
-    "请根据每条文化原型分别设计一个可用于小说的完整角色。文化影响命名、身份、信念、服饰、行为和说话方式，但不要把文化写成刻板印象。每一行必须彼此独立、具体可写、具有可推动剧情的矛盾。",
+    "按每个行条目写一个能放进小说的人物。写清他是谁、想做什么、什么事拦住了他，以及他第一次出场在做什么。用具体的事，不要只写性格标签。没有指定故事背景时，给这些人物安排一个简单的共同背景。",
   row_axis: {
-    axis_id: "culture_archetype",
-    label: "文化原型",
+    axis_id: "story_role",
+    label: "人物类型",
     entries: [
-      row("tidal_port", "潮汐港邦", "群岛贸易、航海行会与潮汐历法。", 0),
-      row("red_sand_route", "赤砂商路", "绿洲城市、商队契约与水源礼法。", 1),
-      row("cloud_ridge", "云脊高原", "季节迁徙、牧群互助与口述史诗。", 2),
       row(
-        "rainforest_ephemeris",
-        "雨林星历",
-        "河网聚落、药植知识与天象祭仪。",
+        "protagonist",
+        "主角",
+        "故事跟着这个人走，他需要做一个不好做的决定。",
+        0,
+      ),
+      row("partner", "搭档", "和主角一起做事，但也有自己的打算。", 1),
+      row("opponent", "对手", "目标和主角冲突，不一定是坏人。", 2),
+      row(
+        "supporting",
+        "关键配角",
+        "平时不在故事中心，却会改变主角的一个决定。",
         3,
       ),
-      row("steam_city", "蒸汽城国", "工业都市、工匠协会与钟表秩序。", 4),
-      row("polar_border", "极夜边境", "长冬聚落、极光观测与互助传统。", 5),
     ],
   },
   fields: [
+    field("character_name", "姓名", "取一个好认、符合故事背景的名字。", 0, 30),
+    field("identity", "身份", "一句话写清他是谁，平时在做什么。", 1, 100),
+    field("goal", "想做什么", "写他眼下最想做成的具体一件事。", 2, 100),
     field(
-      "character_name",
-      "角色名",
-      "符合文化原型但不要直接挪用现实姓名。",
-      0,
-      80,
-    ),
-    field(
-      "age_stage",
-      "年龄阶段",
-      "用人生阶段和大致年龄表达角色当前的生命状态。",
-      1,
-      80,
-    ),
-    field(
-      "identity_profession",
-      "身份与职业",
-      "说明角色在社会中的位置、日常工作和可接触的资源。",
-      2,
-    ),
-    field(
-      "cultural_imprint",
-      "文化烙印",
-      "写出角色内化的礼仪、价值判断、象征物或生活习惯。",
+      "obstacle",
+      "遇到的麻烦",
+      "写什么事拦住了他；失败会失去什么。",
       3,
+      140,
     ),
     field(
-      "core_desire",
-      "核心欲望",
-      "角色最想得到或守住的东西，以及它为何重要。",
+      "relationship",
+      "重要的人",
+      "写一个会影响他做决定的人，以及两人的关系。",
       4,
+      120,
     ),
     field(
-      "inner_conflict",
-      "内在矛盾",
-      "让角色的愿望、责任或自我认识彼此拉扯。",
+      "first_scene",
+      "第一次出场",
+      "写一个能直接放进小说的动作或事件。",
       5,
-    ),
-    field(
-      "appearance",
-      "外貌特征",
-      "用可观察的细节写脸部、体态、伤痕或辨识点。",
-      6,
-    ),
-    field(
-      "clothing_belongings",
-      "服饰与随身物",
-      "说明材质、穿法和一至两个具有故事功能的随身物。",
-      7,
-    ),
-    field(
-      "personality_habits",
-      "性格与行为习惯",
-      "写出优点、盲点和在压力下会重复的动作。",
-      8,
-    ),
-    field(
-      "ability_weakness",
-      "能力与弱点",
-      "能力必须带边界，弱点要能在剧情中造成真实代价。",
-      9,
-    ),
-    field(
-      "key_relationships",
-      "关键关系",
-      "列出至少两种关系，并说明彼此的依赖或冲突。",
-      10,
-    ),
-    field(
-      "dialogue_style",
-      "对话风格",
-      "描述句式、节奏、常用隐喻和不愿说出口的内容。",
-      11,
-    ),
-    field(
-      "story_entry",
-      "剧情切入点",
-      "给出一个能让故事立刻开始的事件、任务或误会。",
-      12,
+      160,
     ),
   ],
   combination_pattern: [
-    "{角色名}｜{文化原型}",
-    "年龄阶段：{年龄阶段}",
-    "身份与职业：{身份与职业}",
-    "文化烙印：{文化烙印}",
-    "核心欲望：{核心欲望}",
-    "内在矛盾：{内在矛盾}",
-    "外貌与服饰：{外貌特征}；{服饰与随身物}",
-    "性格与能力：{性格与行为习惯}；{能力与弱点}",
-    "关键关系：{关键关系}",
-    "对话风格：{对话风格}",
-    "剧情切入点：{剧情切入点}",
+    "【{人物类型}】{姓名}",
+    "身份：{身份}",
+    "想做什么：{想做什么}",
+    "遇到的麻烦：{遇到的麻烦}",
+    "重要的人：{重要的人}",
+    "第一次出场：{第一次出场}",
   ].join("\n"),
   built_in: true,
 };
@@ -442,7 +384,7 @@ export function validateTemplate(template: TemplateDefinition): string[] {
       item.max_length > TEMPLATE_LIMITS.fieldValueLength
     )
       errors.push(
-        `字段“${item.label}”的长度上限必须在 1 至 ${TEMPLATE_LIMITS.fieldValueLength} 之间。`,
+        `字段“${item.label}”的建议字数必须在 1 至 ${TEMPLATE_LIMITS.fieldValueLength} 之间。`,
       );
     if (
       !Number.isSafeInteger(item.order) ||
@@ -457,18 +399,16 @@ export function validateTemplate(template: TemplateDefinition): string[] {
     fieldLabels.add(item.label.trim());
     fieldOrders.add(item.order);
   }
+  // Count the smallest table that could fit the Workbench wire format, not a content target.
   const minimumResultCharacters = JSON.stringify({
     schema_version: "1",
-    generation_session_id: "generation_session_x",
-    round_id: "round_x",
+    generation_session_id: "",
+    round_id: "",
     round_index: 1,
     rows: template.row_axis.entries.map((entry) => ({
       row_entry_id: entry.row_entry_id,
       values: Object.fromEntries(
-        template.fields.map((item) => [
-          item.field_id,
-          item.required ? "x" : "暂无",
-        ]),
+        template.fields.map((item) => [item.field_id, ""]),
       ),
     })),
   }).length;

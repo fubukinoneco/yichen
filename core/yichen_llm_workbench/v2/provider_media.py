@@ -192,6 +192,46 @@ class ManagedProviderInputMaterializer:
         ]
         return self._materialize(execution_id=execution_id, sources=sources)
 
+    def materialize_tool_image(self, *, execution_id: str, image) -> MaterializedProviderInputs:
+        from .task_tool_images import BoundToolImage
+
+        if type(image) is not BoundToolImage:
+            raise ProviderInputMaterializationError("tool image requires a bound native input")
+        return self._materialize(execution_id=execution_id, sources=[_InputSource(
+            source_scope="native-tool-image",
+            public_ref=self._tool_image_copy_ref(image.execution_id, image.attempt_ref, image.sha256),
+            media_type=image.media_type, size_bytes=len(image.data), sha256=image.sha256,
+            expected_display_name=None, read_bytes=lambda: image.data,
+        )])
+
+    def release_tool_image(self, *, execution_id: str, originating_execution_id: str, image) -> None:
+        from .task_tool_images import ToolImageFollowup
+
+        if type(image) is not ToolImageFollowup:
+            raise ProviderInputMaterializationError("tool image release requires the original provider input")
+        target = self._target_path(execution_id=execution_id, source_scope="native-tool-image",
+            public_ref=self._tool_image_copy_ref(originating_execution_id, image.tool_attempt_ref, image.sha256))
+        with self._lock:
+            try:
+                metadata = target.lstat()
+            except FileNotFoundError:
+                return
+            except OSError as error:
+                raise ProviderInputMaterializationError("provider tool image cache is inaccessible") from error
+            try:
+                expected = self._asset_manager.input_root.resolve(strict=True) / target.parent.name / target.name
+                if (not stat.S_ISREG(metadata.st_mode) or target.is_symlink() or target.parent.is_symlink()
+                        or target.resolve(strict=True) != expected):
+                    raise ProviderInputMaterializationError("provider tool image release target is invalid")
+                target.unlink()
+            except OSError as error:
+                raise ProviderInputMaterializationError("provider tool image cache could not be removed") from error
+
+    @staticmethod
+    def _tool_image_copy_ref(execution_id, attempt_ref, sha256):
+        # A later identical read gets its own short-lived copy; neither can unlink a baseline attachment.
+        return hashlib.sha256(f"{execution_id}\0{attempt_ref}\0{sha256}".encode("utf-8")).hexdigest()
+
     def materialize_interactive_copies(self, *, execution_id: str, attachments) -> MaterializedProviderInputs:
         from .agent_runtime.attachments import read_verified_copy
         from .agent_runtime.contracts import InteractiveAttachmentSource

@@ -10,6 +10,7 @@ import zipfile
 import zlib
 from pathlib import Path, PurePosixPath
 
+from core.shared.agent_skill_material import reject_secret_material
 from ..capabilities.engineering.filesystem import EngineeringFileService
 
 
@@ -45,26 +46,20 @@ def validate_member_set(paths: list[str]) -> None:
             raise ValueError("Package file/directory prefix conflict")
 
 
-def reject_secret_material(path: str) -> None:
-    names = {part.casefold() for part in PurePosixPath(path).parts}
-    if any(name in {".env", "id_rsa", "id_ed25519", "credentials.json", "secrets.json"}
-           or name.startswith(".env.") or name.endswith((".p12", ".pfx", ".key"))
-           for name in names):
-        raise ValueError("Declared credential material cannot be carried; declare an external secret requirement")
-
-
-def read_archive(data: bytes) -> dict[str, bytes]:
-    if len(data) > MAX_PACKAGE_BYTES:
+def read_archive(data: bytes, *, max_expanded_bytes: int = MAX_PACKAGE_BYTES) -> dict[str, bytes]:
+    if len(data) > MAX_PACKAGE_BYTES or not 0 <= max_expanded_bytes <= MAX_PACKAGE_BYTES:
         raise ValueError("Package archive byte budget exceeded")
     try:
-        return _archive_members(data)
+        return _archive_members(data, max_expanded_bytes)
     except (zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, NotImplementedError, zlib.error) as exc:
         raise ValueError("Package input is not a readable, supported ZIP archive") from exc
 
 
-def _archive_members(data: bytes) -> dict[str, bytes]:
+def _archive_members(data: bytes, max_expanded_bytes: int) -> dict[str, bytes]:
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         entries = EngineeringFileService._zip_entries(archive)
+        if sum(item.file_size for item in entries) > max_expanded_bytes:
+            raise ValueError("Expanded package archive byte budget exceeded")
         files = [item for item in entries if not item.is_dir()]
         validate_member_set([item.orig_filename for item in files])
         file_names = {item.filename.casefold() for item in files}
@@ -102,7 +97,9 @@ def read_owned_file(path: Path, *, max_bytes: int = MAX_FILE_BYTES) -> bytes:
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     with os.fdopen(os.open(absolute, flags), "rb") as handle:
         opened = os.fstat(handle.fileno())
-        data = handle.read(max_bytes + 1)
+        # Size was bounded above. Request one extra byte to detect growth without
+        # reserving the entire per-file budget for every small Skill material.
+        data = handle.read(before.st_size + 1)
         after = os.fstat(handle.fileno())
     fingerprint = lambda info: (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
     if (fingerprint(before) != fingerprint(opened) or fingerprint(opened) != fingerprint(after)

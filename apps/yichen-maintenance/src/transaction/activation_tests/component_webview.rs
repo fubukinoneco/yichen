@@ -15,7 +15,7 @@ fn binding(snapshot: ObjectSnapshot) -> Value {
     json!({"identity":identity, "creation_time_100ns":snapshot.creation_time})
 }
 
-fn registered_profile(data: &Path) -> (String, [String; 2]) {
+pub(super) fn registered_profile(data: &Path) -> (String, [String; 2]) {
     let owner = data.join("module-staging/component-realms");
     fs::create_dir_all(&owner).unwrap();
     let owner = NativeDirectory::open_trusted(&owner).unwrap();
@@ -51,6 +51,31 @@ fn write(root: &Path, name: &str, bytes: &[u8]) {
 fn diagnostic(code: &str, path: &str, operation: &str, os: &str) -> String {
     let relative: PathBuf = path.split('/').collect();
     format!("{code}:scope=data:relative_path={relative:?}:operation={operation}:os_error={os}")
+}
+
+#[test]
+fn component_webview_cold_inventory_excludes_only_the_verified_original_cache() {
+    let fixture = Fixture::new();
+    let data = fixture.0.join("data");
+    let (profile, markers) = registered_profile(&data);
+    let retained = format!("{profile}/EBWebView");
+    let original = format!("{retained}/original-cache.bin");
+    let foreign = format!("{MANAGED}/local-{}/EBWebView/ordinary.bin", "b".repeat(48));
+    write(&data, &original, b"preserve in place");
+    write(&data, &foreign, b"ordinary unregistered data");
+    let fingerprint = || NativeDirectory::open_trusted(&data.join(&retained)).unwrap().snapshot().unwrap().identity;
+    let before = fingerprint();
+    let (inventory, exclusions) = tree::live_cold_data_inventory(&data, SCOPE).unwrap();
+    assert_eq!(exclusions.directories, [retained.clone()]);
+    assert!(exclusions.files.is_empty());
+    assert!(!inventory.files.iter().any(|file| file.path == original));
+    for path in markers.iter().chain(std::iter::once(&foreign)) {
+        assert!(inventory.files.iter().any(|file| file.path == *path));
+    }
+    assert_eq!(fingerprint(), before);
+    assert_eq!(fs::read(data.join(original)).unwrap(), b"preserve in place");
+    let (_, historical_exclusions) = tree::live_cold_data_inventory(&data, BackupDataScope::IdentityBrowserModuleV2RetainedV1).unwrap();
+    assert!(historical_exclusions.directories.is_empty());
 }
 
 #[test]

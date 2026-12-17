@@ -138,10 +138,10 @@ class CurrentTaskPortService:
         if tool_attachment is not None and (not isinstance(payload, dict)
                 or payload.get("operation") != "llm.task.submit"):
             raise _unauthorized()
-        if plugin_plan is not None and (tool_attachment is not None or not isinstance(payload, dict)
+        if plugin_plan is not None and (not isinstance(payload, dict)
                 or payload.get("operation") != "llm.task.submit"):
             raise _unauthorized()
-        if beichen_skill_access is not None and (tool_attachment is not None or plugin_plan is not None
+        if beichen_skill_access is not None and (plugin_plan is not None
                 or not isinstance(payload, dict) or payload.get("operation") != "llm.task.submit"):
             raise _unauthorized()
         from .task_runtime_admission import (
@@ -160,9 +160,8 @@ class CurrentTaskPortService:
             from .task_runtime_coordinator import CurrentTaskError, IdempotencyConflictError
             from .task_runtime_kernel import CurrentTaskNamePoolExhausted
             try:
-                extras = ({"tool_attachment": tool_attachment} if tool_attachment is not None else
-                          {"plugin_plan": plugin_plan} if plugin_plan is not None else
-                          {"beichen_skill_access": beichen_skill_access} if beichen_skill_access is not None else {})
+                extras = {name: value for name, value in (("tool_attachment", tool_attachment),
+                    ("plugin_plan", plugin_plan), ("beichen_skill_access", beichen_skill_access)) if value is not None}
                 session = self.coordinator.admit(caller, request, **extras)
             except CurrentTaskAdmissionUnavailable as error:
                 raise p.StandardPortProtocolError(_error(error.record.error_code or "task_admission_unknown",
@@ -207,7 +206,8 @@ class CurrentTaskPortService:
         if isinstance(request, p.StandardTaskCancelRequest):
             return self._cancel(request, caller)
         if isinstance(request, p.StandardTaskTerminalReportPullRequest):
-            reports = tuple(sorted((report for session in self.sessions()
+            # A historical terminal can be inspected, not re-enqueued for delivery.
+            reports = tuple(sorted((report for session in self.coordinator.sessions()
                 if self.visible(session, caller) and (request.execution_ref is None or self.execution_ref(session) == request.execution_ref)
                 for report in (self.report(session),) if report is not None and report.report_ref not in session.acknowledgements),
                 key=lambda item: (item.finalized_at_unix_ms, item.report_ref)))
@@ -230,6 +230,8 @@ class CurrentTaskPortService:
                         raise
                     return p.StandardTaskTerminalReportAckResponse(caller_idempotency_key=request.caller_idempotency_key, report_ref=request.report_ref,
                         disposition=request.disposition, acknowledged=False, error=_error("terminal_report_ack_conflict", "Terminal report acknowledgement conflicts."))
+                if at is None:
+                    break  # No original ACK exists, and this runtime may not create one.
                 return p.StandardTaskTerminalReportAckResponse(caller_idempotency_key=request.caller_idempotency_key, report_ref=request.report_ref,
                     disposition=request.disposition, acknowledged=True, acknowledged_at_unix_ms=at, error=None)
             return p.StandardTaskTerminalReportAckResponse(caller_idempotency_key=request.caller_idempotency_key, report_ref=request.report_ref,

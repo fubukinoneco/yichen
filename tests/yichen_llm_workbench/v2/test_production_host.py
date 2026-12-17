@@ -7,6 +7,7 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from shutil import copytree
 
 import pytest
 
@@ -61,8 +62,15 @@ from core.yichen_llm_workbench.v2.production_config import (
     ManagedNonWebToolBundle,
     ProductionConfigError,
 )
+from core.yichen_llm_workbench.v2.remote_component_task_scope import REMOTE_COMPONENT_TASK_PORT_REF
 from core.yichen_llm_workbench.v2.runtime_instances import (
     begin_clean_runtime_instance,
+)
+from core.yichen_llm_workbench.v2.sidecar_runtime import (
+    SIDECAR_COMPONENT_TASK_PORT_REF,
+    SIDECAR_MODULE_TASK_PORT_REF,
+    SIDECAR_RESOURCE_STRUCTURE_TASK_PORT_REF,
+    _SidecarModuleOriginAuthority,
 )
 from core.yichen_llm_workbench.v2.tools.ocr_adapter import (
     ManagedOcrProductionOwner,
@@ -527,6 +535,64 @@ def test_production_host_can_omit_managed_web_tools(tmp_path: Path) -> None:
         host.retire()
 
 
+@pytest.mark.parametrize(
+    ("module_opt_in", "host_web_enabled", "missing_search_key"),
+    [(True, True, False), (None, True, False), (True, False, False), (True, True, True)],
+    ids=("configured", "not-granted", "host-disabled", "missing-credential"),
+)
+def test_native_module_web_policy_only_exposes_the_authorized_public_pair(
+    tmp_path: Path, module_opt_in: bool | None, host_web_enabled: bool, missing_search_key: bool,
+) -> None:
+    task_grant, control_grant = _grants()
+    task_grant = task_grant.model_copy(update={"allowed_task_port_refs": (
+        SIDECAR_COMPONENT_TASK_PORT_REF, REMOTE_COMPONENT_TASK_PORT_REF, SIDECAR_RESOURCE_STRUCTURE_TASK_PORT_REF,
+    )})
+    repository_root = Path(__file__).resolve().parents[3]
+    roots = beichen_roots(tmp_path, data_root=tmp_path / "module-search", resource_root=repository_root)
+    seed_fixture_chat(roots)
+    if missing_search_key:
+        fixture_search_registry(roots).apply({
+            "expected_revision": 0, "mutation_kind": "replace_policy", "backend": "deepseek_api",
+            "default_limit": 8, "request_timeout_seconds": 15,
+        })
+    web_enabled = {
+        REMOTE_COMPONENT_TASK_PORT_REF: False,
+        SIDECAR_RESOURCE_STRUCTURE_TASK_PORT_REF: False,
+    }
+    if module_opt_in is not None:
+        web_enabled[SIDECAR_MODULE_TASK_PORT_REF] = module_opt_in
+    host = prepare_workbench_v2_production_host(
+        roots=open_fixture_channel_view(roots),
+        task_callers={"terminal": task_grant},
+        control_callers={"owner": control_grant},
+        expose_managed_web_tools=host_web_enabled,
+        task_port_web_enabled=web_enabled,
+        task_port_non_web_tool_refs={SIDECAR_MODULE_TASK_PORT_REF: (DATA_CHART_DESCRIPTOR_REF,)},
+        _native_module_task_port_ref=SIDECAR_MODULE_TASK_PORT_REF,
+        trusted_host_origin_authenticator=_SidecarModuleOriginAuthority("t" * 64),
+        checked_at_unix_ms=1_777_000_000_000,
+    )
+    try:
+        assembly = host._assembly
+        routes = assembly.composition.route_registry._routes
+        web_pair = {WEB_SEARCH_DESCRIPTOR_REF, WEB_OPEN_DESCRIPTOR_REF}
+        available = host_web_enabled and not missing_search_key
+        module = routes[SIDECAR_MODULE_TASK_PORT_REF].capability
+        assert set(module.allowed_tool_refs) == (web_pair if module_opt_in and available else set())
+        assert module.disclosed_tool_refs == ()
+        assert set(assembly.task_evidence_by_name) == {"terminal"}
+        assert assembly.standard_port_authority.task_registration_is_exact(
+            assembly.task_evidence_by_name["terminal"], task_grant,
+        )
+        local = routes[SIDECAR_COMPONENT_TASK_PORT_REF].capability
+        assert web_pair & set(local.allowed_tool_refs) == (web_pair if available else set())
+        for offline_ref in (REMOTE_COMPONENT_TASK_PORT_REF, SIDECAR_RESOURCE_STRUCTURE_TASK_PORT_REF):
+            assert not web_pair.intersection(routes[offline_ref].capability.allowed_tool_refs)
+    finally:
+        host.stop()
+        host.retire()
+
+
 def test_production_rebuild_keeps_missing_key_web_pair_dormant(
     tmp_path: Path,
 ) -> None:
@@ -792,13 +858,16 @@ def test_shipping_host_publishes_only_standard_ports_after_startup_handoff(
         )
 
 
-def test_real_production_host_starts_empty_after_discarding_old_runtime(
+def test_real_production_host_starts_without_old_execution_and_keeps_passive_bytes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     task_grant, control_grant = _grants()
     repository_root = Path(__file__).resolve().parents[3]
     data_root = tmp_path / "clean-start-data"
+    resource_root = tmp_path / "clean-start-resources"
+    config_path = Path("core/yichen_llm_workbench/config")
+    copytree(repository_root / config_path, resource_root / config_path)
     corrupt_task = data_root / "v2_kernel" / "task_state_v2" / "corrupt"
     corrupt_task.mkdir(parents=True)
     (corrupt_task / "task.json").write_bytes(b"{")
@@ -812,7 +881,7 @@ def test_real_production_host_starts_empty_after_discarding_old_runtime(
     ocr_sentinel.parent.mkdir(parents=True)
     ocr_sentinel.write_bytes(b"ocr")
     roots = replace(
-        configured_fixture_roots(data_root, repository_root),
+        configured_fixture_roots(data_root, resource_root),
         runtime_instance_ref="runtime:real-host-clean-start",
     )
 
@@ -864,7 +933,7 @@ def test_real_production_host_starts_empty_after_discarding_old_runtime(
             assert missing.error.code == "task_not_found"
             assert missing.error.retryable is False
             assert not corrupt_task.exists()
-            assert not completed.exists()
+            assert completed.read_bytes() == b"old-final"
             assert control_sentinel.read_bytes() == b"control"
             assert ocr_sentinel.read_bytes() == b"ocr"
             marker = json.loads(

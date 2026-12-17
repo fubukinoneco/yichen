@@ -37,6 +37,7 @@ from ..contracts import (
     InteractionKind,
     InteractionInputModality,
     InteractionResponsePayload,
+    MentionContentPart,
     MessagePayload,
     OutputDeliveryModality,
     PayloadPart,
@@ -48,20 +49,26 @@ from ..contracts import (
     StructuredContentPart,
     SubmissionResult,
     SystemEventPayload,
+    TextContentPart,
     utc_now,
 )
 from ..contracts.connector import ReplyDecisionReason
 from ..contracts.run import TERMINAL_STATUSES
-from ..errors import HubRuntimeError
+from ..errors import HUB_INTERACTION_EXPIRED, HUB_INTERACTION_MISMATCH, HubRuntimeError
+from ..interaction_answers import parse_confirmation_reply, resolve_input_reply
+from ..public_media import PUBLIC_MEDIA_ATTACHMENT, PUBLIC_MEDIA_FORMATS
 from ..speech import (
     SOVITS_DELIVERY_TIMEOUT_SECONDS, SpeechServiceError, safe_speech_preparation_error, speech_preparation_diagnostic,
 )
+from .interaction_text import interaction_code, split_interaction_selector
 from .napcat import (
     NAPCAT_CONNECTOR_ID,
+    QQ_REPLY_MENTION_ACTOR,
     NapCatQQConnector,
     NapCatSettingsCorruptError,
     NapCatSettingsStore,
     NapCatSpeechConfig,
+    qq_outbound_mention_part,
 )
 from .napcat_forward import (
     FORWARD_CONTENT_TYPE,
@@ -77,8 +84,10 @@ from .napcat_forward import (
 from .napcat_reply import (
     REPLY_CONTENT_TYPE,
     MAX_REPLY_REFERENCES,
+    QQ_REPLY_IMAGE_PROOF,
     ReplyReader,
     ReplyScope,
+    direct_reply_image_ids,
     onebot_message_id,
     private_reply_body_digest,
     qq_account_id,
@@ -90,6 +99,9 @@ from .napcat_attachment import (
     MAX_QQ_ATTACHMENT_BYTES,
     MAX_QQ_INLINE_ATTACHMENT_BYTES,
     QQ_ATTACHMENT_REFERENCE_ONLY,
+    QQ_CURRENT_CDN_IMAGE,
+    QQ_HISTORY_ORIGINAL,
+    QQ_SMALL_DOCUMENT,
     NapCatAttachmentError,
     NapCatAttachmentExporter,
     attachment_descriptor,
@@ -211,6 +223,9 @@ class _OneBotQuoteReadContext:
     def local_evidence_allowed(self) -> bool:
         return self._origin == self._active_origin == _TRUSTED_QUOTE_ORIGIN and self.still_current()
 
+    def document_generation(self, socket: Any) -> int | None:
+        return self._generation if socket is self._websocket and self.local_evidence_allowed() else None
+
     def remaining_seconds(self) -> float:
         if not self.still_current():
             raise ForwardUnavailable("connection_changed" if self.requested else "connection_unavailable")
@@ -310,6 +325,7 @@ class OneBotReverseWebSocketServer:
         submit_timeout_seconds: float = 5.0,
         artifact_dir: str | Path | None = None,
         artifact_max_inline_bytes: int = 5 * 1024 * 1024,
+        retain_conversation_originals: bool = False,
     ) -> None:
         if ingress_capacity < 1:
             raise ValueError("OneBot ingress capacity must be positive")
@@ -360,6 +376,7 @@ class OneBotReverseWebSocketServer:
         self._artifact_dir = Path(artifact_dir) if artifact_dir is not None else None
         self._attachment_exports = NapCatAttachmentExporter(self._artifact_dir)
         self._artifact_max_inline_bytes = artifact_max_inline_bytes
+        self._retain_conversation_originals = retain_conversation_originals
         self._stt_call = BoundedBlockingCall("onebot-stt")
         self._tts_call = BoundedBlockingCall("onebot-tts")
         self._submit_call = BoundedBlockingCall("onebot-submit")
@@ -1171,6 +1188,12 @@ class OneBotReverseWebSocketServer:
                 if self._response_models.get(run_id) is models:
                     self._response_models.pop(run_id, None)
 
+    def _record_model_admission_unavailable(self, payload, ingress_record) -> None:
+        self._record_error("onebot.event.model_admission_unavailable", {
+            "message_id": payload.get("message_id"), "error_code": "speech.model_admission_unavailable",
+            **({"spool_id": ingress_record.spool_id} if ingress_record is not None else {}),
+        })
+
     async def _process_event(
         self,
         websocket: Any,
@@ -1190,6 +1213,7 @@ class OneBotReverseWebSocketServer:
             )
             return False
         models = None
+        model_unavailable = False
         if self._needs_model_admission(payload):
             if ingress_record is None:
                 models = await asyncio.to_thread(self._capture_ingress_models, self._model_generation)
@@ -1199,14 +1223,9 @@ class OneBotReverseWebSocketServer:
                 if admission is not None:
                     models = await asyncio.shield(admission)
             if models is None:
-                self._record_error("onebot.event.model_admission_unavailable", {
-                    "message_id": payload.get("message_id"),
-                    "error_code": "speech.model_admission_unavailable",
-                    **({"spool_id": ingress_record.spool_id} if ingress_record is not None else {}),
-                })
                 # The durable platform packet is not permission to replay an
                 # unknown prior model effect with current credentials.
-                return True
+                model_unavailable = True
         try:
             if models is not None and models.speech is None:
                 models.speech = self._settings_store.load().speech
@@ -1234,14 +1253,65 @@ class OneBotReverseWebSocketServer:
             message, videos = prepare_video_message(payload.get("message"))
             if videos:
                 payload["message"] = message
-            payload = await self._with_materialized_attachments(websocket, payload)
-            payload = await self._with_speech_transcript(
-                websocket, payload, **({"models": models} if models is not None else {}),
-            )
+            attachment_deadline = time.monotonic() + _QQ_ATTACHMENT_DEADLINE_SECONDS
+            read_context = self._quote_read_context(websocket, payload.get("self_id"), ingress_record=ingress_record)
+            generation = read_context.document_generation(websocket)
+            current_documents = {} if generation is not None else None
+            if not model_unavailable:
+                payload = await self._with_materialized_attachments(websocket, payload, deadline=attachment_deadline,
+                                                                    current_documents=current_documents, file_generation=generation)
+                payload = await self._with_speech_transcript(
+                    websocket, payload, **({"models": models} if models is not None else {}),
+                )
             input_modality = payload.pop("_beichen_input_modality", None)
             media_notices = self._consume_media_preprocess_notices(payload)
             information = self._connector.information_from_onebot_event(payload)
+            decision = information.reply_decision if isinstance(information, StandardInformation) else None
+            answering = decision is not None and decision.should_reply
+            eligible_history = (
+                self._retain_conversation_originals and decision is not None
+                and decision.reason not in {ReplyDecisionReason.WHITELIST, ReplyDecisionReason.CONTENT_SAFETY,
+                    ReplyDecisionReason.REFUSED_QQ_ID, ReplyDecisionReason.DENIED_IDENTITY,
+                    ReplyDecisionReason.SELF_MESSAGE, ReplyDecisionReason.NOT_MESSAGE}
+                and ReplyScope.from_event(payload) is not None and read_context.local_evidence_allowed()
+            )
+            history_original = False
+            if eligible_history and any(part.part_type in {PayloadPartType.FILE, PayloadPartType.IMAGE}
+                                        and part.asset_ref is not None and part.asset_ref.uri
+                                        and (answering or (part.asset_ref.temporary and not part.asset_ref.uri.startswith(("http://", "https://"))))
+                                        for part in information.payload_parts):
+                try:
+                    await read_context.verify_account()
+                    history_original = read_context.local_evidence_allowed()
+                except ForwardUnavailable:
+                    pass
+            if not model_unavailable and answering and information.direct_user_interaction:
+                information, inline_image_failed = await self._with_current_cdn_images(
+                    information, deadline=attachment_deadline,
+                )
+                if answering and inline_image_failed and not any(item["code"] == "image_materialization_failed" for item in media_notices):
+                    media_notices += ({"code": "image_materialization_failed", "message": _QQ_IMAGE_MATERIALIZATION_FAILED},)
             information = self._with_attachment_references(information)
+            if current_documents and (history_original or (answering and information.direct_user_interaction)):
+                trusted = False
+                try:
+                    await read_context.verify_account()
+                    trusted = read_context.local_evidence_allowed()
+                except ForwardUnavailable:
+                    pass
+                # Only the verified top-level exports of this message are eligible,
+                # before reply/forward expansion. Sender fields are never text proof.
+                parts = []
+                for part in information.payload_parts:
+                    asset = part.asset_ref
+                    if part.part_type == PayloadPartType.FILE and asset is not None and asset.temporary:
+                        key = (asset.asset_id, asset.uri, asset.filename, asset.mime_type, asset.size_bytes)
+                        if key in current_documents:
+                            update = ({"metadata": {**asset.metadata, QQ_SMALL_DOCUMENT: current_documents[key]}}
+                                      if trusted else {"uri": None, "temporary": False})
+                            part = part.model_copy(update={"asset_ref": asset.model_copy(update=update)})
+                    parts.append(part)
+                information = information.model_copy(update={"payload_parts": parts})
             if (
                 input_modality == "voice"
                 and isinstance(information, StandardInformation)
@@ -1255,14 +1325,37 @@ class OneBotReverseWebSocketServer:
             )
             inbound = self._connector.bridge.to_inbound_event(information)
             if isinstance(inbound, InboundEvent):
-                read_context = self._quote_read_context(websocket, payload.get("self_id"), ingress_record=ingress_record)
-                if forwards:
-                    inbound = await self._with_forward_quotes(inbound, information, forwards, read_context)
-                inbound = await self._with_reply_quotes(inbound, information, read_context)
-                if videos:
-                    inbound = await self._with_video_attachments(inbound, information, videos, read_context)
-                inbound = self._fence_quote_reads(inbound, read_context)
-            inbound = await self._interaction_response_event(websocket, inbound)
+                scope = ReplyScope.from_event(payload)
+                if scope is not None and inbound.reply_target is not None:
+                    metadata = {
+                        **inbound.reply_target.metadata, "onebot_account_id": scope.self_id,
+                    }
+                    actor = qq_account_id(payload.get("user_id"))
+                    if (scope.kind == "group" and inbound.direct_user_interaction
+                            and actor is not None and actor == inbound.actor.external_id
+                            and inbound.reply_target.address.get("group_id") == scope.target):
+                        metadata[QQ_REPLY_MENTION_ACTOR] = actor
+                    target = inbound.reply_target.model_copy(update={"metadata": metadata})
+                    inbound = inbound.model_copy(update={"reply_target": target})
+                if history_original and read_context.local_evidence_allowed() and isinstance(inbound.payload, MessagePayload):
+                    inbound = self._mark_current_history_originals(inbound)
+                # Answers to a delivered wait use that Run's admission. They do not
+                # reopen the quote or start a new Run with today's model settings.
+                inbound = await self._interaction_response_event(websocket, inbound, read_context=read_context)
+                if inbound is None:
+                    return True
+                interaction_response = isinstance(inbound.payload, InteractionResponsePayload)
+                if not model_unavailable and not interaction_response:
+                    if forwards:
+                        inbound = await self._with_forward_quotes(inbound, information, forwards, read_context)
+                    inbound = await self._with_reply_quotes(inbound, information, read_context)
+                    if videos:
+                        inbound = await self._with_video_attachments(inbound, information, videos, read_context)
+                if not interaction_response:
+                    inbound = self._fence_quote_reads(inbound, read_context)
+                    if model_unavailable and (not eligible_history or inbound.execution is not None or inbound.reply_target is not None):
+                        self._record_model_admission_unavailable(payload, ingress_record)
+                        return True
             if inbound is None:
                 return True
         except NapCatSettingsCorruptError as exc:
@@ -1309,9 +1402,15 @@ class OneBotReverseWebSocketServer:
             )
             if isinstance(
                 getattr(inbound, "payload", None), InteractionResponsePayload
-            ):
+            ) and result.resumed:
                 self._forget_submitted_interaction(inbound)
         except Exception as exc:
+            if (isinstance(getattr(inbound, "payload", None), InteractionResponsePayload) and isinstance(exc, HubRuntimeError)
+                    and exc.code in {HUB_INTERACTION_EXPIRED, HUB_INTERACTION_MISMATCH}):
+                # Another response or expiry won the race. No new work was
+                # scheduled, and replay cannot make this old answer current.
+                self._record_event({"event": "onebot.interaction_stale", "reason": exc.code})
+                return True
             self._record_error(
                 "onebot.event.submit_failed",
                 {
@@ -1497,8 +1596,18 @@ class OneBotReverseWebSocketServer:
                             pass
                 read_context.remaining_seconds()
                 quoted, author = await self._reply_message_record(scope, reference, records, read_context)
-                excerpt, quote = await reader.read(quoted, reference, author, scope.outer_id)
+                excerpt, quote = await reader.read(quoted, reference, author, scope.outer_id, authored_by_bot=author == scope.self_id)
                 ref_part = part.model_copy(update={"excerpt": excerpt})
+                if information.direct_user_interaction and decision is not None and decision.should_reply and inbound.execution is not None:
+                    ids = direct_reply_image_ids(quote[0], ref_part.reference_id)
+                    proof = {"event_id": str(inbound.event_id), "reference_id": ref_part.reference_id}
+                    for index, item in enumerate(quote[1:], 1):
+                        if (isinstance(item, AttachmentContentPart) and item.attachment.attachment_id in ids
+                                and item.attachment.mime_type in {"image/png", "image/jpeg"}):
+                            attachment = item.attachment.model_copy(update={
+                                "metadata": {**item.attachment.metadata, QQ_REPLY_IMAGE_PROOF: proof},
+                            })
+                            quote[index] = item.model_copy(update={"attachment": attachment})
                 slots.append((len(parts), len(parts) + 1 + len(quote), part, reference))
                 parts.extend([ref_part, *quote])
                 reason = getattr(quote[0], "data", {}).get("reason")
@@ -1567,6 +1676,22 @@ class OneBotReverseWebSocketServer:
         return record, author
 
     @staticmethod
+    def _mark_current_history_originals(inbound: InboundEvent) -> InboundEvent:
+        parts = []
+        for part in inbound.payload.content:
+            if (isinstance(part, AttachmentContentPart) and len(part.attachment.locators) == 1
+                    and part.attachment.locators[0].kind == AttachmentLocatorKind.LOCAL_PATH
+                    and part.attachment.metadata.get(QQ_ATTACHMENT_REFERENCE_ONLY) is not True
+                    and (part.attachment.mime_type in {"image/png", "image/jpeg"}
+                         or QQ_SMALL_DOCUMENT in part.attachment.metadata)):
+                attachment = part.attachment.model_copy(update={"metadata": {
+                    **part.attachment.metadata, QQ_HISTORY_ORIGINAL: str(inbound.event_id),
+                }})
+                part = part.model_copy(update={"attachment": attachment})
+            parts.append(part)
+        return inbound.model_copy(update={"payload": inbound.payload.model_copy(update={"content": parts})})
+
+    @staticmethod
     def _fence_quote_reads(inbound: InboundEvent, context: _OneBotQuoteReadContext) -> InboundEvent:
         if not context.requested or context.still_current() or not isinstance(inbound.payload, MessagePayload):
             return inbound
@@ -1584,6 +1709,19 @@ class OneBotReverseWebSocketServer:
                 }}))
             elif isinstance(part, ReferenceContentPart):
                 parts.append(part.model_copy(update={"excerpt": None}))
+            elif isinstance(part, AttachmentContentPart) and (
+                QQ_SMALL_DOCUMENT in part.attachment.metadata or QQ_HISTORY_ORIGINAL in part.attachment.metadata
+            ):
+                metadata = dict(part.attachment.metadata)
+                metadata.pop(QQ_SMALL_DOCUMENT, None)
+                metadata.pop(QQ_HISTORY_ORIGINAL, None)
+                metadata.pop(QQ_CURRENT_CDN_IMAGE, None)
+                asset_id = metadata.get("connector_asset_id")
+                if isinstance(asset_id, str) and asset_id:
+                    locator = AttachmentLocator(kind=AttachmentLocatorKind.PROVIDER, provider="connector_asset", value=asset_id)
+                    parts.append(part.model_copy(update={"attachment": part.attachment.model_copy(
+                        update={"metadata": metadata, "locators": [locator]},
+                    )}))
             else:
                 parts.append(part)
         parts = [part for part in parts if not (
@@ -1704,8 +1842,7 @@ class OneBotReverseWebSocketServer:
                                 "video": AttachmentMediaType.VIDEO}[kind],
                     filename=materialized["file_name"], mime_type=materialized["mime_type"],
                     size_bytes=materialized["size_bytes"],
-                    locators=[AttachmentLocator(kind=AttachmentLocatorKind.LOCAL_PATH,
-                                                value=materialized["url"])],
+                    locators=[AttachmentLocator(kind=AttachmentLocatorKind.LOCAL_PATH, value=materialized["url"])],
                 ))
         except NapCatAttachmentError as exc:
             raise ForwardUnavailable({
@@ -1946,8 +2083,51 @@ class OneBotReverseWebSocketServer:
         ]
         return information.model_copy(update={"payload_parts": parts}) if parts != information.payload_parts else information
 
+    async def _with_current_cdn_images(
+        self, information: StandardInformation, *, deadline: float,
+    ) -> tuple[StandardInformation, bool]:
+        """Resolve bounded, current-message CDN images only after the reply decision."""
+        visual_limit = min(self._connector.settings.media.max_inline_bytes, self._artifact_max_inline_bytes)
+        parts: list[PayloadPart] = []
+        failed = False
+        for index, part in enumerate(information.payload_parts):
+            asset = part.asset_ref
+            if (part.part_type != PayloadPartType.IMAGE or asset is None or asset.mime_type is not None
+                    or asset.size_bytes is None or not 0 < asset.size_bytes <= visual_limit
+                    or part.metadata.get(QQ_ATTACHMENT_REFERENCE_ONLY) is True
+                    or not is_reported_image_url(asset.uri)):
+                parts.append(part)
+                continue
+            try:
+                # The first pass already reserved this declared size in the message
+                # budget. Do not expand it, retry elsewhere, or forward the CDN URL.
+                saved = await self._attachment_exports.export_reported_image(
+                    part.metadata, maximum_bytes=asset.size_bytes, deadline=deadline,
+                )
+                resolved = asset.model_copy(update={
+                    "asset_id": saved["file_id"] or part.part_id, "uri": saved["url"],
+                    "mime_type": saved["mime_type"], "size_bytes": saved["size_bytes"], "temporary": True,
+                    "metadata": {**asset.metadata, QQ_CURRENT_CDN_IMAGE: True},
+                })
+                parts.append(part.model_copy(update={"asset_ref": resolved, "metadata": saved}))
+            except (NapCatAttachmentError, OSError, ValueError) as exc:
+                failed = True
+                self._record_error("onebot.image.materialization_failed", {
+                    "exception_type": type(exc).__name__,
+                    "reason": exc.code if isinstance(exc, NapCatAttachmentError) else "export_unavailable",
+                    "message_id": information.source.external_event_id, "segment_index": index,
+                })
+                descriptor = attachment_descriptor(part.metadata, kind="image")
+                descriptor[QQ_ATTACHMENT_REFERENCE_ONLY] = True
+                unresolved = asset.model_copy(update={"asset_id": descriptor["file_id"] or part.part_id, "uri": None})
+                parts.append(part.model_copy(update={"asset_ref": unresolved, "metadata": descriptor}))
+        if parts == information.payload_parts:
+            return information, failed
+        return information.model_copy(update={"payload_parts": parts}), failed
+
     async def _with_materialized_attachments(
         self, websocket: Any, payload: dict[str, Any], *, deadline: float | None = None,
+        current_documents: dict | None = None, file_generation: int | None = None,
     ) -> dict[str, Any]:
         message = payload.get("message")
         if not isinstance(message, list) or not any(
@@ -1981,7 +2161,7 @@ class OneBotReverseWebSocketServer:
                 if kind == "file":
                     exported = await self._materialize_onebot_file(
                         websocket, payload, data, maximum_bytes=maximum, deadline=deadline,
-                        allowed_roots=media.file_allowed_roots,
+                        allowed_roots=media.file_allowed_roots, connection_generation=file_generation,
                     )
                 else:
                     exported = await self._materialize_onebot_image(
@@ -1990,6 +2170,12 @@ class OneBotReverseWebSocketServer:
                     )
                     if (exported.get("size_bytes") or 0) > visual_limit:
                         exported[QQ_ATTACHMENT_REFERENCE_ONLY] = True
+                # A passive message or unverified sender field is not authority
+                # to read a document. Bind only the current owner's digest.
+                document = exported.pop(QQ_SMALL_DOCUMENT, None)
+                if current_documents is not None and kind == "file" and isinstance(document, str):
+                    key = tuple(exported.get(k) for k in ("file_id", "url", "file_name", "mime_type", "size_bytes"))
+                    current_documents[key] = document
                 total += exported.get("size_bytes") or 0
                 rewritten.append({"type": kind, "data": exported})
             except Exception as exc:
@@ -2013,6 +2199,7 @@ class OneBotReverseWebSocketServer:
 
     async def _request_attachment_action(
         self, websocket: Any, action: str, params: dict[str, Any], *, deadline: float,
+        connection_generation: int | None = None,
     ) -> Any:
         timeout = min(deadline - time.monotonic(), self._action_timeout_seconds, _QQ_ATTACHMENT_ACTION_TIMEOUT_SECONDS)
         if timeout <= 0:
@@ -2020,7 +2207,7 @@ class OneBotReverseWebSocketServer:
         response = await asyncio.wait_for(
             self._request_onebot_action(
                 websocket, {"action": action, "params": params}, echo_prefix="beichen:attachment",
-                timeout_seconds=timeout,
+                timeout_seconds=timeout, connection_generation=connection_generation,
             ),
             timeout=timeout,
         )
@@ -2029,7 +2216,7 @@ class OneBotReverseWebSocketServer:
     async def _materialize_onebot_file(
         self, websocket: Any, payload: dict[str, Any], data: dict[str, Any], *,
         maximum_bytes: int = _MAX_FILE_BYTES, deadline: float | None = None,
-        allowed_roots: list[str] | None = None,
+        allowed_roots: list[str] | None = None, connection_generation: int | None = None,
     ) -> dict[str, Any]:
         token = attachment_token(data)
         if token is None:
@@ -2058,7 +2245,7 @@ class OneBotReverseWebSocketServer:
             actions.append(("get_private_file_url", {"file_id": token}))
         return await self._export_attachment_actions(
             websocket, data, actions, kind="file", allowed_roots=allowed_roots,
-            maximum_bytes=maximum_bytes, deadline=deadline, reuse_local=True,
+            maximum_bytes=maximum_bytes, deadline=deadline, reuse_local=True, connection_generation=connection_generation,
         )
 
     async def _materialize_onebot_image(
@@ -2073,8 +2260,8 @@ class OneBotReverseWebSocketServer:
                     data, maximum_bytes=maximum_bytes, deadline=deadline,
                 )
             if declared is None or declared <= visual_limit:
-                # Retain the existing inline/caption path for ordinary URL
-                # images; this is not permission to save arbitrary event URLs.
+                # A URL descriptor is not a verified image. The admitted reply
+                # may resolve only the bounded QQ CDN subset after the reply policy.
                 return {**attachment_descriptor(data, kind="image"), "url": urlparse(url).geturl()}
         token = attachment_token(data)
         if token is None:
@@ -2089,12 +2276,14 @@ class OneBotReverseWebSocketServer:
     async def _export_attachment_actions(
         self, websocket: Any, data: dict[str, Any], actions: list[tuple[str, dict[str, Any]]], *,
         kind: str, allowed_roots: list[str], maximum_bytes: int, deadline: float, reuse_local: bool = False,
+        connection_generation: int | None = None,
     ) -> dict[str, Any]:
         last_error: Exception | None = None
         reference_url = None
         for action, params in actions:
             try:
-                receipt = await self._request_attachment_action(websocket, action, params, deadline=deadline)
+                receipt = await self._request_attachment_action(websocket, action, params, deadline=deadline,
+                                                               connection_generation=connection_generation)
                 if action in {"get_private_file_url", "get_group_file_url"}:
                     url = receipt.get("url") if isinstance(receipt, dict) else None
                     if not is_public_attachment_url(url):
@@ -2448,33 +2637,114 @@ class OneBotReverseWebSocketServer:
         self,
         websocket: Any,
         inbound: InboundEvent,
-    ) -> InboundEvent | None:
-        pending = self._next_valid_interaction(inbound)
-        if pending is None:
+        *,
+        read_context: _OneBotQuoteReadContext | None = None,
+    ) -> InboundEvent:
+        if not isinstance(inbound.payload, MessagePayload) or not isinstance(inbound.raw_payload, dict):
             return inbound
-        if not isinstance(inbound.payload, MessagePayload):
+        scope = ReplyScope.from_event(inbound.raw_payload)
+        handling = inbound.metadata.get("inbound_handling_candidate") or {}
+        if (
+            scope is None
+            or inbound.source.adapter != NAPCAT_CONNECTOR_ID
+            or inbound.source.instance_id != self._connector.runtime_instance_id
+            or qq_account_id(inbound.raw_payload.get("user_id")) != inbound.actor.external_id
+            or handling.get("forced_trigger_suppressed")
+            or handling.get("reason") in {
+                ReplyDecisionReason.WHITELIST, ReplyDecisionReason.CONTENT_SAFETY,
+                ReplyDecisionReason.REFUSED_QQ_ID, ReplyDecisionReason.DENIED_IDENTITY,
+                ReplyDecisionReason.SELF_MESSAGE, ReplyDecisionReason.NOT_MESSAGE, ReplyDecisionReason.RATE_LIMITED,
+            }
+        ):
             return inbound
+        available = self._valid_interactions(inbound, account_id=scope.self_id)
+        if not available:
+            return inbound
+
+        parts = inbound.payload.content
+        text_parts = [part for part in parts if isinstance(part, TextContentPart)]
+        original_text = "".join(part.text for part in text_parts)
+        if len(original_text) > 8192:
+            return inbound
+        code, answer = split_interaction_selector(original_text)
+        references = [onebot_message_id(part.reference_id) for part in parts if isinstance(part, ReferenceContentPart)]
+        if len(references) > 1 or (references and (references[0] is None or references[0] == scope.outer_id)):
+            return inbound
+        receipt_matches = [
+            item for item in available
+            if references and onebot_message_id(item[0].get("message_id")) == references[0]
+        ]
+        if code is not None:
+            candidates = [item for item in available if interaction_code(item[0]["interaction_id"]) == code]
+            if receipt_matches and candidates != receipt_matches:
+                return inbound
+        elif references:
+            candidates = receipt_matches
+        elif scope.kind == "private":
+            candidates = available
+        else:
+            # Casual group conversation is not a response to an outstanding wait.
+            return inbound
+        if len(candidates) != 1:
+            return inbound
+
+        pending, interaction = candidates[0]
         kind = InteractionKind(pending["kind"])
         decision: InteractionDecision | None = None
-        content = list(inbound.payload.content)
+        feedback = None
+        content: list[ContentPart] = []
         if kind == InteractionKind.CONFIRMATION:
-            decision = self._confirmation_decision(content)
-            if decision is None:
-                await self._send_confirmation_clarification(websocket, inbound)
-                return inbound.model_copy(
-                    update={
-                        "direct_user_interaction": True,
-                        "execution": None,
-                        "reply_target": None,
-                    }
-                )
-            content = []
+            directed = code is not None or bool(receipt_matches)
+            if not directed and not re.match(r"\s*(?:同意|批准|确认|拒绝|不同意|取消)(?=\s*[:：，,。.!！]|\s*\Z)", answer):
+                return inbound
+            # Quoted, forwarded, or transcribed text is not an authorization.
+            pure_text = all(isinstance(part, (TextContentPart, ReferenceContentPart)) or (
+                isinstance(part, MentionContentPart) and part.external_id == scope.self_id
+            ) for part in parts)
+            from_voice = (inbound.metadata.get("standard_information") or {}).get("input_modality") == "voice"
+            parsed = parse_confirmation_reply(answer) if pure_text and not from_voice else None
+            if parsed is None:
+                # Keep the human's comment, but do not execute it or send an
+                # extra untracked control notice beside the original prompt.
+                if directed:
+                    return inbound.model_copy(update={"execution": None, "reply_target": None, "direct_user_interaction": True})
+                return inbound
+            decision, feedback = parsed.decision, parsed.feedback
+        else:
+            selected = resolve_input_reply(answer, getattr(interaction, "options", ()))
+            if selected.strip():
+                content.append(TextContentPart(text=selected))
+            content.extend(part for part in parts if isinstance(part, AttachmentContentPart))
+            if not content:
+                return inbound
+
+        # Reverify on the socket that delivered this event; neither the raw
+        # self_id nor an old account's pending wait is proof of present identity.
+        context = read_context or self._quote_read_context(websocket, scope.self_id)
+        try:
+            await context.verify_account()
+            if code is None and references:
+                # A numeric OneBot ID alone can be reused or collide. Prove the
+                # directly quoted bot message is exactly what we sent to this chat.
+                reference = references[0]
+                record = await context.request("get_msg", {"message_id": reference}, unavailable="message_unavailable")
+                if (scope.verified_author(record, reference) != scope.self_id
+                        or not pending.get("message_digest")
+                        or private_reply_body_digest(record.get("message")) != pending["message_digest"]):
+                    return inbound.model_copy(update={"execution": None, "reply_target": None})
+        except ForwardUnavailable:
+            return inbound.model_copy(update={"execution": None, "reply_target": None})
+        if not context.still_current():
+            return inbound.model_copy(update={"execution": None, "reply_target": None})
+
         payload = InteractionResponsePayload(
             run_id=pending["run_id"],
             interaction_id=pending["interaction_id"],
             interaction_kind=kind,
             content=content,
             decision=decision,
+            decision_feedback=feedback,
+            reply_text=original_text if original_text.strip() else None,
         )
         event_payload = inbound.model_dump(mode="python")
         event_payload.update(
@@ -2491,22 +2761,21 @@ class OneBotReverseWebSocketServer:
         )
         return InboundEvent.model_validate(event_payload)
 
-    def _next_valid_interaction(
-        self,
-        inbound: InboundEvent,
-    ) -> dict[str, str] | None:
+    def _valid_interactions(self, inbound: InboundEvent, *, account_id: str) -> list[tuple[dict[str, str], Any]]:
         queue = self._pending_interactions.get(inbound.session.session_id)
         get_run = self._get_run
         if not queue or get_run is None:
-            return None
-        while queue:
-            pending = queue[0]
-            if pending["actor_id"] != inbound.actor.external_id:
-                return None
+            return []
+        eligible = []
+        retained = []
+        for pending in queue:
+            if pending["actor_id"] != inbound.actor.external_id or pending.get("account_id") != account_id:
+                retained.append(pending)
+                continue
             try:
                 state = get_run(pending["run_id"])
             except Exception:
-                queue.pop(0)
+                retained.append(pending)
                 continue
             interaction = state.pending_interaction
             expected_status = {
@@ -2518,68 +2787,21 @@ class OneBotReverseWebSocketServer:
                 or interaction is None
                 or str(interaction.interaction_id) != pending["interaction_id"]
             ):
-                queue.pop(0)
                 continue
             if interaction.expires_at is not None and interaction.expires_at <= utc_now():
-                queue.pop(0)
                 continue
-            return pending
-        self._pending_interactions.pop(inbound.session.session_id, None)
-        return None
-
-    @staticmethod
-    def _confirmation_decision(content: list[Any]) -> InteractionDecision | None:
-        text = " ".join(
-            str(part.text)
-            for part in content
-            if getattr(part, "kind", None) == "text" and getattr(part, "text", None)
-        )
-        normalized = "".join(text.lower().strip().split()).strip("。.!！?？,，")
-        if normalized in {
-            "确认",
-            "同意",
-            "接受",
-            "是",
-            "好",
-            "好的",
-            "继续",
-            "执行",
-            "yes",
-            "y",
-        }:
-            return InteractionDecision.ACCEPTED
-        if normalized in {"拒绝", "否", "不同意", "no", "n"}:
-            return InteractionDecision.REJECTED
-        if normalized in {"取消", "算了", "停止", "cancel"}:
-            return InteractionDecision.CANCELLED
-        return None
-
-    async def _send_confirmation_clarification(
-        self,
-        websocket: Any,
-        inbound: InboundEvent,
-    ) -> None:
-        target = inbound.reply_target.address if inbound.reply_target is not None else {}
-        if inbound.session.scope.value == "group" and target.get("group_id"):
-            action = "send_group_msg"
-            params = {"group_id": int(target["group_id"])}
-        elif target.get("user_id"):
-            action = "send_private_msg"
-            params = {"user_id": int(target["user_id"])}
+            retained.append(pending)
+            eligible.append((pending, interaction))
+        if retained:
+            self._pending_interactions[inbound.session.session_id] = retained
         else:
-            return
-        params["message"] = [
-            {
-                "type": "text",
-                "data": {"text": "请明确回复“确认”或“取消”。"},
-            }
-        ]
-        await self._request_onebot_action(
-            websocket,
-            {"action": action, "params": params},
-        )
+            self._pending_interactions.pop(inbound.session.session_id, None)
+        return eligible
 
-    def _remember_delivered_interaction(self, delivery: ResponseDelivery) -> None:
+    def _remember_delivered_interaction(
+        self, delivery: ResponseDelivery, *, account_id: str | None = None,
+        message_id: int | None = None, message_digest: str | None = None,
+    ) -> None:
         response = delivery.response
         if response.kind.value in {"final", "error"}:
             for session_id, queue in tuple(self._pending_interactions.items()):
@@ -2598,8 +2820,9 @@ class OneBotReverseWebSocketServer:
             session_id = f"qq:private:{address['user_id']}"
         else:
             return
-        actor_id = str(address.get("actor_id") or "")
-        if not actor_id:
+        actor_id = qq_account_id(address.get("actor_id"))
+        account_id = account_id or qq_account_id(response.reply_target.metadata.get("onebot_account_id"))
+        if actor_id is None or account_id is None:
             return
         queue = self._pending_interactions.setdefault(session_id, [])
         for item in response.items:
@@ -2611,7 +2834,10 @@ class OneBotReverseWebSocketServer:
                 "interaction_id": str(item.interaction_id),
                 "kind": "input" if kind == "input_request" else "confirmation",
                 "actor_id": actor_id,
+                "account_id": account_id,
             }
+            if message_id is not None and message_digest is not None:
+                pending.update(message_id=str(message_id), message_digest=message_digest)
             if pending not in queue:
                 queue.append(pending)
 
@@ -2641,9 +2867,11 @@ class OneBotReverseWebSocketServer:
             pending = record.state.pending_interaction
             root_event = record.root_event
             reply_target = root_event.reply_target
+            scope = ReplyScope.for_interaction(root_event, record.trigger_event)
             if (
                 pending is None
                 or reply_target is None
+                or scope is None
                 or reply_target.adapter != NAPCAT_CONNECTOR_ID
                 or reply_target.instance_id != self._connector.runtime_instance_id
                 or (
@@ -2681,7 +2909,7 @@ class OneBotReverseWebSocketServer:
                     status != ResponseDeliveryStatus.DELIVERED.value
                     or response is None
                     or response.kind.value != "interaction"
-                    or response.reply_target != reply_target
+                    or not record.matches_response(response, record.trigger_event)
                 ):
                     continue
                 for item in response.items:
@@ -2707,6 +2935,7 @@ class OneBotReverseWebSocketServer:
                 "interaction_id": str(pending.interaction_id),
                 "kind": pending.kind.value,
                 "actor_id": actor_id,
+                "account_id": scope.self_id,
             }
             if restored_item not in queue:
                 queue.append(restored_item)
@@ -2719,6 +2948,42 @@ class OneBotReverseWebSocketServer:
                     "count": restored,
                 }
             )
+
+    def _interaction_delivery_account(self, response: HubResponse) -> str | None:
+        account_id = qq_account_id(response.reply_target.metadata.get("onebot_account_id"))
+        if account_id is not None or self._list_waiting_runs is None:
+            return account_id
+        # Older persisted outboxes did not carry the initiating bot account.
+        # Recover it from the original Run; never substitute the current bot.
+        for record in self._list_waiting_runs():
+            if not record.matches_response(response, record.trigger_event):
+                continue
+            scope = ReplyScope.for_interaction(record.root_event, record.trigger_event)
+            return scope.self_id if scope is not None else None
+        return None
+
+    def _public_media_files_match(self, attachments: tuple[AttachmentReference, ...]) -> bool:
+        try:
+            if self._artifact_dir is None:
+                return False
+            root = self._artifact_dir.resolve(strict=True)
+            for attachment in attachments:
+                kind, suffix, limit = PUBLIC_MEDIA_FORMATS[attachment.mime_type]
+                locator, = attachment.locators
+                path = root / f"{attachment.attachment_id}{suffix}"
+                if (attachment.media_type.value != kind or locator.kind != AttachmentLocatorKind.LOCAL_PATH
+                        or not locator.temporary or locator.value != str(path) or path.resolve(strict=True) != path
+                        or not path.is_file() or not 0 < attachment.size_bytes <= limit
+                        or path.stat().st_size != attachment.size_bytes):
+                    return False
+                with path.open("rb") as source:
+                    content = source.read(limit + 1)
+                if (len(content) != attachment.size_bytes
+                        or hashlib.sha256(content).hexdigest() != attachment.metadata.get(PUBLIC_MEDIA_ATTACHMENT)):
+                    return False
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return False
+        return True
 
     def _forget_submitted_interaction(self, inbound: InboundEvent) -> None:
         payload = inbound.payload
@@ -2807,6 +3072,7 @@ class OneBotReverseWebSocketServer:
             else StandardTargetKind.DIRECT_SESSION
         )
         try:
+            mention_target = getattr(intent, "mention_target", None)
             action = StandardOutputAction(
                 case_id=f"run_{intent.intent_id.removeprefix('out_')}",
                 connector_id=intent.connector_id,
@@ -2817,7 +3083,8 @@ class OneBotReverseWebSocketServer:
                 ),
                 output_type=OutputType.SEND_MESSAGE,
                 payload_parts=[
-                    PayloadPart(part_type=PayloadPartType.TEXT, content=intent.text)
+                    *([qq_outbound_mention_part(mention_target)] if mention_target is not None else []),
+                    PayloadPart(part_type=PayloadPartType.TEXT, content=intent.text),
                 ],
                 memory_policy=MemoryPolicy.AUDIT_ONLY,
                 metadata={"outbound_intent_id": intent.intent_id},
@@ -2960,11 +3227,34 @@ class OneBotReverseWebSocketServer:
     ) -> None:
         publication_started = False
         delivery_settled = False
+        public_media_account = None
+        public_media = tuple(item.attachment for item in delivery.response.items
+                             if item.kind == "attachment" and PUBLIC_MEDIA_ATTACHMENT in item.attachment.metadata)
         try:
             if self._response_cancelled(delivery):
                 self._mark_delivery_failed(delivery, retryable=False, error_code="response_cancelled")
                 return
-            action = self._connector.bridge.response_to_output_action(delivery.response)
+            account_id = None
+            interaction_message_id = None
+            interaction_message_digest = None
+            if public_media:
+                media_bot = qq_account_id(delivery.response.reply_target.metadata.get("onebot_account_id"))
+                if media_bot is None or not await asyncio.to_thread(self._public_media_files_match, public_media):
+                    self._mark_delivery_failed(delivery, retryable=False, error_code="onebot_public_media_unverified")
+                    return
+                public_media_account = self._quote_read_context(websocket, media_bot)
+                try:
+                    await public_media_account.verify_account()
+                except ForwardUnavailable:
+                    self._mark_delivery_failed(delivery, retryable=False, error_code="onebot_public_media_account_unverified")
+                    return
+            if delivery.response.kind.value == "interaction":
+                account_id = await asyncio.to_thread(self._interaction_delivery_account, delivery.response)
+                if account_id is None:
+                    self._mark_delivery_failed(delivery, retryable=False, error_code="onebot_interaction_account_unverified")
+                    return
+                await self._quote_read_context(websocket, account_id).verify_account()
+            action = self._connector.reply_output_action(delivery.response)
             if (
                 str(delivery.response.kind) in {"progress", "final"}
                 and delivery.response.metadata.get("automatic_speech_disabled") is not True
@@ -2978,12 +3268,27 @@ class OneBotReverseWebSocketServer:
                 )
             results: list[dict[str, Any]] = []
             payloads = self._connector.onebot_actions_from_output(action)
+            if public_media:
+                typed_files = [segment["data"].get("file") for payload in payloads
+                    for segment in payload.get("params", {}).get("message", ())
+                    if segment.get("type") in {"image", "video"}]
+                if any(item.locators[0].value not in typed_files for item in public_media):
+                    self._mark_delivery_failed(delivery, retryable=False, error_code="onebot_public_media_unverified")
+                    return
+            single_message = sum(payload.get("action") in _MESSAGE_SEND_ACTIONS for payload in payloads) == 1
             self._inline_speech_output_payloads(
                 payloads,
                 delivery.response.response_id,
             )
             send_deadline = time.monotonic() + self._delivery_send_budget
             for index, payload in enumerate(payloads):
+                if public_media_account is not None and not public_media_account.still_current():
+                    if publication_started:
+                        self._mark_delivery_publication_uncertain(delivery, error_code="onebot_public_media_account_changed")
+                    else:
+                        self._mark_delivery_failed(delivery, retryable=False, error_code="onebot_public_media_account_changed")
+                    self._cleanup_speech_output(delivery.response.response_id)
+                    return
                 if self._response_cancelled(delivery):
                     if publication_started:
                         self._mark_delivery_publication_uncertain(
@@ -3067,6 +3372,9 @@ class OneBotReverseWebSocketServer:
                         self._cleanup_speech_output(delivery.response.response_id)
                     return
                 self._store_private_reply_proof(proof, result)
+                if account_id is not None and single_message and action_name in _MESSAGE_SEND_ACTIONS:
+                    interaction_message_id = onebot_message_id(result["data"].get("message_id"))
+                    interaction_message_digest = private_reply_body_digest(payload["params"].get("message"))
                 results.append(result)
                 delay = self._connector.segment_delay_seconds(index + 1)
                 if delay > 0 and index + 1 < len(payloads):
@@ -3087,7 +3395,9 @@ class OneBotReverseWebSocketServer:
             )
             delivery_settled = True
             speech_error = self._speech_output_errors.get(delivery.response.response_id)
-            self._remember_delivered_interaction(delivery)
+            self._remember_delivered_interaction(
+                delivery, account_id=account_id, message_id=interaction_message_id, message_digest=interaction_message_digest,
+            )
             self._cleanup_speech_output(delivery.response.response_id)
             with self._lock:
                 self._delivered_responses += 1
@@ -3125,7 +3435,7 @@ class OneBotReverseWebSocketServer:
                 else:
                     self._mark_delivery_failed(
                         delivery,
-                        retryable=True,
+                        retryable=not public_media,
                         error_code="onebot_prepare_timeout",
                         retry_delay_seconds=1.0,
                     )
@@ -3164,7 +3474,7 @@ class OneBotReverseWebSocketServer:
                 return
             self._mark_delivery_failed(
                 delivery,
-                retryable=True,
+                retryable=not public_media,
                 error_code=error_code,
                 retry_delay_seconds=1.0,
             )

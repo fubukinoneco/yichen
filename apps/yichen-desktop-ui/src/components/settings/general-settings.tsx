@@ -10,6 +10,7 @@ import type {
 import { runtimeModeLabel } from "../../core/runtime-mode-view.js";
 import { effectAttributes } from "../../design/effects.js";
 import type { VisualPreferences } from "../../design/visual-preferences.js";
+import { IdentityCredentialExport } from "./identity-credential-export.js";
 import { SettingsField, SettingsGroup, SettingsSaveStatus } from "./shared/settings-primitives.js";
 import { SupportLogsControl } from "./support-logs.js";
 import "./general-settings.css";
@@ -188,6 +189,9 @@ export function GeneralSettings(props: GeneralSettingsProps) {
             <Save size={15} aria-hidden="true" />{saving ? "正在保存" : "保存设置"}
           </button>
       </SettingsSaveStatus>
+    </SettingsGroup>
+    <SettingsGroup title="身份凭证">
+      <IdentityCredentialExport key={personId} authenticated={personId !== null} />
     </SettingsGroup>
     <SettingsGroup title="支持与诊断">
       <SupportLogsControl key={personId} authenticated={personId !== null} />

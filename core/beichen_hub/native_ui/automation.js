@@ -40,7 +40,7 @@ async function loadAutomation() {
     dirty = false;
     app.innerHTML = `<div class="pageShell"><header class="settings-page-actions">${refreshToolbarMarkup()}</header>
       ${system ? renderXingshiAutomationControl(formalSettings) : ""}
-      <section class="settings-group"><header class="settings-group-head"><h3>${system ? "注册任务" : "计划目录"}</h3></header><div class="settings-group-body"><div class="settings-table-scroll"><table class="v3Table"><thead>${system ? "<tr><th>任务</th><th>领域</th><th>时间</th><th>模式</th><th>状态</th><th></th></tr>" : "<tr><th>计划</th><th>时间</th><th>规划者</th><th>状态</th><th>下次执行</th><th></th></tr>"}</thead><tbody>${value.items.map((item) => (system ? systemTaskRow(item) : freePlanRow(item))).join("") || `<tr><td colspan="6">当前没有${system ? "系统任务" : "自由计划"}。</td></tr>`}</tbody></table></div><div id="automationPager"></div><div id="automationDetail"></div><div id="automationState" class="status"></div></div></section></div>`;
+      <section class="settings-group"><header class="settings-group-head"><h3>${system ? "注册任务" : "计划目录"}</h3></header><div class="settings-group-body"><div class="settings-table-scroll"><table class="v3Table"><thead>${system ? "<tr><th>任务</th><th>领域</th><th>时间</th><th>模式</th><th>状态</th><th></th></tr>" : "<tr><th>计划</th><th>规划者</th><th>计划状态</th><th>最近执行</th><th>下次触发</th><th></th></tr>"}</thead><tbody>${value.items.map((item) => (system ? systemTaskRow(item) : freePlanRow(item))).join("") || `<tr><td colspan="6">当前没有${system ? "系统任务" : "自由计划"}。</td></tr>`}</tbody></table></div><div id="automationPager"></div><div id="automationDetail"></div><div id="automationState" class="status"></div></div></section></div>`;
     renderPager(
       byId("automationPager"),
       page,
@@ -80,9 +80,11 @@ async function loadAutomation() {
         ["目标", item.goal],
         ["内容", item.content],
         ["时间规则", item.execution_time || item.trigger],
+        ["执行身份", item.registered_permissions?.includes("workspace.write") ? "本机登记身份（工作区写入）" : "北辰中枢"],
         ["补做", item.make_up_label || (item.make_up ? "是" : "否")],
         ["通知", freePlanNotification(item, true)],
-        ["最近执行", item.last_result],
+        ["最近执行", freePlanResult(item)],
+        ...(item.last_result ? [["执行记录", item.last_result]] : []),
       ]
         .map(
           ([label, data]) =>
@@ -295,8 +297,32 @@ const freePlanNotification = (item, includePrompt = false) => {
 };
 const systemTaskRow = (item) =>
   `<tr><td><strong>${escapeHtml(item.name_zh || item.display_name || item.task_id)}</strong><div class="mini">${escapeHtml(item.task_id)}</div></td><td>${escapeHtml(item.module_name || item.module_id || "-")}</td><td>${escapeHtml(automationTime(item))}</td><td>${escapeHtml(item.execution_mode_label || item.execution_mode || "-")}</td><td>${escapeHtml(automationHealth(item))}</td><td><button class="secondary" data-automation-detail="${escapeHtml(item.task_id)}">查看详情</button></td></tr>`;
-const freePlanRow = (item) =>
-  `<tr><td><strong>${escapeHtml(item.name_zh || item.title || item.schedule_id)}</strong><div class="mini">${escapeHtml(item.schedule_id)} · ${escapeHtml(freePlanNotification(item))}</div></td><td>${escapeHtml(automationTime(item))}</td><td>${escapeHtml(item.planner_display || item.planner?.display_name || item.planner || "北辰中枢")}</td><td>${escapeHtml(item.status || "-")}</td><td>${escapeHtml(item.next_fire_at || "-")}</td><td><button class="secondary" data-automation-detail="${escapeHtml(item.schedule_id)}">查看详情</button></td></tr>`;
+const freePlanResult = (item) => {
+  const result = item.last_result;
+  if (!result) return "暂无记录";
+  if (result.receipt?.status === "effect_unknown") return "执行结果未确认";
+  if (result.receipt?.status === "blocked") return "执行被阻止";
+  if (result.status === "completed") {
+    if (result.receipt?.receipt_type === "free_plan_script_operation") return "脚本已执行";
+    return result.run_id ? "北辰本轮已完成" : "本次已完成";
+  }
+  return ({
+    claimed: "已领取", submitted: "已提交", coalesced: "已合并",
+    skipped: "已跳过", failed: "执行失败",
+  })[result.status] || "执行状态未报告";
+};
+const freePlanRow = (item) => {
+  const state = { active: "启用中", completed: "已结束", cancelled: "已停用", deleted: "已删除" };
+  const next = item.status === "active" ? item.next_fire_at : null;
+  return `<tr>
+    <td><strong>${escapeHtml(item.name_zh || item.title || item.schedule_id)}</strong><div class="mini">${escapeHtml(item.schedule_id)} · ${escapeHtml(freePlanNotification(item))}</div></td>
+    <td>${escapeHtml(item.planner_display || item.planner?.display_name || item.planner || "北辰中枢")}</td>
+    <td>${escapeHtml(state[item.status] || "未报告")}</td>
+    <td>${escapeHtml(freePlanResult(item))}</td>
+    <td>${escapeHtml(next || "-")}</td>
+    <td><button class="secondary" data-automation-detail="${escapeHtml(item.schedule_id)}">查看详情</button></td>
+  </tr>`;
+};
 
 function renderXingshiAutomationControl(settings) {
   return `<section class="settings-group"><header class="settings-group-head"><div><h3>星识云图自动整理</h3><p>关闭只停止尚未领取的定期整理，不影响获准的手动整理。</p></div><label class="toggleOption"><input id="xingshiAutomationEnabled" type="checkbox" ${settings?.enabled ? "checked" : ""} ${settings ? "" : "disabled"}>启用自动整理</label></header><div class="settings-group-body"><div id="xingshiAutomationState" class="status">${settings ? "" : "桌面身份桥不可用，未读取开关状态"}</div></div></section>`;

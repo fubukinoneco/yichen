@@ -901,16 +901,7 @@ impl NativeDirectory {
     pub fn remove_owned_child_diagnostic(
         &self, name: &OsStr, expected: ObjectSnapshot,
     ) -> Result<(), (NativeError, Option<i32>)> {
-        let file = (|| {
-            self.require_strict()?;
-            let raw = existing_name(name)?;
-            let file = nt_open_provider_bound(&self.0.provider, self.0.scheme, Some(self.handle()?), &raw,
-                FILE_OPEN, expected.directory, true, false, null_mut())?;
-            if snapshot_with_provider(&file, self.0.scheme, &self.0.provider)? != expected {
-                return Err(NativeError::VersionConflict);
-            }
-            Ok(file)
-        })().map_err(|error| (error, None))?;
+        let file = self.open_owned_for_removal(name, expected).map_err(|error| (error, None))?;
         let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
         // SAFETY: same live DELETE-capable handle validated above, with the exact Win32 structure size.
         let result = unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
@@ -921,6 +912,39 @@ impl NativeDirectory {
             return Err((io_error(error), code));
         }
         drop(file);
+        Ok(())
+    }
+
+    fn open_owned_for_removal(&self, name: &OsStr, expected: ObjectSnapshot) -> Result<File, NativeError> {
+        self.require_strict()?;
+        let raw = existing_name(name)?;
+        let file = nt_open_provider_bound(&self.0.provider, self.0.scheme, Some(self.handle()?), &raw,
+            FILE_OPEN, expected.directory, true, false, null_mut())?;
+        if snapshot_with_provider(&file, self.0.scheme, &self.0.provider)? != expected {
+            return Err(NativeError::VersionConflict);
+        }
+        Ok(file)
+    }
+
+    /// Only for empty directories proven by recovery. Never change attributes on a
+    /// surviving object; Windows still enforces DELETE access and emptiness.
+    pub fn remove_owned_recovery_directory(&self, name: &OsStr, expected: ObjectSnapshot) -> Result<(), NativeError> {
+        if !expected.directory {
+            return Err(NativeError::UnsafeObject);
+        }
+        if expected.attributes & FILE_ATTRIBUTE_READONLY == 0 {
+            return self.remove_owned_child(name, expected);
+        }
+        let file = self.open_owned_for_removal(name, expected)?;
+        let disposition = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        };
+        // SAFETY: the checked DELETE handle and exact disposition buffer are live for this call.
+        let result = unsafe { SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfoEx,
+            (&disposition as *const FILE_DISPOSITION_INFO_EX).cast(), size_of::<FILE_DISPOSITION_INFO_EX>() as u32) };
+        if result == 0 {
+            return Err(io_error(std::io::Error::last_os_error()));
+        }
         Ok(())
     }
 

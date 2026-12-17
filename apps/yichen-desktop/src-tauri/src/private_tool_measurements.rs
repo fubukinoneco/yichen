@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use yichen_contracts::pdi_relay_canonical_sha256;
 
 use crate::private_tool_host::{
-    NativeResultAuthority, PrivateToolBinding, PrivateToolHost, PrivateToolResourceAccessKind,
+    NativeResultAuthority, PrivateToolBinding, PrivateToolCall, PrivateToolHost,
+    PrivateToolResourceAccessKind,
 };
 
 const INVALID: &str = "llm.workbench.private_tool.invalid_measurement";
@@ -51,6 +52,10 @@ pub(crate) enum PrivateToolMeasurementBoundary {
         review_ref: String,
     },
     ReviewedLocalReadonlyInputV1 {
+        binding: PrivateToolBinding,
+        review_ref: String,
+    },
+    ReviewedNativeTaskDraftV1 {
         binding: PrivateToolBinding,
         review_ref: String,
     },
@@ -171,6 +176,48 @@ struct Attempt {
     terminal: Option<(u64, u64)>,
     domain: Option<PrivateToolDomainOutcome>,
     receipt: Option<PrivateToolMeasurementReceipt>,
+    draft_io: Option<RecordedTaskDraftIo>,
+}
+
+pub(crate) struct RecordedTaskDraftIo {
+    pub(crate) written_bytes: u64,
+    pub(crate) committed: bool,
+    pub(crate) input_media_bytes: u64,
+}
+
+pub(crate) fn start_task_draft_measurement() -> Result<(Instant, u64), &'static str> {
+    Ok((Instant::now(), unix_ms()?))
+}
+
+/// The broker alone uses this for an admitted native draft Attempt. Its own
+/// pending record retains the invariant; no renderer measurement claim exists.
+pub(crate) fn task_draft_host_result(
+    call: &PrivateToolCall,
+    binding: &PrivateToolBinding,
+    start: (Instant, u64),
+    domain: PrivateToolDomainOutcome,
+    draft_io: Option<RecordedTaskDraftIo>,
+) -> Result<Value, &'static str> {
+    domain.validate()?;
+    let call = serde_json::to_value(call).map_err(|_| INVALID)?;
+    let boundary = PrivateToolMeasurementBoundary::ReviewedNativeTaskDraftV1 {
+        binding: binding.clone(),
+        review_ref: "private-tools.native-task-draft.bounded-local.v1".to_owned(),
+    };
+    validate_boundary(&boundary, &call)?;
+    let mut attempt = Attempt {
+        call, boundary, started: start.0, started_at_unix_ms: start.1,
+        operations: BTreeMap::new(), next_sequence: 1, terminal: None,
+        domain: None, receipt: None, draft_io,
+    };
+    let receipt = make_receipt(&mut attempt, domain)?;
+    let mut host = receipt.host;
+    host["result"] = receipt.domain.result;
+    host["disposition"] = json!(receipt.domain.disposition);
+    host["retryable"] = json!(receipt.domain.retryable);
+    host["retry_after_unix_ms"] = json!(receipt.domain.retry_after_unix_ms);
+    host["error"] = json!(receipt.domain.error);
+    Ok(host)
 }
 
 #[derive(Default)]
@@ -240,6 +287,7 @@ impl PrivateToolMeasurements {
                 terminal: None,
                 domain: None,
                 receipt: None,
+                draft_io: None,
             },
         );
         Ok(json!({"state": "started"}))
@@ -458,6 +506,7 @@ fn make_receipt(
         attempt.boundary,
         PrivateToolMeasurementBoundary::ReviewedLocalUserDataV1 { .. }
             | PrivateToolMeasurementBoundary::ReviewedLocalReadonlyInputV1 { .. }
+            | PrivateToolMeasurementBoundary::ReviewedNativeTaskDraftV1 { .. }
     );
     let mut committed = 0u64;
     let mut commits = 0u64;
@@ -481,6 +530,19 @@ fn make_receipt(
                 io_unknown = true;
                 writes_unknown |= operation.kind == PrivateToolIoKind::AtomicReplace;
                 pending |= operation.outcome.is_none();
+            }
+        }
+    }
+    if matches!(attempt.boundary, PrivateToolMeasurementBoundary::ReviewedNativeTaskDraftV1 { .. }) {
+        match &attempt.draft_io {
+            Some(io) => {
+                committed = add(committed, io.written_bytes)?;
+                io_bytes = add(io_bytes, add(io.written_bytes, io.input_media_bytes)?)?;
+                commits = add(commits, if io.committed { 1 } else { 0 })?;
+            }
+            None => {
+                io_unknown = true;
+                writes_unknown = true;
             }
         }
     }
@@ -555,12 +617,16 @@ fn make_receipt(
     let key = call_key(&attempt.call)?;
     let identity_digest = digest(&json!([key.0, key.1, key.2]))?;
     let receipt_ref = format!("private-tool-receipt:{identity_digest}");
-    let source = json!({
+    let mut source = json!({
         "schema_version": "1.0", "call": attempt.call, "domain": domain,
         "boundary": attempt.boundary, "started_at_unix_ms": attempt.started_at_unix_ms,
         "operations": attempt.operations.values().collect::<Vec<_>>(),
         "completed_at_unix_ms": completed_at, "elapsed_ms": elapsed,
     });
+    if let Some(io) = &attempt.draft_io {
+        source["draft_io"] = json!({"written_bytes": io.written_bytes,
+            "committed": io.committed, "input_media_bytes": io.input_media_bytes});
+    }
     let mut provenance = json!({
         "schema_version": "1.0", "authority_ref": AUTHORITY, "source_kind": "package_host_receipt",
         "source_receipt_ref": receipt_ref, "source_receipt_sha256": digest(&source)?,
@@ -568,6 +634,7 @@ fn make_receipt(
         "method_ref": match &attempt.boundary {
             PrivateToolMeasurementBoundary::ReviewedLocalUserDataV1 { .. } => "private-tools.native-user-data.logical.v1",
             PrivateToolMeasurementBoundary::ReviewedLocalReadonlyInputV1 { .. } => "private-tools.native-readonly-input.logical.v1",
+            PrivateToolMeasurementBoundary::ReviewedNativeTaskDraftV1 { .. } => "private-tools.native-task-draft.logical.v1",
             PrivateToolMeasurementBoundary::UnobservedExtensions => "private-tools.native-observed-io.partial.v1",
         },
         "measured_at_unix_ms": completed_at, "cumulative": true,
@@ -639,6 +706,10 @@ fn validate_boundary(
         review_ref,
     }
     | PrivateToolMeasurementBoundary::ReviewedLocalReadonlyInputV1 {
+        binding,
+        review_ref,
+    }
+    | PrivateToolMeasurementBoundary::ReviewedNativeTaskDraftV1 {
         binding,
         review_ref,
     } = boundary

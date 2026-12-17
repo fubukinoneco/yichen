@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from collections import OrderedDict
+from dataclasses import dataclass
 import re
 from threading import Lock
-from time import monotonic, sleep, time_ns
+from time import sleep, time_ns
+from weakref import ReferenceType, ref
 
 from jsonschema import Draft202012Validator
 
@@ -32,15 +34,23 @@ _NOT_EXECUTED = "llm.workbench.sequence.mcp_not_executed"
 _UNKNOWN = "llm.workbench.sequence.mcp_outcome_unknown"
 _AUTHORITY = "host:beichen.sequence.shared-mcp.v1"
 _FIELDS = {"package_id", "version", "resource_sha256", "label", "tool_name", "input_schema", "timeout_seconds"}
+_MAX_DISCLOSURES = 32
+
+
+@dataclass(frozen=True, slots=True)
+class _McpDisclosure:
+    binding: ReferenceType
+    scope_sha256: str
+    rows: dict[str, dict]
 
 
 class SharedMcpTransport:
     descriptor_ref = MCP_DESCRIPTOR_REF
 
-    def __init__(self, gateway, *, scope, preference):
-        self._gateway, self._scope, self._preference = gateway, scope, preference
+    def __init__(self, gateway, *, scope, turn_scope, preference):
+        self._gateway, self._scope, self._turn_scope, self._preference = gateway, scope, turn_scope, preference
         self._lock = Lock()
-        self._offers = OrderedDict()
+        self._offers: dict[str, _McpDisclosure] = {}
         self._awaiting = OrderedDict()
 
     def _request(self, kind, payload, *, timeout=3.5):
@@ -69,10 +79,11 @@ class SharedMcpTransport:
         return entry
 
     def discover(self, binding, turn_id):
+        saved = None
         try:
             if self._preference()["enabled"] is not True:
                 return []
-            scope = self._scope(binding)
+            scope = self._turn_scope(binding, turn_id)
             result = self._request("offer", {"scope": scope, "package_id": None})
             offers = result.get("offers")
             if result.get("state") != "available" or type(offers) is not list or len(offers) > 32:
@@ -86,47 +97,62 @@ class SharedMcpTransport:
                 if entry is None or package_id in rows:
                     return []
                 rows[package_id] = entry
-            if self._preference()["enabled"] is not True or self._scope(binding) != scope:
+            if not rows or self._preference()["enabled"] is not True or self._turn_scope(binding, turn_id) != scope:
                 return []
             alerts = result.get("monitoring_alerts")
-            if type(alerts) is not str or len(alerts) > 1800 or not rows:
+            if type(alerts) is not str or len(alerts) > 1800:
                 alerts = ''
+            scope_sha256 = canonical_sha256(scope)
             with self._lock:
-                now = monotonic()
-                while self._offers and (len(self._offers) >= 32 or next(iter(self._offers.values()))[0] <= now):
-                    self._offers.popitem(last=False)
-                self._offers[(binding, turn_id)] = (now + 300, canonical_sha256(scope), rows)
-            # Untrusted schema data appears as catalog content, never a policy instruction.
-            return ([{"package_id": entry["package_id"], "tool_name": entry["tool_name"],
-                      "input_schema": entry["input_schema"]} for entry in rows.values()], alerts)
+                for key, offer in tuple(self._offers.items()):
+                    if offer.binding() is None:
+                        del self._offers[key]
+                if turn_id in self._offers or len(self._offers) >= _MAX_DISCLOSURES:
+                    return []  # Never evict the pins already disclosed to another live turn.
+                saved = self._offers[turn_id] = _McpDisclosure(ref(binding), scope_sha256, rows)
+            # A turn can retire while discovery is in flight; never keep a late registration.
+            if (self._turn_scope(binding, turn_id) == scope
+                    and self._get_disclosure(binding, turn_id, scope) is saved):
+                # Untrusted schema data appears as catalog content, never a policy instruction.
+                return ([{"package_id": entry["package_id"], "tool_name": entry["tool_name"],
+                          "input_schema": entry["input_schema"]} for entry in rows.values()], alerts)
         except Exception:
-            return []
+            pass
+        if saved is not None:
+            self.release_disclosure(turn_id, expected=saved)
+        return []
 
-    def _disclosed_pin(self, binding, turn_id, scope, package_id):
+    def release_disclosure(self, turn_id, *, expected=None):
         with self._lock:
-            offer = self._offers.get((binding, turn_id))
-            if offer is None or offer[0] <= monotonic() or offer[1] != canonical_sha256(scope):
-                return None
-            entry = offer[2].get(package_id)
-            return None if entry is None else entry["resource_sha256"]
+            if expected is None or self._offers.get(turn_id) is expected:
+                self._offers.pop(turn_id, None)
+
+    def clear_disclosures(self):
+        with self._lock:
+            self._offers.clear()
+
+    def _get_disclosure(self, binding, turn_id, scope):
+        scope_sha256 = canonical_sha256(scope)
+        with self._lock:
+            saved = self._offers.get(turn_id)
+            return saved if (saved is not None and saved.binding() is binding and saved.scope_sha256 == scope_sha256) else None
 
     def disclosure_is_current(self, binding, turn_id) -> bool:
         """Read through the same native scope; never refresh a frozen tool pin."""
         try:
             if self._preference()["enabled"] is not True:
                 return False
-            scope = self._scope(binding)
-            with self._lock:
-                saved = self._offers.get((binding, turn_id))
-                if saved is None or saved[0] <= monotonic() or saved[1] != canonical_sha256(scope):
-                    return False
-                rows = saved[2]
+            scope = self._turn_scope(binding, turn_id)
+            saved = self._get_disclosure(binding, turn_id, scope)
+            if saved is None:
+                return False
             result = self._request("offer", {"scope": scope, "package_id": None}, timeout=1.2)
             if result.get("state") != "available" or type(result.get("offers")) is not list:
                 return False
             fresh = {item.get("package_id"): item for item in result["offers"] if type(item) is dict}
-            return (all(fresh.get(key) == value for key, value in rows.items())
-                    and self._preference()["enabled"] is True and self._scope(binding) == scope)
+            return (all(fresh.get(key) == value for key, value in saved.rows.items())
+                    and self._preference()["enabled"] is True and self._turn_scope(binding, turn_id) == scope
+                    and self._get_disclosure(binding, turn_id, scope) is saved)
         except Exception:
             return False
 
@@ -134,15 +160,18 @@ class SharedMcpTransport:
         try:
             if self._preference()["enabled"] is not True or not self.arguments_valid(arguments):
                 return ToolCapability("denied")
-            pin = self._disclosed_pin(binding, turn_id, scope, arguments["package_id"])
-            if pin is None:
+            saved = self._get_disclosure(binding, turn_id, scope)
+            disclosed = None if saved is None else saved.rows.get(arguments["package_id"])
+            if disclosed is None or self._turn_scope(binding, turn_id) != scope:
                 return ToolCapability("denied")
             current = _checkpoint_policy_offer.get()
             entry = self.offer(scope, arguments["package_id"]) if current is None else current
             if entry is not None and entry["package_id"] != arguments["package_id"]:
                 return ToolCapability("denied")
-            if (entry is None or entry["resource_sha256"] != pin
-                    or not Draft202012Validator(entry["input_schema"]).is_valid(arguments["arguments"])):
+            if (entry is None or entry["resource_sha256"] != disclosed["resource_sha256"]
+                    or not Draft202012Validator(entry["input_schema"]).is_valid(arguments["arguments"])
+                    or self._turn_scope(binding, turn_id) != scope
+                    or self._get_disclosure(binding, turn_id, scope) is not saved):
                 return ToolCapability("denied")
             # The managed stdio process is not a sandbox. A live owner-approved
             # external action is still required even in full permission mode.

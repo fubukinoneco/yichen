@@ -284,7 +284,21 @@ test("edit preserves unloaded target references; save, pause and confirmed remov
   const f = await fixture();
   const projects = deferred<Awaited<ReturnType<InteractiveConversationRuntime["listProjects"]>>>();
   const sessions = deferred<Awaited<ReturnType<InteractiveConversationRuntime["listSessions"]>>>();
-  const runtime = conversation({ listProjects: () => projects.promise, listSessions: () => sessions.promise });
+  const lateTarget = deferred<InteractiveSession>();
+  const legacy = `yichen://workbench/workspace/${id(31)}/${id(32)}?agent_uid=${id(99)}`;
+  const shortId = Buffer.from(id(32), "hex").toString("base64url");
+  const short = `yichen://wb/${shortId}.${"A".repeat(16)}`;
+  const target = { project_id: id(31), session: { conversation_id: id(32) } } as InteractiveSession;
+  const resolves: string[] = [];
+  const runtime = conversation({ listProjects: () => projects.promise, listSessions: () => sessions.promise,
+    async resolveSessionLink(link, workspaceId) {
+      assert.equal(workspaceId, "workspace");
+      resolves.push(link);
+      if (link === legacy) return target;
+      if (link === short) return lateTarget.promise;
+      throw new Error("session_link_unavailable");
+    },
+  });
   let row = record(30, "原任务", "workspace", 7);
   row = { ...row, definition: { ...row.definition, target: { kind: "existing_conversation", project_id: id(31), conversation_id: id(32) },
     model_option_ref: "fixture/model-ref", timing: { kind: "calendar", frequency: "weekly", timezone: "America/New_York", local_time: "01:30", weekdays: [6, 0] } } };
@@ -318,9 +332,23 @@ test("edit preserves unloaded target references; save, pause and confirmed remov
     assert.equal(f.control("模型引用").value, "fixture/model-ref");
     await f.set("会话引用", `yichen://workbench/other/${id(31)}/${id(32)}?agent_uid=${id(99)}`);
     assert.match(f.page().textContent ?? "", /不属于当前工作区/u);
-    await f.set("项目引用", "");
-    await f.set("会话引用", `yichen://workbench/workspace/${id(31)}/${id(32)}?agent_uid=${id(99)}`);
+    await f.set("会话引用", "yichen://wb/" + "A".repeat(5000));
+    assert.match(f.page().textContent ?? "", /对话引用过长/u);
+    assert.deepEqual(resolves, []);
+    await f.set("会话引用", short.replace(/A$/u, "B"));
+    assert.match(f.page().textContent ?? "", /未能核对这个对话链接/u);
+    await f.set("会话引用", short);
+    assert.equal(f.button("保存任务").disabled, true);
+    await f.set("项目引用", id(33));
+    await act(async () => { lateTarget.resolve(target); });
+    assert.equal(f.control("项目引用").value, id(33));
+    assert.equal(f.control("会话引用").value, short);
+    await f.set("会话引用", shortId);
     assert.equal(f.control("会话引用").value, id(32));
+    await f.set("项目引用", "");
+    await f.set("会话引用", legacy);
+    assert.equal(f.control("会话引用").value, id(32));
+    assert.deepEqual(resolves, [short.replace(/A$/u, "B"), short, legacy]);
     await act(async () => { projects.resolve({ projects: [], nextCursor: null }); sessions.resolve({ sessions: [], nextCursor: null }); });
     assert.equal(f.control("项目引用").value, id(31));
     assert.equal(f.control("会话引用").value, id(32));

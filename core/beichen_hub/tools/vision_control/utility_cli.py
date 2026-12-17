@@ -7,7 +7,6 @@ from typing import Sequence
 
 from core.beichen_hub.sidecar import SidecarBootstrapError, SidecarRoots
 
-from .input_control import main as input_control_main
 from .quick_capture_cli import main as quick_capture_main
 
 
@@ -31,16 +30,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         prog="beichen-sidecar vision-control",
         allow_abbrev=False,
     )
-    parser.add_argument("utility", choices=("quick-capture", "input-control"))
+    parser.add_argument("utility", choices=("quick-capture",))
     parser.add_argument("--data-root", required=True)
     parser.add_argument("--resource-root", required=True)
     parser.add_argument("--cache-scope")
     arguments, utility_arguments = parser.parse_known_args(argv)
     try:
         roots = SidecarRoots.resolve(arguments.data_root, arguments.resource_root)
-        if arguments.utility == "input-control":
-            return input_control_main(utility_arguments)
-
         if "--cache-root" in utility_arguments:
             raise SidecarBootstrapError(UTILITY_ERROR)
         if "--output" in utility_arguments:

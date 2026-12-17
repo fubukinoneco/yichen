@@ -12,6 +12,7 @@ SKILL_NATIVE_OPERATIONS = frozenset("host.workbench.sequence.skill_" + action fo
     "offer", "check", "activate", "read", "terminal",
 ))
 SKILL_READ_DESCRIPTOR_REF = "workbench.common.sequence-skill-resource.v1"
+SKILL_MATERIAL_DESCRIPTOR_REF = "workbench.common.sequence-skill-material.v1"
 SKILL_READ_CAPABILITY = "sequence.skill.read"
 SKILL_BODY_MAX_BYTES = 64 * 1024
 SKILL_PAGE_MAX_BYTES = 4 * 1024

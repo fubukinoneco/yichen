@@ -23,6 +23,22 @@ pub const SERVER_LISTENER_DEFAULT_CAPACITY: u16 = 32;
 pub const SERVER_LISTENER_MIN_CAPACITY: u16 = 1;
 pub const SERVER_LISTENER_MAX_CAPACITY: u16 = 128;
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[cfg_attr(feature = "typescript", ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum InterconnectListenScope {
+    #[default]
+    AllInterfaces,
+    LoopbackOnly,
+}
+
+impl InterconnectListenScope {
+    pub const fn is_all_interfaces(&self) -> bool {
+        matches!(self, Self::AllInterfaces)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[cfg_attr(feature = "typescript", ts(export))]
@@ -38,6 +54,9 @@ pub struct InterconnectNetworkSettingsUpdateRequest {
     pub expected_revision: u64,
     pub personal_device_port: u16,
     pub circle_server_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typescript", ts(optional))]
+    pub listen_scope: Option<InterconnectListenScope>,
 }
 
 impl InterconnectNetworkSettingsUpdateRequest {
@@ -63,6 +82,8 @@ pub struct InterconnectNetworkSettings {
     pub revision: u64,
     pub personal_device_port: u16,
     pub circle_server_port: u16,
+    #[serde(default)]
+    pub listen_scope: InterconnectListenScope,
     pub personal_device_port_locked: bool,
     pub circle_server_port_locked: bool,
 }
@@ -1503,8 +1524,17 @@ mod tests {
             expected_revision: 1,
             personal_device_port: INTERCONNECT_DEFAULT_PERSONAL_PORT,
             circle_server_port: INTERCONNECT_DEFAULT_SERVER_PORT,
+            listen_scope: None,
         };
         request.validate().expect("valid network ports");
+        let legacy = serde_json::to_value(&request).expect("legacy request encoding");
+        assert!(legacy.get("listen_scope").is_none());
+        assert_eq!(serde_json::from_value::<InterconnectNetworkSettingsUpdateRequest>(legacy).unwrap(), request);
+        let loopback = InterconnectNetworkSettingsUpdateRequest {
+            listen_scope: Some(InterconnectListenScope::LoopbackOnly),
+            ..request.clone()
+        };
+        assert_eq!(serde_json::to_value(&loopback).unwrap()["listen_scope"], "loopback_only");
 
         let mut conflicting = request.clone();
         conflicting.circle_server_port = conflicting.personal_device_port;

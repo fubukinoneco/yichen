@@ -21,6 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 from uuid import uuid4
 
+from core.shared.official_cli_agents import OfficialCliAgents, OfficialCliError
 from core.llm_core import (
     ChatMessage,
     ContentPart,
@@ -84,6 +85,8 @@ _FETCH_BAD_PORTS = frozenset({
     6667, 6668, 6669, 6679, 6697, 10080,
 })
 _BROWSER_PORT_BIND_ATTEMPTS = 16
+_EXTERNAL_CLI_SETTINGS = "/api/llm/external-cli"
+_EXTERNAL_CLI_LOGIN = "/api/llm/external-cli/login"
 
 
 def _load_page_template() -> str:
@@ -106,7 +109,7 @@ def _load_page_template() -> str:
         (root / name).read_text(encoding="utf-8")
         for name in (
             "shared.js", "settings-primitives.js", "navigation.js", "bridges.js", "settings-leave.js", "xingshi-external-access.js", "pagination.js",
-            "status.js", "avatar-crop.js", "persona.js", "persona-runtime.js", "memes.js", "model-connection.js", "model-local-speech.js", "model.js", "search-channels.js", "qq.js", "external.js", "chat.js",
+            "status.js", "avatar-crop.js", "persona.js", "persona-runtime.js", "memes.js", "model-connection.js", "model-local-speech.js", "model-channel-editor.js", "model.js", "search-channels.js", "external-cli.js", "qq.js", "external.js", "chat.js",
             "sequence-package.js", "standard-guidance.js", "sequence-monitoring.js", "sequence.js", "table-fields.js", "formal-tables.js", "formal-table-dialogs.js", "formal-memory.js", "xingshi-manual.js", "xingshi-canvas.js",
             "automation.js", "governance.js", "diagnostics.js", "debug-controls.js",
             "appearance-theme.js", "bootstrap.js",
@@ -285,6 +288,7 @@ class NativeFrontendSettingsStore:
                 "routes": all_routes,
                 "configured_selected": None,
                 "selected": None,
+                "vision_binding_problem": "settings_unreadable",
                 "configuration_error": {
                     "code": "personality_model_route_unavailable",
                     "detail": str(exc),
@@ -448,6 +452,7 @@ class NativeFrontendAdapter:
         external_event_id: str | None = None,
         trusted_host_scope: dict[str, object] | None = None,
         decision: InteractionDecision | None = None,
+        decision_feedback: str | None = None,
         input_modality: str | None = None,
         internal_hints: list[tuple[str, str]] | None = None,
         caption_focus_span: tuple[int, int] | None = None,
@@ -458,6 +463,7 @@ class NativeFrontendAdapter:
             interaction_id=interaction_id,
             interaction_kind=interaction_kind,
             decision=decision,
+            decision_feedback=decision_feedback,
             input_modality=input_modality,
             internal_hints=internal_hints,
             caption_focus_span=caption_focus_span,
@@ -507,6 +513,9 @@ class NativePseudoFrontend:
         self.port = port
         self.access_token = access_token or secrets.token_hex(32)
         self.embedded = embedded
+        self._official_cli_agents = (
+            getattr(application, "official_cli_agents", None) or OfficialCliAgents(application.project_root)
+        )
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._napcat_settings_update_lock = threading.RLock()
@@ -654,6 +663,11 @@ class NativePseudoFrontend:
         except LocalModelManagementError as exc:
             self._json(handler, {"error": exc.code, "message": str(exc)},
                        HTTPStatus.FORBIDDEN if exc.forbidden else HTTPStatus.BAD_REQUEST)
+        except OfficialCliError as exc:
+            status = (HTTPStatus.FORBIDDEN if exc.code == "external_cli_local_desktop_required"
+                      else HTTPStatus.CONFLICT if exc.code in {"external_cli_settings_conflict", "external_cli_busy"}
+                      else HTTPStatus.BAD_REQUEST)
+            self._json(handler, {"error": exc.code}, status)
         except MemeLibraryError as exc:
             status = (
                 HTTPStatus.CONFLICT
@@ -802,6 +816,9 @@ class NativePseudoFrontend:
 
     def _handle_get(self, handler: BaseHTTPRequestHandler) -> None:
         parsed = urlparse(handler.path)
+        if parsed.path == _EXTERNAL_CLI_SETTINGS:
+            self._require_official_cli_settings(handler, parsed.query)
+            return self._json(handler, self._official_cli_agents.snapshot())
         if parsed.path in {"/api/memes", "/api/memes/image", "/api/memes/export"}:
             require_local_desktop(self.host, handler.client_address[0], handler.headers)
             query = parse_qs(parsed.query, keep_blank_values=True)
@@ -1117,8 +1134,24 @@ class NativePseudoFrontend:
             return self._html(handler, self._page(parsed.path))
         self._json(handler, {"error": "not_found"}, HTTPStatus.NOT_FOUND)
 
+    def _require_official_cli_settings(self, handler: BaseHTTPRequestHandler, query: str) -> None:
+        if not self.embedded:
+            raise OfficialCliError("external_cli_local_desktop_required")
+        require_local_desktop(self.host, handler.client_address[0], handler.headers)
+        if query:
+            raise OfficialCliError("external_cli_invalid_settings")
+
     def _handle_post(self, handler: BaseHTTPRequestHandler) -> None:
         parsed = urlparse(handler.path)
+        if parsed.path in {_EXTERNAL_CLI_SETTINGS, _EXTERNAL_CLI_LOGIN}:
+            self._require_official_cli_settings(handler, parsed.query)
+            payload = self._read_json(handler, max_bytes=4096)
+            if parsed.path == _EXTERNAL_CLI_SETTINGS:
+                return self._json(handler, self._official_cli_agents.save(payload))
+            if payload.keys() != {"cli_id"}:
+                raise OfficialCliError("external_cli_invalid_settings")
+            self._official_cli_agents.launch_login(payload["cli_id"])
+            return self._json(handler, {"login_window_started": True})
         limit = 32 * 1024 * 1024
         if parsed.path == "/api/llm/models/test":
             require_local_desktop(self.host, handler.client_address[0], handler.headers)

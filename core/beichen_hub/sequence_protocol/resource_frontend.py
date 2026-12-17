@@ -11,6 +11,8 @@ from ..capabilities.tool_package_contracts import ToolBindingKind
 from ..capabilities.tool_package_storage import load_tool_candidate
 from ..contracts import CapabilityDefinition, CapabilityExposureMode, ControlMode, ProtocolInterfaceKind, canonical_json_hash
 from .caller_access import CallerAccessTarget
+from core.shared.note_skill_contract import NOTE_SKILL_ID
+from core.shared.project_bound_skill_wire import bound_skill_package
 from core.shared.sequence_skill_wire import OfficialSkillMaterialPin
 from core.shared.workbench_control_wire import WORKBENCH_CONTROL_GUIDE_ID
 from .external_contract import CHART_DESIGN_ID, MEDIA_PLAN_ID
@@ -110,6 +112,8 @@ class NativeSequenceResources:
         def tool(item) -> bool:
             if not item.enabled or not item.llm_callable or item.exposure_mode == CapabilityExposureMode.INTERNAL:
                 return False
+            if bound_skill_package(item.capability_id):
+                return False  # Listing these without the project would make an unscoped material surface.
             if caller == "workbench":
                 if item.capability_id in _WORKBENCH_CHART_TOOLS:
                     # These are outputs of the original fixed chart port, not
@@ -141,7 +145,8 @@ class NativeSequenceResources:
 
         def summary(item) -> bool:
             identifier = item.protocol_id
-            if caller == "workbench" and identifier not in {CHART_DESIGN_ID, MEDIA_PLAN_ID, WORKBENCH_CONTROL_GUIDE_ID}:
+            if caller == "workbench" and identifier not in {
+                    CHART_DESIGN_ID, MEDIA_PLAN_ID, NOTE_SKILL_ID, WORKBENCH_CONTROL_GUIDE_ID}:
                 return False
             if (identifier in checking or len(checking) >= 16
                     or not all(allowed(kind, identifier) for kind in ("skill", "ability"))):

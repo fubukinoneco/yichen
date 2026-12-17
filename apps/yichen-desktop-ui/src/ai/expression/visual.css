@@ -1,0 +1,411 @@
+.yc-expression-visual {
+  --yc-chart-teal: light-dark(#268377, #66c2b1);
+  --yc-chart-red: light-dark(#bd6658, #ee947f);
+  --yc-chart-blue: light-dark(#507eb5, #8aafe0);
+  --yc-chart-violet: light-dark(#8069ab, #bf9ddd);
+  --yc-chart-amber: light-dark(#a77534, #e6b46c);
+  --yc-chart-green: light-dark(#587f52, #9bc487);
+  --yc-chart-rose: light-dark(#ae6382, #e296b6);
+  --yc-chart-slate: light-dark(#647783, #a0b5c6);
+  --yc-chart-indigo: light-dark(#5d65a0, #a4a9eb);
+  --yc-chart-gold: light-dark(#8b782b, #d9c56f);
+  --yc-chart-jade: light-dark(#3c8568, #81cca0);
+  --yc-chart-plum: light-dark(#955c91, #d191cc);
+  --yc-chart-paper: var(--color-surface-content, Canvas);
+  --yc-chart-ink: var(--color-text-primary, CanvasText);
+  --yc-chart-muted: color-mix(in srgb, var(--yc-chart-ink) 69%, var(--yc-chart-paper));
+  --yc-chart-grid: color-mix(in srgb, var(--yc-chart-ink) 13%, var(--yc-chart-paper));
+  --yc-chart-baseline: color-mix(in srgb, var(--yc-chart-ink) 36%, var(--yc-chart-paper));
+  --yc-chart-selection: color-mix(in srgb, var(--yc-chart-ink) 7%, var(--yc-chart-paper));
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  font-size: 0.94em;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.yc-expression-visual:not([data-visual="drawing"]) { inline-size: 38rem; }
+.yc-expression[data-expanded="true"] .yc-expression-visual:not([data-visual="drawing"]) { inline-size: min(100%, 64rem); }
+
+.yc-expression-visual__tools, .yc-expression-visual__filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  margin-block-end: 10px;
+}
+
+.yc-expression-visual :is(.yc-expression-visual__tools, .yc-expression-visual__filter) button {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  inline-size: 30px;
+  block-size: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.yc-expression-visual :is(.yc-expression-visual__tools, .yc-expression-visual__filter) button:is(:hover, :focus-visible):not(:disabled) {
+  color: var(--color-text-primary);
+  background: var(--color-surface-control-hover);
+}
+
+.yc-expression-visual__tools button:disabled { opacity: 0.55; cursor: default; }
+.yc-expression-visual :is(button, input):focus-visible { outline: 2px solid var(--color-accent-focus); outline-offset: 1px; }
+.yc-expression-visual[tabindex]:focus-visible { outline: 2px solid var(--color-accent-focus); outline-offset: -2px; border-radius: 7px; }
+
+.yc-expression-visual__search {
+  display: inline-flex;
+  flex: 1 1 10.5rem;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: min(6rem, 100%);
+  max-inline-size: 100%;
+  block-size: 32px;
+  padding-inline-start: 9px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+  background: var(--color-surface-input);
+  color: var(--color-text-secondary);
+}
+
+.yc-expression-visual__search svg { flex: none; }
+.yc-expression-visual__search input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  align-self: stretch;
+  border: 0;
+  border-radius: 3px;
+  padding: 0 5px 0 0;
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+}
+
+.yc-expression-visual__search input::placeholder { color: var(--color-text-secondary); }
+.yc-expression-visual__count, .yc-expression-visual__time {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.yc-expression-visual :is(.yc-expression-visual__plane, .yc-expression-visual__pie-layout, .yc-expression-visual__table) {
+  box-sizing: border-box;
+  border-radius: 7px;
+  background: var(--yc-chart-paper);
+  color: var(--yc-chart-ink);
+}
+
+.yc-expression-visual__plane {
+  display: grid;
+  grid-template:
+    ". y-name" auto
+    "y-ticks plot" 11.25rem
+    ". x-ticks" 1.5rem
+    ". x-name" auto / minmax(0, 5.75ch) minmax(0, 1fr);
+  column-gap: 8px;
+  min-inline-size: 0;
+  padding: 12px 14px 9px 5px;
+}
+
+.yc-expression-visual__plane:has([data-categorical="true"]) { grid-template-rows: auto 11.25rem 2.25rem auto; }
+.yc-expression-visual__plot-head {
+  grid-area: y-name;
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  min-inline-size: 0;
+  block-size: 1.4rem;
+}
+.yc-expression-visual__y-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.yc-expression-visual__x-name { grid-area: x-name; justify-self: end; }
+.yc-expression-visual__x-name, .yc-expression-visual__y-name {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  color: var(--yc-chart-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.yc-expression-visual__y-ticks, .yc-expression-visual__x-ticks, .yc-expression-visual__values {
+  position: relative;
+  min-inline-size: 0;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.yc-expression-visual__y-ticks { grid-area: y-ticks; color: var(--yc-chart-muted); }
+.yc-expression-visual__x-ticks { grid-area: x-ticks; }
+.yc-expression-visual__values { grid-area: plot; pointer-events: none; }
+.yc-expression-visual__values > span, .yc-expression-visual__y-ticks > span, .yc-expression-visual__x-ticks > span {
+  position: absolute;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.yc-expression-visual__y-ticks > span {
+  inset-inline: 0;
+  text-align: end;
+  transform: translateY(-50%);
+}
+
+.yc-expression-visual__x-ticks > span {
+  top: 7px;
+  max-inline-size: 20%;
+  text-align: center;
+  transform: translateX(-50%);
+}
+
+.yc-expression-visual__x-ticks[data-categorical="true"] > span {
+  display: -webkit-box;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.yc-expression-visual__x-ticks > span[data-edge] { max-inline-size: 13%; }
+.yc-expression-visual__x-ticks > span[data-edge="start"] { text-align: start; transform: none; }
+.yc-expression-visual__x-ticks > span[data-edge="end"] { text-align: end; transform: translateX(-100%); }
+
+.yc-expression-visual__values > span { font-weight: 650; text-align: center; transform: translate(-50%, calc(-100% - 5px)); }
+.yc-expression-visual__values > span[data-below="true"] { transform: translate(-50%, 5px); }
+
+.yc-expression-visual__plot {
+  grid-area: plot;
+  display: block;
+  box-sizing: border-box;
+  inline-size: 100%;
+  block-size: 100%;
+  overflow: hidden;
+}
+
+.yc-expression-visual__grid line {
+  stroke: var(--yc-chart-grid);
+  vector-effect: non-scaling-stroke;
+}
+
+.yc-expression-visual__grid .yc-expression-visual__axis { stroke: var(--yc-chart-baseline); }
+.yc-expression-visual__cursor {
+  stroke: var(--yc-chart-baseline);
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+
+.yc-expression-visual__curve {
+  fill: none;
+  stroke: var(--yc-chart-tone, var(--yc-chart-teal));
+  stroke-width: 2.25px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.yc-expression-visual__mark { cursor: pointer; }
+.yc-expression-visual__mark > [data-plot-mark], .yc-expression-visual__dot {
+  fill: var(--yc-chart-tone, var(--yc-chart-teal));
+  vector-effect: non-scaling-stroke;
+}
+
+.yc-expression-visual__plot circle[data-plot-mark], .yc-expression-visual__dot {
+  stroke: var(--yc-chart-paper);
+  stroke-width: 1.4px;
+}
+
+.yc-expression-visual__mark-hit { fill: transparent; stroke: none; }
+.yc-expression-visual__bar-band {
+  fill: var(--yc-chart-tone);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.yc-expression-visual__mark:is(:hover, :focus-visible) > .yc-expression-visual__bar-band { opacity: 0.09; }
+.yc-expression-visual__mark[aria-pressed="true"] > .yc-expression-visual__bar-band { opacity: 0.16; }
+.yc-expression-visual__mark:is(:hover, :focus-visible) > [data-plot-mark] {
+  stroke: color-mix(in srgb, var(--yc-chart-tone) 46%, var(--yc-chart-ink));
+  stroke-width: 2px;
+}
+
+.yc-expression-visual__mark[aria-pressed="true"] > [data-plot-mark],
+.yc-expression-visual__mark:focus-visible > [data-plot-mark] { stroke: var(--yc-chart-ink); stroke-width: 2px; }
+.yc-expression-visual__mark:focus-visible { outline: none; }
+.yc-expression-visual__pie-layout {
+  display: flex;
+  position: relative;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px 16px;
+  min-inline-size: 0;
+  padding: 24px 12px 9px;
+}
+
+.yc-expression-visual__pie {
+  display: block;
+  flex: 0 1 11rem;
+  inline-size: 11rem;
+  max-inline-size: 100%;
+  block-size: auto;
+  aspect-ratio: 1;
+}
+
+.yc-expression-visual__pie-base { fill: var(--yc-chart-selection); }
+.yc-expression-visual__pie .yc-expression-visual__mark:not(:is(:hover, :focus-visible, [aria-pressed="true"])) > [data-plot-mark] {
+  stroke: var(--yc-chart-paper);
+  stroke-width: 1.5px;
+}
+
+.yc-expression-visual__pie text {
+  fill: #fff;
+  stroke: #202c33;
+  stroke-width: 2px;
+  paint-order: stroke fill;
+  font-size: 15px;
+  font-weight: 700;
+  dominant-baseline: central;
+  text-anchor: middle;
+  pointer-events: none;
+}
+
+.yc-expression-visual ol.yc-expression-visual__pie-key {
+  display: grid;
+  flex: 1 1 9rem;
+  gap: 2px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.yc-expression-visual__pie-key > li {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.yc-expression-visual__pie-key > li > :last-child { color: var(--yc-chart-muted); font-weight: 600; }
+.yc-expression-visual__pie-key > li[data-row-selected="true"] { background: var(--yc-chart-selection); }
+
+.yc-expression-visual__swatch {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1.25rem;
+  block-size: 1.25rem;
+  border-radius: 3px;
+  background: var(--yc-chart-tone);
+  color: #fff;
+  text-shadow: 0 0 2px #17242b, 0 1px 1px #17242b;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.yc-expression-visual__table {
+  max-inline-size: 100%;
+  max-block-size: 17rem;
+  overflow: auto;
+}
+
+.yc-expression-visual__table table { inline-size: 100%; border-collapse: collapse; }
+.yc-expression-visual__table :is(td, th) {
+  padding: 6px 10px;
+  border-block-end: 1px solid var(--yc-chart-grid);
+  text-align: start;
+  vertical-align: top;
+}
+
+.yc-expression-visual__table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--yc-chart-selection);
+  color: var(--yc-chart-muted);
+  font-size: 12px;
+}
+
+.yc-expression-visual__table tbody :is(td, th) { font-weight: 400; }
+.yc-expression-visual__table :is(thead th:not(:first-child), tbody td) { text-align: end; font-variant-numeric: tabular-nums; }
+.yc-expression-visual__table tbody tr:last-child > * { border-block-end: 0; }
+.yc-expression-visual__table tbody tr:is(:hover, [data-row-selected="true"]) { background: var(--yc-chart-selection); }
+
+.yc-expression-visual__key-dot, .yc-expression-visual__readout:not(:empty)::before {
+  display: inline-block;
+  inline-size: 7px;
+  block-size: 7px;
+  margin-inline-end: 7px;
+  border-radius: 50%;
+  background: var(--yc-chart-tone);
+}
+
+.yc-expression-visual__count { opacity: 0.75; }
+.yc-expression-visual__readout {
+  min-inline-size: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.yc-expression-visual__readout:not(:empty)::before { content: ""; }
+.yc-expression-visual__pie-layout > .yc-expression-visual__readout {
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-end: 12px;
+  max-inline-size: calc(100% - 24px);
+}
+
+.yc-expression-visual__empty {
+  display: block;
+  min-block-size: 1.55em;
+  padding: 12px 10px;
+}
+
+.yc-expression-visual__formula {
+  font-family: ui-monospace, Consolas, monospace;
+  line-height: 1.5;
+}
+
+.yc-expression-visual__on-axis {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 28px;
+  margin-block-start: 5px;
+}
+
+.yc-expression-visual input[type="range"] {
+  flex: 1 1 5.5rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  margin: 0;
+  accent-color: var(--color-accent-text);
+}
+
+.yc-expression-visual__drawing {
+  display: block;
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-block-size: 22rem;
+  block-size: auto;
+  overflow: hidden;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-content);
+}
+
+.yc-expression-visual__transport { margin: 6px 0 0; }
+.yc-expression-visual__transport button {
+  border-color: var(--color-border-subtle);
+  background: var(--color-surface-control);
+}
+
+.yc-expression-visual__time { min-inline-size: 7.5ch; text-align: end; }

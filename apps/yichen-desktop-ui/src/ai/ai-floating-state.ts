@@ -13,6 +13,7 @@ import {
   type WindowViewport,
 } from "../windows/window-state.js";
 import { containsInteractionQuestion, interactionQuestionText } from "./conversation-interaction-text.js";
+import type { NativeVisibleText } from "./native-conversation-visible-text.js";
 
 export const AI_FLOATING_MIN_WIDTH = 360;
 export const AI_FLOATING_MIN_HEIGHT = 320;
@@ -55,6 +56,7 @@ export type AiFloatingState = Readonly<{
   viewport: WindowViewport;
   draft: string;
   pendingAttachments: ReadonlyArray<AiConversationAttachment>;
+  restoredAttachmentIds: ReadonlyArray<string>;
   stagingAttachments: boolean;
   dropActive: boolean;
   messages: ReadonlyArray<AiConversationMessage>;
@@ -82,6 +84,7 @@ export type AiFloatingState = Readonly<{
   activeSessionId: string | null;
   messagesCursor: number | null;
   historyLoading: boolean;
+  historyRetryCode: string | null;
   progressItems: ReadonlyArray<AiConversationProgress>;
   pendingInteraction: AiConversationInteraction | null;
   interactionResponseRequestId: string | null;
@@ -125,10 +128,15 @@ export type AiConversationInteraction = Readonly<{
   kind: "input" | "confirmation";
   prompt: string;
   subject: string | null;
+  options?: ReadonlyArray<string>;
   expectedFormat: Readonly<Record<string, unknown>> | null;
   expiresAtUnixMs: number | null;
   metadata: Readonly<Record<string, unknown>>;
 }>;
+
+export type AiConversationInteractionTarget = Pick<AiConversationInteraction, "runId" | "interactionId">;
+
+export const AI_INTERACTION_FEEDBACK_MAX_LENGTH = 1024;
 
 type AiRequestInteraction = Readonly<{
   requestId: string;
@@ -156,6 +164,7 @@ export type AiConversationMessage = Readonly<{
   role: "user" | "assistant" | "system";
   blocks: ReadonlyArray<AiConversationBlock>;
   attachments: ReadonlyArray<AiConversationAttachment>;
+  nativePublicBody?: true;
   createdAtUnixMs?: number;
   errorCode?: string | null;
 }>;
@@ -168,11 +177,12 @@ export type AiFloatingAction =
   | Readonly<{ type: "ai.resize"; rect: WindowRect }>
   | Readonly<{ type: "ai.viewport_changed"; viewport: WindowViewport }>
   | Readonly<{ type: "ai.draft_changed"; value: string }>
+  | Readonly<{ type: "ai.expression_follow_up"; scope: string; sessionId: string; summary: string }>
   | Readonly<{ type: "ai.drop_active_changed"; active: boolean }>
   | Readonly<{ type: "ai.history_scope_changed"; scope: string | null }>
   | Readonly<{ type: "ai.current_page_info_changed"; enabled: boolean }>
   | Readonly<{ type: "ai.interaction_clock_changed"; nowUnixMs: number }>
-  | Readonly<{ type: "ai.history_loading" }>
+  | Readonly<{ type: "ai.history_loading"; retryCode?: string }>
   | Readonly<{
       type: "ai.history_sessions_loaded";
       conversations: ReadonlyArray<AiConversationSummary>;
@@ -266,6 +276,7 @@ export const initialAiFloatingState: AiFloatingState = {
   viewport: { width: 960, height: 640 },
   draft: "",
   pendingAttachments: [],
+  restoredAttachmentIds: [],
   stagingAttachments: false,
   dropActive: false,
   messages: [],
@@ -288,6 +299,7 @@ export const initialAiFloatingState: AiFloatingState = {
   activeSessionId: null,
   messagesCursor: null,
   historyLoading: false,
+  historyRetryCode: null,
   progressItems: [],
   pendingInteraction: null,
   interactionResponseRequestId: null,
@@ -377,6 +389,15 @@ function reduceAiFloatingAction(
     }
     case "ai.draft_changed":
       return { ...state, draft: action.value, errorCode: null };
+    case "ai.expression_follow_up": {
+      if (state.historyScope !== action.scope || state.activeSessionId !== action.sessionId ||
+          state.conversationView !== "conversation" || state.pendingInteraction !== null ||
+          state.interactionResponseRequestId !== null) return state;
+      const summary = action.summary.trim();
+      if (summary === "") return state;
+      const separator = state.draft === "" || state.draft.endsWith("\n\n") ? "" : state.draft.endsWith("\n") ? "\n" : "\n\n";
+      return { ...state, draft: state.draft + separator + summary };
+    }
     case "ai.drop_active_changed":
       return state.dropActive === action.active
         ? state
@@ -400,6 +421,7 @@ function reduceAiFloatingAction(
         requestInteractions: [],
         resumedInteractionKeys: [],
         historyLoading: false,
+        historyRetryCode: null,
         activeRequestId: null,
         lastRequestId: null,
         pendingRequestIds: [],
@@ -407,6 +429,7 @@ function reduceAiFloatingAction(
         statusText: null,
         errorCode: null,
         pendingAttachments: [],
+        restoredAttachmentIds: [],
         stagingAttachments: false,
         dropActive: false,
       };
@@ -428,7 +451,12 @@ function reduceAiFloatingAction(
       return changed ? { ...state, requestInteractions } : state;
     }
     case "ai.history_loading":
-      return { ...state, historyLoading: true, errorCode: null };
+      return {
+        ...state,
+        historyLoading: true,
+        historyRetryCode: action.retryCode ?? null,
+        errorCode: action.retryCode ? state.errorCode : null,
+      };
     case "ai.history_sessions_loaded":
       return {
         ...state,
@@ -440,6 +468,7 @@ function reduceAiFloatingAction(
           : action.conversations,
         conversationsCursor: action.nextCursor,
         historyLoading: false,
+        historyRetryCode: null,
         errorCode: null,
       };
     case "ai.history_session_opened":
@@ -458,6 +487,7 @@ function reduceAiFloatingAction(
         resumedInteractionKeys: [],
         lastRequestId: null,
         historyLoading: true,
+        historyRetryCode: null,
         pendingAutoPlayAudioAttachmentIds: [],
         errorCode: null,
       };
@@ -477,6 +507,7 @@ function reduceAiFloatingAction(
             : action.messages,
         messagesCursor: action.nextCursor,
         historyLoading: false,
+        historyRetryCode: null,
         pendingAutoPlayAudioAttachmentIds: [],
         errorCode: null,
       };
@@ -518,6 +549,8 @@ function reduceAiFloatingAction(
         ...state,
         conversationView: "list",
         activeSessionId: null,
+        historyLoading: false,
+        historyRetryCode: null,
         messages: [],
         appliedConversationUpdates: [],
         messagesCursor: null,
@@ -535,6 +568,7 @@ function reduceAiFloatingAction(
       return {
         ...state,
         historyLoading: false,
+        historyRetryCode: null,
         errorCode: action.code,
         errorRequestId: null,
       };
@@ -542,6 +576,7 @@ function reduceAiFloatingAction(
       return {
         ...state,
         pendingAttachments: [],
+        restoredAttachmentIds: [],
         stagingAttachments: false,
         dropActive: false,
         activeRequestId: null,
@@ -601,6 +636,9 @@ function reduceAiFloatingAction(
         pendingAttachments: state.pendingAttachments.filter(
           (attachment) => attachment.attachmentId !== action.attachmentId,
         ),
+        restoredAttachmentIds: state.restoredAttachmentIds.filter(
+          (id) => id !== action.attachmentId,
+        ),
       };
     case "ai.audio_autoplay_consumed":
       return {
@@ -628,6 +666,7 @@ function reduceAiFloatingAction(
         activeSessionId: action.sessionId,
         draft: action.preserveComposer ? state.draft : "",
         pendingAttachments: action.preserveComposer ? state.pendingAttachments : [],
+        restoredAttachmentIds: action.preserveComposer ? state.restoredAttachmentIds : [],
         messages: [
           ...state.messages,
           {
@@ -740,7 +779,7 @@ function reduceTerminalDelivery(
     reconstructed = reduceConversationUpdate(reconstructed, update);
   }
   const reconciled = reconcileTerminalUpdates(state, delivery, reconstructed);
-  const messages = reconciled.messages;
+  const messages = confirmNativePublicBody(reconciled.messages, reconstructed.messages, delivery);
   const mayChangeForeground = requestMayChangeForeground(state, requestId);
   let requestInteractions = state.requestInteractions;
   let resumedInteractionKeys = state.resumedInteractionKeys;
@@ -833,6 +872,44 @@ function reduceTerminalDelivery(
       ? state.terminalDeliveryAckIds
       : [...state.terminalDeliveryAckIds, requestId],
   };
+}
+
+function confirmNativePublicBody(
+  messages: ReadonlyArray<AiConversationMessage>,
+  reconstructed: ReadonlyArray<AiConversationMessage>,
+  delivery: BeichenConversationTerminalDelivery,
+): ReadonlyArray<AiConversationMessage> {
+  const terminal = delivery.updates.at(-1);
+  if (terminal?.kind !== "completed" || terminal.completion_reason != null) return messages;
+  let sequence = -1;
+  for (const update of delivery.updates) {
+    if (update.request_id !== delivery.delivery_id || update.kind === "interaction" ||
+        update.kind === "failed" || update.kind === "cancelled") return messages;
+    if (update.sidecar_sequence === null) {
+      if (update.kind === "delta") return messages;
+    } else {
+      if (update.sidecar_sequence <= sequence) return messages;
+      sequence = update.sidecar_sequence;
+    }
+  }
+
+  const isReply = (message: AiConversationMessage) =>
+    message.requestId === delivery.delivery_id && message.role === "assistant" && message.errorCode == null;
+  const orderedBody = (rows: ReadonlyArray<AiConversationMessage>) => rows.filter(isReply).flatMap((message) =>
+    message.blocks.filter((block) => block.kind === "text" || block.kind === "attachment"));
+  const expected = orderedBody(reconstructed);
+  const actual = orderedBody(messages);
+  // The terminal receipt, not the live delta event, establishes the complete public body.
+  // Ignore debug/progress differences but never compare joined fragments as one text block.
+  if (actual.length !== expected.length || !actual.some((block) => block.kind === "text") ||
+      !actual.every((block, index) => {
+        const other = expected[index];
+        return block.kind === "text"
+          ? other?.kind === "text" && block.text === other.text
+          : other?.kind === "attachment" && block.attachment.attachmentId === other.attachment.attachmentId;
+      })) return messages;
+  return messages.map((message) => isReply(message) && message.nativePublicBody !== true &&
+    message.blocks.some((block) => block.kind === "text") ? { ...message, nativePublicBody: true } : message);
 }
 
 function reconcileTerminalUpdates(
@@ -1057,15 +1134,17 @@ function restoreRejectedSubmission(
   const rejected = state.messages.find(
     (message) => message.id === userMessageId,
   );
+  const restored = !action.preserveComposer && mayChangeForeground ? rejected?.attachments ?? [] : [];
   return {
     ...state,
     draft:
       !action.preserveComposer && mayChangeForeground && rejected !== undefined
         ? messageText(rejected)
         : state.draft,
-    pendingAttachments: !action.preserveComposer && mayChangeForeground
-      ? mergeAttachments(state.pendingAttachments, rejected?.attachments ?? [])
-      : state.pendingAttachments,
+    pendingAttachments: restored.length === 0 ? state.pendingAttachments : mergeAttachments(state.pendingAttachments, restored),
+    restoredAttachmentIds: restored.length === 0 ? state.restoredAttachmentIds : [
+      ...new Set([...state.restoredAttachmentIds, ...restored.map((attachment) => attachment.attachmentId)]),
+    ],
     messages: (mayChangeForeground || action.silent
       ? state
       : setRequestError(state, action.requestId, action.code)
@@ -1645,6 +1724,7 @@ function normalizeWireInteraction(
     return null;
   }
   const interaction = value as Record<string, unknown>;
+  const { options } = interaction;
   if (
     typeof interaction.run_id !== "string" ||
     interaction.run_id.length === 0 ||
@@ -1655,6 +1735,11 @@ function normalizeWireInteraction(
     interaction.prompt.length === 0 ||
     (interaction.subject !== undefined &&
       typeof interaction.subject !== "string") ||
+    (options !== undefined &&
+      (!Array.isArray(options) ||
+        (interaction.kind !== "input" && options.length !== 0) ||
+        options.length > 3 ||
+        options.some((option) => typeof option !== "string" || !option.trim() || Array.from(option).length > 240))) ||
     typeof interaction.metadata !== "object" ||
     interaction.metadata === null ||
     Array.isArray(interaction.metadata) ||
@@ -1677,6 +1762,7 @@ function normalizeWireInteraction(
     prompt: interaction.prompt,
     subject:
       typeof interaction.subject === "string" ? interaction.subject : null,
+    ...(Array.isArray(options) ? { options } : {}),
     expectedFormat:
       interaction.expected_format === undefined ||
       interaction.expected_format === null
@@ -1721,10 +1807,10 @@ function appendAssistantText(
     ...appendAssistantFragment(
       state,
       requestId,
-      (message) => ({
-        ...message,
-        blocks: appendTextBlock(message.blocks, text),
-      }),
+      (message) => {
+        const { nativePublicBody: _previouslyConfirmed, ...source } = message;
+        return { ...source, blocks: appendTextBlock(source.blocks, text) };
+      },
       createdAtUnixMs,
     ),
     statusText,
@@ -1844,6 +1930,46 @@ function appendAssistantFragment(
       }),
     ],
   };
+}
+
+// This projection belongs to the painter only. The transcript, interaction
+// state, copy actions, and terminal reconciliation never consume these rows.
+export function projectNativeVisibleText(state: AiFloatingState, snapshot: NativeVisibleText | null): Readonly<{
+  messages: ReadonlyArray<AiConversationMessage>;
+  messageId: string;
+  textOrdinal: number;
+}> | null {
+  if (snapshot === null || snapshot.text.trim() === "") return null;
+  const requestId = snapshot.request_id;
+  // Native response delivery prefixes a later public response with a blank
+  // line. Apply the same framing to its provisional body for reconciliation.
+  const preview = snapshot.prior_text_utf16 === 0 ? snapshot.text : `\n\n${snapshot.text}`;
+  const replies = state.messages.filter((message) => message.role === "assistant" && message.requestId === requestId);
+  const body = replies.map(messageText).join("");
+  const last = replies.at(-1);
+  if (last?.errorCode != null || state.requestInteractions.some((item) => item.requestId === requestId)) return null;
+
+  if (body.length === snapshot.prior_text_utf16 && state.activeRequestId === requestId &&
+      state.pendingRequestIds.includes(requestId)) {
+    const projected = appendAssistantFragment(state, requestId, (message) => ({
+      ...message,
+      blocks: appendTextBlock(message.blocks, preview),
+    }));
+    const row = projected.messages.at(-1)!;
+    return { messages: projected.messages, messageId: row.id, textOrdinal: textBlockCount(row) - 1 };
+  }
+
+  // Canonical bytes already replaced the draft; do not draw them twice. If
+  // the prefix agrees, preserve the same read-only widget until the inbox
+  // receipt enables final controls, without adding even one unconfirmed byte.
+  if (last === undefined || last.nativePublicBody === true ||
+      !body.slice(snapshot.prior_text_utf16).startsWith(preview) ||
+      !last.blocks.filter((block) => block.kind === "text").at(-1)?.text.includes(preview)) return null;
+  return { messages: state.messages, messageId: last.id, textOrdinal: textBlockCount(last) - 1 };
+}
+
+function textBlockCount(message: AiConversationMessage): number {
+  return message.blocks.filter((block) => block.kind === "text").length;
 }
 
 function mergeAttachments(
@@ -2178,6 +2304,21 @@ function upsertProgressBlock(
       index === existing ? { kind: "progress", progress: item } : block,
     ),
   };
+}
+
+export function isWholeNativeHistoryBody(
+  role: AiConversationMessage["role"],
+  text: string,
+  orderedBlockCount: number,
+  blocks: ReadonlyArray<AiConversationBlock>,
+  progress: ReadonlyArray<AiConversationProgress>,
+): boolean {
+  // Native pages contain whole rows. Do not use the legacy text-only fallback
+  // or a projection which had to omit malformed or missing ordered blocks.
+  const failedThinking = (item: AiConversationProgress) => item.kind === "thinking" && item.state === "failed";
+  return role === "assistant" && orderedBlockCount > 0 && orderedBlockCount === blocks.length && text !== "" &&
+    !progress.some(failedThinking) && !blocks.some((block) => block.kind === "progress" && failedThinking(block.progress)) &&
+    blocks.map((block) => block.kind === "text" ? block.text : "").join("") === text;
 }
 
 export function normalizeConversationBlocks(

@@ -1,3 +1,5 @@
+const SOURCE_TEST_BUILTIN_ID: &str = "yichen.research_reader";
+
 fn metadata_source_record(
     person_id: &str,
     workspace_id: &str,
@@ -37,7 +39,7 @@ fn metadata_sources_pending_survive_builtin_save_without_reloading_runtime_or_co
     let fixture = PersistentHostFixture::new();
     let person_id = persistent_person('a');
     let seed = fixture.host();
-    let builtin = create_instance_for(&seed, "yichen.reader", &person_id);
+    let builtin = create_instance_for(&seed, SOURCE_TEST_BUILTIN_ID, &person_id);
     let deferred = metadata_source_record(
         &person_id,
         "workspace-01",
@@ -92,7 +94,7 @@ fn metadata_sources_pending_survive_builtin_save_without_reloading_runtime_or_co
         .commands
         .enqueue(
             &builtin.component_id,
-            "yichen.reader.content.test",
+            &format!("{}.content.test", builtin.component_id),
             &builtin.instance_id,
             revision,
             serde_json::json!({"kind":"metadata-preservation"}),
@@ -177,7 +179,7 @@ fn metadata_sources_pending_survive_builtin_save_without_reloading_runtime_or_co
 #[test]
 fn metadata_sources_unavailable_do_not_classify_known_builtins_as_failed() {
     let host = DesktopComponentState::new().unwrap();
-    let author = host.authors.manifest("yichen.reader").unwrap();
+    let author = host.authors.manifest(SOURCE_TEST_BUILTIN_ID).unwrap();
     let mut known = metadata_source_record(
         "source-person",
         "source-workspace",
@@ -494,7 +496,7 @@ fn metadata_sources_union_conflict_and_capacity_failure_do_not_prune_old_records
         COMPONENT_INSTANCE_CREATE_COMMAND,
         ComponentInstanceCreateRequest {
             catalog: host.catalog_snapshot().unwrap().catalog,
-            component_id: "yichen.reader".into(),
+            component_id: SOURCE_TEST_BUILTIN_ID.into(),
         },
     )
     .unwrap();
@@ -536,7 +538,7 @@ fn metadata_sources_write_protection_keeps_original_future_and_recovery_files() 
     let fixture = PersistentHostFixture::new();
     let person_id = persistent_person('c');
     let seed = fixture.host();
-    let builtin = create_instance_for(&seed, "yichen.reader", &person_id);
+    let builtin = create_instance_for(&seed, SOURCE_TEST_BUILTIN_ID, &person_id);
     let deferred = metadata_source_record(
         &person_id,
         "workspace-01",

@@ -144,6 +144,7 @@ struct FormalSession {
     // Kept only for the authenticated process lifetime so interconnect requests can be rooted in
     // the formal person identity. Dropping the session drops the signing key material.
     root_identity: UnlockedFormalIdentity,
+    formal_package_fingerprint: [u8; 32],
     identity: PersonIdentity,
     device: RegisteredDevice,
     profile: IdentityLocalProfile,
@@ -562,6 +563,43 @@ impl DesktopIdentityState {
         self.with_current_interconnect_scope(scope, |_| Ok(()))
     }
 
+    pub(crate) fn read_formal_identity_export(
+        &self,
+        scope: &AuthenticatedInterconnectScope,
+    ) -> Result<Vec<u8>, &'static str> {
+        let (source, fingerprint) = {
+            let session = self.session()?;
+            let active = session
+                .as_ref()
+                .filter(|active| session_matches_interconnect_scope(active, scope))
+                .ok_or("remote.request_context_changed")?;
+            (
+                active
+                    .profile
+                    .paths()
+                    .identity_directory()
+                    .join(FORMAL_IDENTITY_PACKAGE_FILE),
+                active.formal_package_fingerprint,
+            )
+        };
+        let metadata =
+            fs::symlink_metadata(&source).map_err(|_| "identity.package_storage_unavailable")?;
+        if !metadata.is_file() || !source.canonicalize().is_ok_and(|resolved| resolved == source) {
+            return Err("identity.package_invalid");
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err("identity.package_invalid");
+            }
+        }
+        FormalIdentityPackageService::new()
+            .read_verified_copy(&source, &fingerprint)
+            .map_err(|error| map_package_error(error.kind()).code)
+    }
+
     pub(crate) fn check_native_reauth_scope(
         &self,
         expected: &AuthenticatedInterconnectScope,
@@ -899,6 +937,7 @@ impl DesktopIdentityState {
         };
         let mut provisioning = IdentityProvisioningGuard::new();
         provisioning.pending_package = Some(PendingIdentityPackage::new(pending_path.clone()));
+        let formal_package_fingerprint = *creation.package_fingerprint();
         creation.confirm_backup();
         let root_identity = match creation.into_unlocked() {
             Ok(identity) => identity,
@@ -1067,6 +1106,7 @@ impl DesktopIdentityState {
         *candidate = Some(FormalSession {
             epoch,
             root_identity,
+            formal_package_fingerprint,
             identity,
             device,
             profile,
@@ -1164,13 +1204,14 @@ impl DesktopIdentityState {
             );
         }
         provisioning.profile = Some(profile);
-        let package = match FormalIdentityPackageService::new().install_imported_path(
-            &source_package_path,
-            &fixed_package_path,
-            &payload.account_name,
-            &passphrase,
-            &identity,
-        ) {
+        let (package, formal_package_fingerprint) = match FormalIdentityPackageService::new()
+            .install_imported_path_with_fingerprint(
+                &source_package_path,
+                &fixed_package_path,
+                &payload.account_name,
+                &passphrase,
+                &identity,
+            ) {
             Ok(package) => package,
             Err(error) => {
                 return rollback_failed_response(
@@ -1265,6 +1306,7 @@ impl DesktopIdentityState {
         *candidate = Some(FormalSession {
             epoch,
             root_identity,
+            formal_package_fingerprint,
             identity,
             device,
             profile,
@@ -1422,6 +1464,7 @@ impl DesktopIdentityState {
         let profile = profile.commit();
         *candidate = Some(FormalSession {
             epoch,
+            formal_package_fingerprint: *root_identity.package_fingerprint(),
             root_identity,
             identity,
             device,

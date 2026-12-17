@@ -11,6 +11,7 @@ import {
   type ServerConversationRuntimePort,
 } from "../../platform/server-conversation-runtime.js";
 import { conversationThreadAuthority } from "./conversation-authority.js";
+import { ConversationContactAction } from "./conversation-contact-actions.js";
 import "./conversation-group-controls.css";
 
 export function canManageConversationGroups(
@@ -87,23 +88,13 @@ export function ConversationGroupToolbar({
   if (runtime.createGroup === undefined) return null;
   return (
     <>
-      <button
-        type="button"
-        aria-label="创建群聊"
-        title="创建群聊"
-        onClick={() => setDialog("create")}
-      >
+      <ConversationContactAction label="创建群聊" onClick={() => setDialog("create")}>
         <Plus size={16} aria-hidden="true" />
-      </button>
+      </ConversationContactAction>
       {allowManagement ? (
-        <button
-          type="button"
-          aria-label="管理群聊"
-          title="管理群聊"
-          onClick={() => setDialog("manage")}
-        >
+        <ConversationContactAction label="管理群聊" onClick={() => setDialog("manage")}>
           <Settings2 size={16} aria-hidden="true" />
-        </button>
+        </ConversationContactAction>
       ) : null}
       {dialog === "create" ? (
         <CreateGroupDialog
@@ -455,7 +446,9 @@ export function ConversationMembersMenu({
       if (!ref.current?.contains(event.target as Node)) setOpen(false);
     };
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key !== "Escape") return;
+      if (ref.current?.contains(document.activeElement)) ref.current.querySelector("button")?.focus({ preventScroll: true });
+      setOpen(false);
     };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", closeOnEscape);
@@ -473,16 +466,14 @@ export function ConversationMembersMenu({
     );
   return (
     <div ref={ref} className="conversation-members-menu">
-      <button
-        type="button"
-        title="群成员"
-        aria-label="群成员"
+      <ConversationContactAction
+        label="群成员"
         aria-expanded={open}
         aria-controls={id}
         onClick={() => setOpen((current) => !current)}
       >
         <Users size={17} aria-hidden="true" />
-      </button>
+      </ConversationContactAction>
       {open ? (
         <section
           className="conversation-members-menu__popup"

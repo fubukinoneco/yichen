@@ -1953,6 +1953,51 @@ impl PostgresResourceIdentityStore {
         now_unix_ms: u64,
         lease_expires_at_unix_ms: u64,
     ) -> Result<Option<Stage2ExecutionAuthority>, Stage2StorageError> {
+        self.claim_next_stage2_execution_scoped(
+            owner_id,
+            worker_id,
+            execution_token,
+            now_unix_ms,
+            lease_expires_at_unix_ms,
+            false,
+            None,
+        )
+    }
+
+    pub fn claim_next_cancelling_stage2_execution(
+        &self,
+        owner_id: &str,
+        session_id: Option<u64>,
+        worker_id: &str,
+        execution_token: &str,
+        now_unix_ms: u64,
+        lease_expires_at_unix_ms: u64,
+    ) -> Result<Option<Stage2ExecutionAuthority>, Stage2StorageError> {
+        if session_id == Some(0) {
+            return Err(error(Stage2StorageErrorKind::InvalidInput));
+        }
+        self.claim_next_stage2_execution_scoped(
+            owner_id,
+            worker_id,
+            execution_token,
+            now_unix_ms,
+            lease_expires_at_unix_ms,
+            true,
+            session_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn claim_next_stage2_execution_scoped(
+        &self,
+        owner_id: &str,
+        worker_id: &str,
+        execution_token: &str,
+        now_unix_ms: u64,
+        lease_expires_at_unix_ms: u64,
+        cancellation_only: bool,
+        session_id: Option<u64>,
+    ) -> Result<Option<Stage2ExecutionAuthority>, Stage2StorageError> {
         validate_stage2_execution_claim(
             owner_id,
             worker_id,
@@ -1975,6 +2020,7 @@ impl PostgresResourceIdentityStore {
                      SELECT count(*) AS active_count
                      FROM yichen_resource.resource_stage2_sessions session, db_clock
                      WHERE session.owner_id = $1
+                        AND (NOT $7 OR session.state = 'cancelling')
                        AND (
                            session.state IN ('prepared', 'running', 'cancelling')
                            OR (session.state = 'paused' AND jsonb_path_exists(
@@ -1989,6 +2035,8 @@ impl PostgresResourceIdentityStore {
                           db_clock
                      WHERE owner_guard.acquired AND owner_capacity.active_count < 16
                        AND session.owner_id = $1
+                        AND (NOT $7 OR session.state = 'cancelling')
+                        AND ($8::bigint IS NULL OR session.session_id = $8)
                        AND (
                            session.state IN ('prepared', 'running', 'cancelling')
                            OR (session.state = 'paused' AND jsonb_path_exists(
@@ -2008,7 +2056,8 @@ impl PostgresResourceIdentityStore {
                                  ON package.package_run_id = item.package_run_id
                                WHERE item.session_id = session.session_id
                                  AND (
-                                     package.state IN ('prepared', 'running', 'cancelling')
+                                      package.state IN ('prepared', 'running', 'cancelling')
+                                      OR ($7 AND package.state = 'paused')
                                      OR (
                                          package.state = 'paused'
                                          AND session.state = 'paused'
@@ -2051,6 +2100,8 @@ impl PostgresResourceIdentityStore {
                     &to_i64(now_unix_ms)?,
                     &to_i64(lease_expires_at_unix_ms)?,
                     &to_i64(RESOURCE_STAGE2_EXECUTION_LEASE_MS_MAX)?,
+                    &cancellation_only,
+                    &session_id.map(to_i64).transpose()?,
                 ],
             )
             .map_err(|_| error(Stage2StorageErrorKind::StorageUnavailable))?
@@ -3969,6 +4020,24 @@ fn fact_context_storage_error(error: Stage2ReadAdapterError) -> Stage2StorageErr
 mod tests {
     use super::*;
     use crate::stage2::seed_stage2_catalogs;
+
+    #[test]
+    fn retired_execution_workers_claim_only_explicit_stage2_cancellations() {
+        let source = include_str!("stage2_storage.rs");
+        let cancellation_claim = source
+            .split_once("pub fn claim_next_cancelling_stage2_execution")
+            .unwrap()
+            .1
+            .split_once("pub fn claim_stage2_execution")
+            .unwrap()
+            .0;
+        let (capacity, candidate) = cancellation_claim.split_once("), candidate AS (").unwrap();
+        assert!(capacity.contains("true,\n            session_id,"));
+        assert!(capacity.contains("AND (NOT $7 OR session.state = 'cancelling')"));
+        assert!(candidate.contains("AND (NOT $7 OR session.state = 'cancelling')"));
+        assert!(candidate.contains("AND ($8::bigint IS NULL OR session.session_id = $8)"));
+        assert!(candidate.contains("OR ($7 AND package.state = 'paused')"));
+    }
 
     #[test]
     fn review_gate_is_scoped_to_selected_packages_and_rejects_mixed_selections() {

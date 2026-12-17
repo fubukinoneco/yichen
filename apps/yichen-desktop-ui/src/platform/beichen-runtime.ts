@@ -72,7 +72,27 @@ export type VisionSessionResult = Readonly<{
   resolution: "720p" | "1080p" | "2k" | "4k" | null;
   target_kind: VisionControlTargetKind | null;
   target_id: string | null;
+  observation_id?: string | null;
+  input_grant_supported?: boolean;
+  input_supported?: boolean;
+  input_authorized?: boolean;
+  input_active?: boolean;
+  input_unavailable_reason?: string | null;
+  input_stop_reason?: string | null;
 }>;
+
+export type VisionInputScope = Readonly<{
+  observation_id: string;
+  target_kind: VisionControlTargetKind;
+  target_id: string;
+}>;
+
+type VisionControlPollReceipt =
+  | Readonly<{ status: "accepted"; request_id: string; session_id: string }>
+  | Readonly<{ status: "rejected"; request_id: string; code: string }>;
+
+type VisionControlPollAdmission = VisionControlPollReceipt
+  | Readonly<{ status: "unknown"; request_id: string }>;
 
 export type BeichenSpeechSendOptions = Readonly<{
   speechInput?: boolean;
@@ -90,6 +110,7 @@ export type BeichenInteractionResponseInput = Readonly<{
   interactionId: string;
   kind: "input" | "confirmation";
   decision?: BeichenConversationInteractionDecision;
+  decisionFeedback?: string;
 }>;
 
 export type AttachmentSaveAsResult = Readonly<{
@@ -244,6 +265,34 @@ export const beichenRuntime = {
     );
   },
 
+  sendVisionControlPoll(
+    requestId: string,
+    observationId: string,
+    snapshot: AiConversationAttachment,
+    activityContext: ActivityContextEnvelope,
+    contextText: string,
+  ): Promise<VisionControlPollReceipt> {
+    return invokeDesktopCommand(
+      "beichen_vision_control_poll_send",
+      "beichen.vision_control_poll_send",
+      {
+        request_id: requestId,
+        observation_id: observationId,
+        snapshot: toWireAttachment(snapshot),
+        activity_context: activityContext,
+        context_text: contextText,
+      },
+    );
+  },
+
+  readVisionControlPollAdmission(requestId: string): Promise<VisionControlPollAdmission> {
+    return invokeDesktopCommand(
+      "beichen_vision_control_poll_admission",
+      "beichen.vision_control_poll_admission",
+      { request_id: requestId },
+    );
+  },
+
   respondInteraction(
     requestId: string,
     sessionId: string,
@@ -261,6 +310,9 @@ export const beichenRuntime = {
       ...(interaction.decision === undefined
         ? {}
         : { decision: interaction.decision }),
+      ...(interaction.decisionFeedback === undefined
+        ? {}
+        : { decision_feedback: interaction.decisionFeedback }),
     };
     const payload: BeichenConversationSendRequest = {
       request_id: requestId,
@@ -302,12 +354,14 @@ export const beichenRuntime = {
     resolution: "720p" | "1080p" | "2k" | "4k",
     targetKind: VisionControlTargetKind = "display",
     targetId: string | null = null,
+    poll?: Readonly<{ observationId: string; requestId: string }>,
   ): Promise<AiConversationAttachment> {
     const result = await invokeDesktopCommand<
       Readonly<{
         resolution: string;
         target_kind: VisionControlTargetKind;
         target_id: string | null;
+        poll?: Readonly<{ observation_id: string; request_id: string }>;
       }>,
       ScreenCaptureStageResult
     >(
@@ -317,6 +371,7 @@ export const beichenRuntime = {
         resolution,
         target_kind: targetKind,
         target_id: targetId,
+        ...(poll === undefined ? {} : { poll: { observation_id: poll.observationId, request_id: poll.requestId } }),
       },
     );
     return fromWireAttachment(result.attachment);
@@ -369,7 +424,6 @@ export const beichenRuntime = {
   applyVisionSession(
     kind: VisionControlTargetKind,
     targetId: string,
-    modeName: "vision_only" | "full_control",
     resolution: "720p" | "1080p" | "2k" | "4k",
   ): Promise<VisionSessionResult> {
     return invokeDesktopCommand(
@@ -378,7 +432,7 @@ export const beichenRuntime = {
       {
         target_kind: kind,
         target_id: targetId,
-        mode_name: modeName,
+        mode_name: "vision_only",
         resolution,
       },
     );
@@ -392,11 +446,22 @@ export const beichenRuntime = {
     );
   },
 
-  stopVisionSession(): Promise<VisionSessionResult> {
+  setVisionInputAuthorized(
+    scope: VisionInputScope,
+    enabled: boolean,
+  ): Promise<VisionSessionResult> {
+    return invokeDesktopCommand(
+      "beichen_vision_session_set_input_authorized",
+      "beichen.vision_session_set_input_authorized",
+      { ...scope, enabled },
+    );
+  },
+
+  stopVisionSession(observationId?: string): Promise<VisionSessionResult> {
     return invokeDesktopCommand(
       "beichen_vision_session_stop",
       "beichen.vision_session_stop",
-      {},
+      observationId === undefined ? {} : { observation_id: observationId },
     );
   },
 

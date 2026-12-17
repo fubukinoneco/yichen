@@ -1,6 +1,7 @@
 import { Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { InteractiveConversationProvider, InteractiveWorkbenchPage, InteractiveWorkbenchSidebar } from "../../src/modules/conversation/interactive-workbench.js";
+import { fixtureHistoryPage, type FixtureHistoryFrame } from "./session-history-fixture.js";
 import type { InteractiveSession as Session } from "../../src/platform/interactive-conversation-runtime.js";
 import "../../src/design/tokens.css";
 import "../../src/styles.css";
@@ -10,13 +11,22 @@ const id = (value: number) => value.toString(16).padStart(32, "0");
 const scope = { project_id: id(1), conversation_id: id(2) };
 const separate = { ...scope, conversation_id: id(3) };
 const longSession = { ...scope, conversation_id: id(4) };
-const linkMode = location.hash === "#conversation-links";
+const copyMode = location.hash === "#conversation-copy";
+const linkMode = location.hash === "#conversation-links" || copyMode;
 const workspaceId = linkMode ? "QA 空间/一" : "fixture";
 const linkedSessions = [
   { id: id(5), uid: id(105), title: "引用来源", marker: "来源正文已就绪" },
   { id: id(6), uid: id(106), title: "同名验证会话", marker: "名称相同但不是链接目标" },
   { id: id(7), uid: id(107), title: "同名验证会话", marker: "这里只属于链接目标" },
 ];
+const brokenLinkSession = { id: id(8), uid: id(108), title: "长历史导入会话", marker: "这段历史的预览仍然可读" };
+if (linkMode && !copyMode) linkedSessions.push(brokenLinkSession);
+type LinkedSession = typeof linkedSessions[number];
+const shortAddress = ({ id: conversationId }: LinkedSession) => "yichen://wb/" + btoa(String.fromCharCode(
+  ...conversationId.match(/../gu)!.map((byte) => Number.parseInt(byte, 16)))).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "") + "." + "A".repeat(16);
+const legacyAddress = (row: LinkedSession) => `yichen://workbench/${encodeURIComponent(workspaceId)}/${scope.project_id}/${row.id}?agent_uid=${row.uid}`;
+let holdNextSessionLink = false;
+let releaseSessionLink: (() => void) | undefined;
 type LinkFrame = { version: number; sequence: number; event_id: string; kind: string; payload: Record<string, unknown> };
 const linkFrames = new Map<string, LinkFrame[]>();
 function appendLink(conversation: string, kind: string, payload: Record<string, unknown>) {
@@ -24,17 +34,68 @@ function appendLink(conversation: string, kind: string, payload: Record<string, 
   list.push({ version: 1, sequence: list.length + 1, event_id: id(8100 + list.length), kind, payload });
 }
 const clipboardWrites: string[] = [];
-if (linkMode) {
+if (linkMode && !copyMode) {
   Object.defineProperty(navigator, "clipboard", {
     configurable: true, value: { async writeText(value: string) { clipboardWrites.push(value); } },
   });
+}
+if (linkMode) {
   for (const row of linkedSessions) {
     linkFrames.set(row.id, []);
     const seed = { turn_id: id(8001), turn_epoch: id(8002) };
+    const addresses = row.id !== linkedSessions[0]!.id || copyMode ? "" : "\n\n" + [
+      `[旧链接](${legacyAddress(linkedSessions[2]!)})`,
+      `[已失效链接](${shortAddress(linkedSessions[2]!).replace(/A$/u, "B")})`,
+      `[损坏链接](yichen://wb/invalid)`,
+      `[过长链接](yichen://wb/${"A".repeat(5000)})`,
+      `[长历史导入](${shortAddress(brokenLinkSession)})`,
+    ].join("\n\n");
     appendLink(row.id, "item.completed", { ...seed, item_id: id(8003), item_type: "assistant_message",
-      channel: "final_answer", text: row.marker, part_index: 0, complete: true });
+      channel: "final_answer", text: row.marker + addresses, part_index: 0, complete: true });
     appendLink(row.id, "turn.state", { ...seed, state: "completed", final_item_id: id(8003) });
   }
+}
+const copyTexts = {
+  user: "  用户原文探针：第一段\n\n保留原来的第二段。  ",
+  finalFirst: "**最终正文探针**\n\n保留 Markdown 原文。",
+  finalLast: "第二条原答。\n\n```js\nconsole.log('原码');\n```\n",
+  history: "历史正文探针\n\n" + "长文本保留。".repeat(6_800) + "\n\n历史尾段。 ",
+  partial: "阶段答复探针：可以等后续，但这是独立的一段。",
+  streaming: "正在生成的探针正文",
+  firstRequest: id(8801),
+  secondRequest: id(8802),
+};
+if (copyMode) {
+  const source = linkedSessions[0]!.id;
+  const final = { turn_id: id(8811), turn_epoch: id(8812) };
+  const history = { turn_id: id(8821), turn_epoch: id(8822) };
+  const failure = { turn_id: id(8831), turn_epoch: id(8832) };
+  const waiting = { turn_id: id(8841), turn_epoch: id(8842) };
+  const send = (turnRef: typeof final, request_id: string, body: string) => appendLink(source, "turn.command", {
+    ...turnRef, action: "start", disposition: "accepted", request_id, request_sha256: "c".repeat(64),
+    text: body, model_option_ref: "fixture:model", attachment_ids: [],
+  });
+  send(final, copyTexts.firstRequest, copyTexts.user);
+  appendLink(source, "item.completed", { ...final, item_id: id(8813), item_type: "user_message", text: copyTexts.user, part_index: 0, complete: true });
+  appendLink(source, "item.completed", { ...final, item_id: id(8814), item_type: "assistant_message", channel: "final_answer",
+    text: copyTexts.finalFirst, part_index: 0, complete: true });
+  for (const [part_index, text] of [copyTexts.finalLast.slice(0, 7), copyTexts.finalLast.slice(7)].entries()) {
+    appendLink(source, "item.completed", { ...final, item_id: id(8815), item_type: "assistant_message", channel: "final_answer",
+      text, part_index, complete: part_index === 1 });
+  }
+  appendLink(source, "turn.state", { ...final, state: "completed", final_item_id: id(8815), final_item_ids: [id(8814), id(8815)] });
+  send(history, copyTexts.secondRequest, "读取另一条历史记录。");
+  appendLink(source, "message", { ...history, role: "assistant", message_id: id(8823), text: copyTexts.history, part_index: 0, complete: true });
+  appendLink(source, "turn.state", { ...history, state: "completed" });
+  appendLink(source, "turn.state", { ...failure, state: "failed", code: "llm.provider_response_failed" });
+  appendLink(source, "item.completed", { ...waiting, item_id: id(8843), item_type: "assistant_message", channel: "partial_answer",
+    text: copyTexts.partial, part_index: 0, complete: true });
+  appendLink(source, "item.completed", { ...waiting, item_id: id(8844), item_type: "assistant_message", channel: "final_answer",
+    text: copyTexts.streaming, part_index: 0, complete: false });
+  appendLink(source, "turn.state", { ...waiting, state: "waiting_approval" });
+  appendLink(source, "approval.requested", { ...waiting, approval_id: id(8845), action_sha256: "a".repeat(64), permission_revision: "b".repeat(64),
+    action: "验证只读审批", ref: "workbench.fixture.read", mode: "user_approval", expires_at_unix_ms: Date.now() + 3_600_000,
+    preview: { operation: "read_text", access: "read", target: "fixture.txt" } });
 }
 const turn = { turn_id: id(10), turn_epoch: id(11) };
 const next = { turn_id: id(20), turn_epoch: turn.turn_epoch };
@@ -50,8 +111,8 @@ const second = { turn_id: id(22), turn_epoch: turn.turn_epoch, entry_id: id(23),
 const commentary = { ...turn, item_id: id(12), item_type: "assistant_message", channel: "commentary" };
 const answer = { ...turn, item_id: id(13), item_type: "assistant_message", channel: "final_answer" };
 const fence = String.fromCharCode(96).repeat(3);
-const frames: unknown[] = [];
-const otherFrames: unknown[] = [];
+const frames: FixtureHistoryFrame[] = [];
+const otherFrames: FixtureHistoryFrame[] = [];
 let failNextActivation = false;
 const clock = id(81);
 const unix = 1_750_000_000_000;
@@ -76,7 +137,8 @@ const appendLong = (kind: string, payload: unknown) =>
 const longTurn = { ...turn, turn_id: id(2000) };
 const longToolId = id(2001);
 const longApproval = { approval_id: id(2002), action_sha256: "e".repeat(64), permission_revision: "f".repeat(64),
-  action: "长历史工具审批", ref: "workbench.fixture.long_tool", mode: "user_approval", expires_at_unix_ms: Date.now() + 3_600_000, preview: {} };
+  ...longTurn, action: "长历史工具审批", ref: "workbench.fixture.long_tool", mode: "user_approval",
+  expires_at_unix_ms: Date.now() + 3_600_000, preview: { operation: "read", access: "read" } };
 let releaseLong: (() => void) | undefined;
 let heldLong = false;
 let denyLong = false;
@@ -86,6 +148,7 @@ const longTool = { ...longTurn, effect_id: longToolId, descriptor_ref: "workbenc
 const oldTool = { ...longTurn, effect_id: id(2003), descriptor_ref: "workbench.fixture.old_tool", state: "completed" };
 const oldToolSpan = { ...start(id(2004), "tool", { tool_effect_id: oldTool.effect_id, tool_attempt_id: id(2005) }), ...longTurn };
 appendLong("turn.state", { ...longTurn, state: "waiting_approval" });
+appendLong("approval.requested", longApproval);
 appendLong("tool.state", oldTool);
 appendLong("effect.state", { ...longTurn, timing: [oldToolSpan] });
 appendLong("timing.segment", finish(oldToolSpan, 7, 17, "succeeded"));
@@ -98,7 +161,6 @@ for (let index = 1; index <= 360; index += 1) {
     part_index: 0, complete: true });
   if (index === 308) appendLong("tool.state", longTool);
 }
-appendLong("approval.requested", longApproval);
 appendLong("model.usage", { ...longTurn, step_id: id(2999), kind: "approval_review", approval_id: longApproval.approval_id, status: "unknown",
   input_tokens: null, output_tokens: null, total_tokens: null, cached_input_tokens: null, reasoning_output_tokens: null,
   elapsed_ms: null, first_token_ms: null, decode_ms: null });
@@ -137,6 +199,10 @@ emit("item.started", answer);
 const fixture = {
   calls,
   clipboardWrites,
+  holdLink() { holdNextSessionLink = true; },
+  get linkHeld() { return releaseSessionLink !== undefined; },
+  releaseLink() { releaseSessionLink?.(); releaseSessionLink = undefined; },
+  copyTexts,
   longText: text,
   firstId: first.entry_id,
   secondId: second.entry_id,
@@ -177,8 +243,13 @@ const fixture = {
   revealReceipt() { hideReceipt = false; },
   get longHeld() { return heldLong; },
   get maxLongFlight() { return maxLongFlight; },
+  get longSequence() { return longHistory.length; },
   releaseLong() { releaseLong?.(); },
   denyLong() { denyLong = true; },
+  advanceLong() {
+    appendLong("item.completed", { ...longTurn, item_id: id(2500), item_type: "assistant_message",
+      text: "历史会话实时消息", part_index: 0, complete: true });
+  },
   holdCurrent() { holdCurrentRead = true; },
   get currentHeld() { return releaseCurrentRead !== undefined; },
   releaseCurrent() { releaseCurrentRead?.(); releaseCurrentRead = undefined; },
@@ -188,6 +259,8 @@ host.codexFixture = fixture;
 host.__TAURI_INTERNALS__ = { invoke: async (name: string, { request }: { request: Request }) => {
   const { payload } = request;
   calls.push({ name, payload });
+  const fail = (code: string) => ({ protocol_version: request.protocol_version, command_id: request.command_id, trace: request.trace,
+    outcome: { status: "failed", error: { code } } });
   let data: unknown;
   if (name === "conversation_framework_project_list") {
     data = { projects, next_cursor: null };
@@ -196,8 +269,19 @@ host.__TAURI_INTERNALS__ = { invoke: async (name: string, { request }: { request
     projects.push(project);
     data = { project, mutation_id: payload.mutation_id };
   } else if (linkMode && name === "conversation_framework_session_list") {
-    data = { sessions: linkedSessions.map((row) => ({ ...session(true), title: row.title,
-      session: { ...session(true).session, conversation_id: row.id } })), next_cursor: null };
+    data = { sessions: linkedSessions.map(linkedSession), next_cursor: null };
+  } else if (linkMode && name === "conversation_framework_session_link_copy") {
+    const row = linkedSessions.find((row) => row.id === payload.conversation_id);
+    if (row === undefined || payload.project_id !== scope.project_id || payload.owner_epoch !== 1) return fail("conversation.framework.session_link_unavailable");
+    data = { link: shortAddress(row) };
+  } else if (linkMode && name === "conversation_framework_session_link_resolve") {
+    if (holdNextSessionLink) {
+      holdNextSessionLink = false;
+      await new Promise<void>((resolve) => { releaseSessionLink = resolve; });
+    }
+    const row = linkedSessions.find((row) => payload.link === shortAddress(row) || payload.link === legacyAddress(row));
+    if (row === undefined) return fail("conversation.framework.session_link_unavailable");
+    data = { session: linkedSession(row) };
   } else if (name === "conversation_framework_session_list") {
     data = { sessions: [session(false), session(true), { ...session(true), title: "长历史会话",
       session: { ...session(true).session, conversation_id: longSession.conversation_id } }], next_cursor: null };
@@ -222,41 +306,39 @@ host.__TAURI_INTERNALS__ = { invoke: async (name: string, { request }: { request
         outcome: { status: "failed", error: { code: "conversation.framework.engineering_backup_export_unknown" } } };
     }
     data = { request_id: payload.request_id, status: "saved", display_name: "recovered.txt", size_bytes: backup2.size_bytes };
-  } else if (linkMode && name === "llm_interactive_events_read") {
+  } else if (linkMode && name === "conversation_framework_session_history_read") {
     const all = linkFrames.get(String(payload.conversation_id));
     if (!all || payload.project_id !== scope.project_id) throw new Error("Unrecognized link fixture scope");
-    const after = Number(payload.after_sequence ?? 0);
-    const events = all.slice(after, after + Number(payload.limit));
-    data = { events, next_sequence: after + events.length, has_more: after + events.length < all.length, tail_incomplete: false,
-      queue: { revision: 0, paused: false, entries: [] }, live_revision: 0, live_items: [] };
-  } else if (name === "llm_interactive_events_read") {
-    const after = Number(payload.after_sequence);
+    if (payload.conversation_id === brokenLinkSession.id && payload.mode !== "preview") return fail("conversation.framework.history_unavailable");
+    data = fixtureHistoryPage(payload, all);
+  } else if (name === "conversation_framework_session_history_read") {
     const current = payload.conversation_id === scope.conversation_id;
     const long = payload.conversation_id === longSession.conversation_id;
     if (current && holdCurrentRead) {
       holdCurrentRead = false;
       await new Promise<void>((resolve) => { releaseCurrentRead = resolve; });
     }
-    if (long) {
+    if (long && payload.mode !== "before") {
       longFlight += 1;
       maxLongFlight = Math.max(maxLongFlight, longFlight);
       try {
-        if (after === 300 && !heldLong) {
+        if (payload.mode === "current" && !heldLong) {
           heldLong = true;
           await new Promise<void>((resolve) => { releaseLong = resolve; });
         }
         if (payload.wait_ms !== undefined) {
           await new Promise<void>((resolve) => window.setTimeout(resolve, 100));
         }
-        if (denyLong) throw "conversation.framework.session_denied";
       } finally { longFlight -= 1; }
     }
+    if (long && denyLong) throw "conversation.framework.session_denied";
     const source = current ? frames : long ? longHistory : otherFrames;
-    const events = source.slice(after, after + Number(payload.limit));
-    data = { events, next_sequence: after + events.length, has_more: after + events.length < source.length, tail_incomplete: false,
+    data = fixtureHistoryPage(payload, source, {
       queue: current ? snapshot() : long ? { revision: 2, paused: true, entries: [{ ...second, text: "长历史排队草稿", attachment_ids: [] }] }
         : { revision: 0, paused: false, entries: [] },
-      live_revision: current ? liveRevision : 0, live_items: current ? liveItems : [] };
+      liveRevision: current ? liveRevision : 0, liveItems: current ? liveItems : [],
+      supplementalReceipt: (requestId) => hideReceipt ? null : receipts.get(requestId) ?? null, knownMissing: !hideReceipt,
+    });
   } else if (name === "llm_workbench_control_snapshot") {
     data = { schema_version: "2.0", operation: "llm.control.snapshot.result", settings: { settings_revision: 1 },
       model_settings: { default_main_model_ref: model }, model_options: { options: [modelOption], settings_revision: 1, catalog_revision: 1 } };
@@ -360,6 +442,8 @@ const session = (secondary: boolean): Session => ({
   target: { kind: "workbench" }, title: secondary ? "另一个会话" : "Codex 会话", state: "open", revision: 1,
   created_at_unix_ms: 1, updated_at_unix_ms: 1, capabilities: { send: true, rename: true, close: true },
 });
+const linkedSession = (row: LinkedSession): Session => ({ ...session(true), title: row.title,
+  session: { ...session(true).session, conversation_id: row.id } });
 
 function Fixture() {
   return <main className="ui-next" style={{ position: "relative", minWidth: 0, height: "100dvh", color: "var(--color-text-primary)", background: "var(--color-surface-panel)",

@@ -230,6 +230,30 @@ struct PrivateComponentTaskInputs {
     tools: DesktopPrivateToolState,
     scope: crate::auth::AuthenticatedInterconnectScope,
     loan_id: String,
+    native_draft: Option<NativeComponentTaskDraft>,
+}
+
+#[derive(Clone)]
+pub(crate) struct NativeComponentTaskDraft {
+    scope: crate::auth::AuthenticatedInterconnectScope,
+    session: crate::llm_workbench::NativeWorkbenchSession,
+    caller: AuthorizedPrivateToolCaller,
+    registration: crate::private_tool_runtime::PrivateToolLoanRegistration,
+}
+
+impl NativeComponentTaskDraft {
+    fn inputs(&self, app: &AppHandle) -> PrivateComponentTaskInputs {
+        PrivateComponentTaskInputs {
+            app: app.clone(), tools: app.state::<DesktopPrivateToolState>().inner().clone(),
+            scope: self.scope.clone(), loan_id: self.registration.loan_id.clone(), native_draft: Some(self.clone()),
+        }
+    }
+
+    pub(crate) fn release_unsubmitted(&self, app: &AppHandle) -> Result<(), &'static str> {
+        app.state::<DesktopIdentityState>().check_interconnect_scope(&self.scope)?;
+        self.session.require_current()?;
+        app.state::<DesktopPrivateToolState>().release_unsubmitted(&self.caller, &self.registration.loan_id)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -421,42 +445,56 @@ pub(crate) async fn inspiration_task_submit(
     if !crate::ipc_caller::is_main_renderer(&caller) { return Err("inspiration.execution_not_owned"); }
     request.validate().map_err(|_| "desktop.invalid_command_envelope")?;
     if request.command != "component.inspiration.task.submit" { return Err("desktop.invalid_command_name"); }
-    tauri::async_runtime::spawn_blocking(move || {
-        let identity = app.state::<DesktopIdentityState>();
-        let components = app.state::<DesktopComponentState>();
-        let workbench = app.state::<DesktopLlmWorkbenchState>();
-        let scope = identity.authenticated_interconnect_scope()?.ok_or("identity.authentication_required")?;
-        let InspirationTaskSubmit { claim, instance_id, admission_proof, request: mut submit } = request.payload;
-        if submit.task_type_id.as_deref().is_some_and(|id| id != crate::inspiration_owner::TASK_TYPE) {
-            return Err("inspiration.session_invalid");
-        }
-        submit.task_type_id = Some(crate::inspiration_owner::TASK_TYPE.to_owned());
-        let original_key = submit.caller_idempotency_key.clone();
-        let origin = CurrentTaskOrigin::capture(&workbench, &scope, &request.trace)?;
-        let result = component_llm_workbench_task_submit_with_private_blocking(
-            &identity, &components, &workbench,
-            &app.state::<DesktopWorkbenchAssetState>(), &app.state::<DesktopComponentLlmWorkbenchState>(),
-            CommandEnvelope::new(request.trace, request.command_id, COMPONENT_LLM_WORKBENCH_TASK_SUBMIT_COMMAND,
-                ComponentTaskCommand { contract_version: 2, component_id: crate::inspiration_owner::COMPONENT_ID.to_owned(),
-                    instance_id: instance_id.clone(), request: submit }).map_err(|_| "inspiration.session_invalid")?,
-            None, Some(InspirationSubmission { scope: &scope, origin: &origin, claim: &claim, admission_proof: admission_proof.as_deref() }),
-        );
-        if result.as_ref().err().copied() == Some("inspiration.plugin_plan_unavailable") {
-            components.with_inspiration_instance(&scope, &instance_id, false, |storage, instance| {
-                components.inspiration_owner().observe_admission(storage, instance, &original_key,
-                    None, true, &origin, || identity.enter_interconnect_commit(&scope)).map(|_| ())
-            })?;
-        }
-        let response = result?;
-        if let yichen_contracts::CommandOutcome::Succeeded { data } = &response.outcome {
-            let execution = inspiration_submit_receipt(data, &original_key)?;
-            components.with_inspiration_instance(&scope, &instance_id, false, |storage, instance| {
-                components.inspiration_owner().observe_admission(storage, instance, &original_key,
-                    execution, execution.is_none(), &origin, || identity.enter_interconnect_commit(&scope)).map(|_| ())
-            })?;
-        }
-        Ok(response)
-    }).await.map_err(|_| COMPONENT_LLM_WORKBENCH_WORKER_UNAVAILABLE)?
+    tauri::async_runtime::spawn_blocking(move || inspiration_task_submit_owned(&app, request, None))
+        .await.map_err(|_| COMPONENT_LLM_WORKBENCH_WORKER_UNAVAILABLE)?
+}
+
+/// Only the original native Inspiration owner may supply a captured draft.
+/// The same claim, activation and plugin selection remain mandatory.
+pub(crate) fn inspiration_task_submit_owned(
+    app: &AppHandle,
+    request: CommandEnvelope<InspirationTaskSubmit>,
+    native_draft: Option<&NativeComponentTaskDraft>,
+) -> Result<CommandResponseEnvelope<serde_json::Value>, &'static str> {
+    let identity = app.state::<DesktopIdentityState>();
+    let components = app.state::<DesktopComponentState>();
+    let workbench = app.state::<DesktopLlmWorkbenchState>();
+    let scope = identity.authenticated_interconnect_scope()?.ok_or("identity.authentication_required")?;
+    let InspirationTaskSubmit { claim, instance_id, admission_proof, request: mut submit } = request.payload;
+    if submit.task_type_id.as_deref().is_some_and(|id| id != crate::inspiration_owner::TASK_TYPE) {
+        return Err("inspiration.session_invalid");
+    }
+    submit.task_type_id = Some(crate::inspiration_owner::TASK_TYPE.to_owned());
+    let original_key = submit.caller_idempotency_key.clone();
+    let origin = CurrentTaskOrigin::capture(&workbench, &scope, &request.trace)?;
+    let private = native_draft.map(|draft| draft.inputs(app));
+    let result = component_llm_workbench_task_submit_with_private_blocking(
+        &identity, &components, &workbench,
+        &app.state::<DesktopWorkbenchAssetState>(), &app.state::<DesktopComponentLlmWorkbenchState>(),
+        CommandEnvelope::new(request.trace, request.command_id, COMPONENT_LLM_WORKBENCH_TASK_SUBMIT_COMMAND,
+            ComponentTaskCommand { contract_version: 2, component_id: crate::inspiration_owner::COMPONENT_ID.to_owned(),
+                instance_id: instance_id.clone(), request: submit }).map_err(|_| "inspiration.session_invalid")?,
+        private, Some(InspirationSubmission { scope: &scope, origin: &origin, claim: &claim, admission_proof: admission_proof.as_deref() }),
+    );
+    if result.as_ref().err().copied().is_some_and(inspiration_submit_rejected_before_adoption) {
+        components.with_inspiration_instance(&scope, &instance_id, false, |storage, instance| {
+            components.inspiration_owner().observe_admission(storage, instance, &original_key,
+                None, true, &origin, || identity.enter_interconnect_commit(&scope)).map(|_| ())
+        })?;
+    }
+    let response = result?;
+    if let yichen_contracts::CommandOutcome::Succeeded { data } = &response.outcome {
+        let execution = inspiration_submit_receipt(data, &original_key)?;
+        components.with_inspiration_instance(&scope, &instance_id, false, |storage, instance| {
+            components.inspiration_owner().observe_admission(storage, instance, &original_key,
+                execution, execution.is_none(), &origin, || identity.enter_interconnect_commit(&scope)).map(|_| ())
+        })?;
+    }
+    Ok(response)
+}
+
+fn inspiration_submit_rejected_before_adoption(code: &str) -> bool {
+    matches!(code, "inspiration.plugin_plan_unavailable" | crate::private_tool_runtime::REJECTED_BEFORE_ADOPTION)
 }
 
 #[tauri::command]
@@ -622,6 +660,79 @@ pub(crate) async fn component_llm_workbench_private_tools_prepare(
     }).await.map_err(|_| COMPONENT_LLM_WORKBENCH_WORKER_UNAVAILABLE)?
 }
 
+/// First-party native Component owners borrow the same package and original
+/// Task route without making a callback reconstructible in the renderer.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_native_component_task_draft(
+    app: &AppHandle,
+    scope: &crate::auth::AuthenticatedInterconnectScope,
+    component_id: &str,
+    instance_id: &str,
+    task_type_id: Option<&str>,
+    command_id: &str,
+    caller_key: &str,
+    trace: TraceContext,
+    declaration: serde_json::Value,
+    capture: impl FnOnce(&str, &[crate::private_tool_host::PrivateToolBinding])
+        -> Result<crate::private_tool_runtime::task_draft::NativeTaskDraftGrant, &'static str>,
+) -> Result<NativeComponentTaskDraft, &'static str> {
+    use crate::private_tool_runtime::task_draft::NATIVE_TASK_DRAFT_OPERATION;
+
+    let identity = app.state::<DesktopIdentityState>();
+    let components = app.state::<DesktopComponentState>();
+    let workbench = app.state::<DesktopLlmWorkbenchState>();
+    let tools = app.state::<DesktopPrivateToolState>();
+    let native = &scope.native;
+    identity.check_interconnect_scope(scope)?;
+    let producer_binding = components.with_authorized_standard_task_scope(
+        component_id, instance_id, &native.owner_person_id, &native.native_principal_id,
+        &native.personal_workspace_id, task_type_id, Ok,
+    )?;
+    let session = workbench.runtime_bridge().capture_native_session(scope, &trace)
+        .map_err(|_| "llm.workbench.runtime_unavailable")?;
+    tools.retire_observed_sessions();
+    let caller = AuthorizedPrivateToolCaller::component_with_binding(
+        scope, component_id, instance_id, producer_binding.clone(),
+    )?.with_workbench_session(scope, session.clone())?;
+    let prepared = workbench.prepare_component_private_tools(
+        &native.owner_person_id, component_id, instance_id, trace, declaration.clone(), producer_binding, &session,
+    )?;
+    let bindings = prepared.bindings().to_vec();
+    if bindings.iter().any(|binding| binding.host_operation != NATIVE_TASK_DRAFT_OPERATION) {
+        return Err("llm.workbench.private_tool.task_draft_grant_required");
+    }
+    identity.check_interconnect_scope(scope)?;
+    let registration = tools.register_prepared_for_request_with_resources(caller.clone(), command_id, COMPONENT_TASK_PORT_REF,
+        caller_key, declaration, prepared, |loan_id| {
+            let task_draft = capture(loan_id, &bindings)?;
+            identity.check_interconnect_scope(scope)?;
+            session.require_current()?;
+            Ok(RuntimeResourceHoldings { task_draft: Some(task_draft), ..RuntimeResourceHoldings::default() })
+        })?;
+    Ok(NativeComponentTaskDraft { scope: scope.clone(), session, caller, registration })
+}
+
+/// Native Component owners use the same request, authorization and report
+/// pipeline. Inspiration's own session claim remains necessary for its Task.
+pub(crate) fn submit_native_component_task_draft(
+    app: &AppHandle,
+    draft: &NativeComponentTaskDraft,
+    trace: TraceContext,
+    command_id: String,
+    request: ComponentTaskSubmitRequest,
+) -> Result<CommandResponseEnvelope<serde_json::Value>, &'static str> {
+    let (_, component_id, instance_id) = draft.registration.caller.component_route()?;
+    let original = CommandEnvelope::new(trace, command_id, COMPONENT_LLM_WORKBENCH_TASK_SUBMIT_COMMAND,
+        ComponentTaskCommand { contract_version: COMPONENT_LLM_WORKBENCH_CONTRACT_VERSION,
+            component_id: component_id.to_owned(), instance_id: instance_id.to_owned(), request,
+        }).map_err(|_| "desktop.invalid_command_envelope")?;
+    component_llm_workbench_task_submit_with_private_blocking(
+        &app.state::<DesktopIdentityState>(), &app.state::<DesktopComponentState>(),
+        &app.state::<DesktopLlmWorkbenchState>(), &app.state::<DesktopWorkbenchAssetState>(),
+        &app.state::<DesktopComponentLlmWorkbenchState>(), original, Some(draft.inputs(app)), None,
+    )
+}
+
 #[tauri::command]
 pub(crate) async fn component_llm_workbench_private_task_submit(
     app: AppHandle,
@@ -649,6 +760,7 @@ pub(crate) async fn component_llm_workbench_private_task_submit(
             tools: app.state::<DesktopPrivateToolState>().inner().clone(),
             scope,
             loan_id: request.payload.loan_id,
+            native_draft: None,
         };
         let original = CommandEnvelope {
             protocol_version: request.protocol_version,
@@ -728,7 +840,7 @@ fn component_llm_workbench_task_submit_with_private_blocking(
 ) -> Result<CommandResponseEnvelope<serde_json::Value>, &'static str> {
     validate_request(
         &request,
-        if private.is_some() {
+        if private.as_ref().is_some_and(|inputs| inputs.native_draft.is_none()) {
             COMPONENT_PRIVATE_TASK_SUBMIT_COMMAND
         } else {
             COMPONENT_LLM_WORKBENCH_TASK_SUBMIT_COMMAND
@@ -745,6 +857,8 @@ fn component_llm_workbench_task_submit_with_private_blocking(
     }
     let native = match (&private, &inspiration) {
         (Some(private), None) => private.scope.native.clone(),
+        (Some(private), Some(inspiration)) if private.native_draft.is_some()
+            && private.scope.epoch == inspiration.scope.epoch => inspiration.scope.native.clone(),
         (None, Some(inspiration)) => inspiration.scope.native.clone(),
         (None, None) => identity
             .authenticated_native_identity_context()?
@@ -756,6 +870,8 @@ fn component_llm_workbench_task_submit_with_private_blocking(
     let response_trace = child_trace(&request.trace)?;
     let component_id = request.payload.component_id.clone();
     let instance_id = request.payload.instance_id.clone();
+    let workbench_session = inspiration.as_ref().map(|submission| submission.origin.session())
+        .or_else(|| private.as_ref().and_then(|inputs| inputs.native_draft.as_ref().map(|draft| &draft.session)));
     if private.is_none() && inspiration.is_none() {
         if let Some(result) = component_workbench.task_sources.try_submit(
             identity,
@@ -770,11 +886,24 @@ fn component_llm_workbench_task_submit_with_private_blocking(
         }
     }
     let submit = |producer_binding: Option<yichen_contracts::StandardTaskProducerBinding>| {
+        let private_caller = private.as_ref().map(|inputs| {
+            let caller = AuthorizedPrivateToolCaller::component_with_binding(
+                &inputs.scope, &component_id, &instance_id, producer_binding.clone(),
+            )?;
+            if let Some(draft) = inputs.native_draft.as_ref() {
+                let session = workbench_session.ok_or("llm.workbench.private_tool.session_not_captured")?;
+                inputs.tools.require_native_draft_registration(
+                    &caller, &draft.registration, session.runtime_instance_ref(),
+                    &request.payload.request.caller_idempotency_key,
+                    request.payload.request.external_task_ref.as_deref(),
+                )?;
+            }
+            Ok::<_, &'static str>(caller)
+        }).transpose()?;
         let scope =
             AuthorizedWorkbenchCallerScope::component(&person_id, &component_id, &instance_id)?;
         let asset_job = component_asset_job(&request.payload.request.caller_idempotency_key);
         let bindings = &request.payload.request.asset_bindings;
-        let workbench_session = inspiration.as_ref().map(|submission| submission.origin.session());
         let resolve_inputs = || resolve_component_assets(assets, &scope, &asset_job, bindings);
         let (inspiration_link, standard_assets) = if let Some(inspiration) = &inspiration {
             let key = &request.payload.request.caller_idempotency_key;
@@ -816,14 +945,8 @@ fn component_llm_workbench_task_submit_with_private_blocking(
             "asset_bindings": standard_assets,
             "business_input": request.payload.request.business_input,
         });
-        let submission = if let Some(private) = &private {
+        let submission = if let (Some(private), Some(caller)) = (&private, &private_caller) {
             identity.with_current_interconnect_scope(&private.scope, |_| Ok(()))?;
-            let caller = AuthorizedPrivateToolCaller::component_with_binding(
-                &private.scope,
-                &component_id,
-                &instance_id,
-                producer_binding.clone(),
-            )?;
             let submission_scope = components.capture_standard_tool_scope_for_loan(
                 &component_id,
                 &instance_id,
@@ -838,7 +961,7 @@ fn component_llm_workbench_task_submit_with_private_blocking(
                 components,
                 &submission_scope,
                 &private.scope,
-                &caller,
+                caller,
                 &private.loan_id,
                 &person_id,
                 &component_id,
@@ -846,6 +969,7 @@ fn component_llm_workbench_task_submit_with_private_blocking(
                 response_trace.clone(),
                 payload,
                 producer_binding,
+                inspiration_link,
             )
         } else if let Some(inspiration) = &inspiration {
             if let Some(link) = inspiration_link {
@@ -869,7 +993,7 @@ fn component_llm_workbench_task_submit_with_private_blocking(
             Ok(response) => response,
             Err(error) => {
                 if !bindings.is_empty() {
-                    if inspiration.is_some() && error == "inspiration.plugin_plan_unavailable" {
+                    if inspiration.is_some() && inspiration_submit_rejected_before_adoption(error) {
                         assets.release_job_inputs(&scope, &asset_job)?;
                     } else {
                         reconcile_uncertain_component_admission(
@@ -1961,6 +2085,14 @@ mod tests {
             wrong[field] = serde_json::json!(other);
             assert_eq!(inspiration_submit_receipt(&wrong, "original-key"), Err("inspiration.submit_outcome_unknown"));
         }
+    }
+
+    #[test]
+    fn inspiration_submit_only_settles_positive_pre_adoption_rejections() {
+        assert!(inspiration_submit_rejected_before_adoption("inspiration.plugin_plan_unavailable"));
+        assert!(inspiration_submit_rejected_before_adoption(crate::private_tool_runtime::REJECTED_BEFORE_ADOPTION));
+        assert!(!inspiration_submit_rejected_before_adoption("llm.workbench.private_tool.outcome_unknown"));
+        assert!(!inspiration_submit_rejected_before_adoption("llm.workbench.protocol_timed_out"));
     }
 
     #[cfg(windows)]

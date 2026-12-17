@@ -1,0 +1,55 @@
+{
+  "example_batch_ids": [
+    "ycp1:0123456789abcdef0123456789abcdef:3:0",
+    "ycp1:0123456789abcdef0123456789abcdef:3:1",
+    "ycp1:0123456789abcdef0123456789abcdef:3:2"
+  ],
+  "desktop_response_id": "resp_0123456789abcdef0123456789abcdef",
+  "desktop_batch_ids": [
+    "ycp1:7e94dcb519924c45ef5cb31db21ebcc2:3:0",
+    "ycp1:7e94dcb519924c45ef5cb31db21ebcc2:3:1",
+    "ycp1:7e94dcb519924c45ef5cb31db21ebcc2:3:2"
+  ],
+  "non_batch_ids": [
+    "resp_0123456789abcdef0123456789abcdef",
+    "resp_0123456789abcdef0123456789abcdef:part:1",
+    "ycp1:0123456789ABCDEF0123456789abcdef:3:0",
+    "ycp1:0123456789abcdef0123456789abcde:3:0",
+    "ycp1:0123456789abcdef0123456789abcdef:1:0",
+    "ycp1:0123456789abcdef0123456789abcdef:41:0",
+    "ycp1:0123456789abcdef0123456789abcdef:03:0",
+    "ycp1:0123456789abcdef0123456789abcdef:3:00",
+    "ycp1:0123456789abcdef0123456789abcdef:3:3",
+    "ycp1:0123456789abcdef0123456789abcdef:3:+1",
+    "ycp1:0123456789abcdef0123456789abcdef:3:2:0"
+  ],
+  "publish_action": "conversation.guest_media_publish_v1",
+  "publish_arguments": {
+    "version": 1,
+    "mutation_id": "11111111111111111111111111111111",
+    "source_workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "actor_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "conversation_id": "cccccccccccccccccccccccccccccccc",
+    "publication_id": "ycp1:7e94dcb519924c45ef5cb31db21ebcc2:3:0",
+    "text": "Opening line\n",
+    "content": {
+      "version": 1,
+      "parts": [
+        {
+          "kind": "text",
+          "part_id": "legacy-resp_0123456789abcdef0123456789abcdef:part:0",
+          "text": "Opening line\n"
+        }
+      ]
+    }
+  },
+  "receipt_action": "conversation.guest_media_receipt_v1",
+  "receipt_arguments": {
+    "version": 1,
+    "source_workspace_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "actor_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "conversation_id": "cccccccccccccccccccccccccccccccc",
+    "publication_id": "ycp1:7e94dcb519924c45ef5cb31db21ebcc2:3:0",
+    "content_sha256": "00ecdf28a5055a73ace28a2d62734d30630f011306e7e12cd9570e213ac1a623"
+  }
+}

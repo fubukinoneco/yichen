@@ -3,16 +3,21 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
+from ..connectors.native import native_expression_reply_supported
+from ..conversation_expression import shared_expression_reply_supported
 from ..contracts import (
     CapabilityDefinition,
     CapabilityExposureMode,
     CapabilityFailurePolicy,
+    CapabilityPolicyDecision,
+    CapabilityPolicyOutcome,
     CapabilitySideEffect,
     CapabilityTargetKind,
     CapabilityProtocolInvocationProjection,
     ProtocolNodeType,
     ProtocolRuntimeStatus,
     ScheduleId,
+    ToolExecutionRequest,
     WorkModeSelectionSource,
     canonical_json_hash,
     utc_now,
@@ -51,11 +56,14 @@ from ..contracts import AbilityProtocol
 from ..contracts.capability import COMPLETE_CAPABILITY_DEFINITION_MAX_BYTES, ProtocolVersionPin
 
 if TYPE_CHECKING:
-    from ..contracts import ScheduledTask
+    from ..contracts import ScheduleOccurrence, ScheduledTask
 
 
 class ScheduleCapabilityService(Protocol):
     def creation_policy_prompt(self) -> str:
+        ...
+
+    def evaluate_creation(self, request: ToolExecutionRequest, context: ToolExecutionContext) -> CapabilityPolicyDecision:
         ...
 
     def create(
@@ -66,6 +74,9 @@ class ScheduleCapabilityService(Protocol):
         ...
 
     def list(self, *, limit: int = 100) -> list["ScheduledTask"]:
+        ...
+
+    def latest_occurrences(self, schedule_ids: list[ScheduleId]) -> dict[ScheduleId, "ScheduleOccurrence"]:
         ...
 
     def cancel(self, schedule_id: ScheduleId) -> "ScheduledTask":
@@ -563,6 +574,7 @@ class _RequestInputHandler:
             "outcome": "input_requested",
             "prompt": str(arguments["prompt"]),
             "expected_format": arguments.get("expected_format"),
+            **({"options": [option.strip() for option in arguments["options"]]} if arguments.get("options") else {}),
         }
 
 
@@ -609,8 +621,19 @@ class _ReadStandardGuidanceHandler:
         self._reader = StandardGuidanceReader()
 
     def execute(self, arguments, context) -> Any:
-        del context
-        return self._reader.read(arguments["guide_id"], arguments.get("purpose"))
+        surface = None
+        if context is not None and context.monitoring_parent_invocation_id is None:
+            trigger = context.trigger_event
+            if native_expression_reply_supported(
+                context.root_event, target=trigger.reply_target if trigger is not None else None,
+            ):
+                surface = "local"
+            elif shared_expression_reply_supported(context.root_event, trigger, run_id=context.run_id):
+                surface = "shared"
+        return self._reader.read(
+            arguments["guide_id"], arguments.get("purpose"),
+            expression_surface=surface,
+        )
 
 
 class _DescribeAbilityProtocolHandler:
@@ -735,6 +758,11 @@ class _CreateScheduleHandler:
     def execute(self, arguments, context) -> Any:
         return _schedule_summary(self._service.create(arguments, context))
 
+    def evaluate(self, request, definition, context):
+        if "registered_permissions" not in request.arguments:
+            return CapabilityPolicyDecision(outcome=CapabilityPolicyOutcome.ALLOW)
+        return self._service.evaluate_creation(request, context)
+
 
 class _ListSchedulesHandler:
     def __init__(self, service: ScheduleCapabilityService) -> None:
@@ -742,12 +770,15 @@ class _ListSchedulesHandler:
 
     def execute(self, arguments, context) -> Any:
         del context
+        tasks = self._service.list(limit=int(arguments.get("limit", 100)))
+        latest = self._service.latest_occurrences([task.schedule_id for task in tasks])
         return {
             "schedules": [
-                _schedule_summary(task)
-                for task in self._service.list(
-                    limit=int(arguments.get("limit", 100))
-                )
+                {
+                    **_schedule_summary(task),
+                    "last_result": _schedule_result(latest.get(task.schedule_id)),
+                }
+                for task in tasks
             ]
         }
 
@@ -860,6 +891,23 @@ def _agent_task_summary(task: Any) -> dict[str, Any]:
     }
 
 
+def _schedule_result(occurrence: "ScheduleOccurrence | None") -> dict[str, Any] | None:
+    if occurrence is None:
+        return None
+    # A one-shot plan can be exhausted before a Run is admitted. Only expose
+    # the outcome, never a tool's raw receipt, arguments or free-form summary.
+    result = {
+        "scheduled_for": occurrence.scheduled_for.isoformat(),
+        "status": occurrence.status.value,
+        "run_id": occurrence.run_id,
+        "run_status": occurrence.run_status.value if occurrence.run_status else None,
+    }
+    receipt_status = (occurrence.receipt or {}).get("status")
+    if receipt_status in ("effect_unknown", "blocked"):
+        result["receipt_status"] = receipt_status
+    return result
+
+
 def _schedule_summary(task: "ScheduledTask") -> dict[str, Any]:
     calendar_rule = task.calendar_rule
     if hasattr(calendar_rule, "model_dump"):
@@ -887,6 +935,8 @@ def _schedule_summary(task: "ScheduledTask") -> dict[str, Any]:
         "notification_prompt": task.notification_prompt,
         "last_run_id": task.last_run_id,
         "pending_coalesced": task.pending_coalesced,
+        **({"registered_permissions": list(task.registered_authority.permissions)}
+           if task.registered_authority is not None else {}),
     }
 
 
@@ -1043,6 +1093,11 @@ class FoundationCapabilityProvider:
                             "expected_format": {
                                 "type": ["object", "null"],
                             },
+                            "options": {
+                                "type": "array", "maxItems": 3,
+                                "items": {"type": "string", "minLength": 1, "maxLength": 240, "pattern": "\\S"},
+                                "description": "Distinct concrete choices when useful; people may also write their own answer.",
+                            },
                         },
                         "required": ["prompt"],
                         "additionalProperties": False,
@@ -1058,6 +1113,7 @@ class FoundationCapabilityProvider:
                             "expected_format": {
                                 "type": ["object", "null"],
                             },
+                            "options": {"type": "array", "items": {"type": "string"}},
                         },
                         "required": [
                             "outcome",
@@ -1589,6 +1645,11 @@ class FoundationCapabilityProvider:
             "notification_prompt": {"type": ["string", "null"], "maxLength": 8192},
             "script": frozen_capability_call_schema,
         }
+        registered_permissions = {
+            "type": "array", "items": {"enum": ["workspace.write"]},
+            "minItems": 1, "maxItems": 1,
+            "description": "仅在本机用户明确提出登记时请求；此字段本身不是批准。",
+        }
         summary_schema = {
             "type": "object",
             "properties": {
@@ -1619,6 +1680,7 @@ class FoundationCapabilityProvider:
                 "notification_prompt": {"type": ["string", "null"]},
                 "last_run_id": {"type": ["string", "null"]},
                 "pending_coalesced": {"type": "boolean"},
+                "registered_permissions": registered_permissions,
             },
             "required": [
                 "schedule_id",
@@ -1643,6 +1705,26 @@ class FoundationCapabilityProvider:
             ],
             "additionalProperties": False,
         }
+        list_item_schema = {
+            **summary_schema,
+            "properties": {
+                **summary_schema["properties"],
+                "last_result": {
+                    "type": ["object", "null"],
+                    "properties": {
+                        "scheduled_for": {"type": "string"},
+                        "status": {"type": "string"},
+                        "run_id": {"type": ["string", "null"]},
+                        "run_status": {"type": ["string", "null"]},
+                        "receipt_status": {"enum": ["effect_unknown", "blocked"]},
+                    },
+                    "required": ["scheduled_for", "status", "run_id", "run_status"],
+                    "additionalProperties": False,
+                },
+            },
+            "required": [*summary_schema["required"], "last_result"],
+        }
+        create_handler = _CreateScheduleHandler(service)
         return [
             CapabilityRegistration(
                 definition=CapabilityDefinition(
@@ -1661,7 +1743,7 @@ class FoundationCapabilityProvider:
                     ),
                     input_schema={
                         "type": "object",
-                        "properties": mutation_properties,
+                        "properties": {**mutation_properties, "registered_permissions": registered_permissions},
                         "required": [
                             "name_zh",
                             "name_en",
@@ -1680,13 +1762,18 @@ class FoundationCapabilityProvider:
                     side_effect=CapabilitySideEffect.WRITE,
                     failure_policy=CapabilityFailurePolicy.STOP,
                 ),
-                handler=_CreateScheduleHandler(service),
+                handler=create_handler,
+                guard=create_handler,
+                manual_confirmation_only=True,
             ),
             CapabilityRegistration(
                 definition=CapabilityDefinition(
                     capability_id="beichen.schedule.list",
                     llm_name="beichen_schedule_list",
-                    description="列出已保存的自由计划。",
+                    description=(
+                        "列出自由计划。status 只表示调度周期，仅 active 有下次触发。"
+                        "最近执行看 last_result，空值表示无记录；北辰本轮完成不代表业务已交付。"
+                    ),
                     input_schema={
                         "type": "object",
                         "properties": {
@@ -1703,7 +1790,7 @@ class FoundationCapabilityProvider:
                         "properties": {
                             "schedules": {
                                 "type": "array",
-                                "items": summary_schema,
+                                "items": list_item_schema,
                             }
                         },
                         "required": ["schedules"],
@@ -1744,7 +1831,8 @@ class FoundationCapabilityProvider:
                     canonical_action_ref="automation.manage",
                     description=(
                         "修改一个既有自由计划。已经产生的到期记录"
-                        "仍保留创建时冻结的执行内容。"
+                        "仍保留创建时冻结的执行内容。已登记权限的计划不能修改；"
+                        "须停用并为新计划重新取得本机确认。"
                     ),
                     input_schema={
                         "type": "object",

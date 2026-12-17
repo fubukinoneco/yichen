@@ -3,15 +3,21 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, Literal
 
-from .guidance import GUIDANCE_FORMAT_VERSION, STANDARD_GUIDE_IDS, StandardGuidanceProvider
+from core.shared.conversation_expression import EXPRESSION_GUIDE, SHARED_EXPRESSION_GUIDE
+
+from ..contracts import canonical_json_hash
+from .guidance import (
+    GUIDANCE_FORMAT_VERSION, STANDARD_GUIDE_IDS, YICHEN_OPERATING_GUIDE_ID, StandardGuidanceProvider,
+)
 from .guidance_locators import resolve_guidance_locator
 from .protocol_pin import protocol_content_hash
 
 
 # Keep purpose reads compact, independently of the larger model result budget.
 GUIDANCE_OUTPUT_MAX_BYTES = 24 * 1024
+LOCAL_EXPRESSION_GUIDE_PURPOSE = "conversation_expression"
 _PURPOSE = re.compile(r"^[a-z][a-z0-9_]{0,127}$")
 
 
@@ -67,7 +73,10 @@ class StandardGuidanceReader:
             for protocol in self._protocols.values()
         )
 
-    def read(self, guide_id: str, purpose: str | None = None) -> dict[str, Any]:
+    def read(
+        self, guide_id: str, purpose: str | None = None, *,
+        expression_surface: Literal["local", "shared"] | None = None,
+    ) -> dict[str, Any]:
         if (
             not isinstance(guide_id, str)
             or not 1 <= len(guide_id) <= 512
@@ -90,17 +99,29 @@ class StandardGuidanceReader:
             raise GuidanceReadError("guidance_source_invalid", "标准指南读取格式不可用。")
         plans = {item["purpose"]: item for item in navigation["purposes"]}
         requested = purpose if purpose is not None else locator.default_purpose
-        plan = plans.get(requested)
-        if plan is None:
-            plan = plans["index"]
-            resolution = "unknown_purpose_index"
+        definition_hash = self._pins[protocol.protocol_id]
+        if (expression_surface in {"local", "shared"} and guide_id == YICHEN_OPERATING_GUIDE_ID
+                and requested == LOCAL_EXPRESSION_GUIDE_PURPOSE):
+            # Format guidance follows the qualified reply surface, not a tool
+            # argument. It is not a registry node or a disclosure receipt.
+            material = EXPRESSION_GUIDE if expression_surface == "local" else SHARED_EXPRESSION_GUIDE
+            selected_purpose, resolution = requested, "known_purpose"
+            included, instructions = [requested], [material]
+            definition_hash = canonical_json_hash({
+                "base_guide": definition_hash, "purpose": requested, "material": material,
+            })
         else:
-            resolution = "index" if requested == "index" else "known_purpose"
-        nodes = {node.node_id: node for node in protocol.nodes}
-        included = list(plan["node_ids"])
-        if not included or len(included) != len(set(included)) or not set(included) <= nodes.keys():
-            raise GuidanceReadError("guidance_source_invalid", "标准指南目的块缺少必要材料。")
-        instructions = [nodes[node_id].instruction for node_id in included]
+            plan = plans.get(requested)
+            if plan is None:
+                plan, resolution = plans["index"], "unknown_purpose_index"
+            else:
+                resolution = "index" if requested == "index" else "known_purpose"
+            selected_purpose = plan["purpose"]
+            nodes = {node.node_id: node for node in protocol.nodes}
+            included = list(plan["node_ids"])
+            if not included or len(included) != len(set(included)) or not set(included) <= nodes.keys():
+                raise GuidanceReadError("guidance_source_invalid", "标准指南目的块缺少必要材料。")
+            instructions = [nodes[node_id].instruction for node_id in included]
         if any(not isinstance(text, str) or not text.strip() for text in instructions):
             raise GuidanceReadError("guidance_source_invalid", "标准指南正文不可用；未返回部分块。")
         output = {
@@ -108,11 +129,11 @@ class StandardGuidanceReader:
             "guide_name": protocol.protocol_name,
             "version": protocol.version,
             # Informational source identity, never a disclosure receipt.
-            "definition_hash": self._pins[protocol.protocol_id],
+            "definition_hash": definition_hash,
             "requested_locator": locator.requested_locator,
             "locator_kind": locator.locator_kind,
             "requested_purpose": purpose,
-            "purpose": plan["purpose"],
+            "purpose": selected_purpose,
             "resolution": resolution,
             "included_nodes": included,
             "content": f"# {protocol.protocol_name}\n\n" + "\n\n".join(instructions),

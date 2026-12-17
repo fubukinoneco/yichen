@@ -160,6 +160,9 @@ def test_revoke_changes_grant_version_and_rejudges_waiting_reads(local, tmp_path
     ref = REFS["read_zip_text"]
     args = {"path": str(archive), "member": "sample.txt"}
     with open_host() as host:
+        # This case needs a waiting approval; ordinary low-risk reads default to allow.
+        call(host, "conversation.framework.permissions.set", kind="defaults", expected_revision=0,
+             default_mode="auto_review", custom_rules={}, review_risk_rules={"low": "user_approval"})
         target = {"project_id": project(host)["project_id"]}
         conv, binding = session(host, target["project_id"], "auto_review")
         invoke = lambda operation, **payload: call(host, operation, **payload)

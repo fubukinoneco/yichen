@@ -8,6 +8,8 @@ use super::*;
 use crate::data_scope::{BackupDataScope, RetainedWebviewMembers};
 
 const RECOVERY_DIR: &str = "p17-recovery";
+const LOCAL_024_RECOVERY_DIR: &str = "local-023-to-024-recovery";
+const LOCAL_024_HELPER: &str = "yichen-updater.exe";
 const PREPARED: &str = "preserved.json";
 const STAGED: &str = "restore-stage.json";
 const RESTORING: &str = "restoring-data.json";
@@ -16,8 +18,30 @@ const FAILED_DATA: &str = "failed-data";
 const FAILED_INVENTORY: &str = "failed-data-inventory.json";
 const FAILED_ACTIVATION: &str = "failed-active-release.json";
 const RECOVERY_OPERATION: &str = "restore_p17_pre_bootstrap_snapshot";
+const LOCAL_024_OPERATION: &str = "restore_local_023_to_024_pre_upgrade_snapshot";
 const INVENTORY_LIMIT: u64 = 128 * 1024 * 1024;
 const READ_ONLY_ATTRIBUTE: u32 = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveryKind { P17, Local023To024 }
+
+impl RecoveryKind {
+    fn directory(self) -> &'static str {
+        match self { Self::P17 => RECOVERY_DIR, Self::Local023To024 => LOCAL_024_RECOVERY_DIR }
+    }
+    fn operation(self) -> &'static str {
+        match self { Self::P17 => RECOVERY_OPERATION, Self::Local023To024 => LOCAL_024_OPERATION }
+    }
+    fn stage_prefix(self) -> &'static str {
+        match self { Self::P17 => "p17-recovery-stage-", Self::Local023To024 => "local-023-to-024-stage-" }
+    }
+    fn transition(self) -> ProgramOnlyTransition {
+        match self {
+            Self::P17 => ProgramOnlyTransition::ReviewedP17DeferredServerMigration,
+            Self::Local023To024 => ProgramOnlyTransition::ReviewedLocal023To024,
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +66,9 @@ struct LiveMember {
 
 struct RetainedAnchor { directory: NativeDirectory, live_member: LiveMember }
 type RetainedAnchors = BTreeMap<String, RetainedAnchor>;
+
+#[derive(Default)]
+struct RecoveryAnchors { directories: RetainedAnchors, registrations: BTreeSet<String> }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,7 +102,7 @@ pub(super) enum RecoveryCheckpoint {
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct P17RecoveryReceipt {
+pub struct ColdRestoreReceipt {
     schema_version: u32,
     operation: String,
     source_journal: PathBuf,
@@ -83,6 +110,8 @@ pub struct P17RecoveryReceipt {
     source_session_id: String,
     preserved_state_sha256: String,
     failed_resource_root: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_data_root: Option<PathBuf>,
     restored_resource_root: PathBuf,
     restored_build_id: String,
     restored_inventory_sha256: String,
@@ -92,6 +121,9 @@ pub struct P17RecoveryReceipt {
     application_started: bool,
     authenticated_owner_readback_performed: bool,
 }
+
+pub type P17RecoveryReceipt = ColdRestoreReceipt;
+pub type Local023To024RecoveryReceipt = ColdRestoreReceipt;
 
 fn sha256(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 
@@ -251,12 +283,102 @@ fn require_ntfs_data(directory: &NativeDirectory) -> MaintenanceResult<()> {
 }
 
 pub(super) fn validate_restore_names(inventory: &BackupInventory) -> MaintenanceResult<()> {
+    validate_restore_names_for(RecoveryKind::P17, inventory)
+}
+
+fn validate_restore_names_for(kind: RecoveryKind, inventory: &BackupInventory) -> MaintenanceResult<()> {
+    let stage = format!("system/{}", kind.stage_prefix());
     for relative in inventory.data.iter().map(|file| file.path.as_str()).chain(inventory.data_directories.iter().map(String::as_str)) {
         let name = relative.strip_prefix("system/").unwrap_or(relative);
         if !name.contains('/') {
             yichen_file_native::validate_new_name(name).map_err(|_| "maintenance.p17_recovery_name_unproved")?;
         }
-        if relative.starts_with("system/p17-recovery-stage-") { return Err("maintenance.p17_recovery_stage_changed".into()); }
+        if relative.starts_with(&stage) { return Err("maintenance.p17_recovery_stage_changed".into()); }
+    }
+    Ok(())
+}
+
+fn local_024_binding(journal: &MaintenanceJournal) -> MaintenanceResult<(&retention::RecoveryPointV2, &Local023To024Binding)> {
+    let point = journal.recovery_point.as_ref().ok_or("maintenance.local_023_to_024_recovery_evidence_missing")?;
+    let binding = point.local_023_to_024.as_ref().ok_or("maintenance.local_023_to_024_recovery_evidence_missing")?;
+    Ok((point, binding))
+}
+
+fn local_024_scope(inventory: &BackupInventory) -> MaintenanceResult<()> {
+    if inventory.data_scope != BackupDataScope::IdentityBrowserModuleV2AndComponentWebviewRetainedV1
+        || !inventory.program.is_empty() || !inventory.program_directories.is_empty() {
+        return Err("maintenance.local_023_to_024_native_cold_backup_required".into());
+    }
+    Ok(())
+}
+
+pub(super) fn local_024_error(error: String) -> String {
+    error.replace("maintenance.p17_recovery_", "maintenance.local_023_to_024_recovery_")
+}
+
+pub(super) fn create_local_024_binding(request: &MaintenanceRequest, session: &Path, candidate: &PortableRelease,
+    inventory: &BackupInventory, old_data_members_dacl_sha256: String) -> MaintenanceResult<Local023To024Binding> {
+    const ERROR: &str = "maintenance.local_023_to_024_recovery_helper_unproved";
+    local_024_scope(inventory)?;
+    validate_restore_names_for(RecoveryKind::Local023To024, inventory)?;
+    let data = &request.data_root;
+    let live = open_directory(data)?;
+    let backup = open_directory(session)?;
+    require_ntfs_data(&live)?;
+    local_space(&live)?;
+    local_space(&backup)?;
+    if root_dacl(&data.join("system"))? != root_dacl(&session.join("old-data/system"))? {
+        return Err("maintenance.local_023_to_024_recovery_snapshot_binding_changed".into());
+    }
+    let entry = candidate.program_files.iter().find(|entry| entry.path == crate::manifest::HELPER_PATH).ok_or(ERROR)?;
+    let (source, name) = data_parent(&open_directory(&request.candidate_root)?, &entry.path)?;
+    let (mut helper, stamp) = observe_live_file(&source, name)?;
+    if stamp.length != entry.size_bytes || stamp.length == 0 { return Err(ERROR.into()); }
+    let private = backup.create_private_directory(LOCAL_024_RECOVERY_DIR).map_err(|_| ERROR)?;
+    let recovery = open_directory(&session.join(LOCAL_024_RECOVERY_DIR))?;
+    let mut copy = recovery.create_file(LOCAL_024_HELPER).map_err(|_| ERROR)?;
+    let mut digest = Sha256::new();
+    let mut offset = 0;
+    while offset < stamp.length {
+        let count = (stamp.length - offset).min(1024 * 1024) as u32;
+        let bytes = helper.read_range(stamp, offset, count).map_err(|_| ERROR)?;
+        digest.update(&bytes);
+        copy.write_range(offset, &bytes).map_err(|_| ERROR)?;
+        offset += u64::from(count);
+    }
+    copy.sync().map_err(|_| ERROR)?;
+    drop(copy);
+    if format!("{:x}", digest.finalize()) != entry.sha256
+        || sha256_file(&session.join(LOCAL_024_RECOVERY_DIR).join(LOCAL_024_HELPER))? != entry.sha256 {
+        return Err(ERROR.into());
+    }
+    Ok(Local023To024Binding { schema_version: 1,
+        recovery_owner: object_identity(private.snapshot().map_err(|_| ERROR)?)?, old_data_members_dacl_sha256,
+        live_data_root_dacl_sha256: root_dacl(data)?, helper_sha256: entry.sha256.clone() })
+}
+
+pub(super) fn verify_local_024_binding(journal: &MaintenanceJournal, session: &Path, candidate: &PortableRelease,
+    inventory: &BackupInventory) -> MaintenanceResult<()> {
+    let (point, binding) = local_024_binding(journal)?;
+    local_024_scope(inventory)?;
+    let backup = open_directory(session)?;
+    let _owner = private_owner(&backup, LOCAL_024_RECOVERY_DIR, &binding.recovery_owner)?;
+    let data = &journal.request.data_root;
+    require_ntfs_data(&open_directory(data)?)?;
+    let previous_data = session.join("old-data");
+    let scope = inventory.data_scope;
+    if point.builtin_model_move.is_some() || root_dacl(data)? != binding.live_data_root_dacl_sha256
+        || root_dacl(&data.join("system"))? != root_dacl(&previous_data.join("system"))?
+        || tree::p17_data_dacl_sha256(&previous_data, &tree::snapshot_data_inventory(&previous_data, scope)?)?
+            != binding.old_data_members_dacl_sha256
+    {
+        return Err("maintenance.local_023_to_024_recovery_snapshot_binding_changed".into());
+    }
+    let helper = candidate.program_files.iter().find(|entry| entry.path == crate::manifest::HELPER_PATH)
+        .ok_or("maintenance.local_023_to_024_recovery_helper_unproved")?;
+    let (mut copy, stamp) = observe_live_file(&open_directory(&session.join(LOCAL_024_RECOVERY_DIR))?, OsStr::new(LOCAL_024_HELPER))?;
+    if helper.sha256 != binding.helper_sha256 || stamp.length != helper.size_bytes || hash_member(&mut copy, stamp)? != helper.sha256 {
+        return Err("maintenance.local_023_to_024_recovery_helper_unproved".into());
     }
     Ok(())
 }
@@ -359,10 +481,32 @@ fn observe_open_live_directory(parent: &NativeDirectory, name: &OsStr, directory
     Ok((snapshot, member))
 }
 
-fn qualify_retained_anchors(live: &NativeDirectory, backup: &NativeDirectory, inventory: &BackupInventory,
-    retained: &RetainedWebviewMembers) -> MaintenanceResult<RetainedAnchors> {
-    let names = inventory.data_scope.retained_ancestors(retained)?;
-    if names.is_empty() { return Ok(BTreeMap::new()); }
+fn retained_ancestors(kind: RecoveryKind, scope: BackupDataScope, retained: &RetainedWebviewMembers)
+    -> MaintenanceResult<(BTreeSet<String>, BTreeSet<String>)> {
+    if kind == RecoveryKind::P17 { return Ok((scope.retained_ancestors(retained)?, BTreeSet::new())); }
+    let error = "maintenance.p17_recovery_retained_webview_anchor_unproved";
+    if retained.directories.windows(2).any(|pair| pair[0] >= pair[1]) { return Err(error.into()); }
+    let mut browser = RetainedWebviewMembers { directories: Vec::new(), files: retained.files.clone() };
+    let mut names = BTreeSet::new();
+    let mut registrations = BTreeSet::new();
+    for relative in &retained.directories {
+        if let Some(leaf) = scope.component_webview_leaf(Path::new(relative)) {
+            let profile_root = format!("module-staging/component-realms/managed-v1/{leaf}");
+            if *relative != format!("{profile_root}/EBWebView") { return Err(error.into()); }
+            names.extend(relative.match_indices('/').map(|(end, _)| relative[..end].to_owned()));
+            registrations.insert(format!("module-staging/component-realms/managed-v1/{leaf}.registration-v1.json"));
+        } else {
+            browser.directories.push(relative.clone());
+        }
+    }
+    names.extend(scope.retained_ancestors(&browser)?);
+    Ok((names, registrations))
+}
+
+fn qualify_retained_anchors(kind: RecoveryKind, live: &NativeDirectory, backup: &NativeDirectory, inventory: &BackupInventory,
+    retained: &RetainedWebviewMembers) -> MaintenanceResult<RecoveryAnchors> {
+    let (names, registrations) = retained_ancestors(kind, inventory.data_scope, retained)?;
+    if names.is_empty() { return Ok(RecoveryAnchors::default()); }
     let leaf_names: BTreeSet<_> = retained.files.iter().chain(&retained.directories)
         .map(|name| name.to_ascii_lowercase()).collect();
     let error = "maintenance.p17_recovery_retained_webview_anchor_unproved";
@@ -384,7 +528,22 @@ fn qualify_retained_anchors(live: &NativeDirectory, backup: &NativeDirectory, in
         if live_member.directory_dacl != Some(old_security.dacl_fingerprint()) { return Err(error.into()); }
         anchors.insert(relative, RetainedAnchor { directory, live_member });
     }
-    Ok(anchors)
+    for relative in &registrations {
+        // Copying this registration over itself would leave an interruption
+        // window in which the retained WebView tree loses its live identity.
+        let index = inventory.data.binary_search_by(|file| file.path.cmp(relative)).map_err(|_| error)?;
+        let expected = &inventory.data[index];
+        let (parent, name) = data_parent(live, relative)?;
+        let (mut live_file, stamp) = observe_live_file(&parent, name)?;
+        let (old_parent, old_name) = data_parent(backup, relative)?;
+        let live_acl = parent.capture_child_copy_security(name, false).map_err(|_| error)?;
+        let old_acl = old_parent.capture_child_copy_security(old_name, false).map_err(|_| error)?;
+        if stamp.length != expected.size_bytes || hash_member(&mut live_file, stamp)? != expected.sha256
+            || live_acl.dacl_fingerprint() != old_acl.dacl_fingerprint() {
+            return Err(error.into());
+        }
+    }
+    Ok(RecoveryAnchors { directories: anchors, registrations })
 }
 
 fn observe_live_file(parent: &NativeDirectory, name: &OsStr) -> MaintenanceResult<(NativeFile, ObjectSnapshot)> {
@@ -432,7 +591,7 @@ fn capture_live_members(data: &Path, root: &NativeDirectory, files: &[ReleaseFil
 
 fn clear_failed_members(data: &Path, root: &NativeDirectory, known: &DataInventory, stage: &str,
     failed_root: &NativeDirectory, failed_proof: &BTreeMap<String, ObjectSnapshot>, scope: BackupDataScope,
-    anchors: &RetainedAnchors) -> MaintenanceResult<()> {
+    anchors: &RecoveryAnchors) -> MaintenanceResult<()> {
     let (actual, retained) = recovery_inventory(data, Some(stage), scope)?;
     if retained != known.retained_webview { return Err("maintenance.p17_recovery_retained_webview_changed".into()); }
     let mut files = Vec::new();
@@ -445,7 +604,7 @@ fn clear_failed_members(data: &Path, root: &NativeDirectory, known: &DataInvento
         if observe_live_directory(&parent, name)?.1 != *expected {
             return Err("maintenance.p17_recovery_live_member_changed".into());
         }
-        if relative != "system" && !anchors.contains_key(relative) { directories.push((relative, expected)); }
+        if relative != "system" && !anchors.directories.contains_key(relative) { directories.push((relative, expected)); }
     }
     for entry in &actual.files {
         if entry.path == PENDING_FILE { continue; }
@@ -453,7 +612,7 @@ fn clear_failed_members(data: &Path, root: &NativeDirectory, known: &DataInvento
         let (parent, name) = data_parent(root, &entry.path)?;
         let (_, snapshot) = observe_live_file(&parent, name)?;
         if live_stamp(snapshot, None)? != *expected { return Err("maintenance.p17_recovery_live_member_changed".into()); }
-        files.push((&entry.path, snapshot));
+        if !anchors.registrations.contains(&entry.path) { files.push((&entry.path, snapshot)); }
     }
     for (relative, before) in files {
         let (backup, backup_name) = data_parent(failed_root, relative)?;
@@ -490,7 +649,7 @@ fn clear_failed_members(data: &Path, root: &NativeDirectory, known: &DataInvento
         let (parent, name) = data_parent(root, relative)?;
         let (actual, member) = observe_live_directory(&parent, name)?;
         if member != *expected { return Err("maintenance.p17_recovery_live_member_changed".into()); }
-        parent.remove_owned_child(name, actual).map_err(|_| "maintenance.p17_recovery_remove_failed")?;
+        parent.remove_owned_recovery_directory(name, actual).map_err(|_| "maintenance.p17_recovery_remove_failed")?;
     }
     Ok(())
 }
@@ -510,11 +669,13 @@ pub(super) fn create_control_json(path: &Path, value: &impl Serialize) -> Mainte
     create_control(path, &serde_json::to_vec_pretty(value).map_err(|_| "maintenance.p17_recovery_record_invalid")?)
 }
 
-fn preserve_failed(data: &Path, root: &NativeDirectory, recovery_root: &NativeDirectory, recovery: &Path,
+fn preserve_failed(kind: RecoveryKind, data: &Path, root: &NativeDirectory, recovery_root: &NativeDirectory, recovery: &Path,
     journal: &MaintenanceJournal, digest: &str, active: &[u8], scope: BackupDataScope,
     retained_webview: RetainedWebviewMembers) -> MaintenanceResult<()> {
-    if fs::read_dir(recovery).map_err(|_| "maintenance.p17_recovery_preservation_failed")?.next().is_some() {
-        return Err("maintenance.p17_recovery_exists_inspect_preserved_state".into());
+    let error = "maintenance.p17_recovery_exists_inspect_preserved_state";
+    for entry in fs::read_dir(recovery).map_err(|_| "maintenance.p17_recovery_preservation_failed")? {
+        let name = entry.map_err(|_| error)?.file_name();
+        if kind != RecoveryKind::Local023To024 || name != LOCAL_024_HELPER { return Err(error.into()); }
     }
     let _failed_root = recovery_root.create_directory(FAILED_DATA).map_err(|_| "maintenance.p17_recovery_preservation_failed")?;
     let failed = recovery.join(FAILED_DATA);
@@ -534,7 +695,7 @@ fn preserve_failed(data: &Path, root: &NativeDirectory, recovery_root: &NativeDi
     Ok(())
 }
 
-fn read_preserved(recovery: &Path, guard: &RecoveryGuard, journal: &MaintenanceJournal,
+fn read_preserved(kind: RecoveryKind, recovery: &Path, guard: &RecoveryGuard, journal: &MaintenanceJournal,
     candidate_descriptor: &[u8], scope: BackupDataScope) -> MaintenanceResult<(DataInventory, String)> {
     let bytes = read(&recovery.join(PREPARED), 16 * 1024)?;
     if sha256(&bytes) != guard.preserved_sha256 { return Err("maintenance.p17_recovery_preservation_changed".into()); }
@@ -547,7 +708,7 @@ fn read_preserved(recovery: &Path, guard: &RecoveryGuard, journal: &MaintenanceJ
     let bytes = read(&recovery.join(FAILED_INVENTORY), INVENTORY_LIMIT)?;
     if sha256(&bytes) != state.failed_inventory_sha256 { return Err("maintenance.p17_recovery_preservation_changed".into()); }
     let inventory: DataInventory = parse(&bytes)?;
-    scope.retained_ancestors(&inventory.retained_webview)?;
+    retained_ancestors(kind, scope, &inventory.retained_webview)?;
     if inventory.live_members.len() != inventory.files.len() + inventory.directories.len()
         || inventory.files.iter().any(|file| !inventory.live_members.contains_key(&file.path))
         || inventory.directories.iter().any(|directory| !inventory.live_members.contains_key(directory)) {
@@ -557,11 +718,12 @@ fn read_preserved(recovery: &Path, guard: &RecoveryGuard, journal: &MaintenanceJ
 }
 
 fn prove_preserved_data(failed: &Path, root: &NativeDirectory, inventory: &DataInventory, expected_dacl: &str,
-    logical_data: &Path, identity_digest: &str, scope: BackupDataScope) -> MaintenanceResult<BTreeMap<String, ObjectSnapshot>> {
+    logical_data: &Path, identity_digest: Option<&str>, scope: BackupDataScope) -> MaintenanceResult<BTreeMap<String, ObjectSnapshot>> {
     let actual = tree::snapshot_data_inventory(failed, scope)?;
     if actual.directories != inventory.directories || actual.files.len() != inventory.files.len()
         || tree::p17_data_dacl_sha256(failed, &actual)? != expected_dacl
-        || identity_selection(failed, logical_data)? != identity_digest {
+        || identity_digest.map(|expected| identity_selection(failed, logical_data).map(|observed| observed != expected))
+            .transpose()?.unwrap_or(false) {
         return Err("maintenance.p17_recovery_preservation_changed".into());
     }
     let mut proved = BTreeMap::new();
@@ -597,7 +759,7 @@ fn read_stage_owner(system: &NativeDirectory, name: &str, stage_record: &Path, g
 }
 
 fn move_restored_members(source: &NativeDirectory, target: &NativeDirectory, prefix: &str,
-    inventory: &tree::TreeInventory, anchors: &RetainedAnchors) -> MaintenanceResult<()> {
+    inventory: &tree::TreeInventory, anchors: &RecoveryAnchors) -> MaintenanceResult<()> {
     fn child<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
         path.strip_prefix(prefix).filter(|name| !name.is_empty() && !name.contains('/'))
     }
@@ -606,14 +768,14 @@ fn move_restored_members(source: &NativeDirectory, target: &NativeDirectory, pre
         let child = source.open_directory(OsStr::new(name)).map_err(failure)?;
         let expected = child.snapshot().map_err(failure)?;
         let relative = format!("{prefix}{name}");
-        if let Some(anchor) = anchors.get(&relative) {
+        if let Some(anchor) = anchors.directories.get(&relative) {
             move_restored_members(&child, &anchor.directory, &format!("{relative}/"), inventory, anchors)?;
             let empty = child.snapshot().map_err(failure)?;
             if object_identity(empty)? != object_identity(expected)? {
                 return Err("maintenance.p17_recovery_stage_changed".into());
             }
             drop(child);
-            source.remove_owned_child(OsStr::new(name), empty).map_err(failure)?;
+            source.remove_owned_recovery_directory(OsStr::new(name), empty).map_err(failure)?;
         } else {
             drop(child);
             source.move_child_write_through(OsStr::new(name), expected, target, name).map_err(failure)?;
@@ -622,7 +784,11 @@ fn move_restored_members(source: &NativeDirectory, target: &NativeDirectory, pre
     for name in inventory.files.iter().filter_map(|file| child(&file.path, prefix)) {
         let (child, expected) = observe_live_file(source, OsStr::new(name))?;
         drop(child);
-        source.move_child_write_through(OsStr::new(name), expected, target, name).map_err(failure)?;
+        if anchors.registrations.contains(&format!("{prefix}{name}")) {
+            source.remove_owned_child(OsStr::new(name), expected).map_err(failure)?;
+        } else {
+            source.move_child_write_through(OsStr::new(name), expected, target, name).map_err(failure)?;
+        }
     }
     Ok(())
 }
@@ -641,13 +807,13 @@ fn retire_stage(system: &NativeDirectory, name: &str, stage: &Path, private: Nat
         let snapshot = empty_system.snapshot().map_err(|_| "maintenance.p17_recovery_stage_changed")?;
         if object_identity(snapshot)? != proof.system { return Err("maintenance.p17_recovery_stage_changed".into()); }
         drop(empty_system);
-        root.remove_owned_child(OsStr::new("system"), snapshot).map_err(|_| "maintenance.p17_recovery_stage_cleanup_failed")?;
+        root.remove_owned_recovery_directory(OsStr::new("system"), snapshot).map_err(|_| "maintenance.p17_recovery_stage_cleanup_failed")?;
     }
     let current = root.snapshot().map_err(|_| "maintenance.p17_recovery_stage_changed")?;
     if object_identity(current)? != object_identity(expected)? { return Err("maintenance.p17_recovery_stage_changed".into()); }
     drop(root);
     drop(private);
-    system.remove_owned_child(OsStr::new(name), current).map_err(|_| "maintenance.p17_recovery_stage_cleanup_failed".into())
+    system.remove_owned_recovery_directory(OsStr::new(name), current).map_err(|_| "maintenance.p17_recovery_stage_cleanup_failed".into())
 }
 
 fn matches_guard(path: &Path, guard: &RecoveryGuard) -> MaintenanceResult<()> {
@@ -668,7 +834,11 @@ fn clear_guard(data: &NativeDirectory, pending: &Path, guard: &RecoveryGuard) ->
 }
 
 fn original_activation(binding: &P17BootstrapBinding, previous: &ActiveRelease) -> MaintenanceResult<Vec<u8>> {
-    if let Some(raw) = &binding.original_activation_json {
+    original_activation_bytes(binding.original_activation_json.as_deref(), previous)
+}
+
+fn original_activation_bytes(raw: Option<&str>, previous: &ActiveRelease) -> MaintenanceResult<Vec<u8>> {
+    if let Some(raw) = raw {
         if activation::decode_descriptor(raw.as_bytes())? != *previous { return Err("maintenance.p17_recovery_original_activation_changed".into()); }
         return Ok(raw.as_bytes().to_vec());
     }
@@ -684,9 +854,28 @@ pub fn recover_p17_bootstrap(journal_path: &Path, expected_journal_sha256: &str,
     recover_with(journal_path, expected_journal_sha256, timeout, PortableRelease::classify_program_only_transition, |_| Ok(()))
 }
 
+pub fn recover_local_023_to_024(journal_path: &Path, expected_journal_sha256: &str, timeout: Duration)
+    -> MaintenanceResult<Local023To024RecoveryReceipt> {
+    recover_local_024_with(journal_path, expected_journal_sha256, timeout,
+        crate::manifest::classify_verified_setup_transition, |_| Ok(()))
+}
+
+pub(super) fn recover_local_024_with(journal_path: &Path, digest: &str, timeout: Duration,
+    classify: impl FnOnce(&PortableRelease, &PortableRelease) -> MaintenanceResult<ProgramOnlyTransition>,
+    checkpoint: impl FnMut(RecoveryCheckpoint) -> MaintenanceResult<()>) -> MaintenanceResult<Local023To024RecoveryReceipt> {
+    recover_cold(RecoveryKind::Local023To024, journal_path, digest, timeout, classify, checkpoint)
+        .map_err(local_024_error)
+}
+
 pub(super) fn recover_with(journal_path: &Path, digest: &str, timeout: Duration,
     classify: impl FnOnce(&PortableRelease, &PortableRelease) -> MaintenanceResult<ProgramOnlyTransition>,
-    mut checkpoint: impl FnMut(RecoveryCheckpoint) -> MaintenanceResult<()>) -> MaintenanceResult<P17RecoveryReceipt> {
+    checkpoint: impl FnMut(RecoveryCheckpoint) -> MaintenanceResult<()>) -> MaintenanceResult<P17RecoveryReceipt> {
+    recover_cold(RecoveryKind::P17, journal_path, digest, timeout, classify, checkpoint)
+}
+
+fn recover_cold(kind: RecoveryKind, journal_path: &Path, digest: &str, timeout: Duration,
+    classify: impl FnOnce(&PortableRelease, &PortableRelease) -> MaintenanceResult<ProgramOnlyTransition>,
+    mut checkpoint: impl FnMut(RecoveryCheckpoint) -> MaintenanceResult<()>) -> MaintenanceResult<ColdRestoreReceipt> {
     let recovery_error = "maintenance.p17_recovery_not_available";
     if !lower_hex(digest, 64) || journal_path.file_name() != Some(OsStr::new(JOURNAL_FILE)) {
         return Err(recovery_error.into());
@@ -701,8 +890,18 @@ pub(super) fn recover_with(journal_path: &Path, digest: &str, timeout: Duration,
     // Do not fall back to a previous journal copy or reinterpret precommit rollback.
     let journal = validate_journal_location(parse(&bytes)?, &session)?;
     if journal.phase != MaintenancePhase::ActivatedWithoutDataMigration { return Err(recovery_error.into()); }
-    validate_program_only_receipt(&journal, ProgramOnlyTransition::ReviewedP17DeferredServerMigration)?;
-    let binding = journal.p17_bootstrap.as_ref().ok_or(recovery_error)?;
+    let transition = kind.transition();
+    validate_program_only_receipt(&journal, transition)?;
+    let p17 = if kind == RecoveryKind::P17 { Some(journal.p17_bootstrap.as_ref().ok_or(recovery_error)?) } else { None };
+    let local_024 = if kind == RecoveryKind::Local023To024 { Some(local_024_binding(&journal)?) } else { None };
+    let (recovery_owner, old_dacl, live_dacl, identity_digest, original, candidate_manifest_digest) = match (p17, local_024) {
+        (Some(binding), None) => (&binding.recovery_owner, binding.old_data_members_dacl_sha256.as_str(),
+            binding.live_data_root_dacl_sha256.as_str(), Some(binding.identity_selection_sha256.as_str()),
+            binding.original_activation_json.as_deref(), binding.candidate_manifest_sha256.as_str()),
+        (None, Some((point, binding))) => (&binding.recovery_owner, binding.old_data_members_dacl_sha256.as_str(),
+            binding.live_data_root_dacl_sha256.as_str(), None, point.original_activation_json(), point.candidate_manifest_sha256.as_str()),
+        _ => return Err(recovery_error.into()),
+    };
     let activation = journal.activation.as_ref().ok_or(recovery_error)?;
     let request = &journal.request;
     let installation = request.installation_root();
@@ -714,9 +913,11 @@ pub(super) fn recover_with(journal_path: &Path, digest: &str, timeout: Duration,
     let system = data_handle.open_directory(OsStr::new("system")).map_err(|_| "maintenance.p17_recovery_interlock_changed")?;
     let backup_data_handle = open_directory(&backup_data)?;
     let backup_program_handle = open_directory(&backup_program)?;
-    for (actual, expected) in [(&installation_handle, &binding.installation), (&data_handle, &binding.data_root),
-        (&backup_handle, &binding.backup_session), (&backup_data_handle, &binding.old_data), (&backup_program_handle, &binding.old_program)] {
-        if directory_identity(actual)? != *expected { return Err("maintenance.p17_recovery_directory_changed".into()); }
+    if let Some(binding) = p17 {
+        for (actual, expected) in [(&installation_handle, &binding.installation), (&data_handle, &binding.data_root),
+            (&backup_handle, &binding.backup_session), (&backup_data_handle, &binding.old_data), (&backup_program_handle, &binding.old_program)] {
+            if directory_identity(actual)? != *expected { return Err("maintenance.p17_recovery_directory_changed".into()); }
+        }
     }
     let referenced_base = journal.recovery_point.is_some() && backup_program == installation;
     if tree::overlaps(data, &session)? || !referenced_base && tree::overlaps(&backup_data, &backup_program)? {
@@ -725,28 +926,29 @@ pub(super) fn recover_with(journal_path: &Path, digest: &str, timeout: Duration,
     crate::repair::require_resolved(installation)?;
     let inventory = read_verified_inventory(&session, &journal)?;
     let scope = inventory.data_scope;
-    require_browser_backup_scope(scope, ProgramOnlyTransition::ReviewedP17DeferredServerMigration)?;
+    require_browser_backup_scope(scope, transition)?;
+    if local_024.is_some() { local_024_scope(&inventory)?; }
     let _cold = ColdLease::wait_scoped_recovery(installation, data, timeout, scope)?;
     crate::repair::require_resolved(installation)?;
     require_ntfs_data(&data_handle)?;
     crate::automatic_backup::verify_retained_session(request)?;
-    let previous_bytes = original_activation(binding, &activation.previous)?;
+    let previous_bytes = original_activation_bytes(original, &activation.previous)?;
     let candidate_bytes = serde_json::to_vec_pretty(&activation.candidate).map_err(|_| "maintenance.activation_invalid")?;
     let pointer = installation.join(activation::ACTIVE_RELEASE_FILE);
     let pointer_next = pointer.with_extension("next.json");
     let (_, current_bytes) = activation::read_active_record(installation)?.ok_or("maintenance.p17_recovery_active_release_changed")?;
     let pending = data.join(PENDING_FILE);
     if present(&pending.with_extension("next.json"))? { return Err("maintenance.previous_update_unresolved".into()); }
-    let recovery = session.join(RECOVERY_DIR);
-    let _recovery_owner = private_owner(&backup_handle, RECOVERY_DIR, &binding.recovery_owner)?;
+    let recovery = session.join(kind.directory());
+    let _recovery_owner = private_owner(&backup_handle, kind.directory(), recovery_owner)?;
     let recovery_root = open_directory(&recovery)?;
-    let stage_name = format!("p17-recovery-stage-{}", request.session_id);
+    let stage_name = format!("{}{}", kind.stage_prefix(), request.session_id);
     let stage_relative = format!("system/{stage_name}");
     let stage = data.join(&stage_relative);
     let stage_record = recovery.join(STAGED);
     let existing_guard: Option<RecoveryGuard> = if present(&pending)? {
         let guard: RecoveryGuard = parse(&read(&pending, 16 * 1024)?).map_err(|_| "maintenance.previous_update_unresolved")?;
-        if guard.schema_version != 1 || guard.operation != RECOVERY_OPERATION || guard.journal_sha256 != digest
+        if guard.schema_version != 1 || guard.operation != kind.operation() || guard.journal_sha256 != digest
             || !lower_hex(&guard.preserved_sha256, 64) { return Err("maintenance.previous_update_unresolved".into()); }
         Some(guard)
     } else { None };
@@ -770,17 +972,32 @@ pub(super) fn recover_with(journal_path: &Path, digest: &str, timeout: Duration,
     let old_slot = PortableRelease::read(&restored_root)?;
     activation::verify_selected_release(&activation.candidate, &candidate)?;
     activation::verify_selected_release(&activation.previous, &previous)?;
-    if candidate.manifest_sha256() != Some(binding.candidate_manifest_sha256.as_str()) || !previous.same_manifest(&old_slot)
-        || classify(&candidate, &previous)? != ProgramOnlyTransition::ReviewedP17DeferredServerMigration {
+    if candidate.manifest_sha256() != Some(candidate_manifest_digest) || !previous.same_manifest(&old_slot)
+        || classify(&candidate, &previous)? != transition {
         return Err("maintenance.p17_recovery_manifest_unproved".into());
     }
     verify_snapshot_inventory(&session, &journal, &inventory)?;
-    validate_restore_names(&inventory)?;
-    old_slot.verify_installed_program(&restored_root)?;
-    if root_dacl(data)? != binding.live_data_root_dacl_sha256 || identity_selection(&backup_data, data)? != binding.identity_selection_sha256
+    validate_restore_names_for(kind, &inventory)?;
+    if let Some((point, _)) = local_024 {
+        require_local_024_backup_plan(transition, BackupFormat::DataOnlyV2, &old_slot, &candidate)?;
+        retention::verify_candidate(&session, &journal, &failed_root, &candidate)?;
+        let bound_manifest = read(&session.join(retention::CANDIDATE_MANIFEST), crate::manifest::MAX_MANIFEST_BYTES)?;
+        if sha256(&bound_manifest) != candidate_manifest_digest { return Err("maintenance.p17_recovery_manifest_unproved".into()); }
+        old_slot.verify_installed_program_for_update(&restored_root, installation, candidate.has_detached_builtin_models())?;
+        if let Some(reference) = point.previous_program_certificate_sha256.as_deref() {
+            crate::automatic_backup::qualify_program_reference(request, reference, &restored_root)?;
+        }
+        crate::automatic_backup::verify_data_snapshot_identity(request)?;
+        verify_local_024_binding(&journal, &session, &candidate, &inventory)?;
+    } else {
+        old_slot.verify_installed_program(&restored_root)?;
+    }
+    if let Some(expected) = identity_digest {
+        if root_dacl(data)? != live_dacl || identity_selection(&backup_data, data)? != expected
         || root_dacl(&data.join("system"))? != root_dacl(&backup_data.join("system"))?
-        || tree::p17_data_dacl_sha256(&backup_data, &tree::snapshot_data_inventory(&backup_data, scope)?)? != binding.old_data_members_dacl_sha256 {
-        return Err("maintenance.p17_recovery_snapshot_binding_changed".into());
+        || tree::p17_data_dacl_sha256(&backup_data, &tree::snapshot_data_inventory(&backup_data, scope)?)? != old_dacl {
+            return Err("maintenance.p17_recovery_snapshot_binding_changed".into());
+        }
     }
 
     let (guard, initial_anchors) = if let Some(guard) = existing_guard {
@@ -789,49 +1006,61 @@ pub(super) fn recover_with(journal_path: &Path, digest: &str, timeout: Duration,
         if present(&stage)? || present(&stage_record)? || restore_started {
             return Err("maintenance.p17_recovery_stage_changed".into());
         }
-        if identity_selection(data, data)? != binding.identity_selection_sha256 {
-            return Err("maintenance.p17_recovery_identity_changed".into());
+        if let Some(expected) = identity_digest {
+            if identity_selection(data, data)? != expected { return Err("maintenance.p17_recovery_identity_changed".into()); }
         }
         let (live, retained) = tree::live_data_inventory(data, scope)?;
-        let anchors = qualify_retained_anchors(&data_handle, &backup_data_handle, &inventory, &retained)?;
-        prove_space(&data_handle, &backup_handle, &inventory.data, &live)?;
-        preserve_failed(data, &data_handle, &recovery_root, &recovery, &journal, digest, &current_bytes, scope, retained)?;
-        checkpoint(RecoveryCheckpoint::FailedScenePreserved)?;
-        let guard = RecoveryGuard { schema_version: 1, operation: RECOVERY_OPERATION.into(), journal_sha256: digest.into(),
+        let anchors = qualify_retained_anchors(kind, &data_handle, &backup_data_handle, &inventory, &retained)?;
+        let prepared = kind == RecoveryKind::Local023To024 && present(&recovery.join(PREPARED))?;
+        if !prepared {
+            prove_space(&data_handle, &backup_handle, &inventory.data, &live)?;
+            preserve_failed(kind, data, &data_handle, &recovery_root, &recovery, &journal, digest, &current_bytes, scope, retained.clone())?;
+            checkpoint(RecoveryCheckpoint::FailedScenePreserved)?;
+        }
+        let guard = RecoveryGuard { schema_version: 1, operation: kind.operation().into(), journal_sha256: digest.into(),
             preserved_sha256: sha256(&read(&recovery.join(PREPARED), 16 * 1024)?) };
+        if prepared {
+            // The copy is reusable only if all live objects still match the
+            // authenticated scene, before introducing a startup interlock.
+            let (known, _) = read_preserved(kind, &recovery, &guard, &journal, &candidate_bytes, scope)?;
+            if known.retained_webview != retained || capture_live_members(data, &data_handle, &known.files, &known.directories,
+                scope, &retained)? != known.live_members {
+                return Err("maintenance.p17_recovery_live_member_changed".into());
+            }
+        }
         activation::require_no_pending(data)?;
         create_control_json(&pending, &guard)?;
         checkpoint(RecoveryCheckpoint::GuardPublished)?;
         (guard, Some(anchors))
     };
-    let (known_failed, failed_dacl) = read_preserved(&recovery, &guard, &journal, &candidate_bytes, scope)?;
+    let (known_failed, failed_dacl) = read_preserved(kind, &recovery, &guard, &journal, &candidate_bytes, scope)?;
     let anchors = match initial_anchors {
         Some(anchors) => anchors,
-        None => qualify_retained_anchors(&data_handle, &backup_data_handle, &inventory, &known_failed.retained_webview)?,
+        None => qualify_retained_anchors(kind, &data_handle, &backup_data_handle, &inventory, &known_failed.retained_webview)?,
     };
-    if anchors.iter().any(|(path, anchor)| known_failed.live_members.get(path) != Some(&anchor.live_member)) {
+    if anchors.directories.iter().any(|(path, anchor)| known_failed.live_members.get(path) != Some(&anchor.live_member)) {
         return Err("maintenance.p17_recovery_retained_webview_anchor_unproved".into());
     }
     let failed_path = recovery.join(FAILED_DATA);
     let failed_data = open_directory(&failed_path)?;
-    let prove_failed = || prove_preserved_data(&failed_path, &failed_data, &known_failed, &failed_dacl, data,
-        &binding.identity_selection_sha256, scope);
+    let prove_failed = || prove_preserved_data(&failed_path, &failed_data, &known_failed, &failed_dacl, data, identity_digest, scope);
     if restore_started { matches_guard(&restoring, &guard)?; }
     let verify_restored = |excluded_stage| -> MaintenanceResult<()> {
         let restored = verify_data(data, &inventory.data, &inventory.data_directories, true, excluded_stage, scope,
             &known_failed.retained_webview)?;
-        if tree::p17_data_dacl_sha256(data, &restored)? != binding.old_data_members_dacl_sha256
-            || identity_selection(data, data)? != binding.identity_selection_sha256
-            || root_dacl(data)? != binding.live_data_root_dacl_sha256 {
+        if tree::p17_data_dacl_sha256(data, &restored)? != old_dacl
+            || identity_digest.map(|expected| identity_selection(data, data).map(|observed| observed != expected)).transpose()?.unwrap_or(false)
+            || root_dacl(data)? != live_dacl {
             return Err("maintenance.p17_recovery_snapshot_binding_changed".into());
         }
         Ok(())
     };
-    let receipt = P17RecoveryReceipt { schema_version: 1, operation: RECOVERY_OPERATION.into(), source_journal: path,
+    let receipt = ColdRestoreReceipt { schema_version: 1, operation: kind.operation().into(), source_journal: path,
         source_journal_sha256: digest.into(), source_session_id: request.session_id.clone(), preserved_state_sha256: guard.preserved_sha256.clone(),
-        failed_resource_root: failed_root, restored_resource_root: restored_root, restored_build_id: previous.build_id.ok_or(recovery_error)?,
-        restored_inventory_sha256: journal.inventory_sha256.ok_or(recovery_error)?, data_scope: scope,
-        original_activation_was_present: binding.original_activation_json.is_some(),
+        failed_resource_root: failed_root, failed_data_root: local_024.map(|_| failed_path.clone()),
+        restored_resource_root: restored_root, restored_build_id: previous.build_id.ok_or(recovery_error)?,
+        restored_inventory_sha256: journal.inventory_sha256.clone().ok_or(recovery_error)?, data_scope: scope,
+        original_activation_was_present: original.is_some(),
         application_started: false, authenticated_owner_readback_performed: false };
     let result = recovery.join(RESTORED);
     let result_next = result.with_extension("next.json");
@@ -870,14 +1099,14 @@ pub(super) fn recover_with(journal_path: &Path, digest: &str, timeout: Duration,
                 let private = system.create_private_directory(&stage_name).map_err(|_| "maintenance.p17_recovery_stage_changed")?;
                 let dacl = if scope.has_opaque_browser_roots() { tree::copy_scoped_cold_data(&backup_data, &stage, scope)? }
                     else { tree::copy_cold_data_for_p17(&backup_data, &stage)? };
-                if dacl != binding.old_data_members_dacl_sha256 { return Err("maintenance.p17_recovery_stage_changed".into()); }
+                if dacl != old_dacl { return Err("maintenance.p17_recovery_stage_changed".into()); }
                 let proof = RestoreStage { guard: guard.clone(),
                     directory: object_identity(private.snapshot().map_err(|_| "maintenance.p17_recovery_stage_changed")?)?,
                     system: directory_identity(&open_directory(&stage.join("system"))?)? };
                 create_control_json(&stage_record, &proof)?;
                 (private, proof)
             };
-            let staged = verify_stage(&stage, &inventory, &binding.old_data_members_dacl_sha256)?;
+            let staged = verify_stage(&stage, &inventory, old_dacl)?;
             let stage_root = open_directory(&stage)?;
             let stage_system = stage_root.open_directory(OsStr::new("system")).map_err(|_| "maintenance.p17_recovery_stage_changed")?;
             if directory_identity(&stage_system)? != proof.system { return Err("maintenance.p17_recovery_stage_changed".into()); }

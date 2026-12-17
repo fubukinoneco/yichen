@@ -7,10 +7,12 @@ import re
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
+from hashlib import sha256
 from uuid import uuid4
 
 from core.conversation_framework.contracts import ApprovalReview, ApprovalReviewDecision
-from core.llm_core.bundled_local_channel import COMPACT_REVIEW_MODEL_INSTRUCTIONS, MAX_APPROVAL_MODEL_ATTEMPTS
+from core.llm_core.approval_evidence import MAX_REVIEW_INPUT_BYTES, ReviewUserIntent, review_public_text, valid_review_user_intent
+from core.llm_core.bundled_local_channel import INTENT_REVIEW_MODEL_INSTRUCTIONS, MAX_APPROVAL_MODEL_ATTEMPTS
 
 from ..contracts import JobRequest, Operation, RouteRequest
 from ..providers import ProviderExecutionError
@@ -23,10 +25,8 @@ from .task_runtime_state import RuntimeAttemptKind, RuntimeAttemptStatus, Runtim
 _REVIEW_SECONDS = 60
 _CANCEL_GRACE_SECONDS = 3
 _MAX_RECENT_REVIEWS = 256
-_MAX_PREVIEW_BYTES = 8192
 _HEX_ID = re.compile(r"^[a-f0-9]{32}$")
 _DIGEST = re.compile(r"^[a-f0-9]{64}$")
-_INSTRUCTIONS = COMPACT_REVIEW_MODEL_INSTRUCTIONS
 
 
 REVIEW_DECODER_REASONS = frozenset({
@@ -72,6 +72,11 @@ def _valid_review(review):
             and all(isinstance(value, str) and _DIGEST.fullmatch(value) is not None
                     for value in (review.action_sha256, review.permission_revision))
             and type(review.preview) is dict
+            and (review.user_intent is None or (type(review.user_intent) is ReviewUserIntent
+                                                and valid_review_user_intent(review.user_intent.payload())))
+            and (review.model_explanation is None or review_public_text(review.model_explanation) == review.model_explanation)
+            and all(value is None or type(value) is dict
+                    for value in (review.observed_prior_effect, review.verified_target_reference))
             and review.authorization in ("within_owner_ceiling", "covered"))
 
 
@@ -82,17 +87,25 @@ def _proof(review):
 
 def _review_request(review, route, *, responses=False, attempt_id="review", bundled=False):
     try:
-        data = json.dumps({**_proof(review), "tool": review.ref, "preview": review.preview,
-                           "owner_authorization": review.authorization}, ensure_ascii=False,
+        preview = dict(review.preview)
+        # Reserved evidence only comes from the host, never from tool arguments.
+        for field in ("observed_prior_effect", "verified_target_reference"):
+            preview.pop(field, None)
+            if (evidence := getattr(review, field)) is not None:
+                preview[field] = evidence
+        data = json.dumps({**_proof(review), "tool": review.ref, "preview": preview,
+                           "owner_authorization": review.authorization,
+                           "user_intent": None if review.user_intent is None else review.user_intent.payload(),
+                           "model_explanation": review.model_explanation}, ensure_ascii=False,
                           allow_nan=False, separators=(",", ":"))
-        if len(data.encode("utf-8")) > _MAX_PREVIEW_BYTES:
+        if len(data.encode("utf-8")) > MAX_REVIEW_INPUT_BYTES:
             raise ValueError("review preview exceeds its limit")
     except (ValueError, TypeError, RecursionError):
         raise ApprovalReviewUnavailable() from None
     return JobRequest(
         job_id="approval-review-" + review.approval_id, step_id=attempt_id, operation=Operation.CHAT,
         **route,
-        input={"messages": [{"role": "system", "content": _INSTRUCTIONS}, {"role": "user", "content": data}]},
+        input={"messages": [{"role": "system", "content": INTENT_REVIEW_MODEL_INSTRUCTIONS}, {"role": "user", "content": data}]},
         # Remote reviewers are ordinary chat calls. Only the bundled reviewer
         # uses its known local decoder constraint; both use the same local proof check.
         parameters={"response_format": "json_object" if bundled else None, "background": None, "n": None, "stop": None,
@@ -125,15 +138,19 @@ def _decode_decision(review, result, *, compact=False):
     proof = _proof(review)
     if type(decision) is not dict:
         raise ApprovalReviewUnavailable("invalid_fields")
-    if not (compact and set(decision) == {"decision"}):
-        if set(decision) != {*proof, "decision"}:
+    fields = set(decision) - {"reason"}
+    if not (compact and fields == {"decision"}):
+        if fields != {*proof, "decision"}:
             raise ApprovalReviewUnavailable("invalid_fields")
         if any(decision[key] != value for key, value in proof.items()):
             raise ApprovalReviewUnavailable("proof_mismatch")
     if decision["decision"] not in ("approve", "escalate_user", "deny"):
         raise ApprovalReviewUnavailable("invalid_decision")
+    reason = review_public_text(decision.get("reason"))
+    if "reason" in decision and reason is None:
+        raise ApprovalReviewUnavailable("invalid_fields")
     # Legacy and small models can say "deny". It is advisory, never a veto.
-    return ApprovalReviewDecision("approve" if decision["decision"] == "approve" else "escalate_user")
+    return ApprovalReviewDecision("approve" if decision["decision"] == "approve" else "escalate_user", reason)
 
 
 class ApprovalReviewLane:
@@ -264,7 +281,8 @@ def _execute_attempt(kernel, model_ref, review, is_current, cancelled, record, u
         if snapshot is None:
             try:
                 snapshot = kernel._bind_furnace(kind="approval", scope_id=review.approval_id,
-                    routes=((registration, Operation.CHAT),), review_proof=_proof(review),
+                    routes=((registration, Operation.CHAT),), review_proof={**_proof(review),
+                        "review_input_sha256": sha256(request.input["messages"][1]["content"].encode("utf-8")).hexdigest()},
                     review_deadline_ns=review_deadline_ns)
             except FurnaceTransportError as error:
                 if error.code != REVIEW_DEADLINE_CODE:

@@ -1,0 +1,13 @@
+{
+  "extends": "../tsconfig.test.json",
+  "compilerOptions": { "outDir": "../../../.tmp/yichen-conversation-copy-tests" },
+  "include": [
+    "../src/env.d.ts",
+    "conversation-appearance-sync.test.tsx",
+    "conversation-markdown.test.tsx",
+    "interactive-transcript-presentation.test.tsx",
+    "interactive-voice-view.test.tsx",
+    "fixtures/interactive-codex-browser.tsx",
+    "fixtures/native-conversation-copy-browser.tsx"
+  ]
+}

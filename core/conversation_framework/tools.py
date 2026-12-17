@@ -300,7 +300,7 @@ def create_agent_tool_bundle(*, checked_at_unix_ms: int, execute_effect: Callabl
             "omit model_option_ref to use an allowed default. Use view for actual status; a created record is not a started "
             "child turn, and an accepted launch is not a reply. If model_unavailable is reported, ask for an allowed child "
             "model rather than guessing or resending. Continue requires text or explicit attachment_ids, agent_uid and "
-            "expected_owner_epoch. Optional tool_refs delegate a subset of your tools; browsers require an explicit ref. "
+            "expected_owner_epoch. Omit tool_refs for all delegable tools, or restrict to a subset ([] for none). "
             "Spawn can select one Sequence Skill by a skill_ref offered for the current turn; a Skill grants no tools. "
             "Send requires agent_uid, expected_turn_id and text. Close removes inactive managed records using agent_uid "
             "and expected_owner_epoch. Use only fields for the selected action; never guess IDs or epochs. "
@@ -395,7 +395,8 @@ def create_plugin_skill_tool_bundle(*, checked_at_unix_ms: int, read_skill: Call
 
 def _tool_bundle(*, checked_at_unix_ms, backend, name, description, schema, permission,
                  authority_ref, sandbox_ref, reservation_bytes, effect_class=ToolEffectClass.WORKBENCH_STATE,
-                 timeout_ms=_TIMEOUT_MS, network_ref="workbench.network.offline.v1"):
+                 timeout_ms=_TIMEOUT_MS, reservation_tail_ms=0, network_ref="workbench.network.offline.v1",
+                 working_set_bytes=4096):
     from core.yichen_llm_workbench.v2.production_config import (
         DEFAULT_NON_WEB_TOOL_PROJECTOR_REF, DEFAULT_NON_WEB_TOOL_PROJECTOR_REVISION, ManagedNonWebToolBundle,
     )
@@ -426,12 +427,13 @@ def _tool_bundle(*, checked_at_unix_ms, backend, name, description, schema, perm
             checked_at_unix_ms=checked_at_unix_ms, reason_code=None),
     )
     reserved = tool_result_reservation_bytes(canonical_max_bytes=reservation_bytes, policy=default_tool_output_projection_policy())
+    reserved_time_ms = timeout_ms + reservation_tail_ms
     profile = ToolAttemptReservationProfile.create(profile_ref=permission + ".profile.v1",
         descriptor_ref=descriptor.descriptor_ref, descriptor_sha256=descriptor.descriptor_sha256,
         cost_class_ref=descriptor.cost_class_ref, rate_scope_ref=descriptor.rate_scope_ref,
         retry_policy_ref=descriptor.retry_policy_ref, timeout_ms=descriptor.timeout_ms,
-        reservation=BudgetLimitVector.from_overrides(wall_time_ms=timeout_ms, active_time_ms=timeout_ms,
-            tool_cost_units=1, step_working_set_bytes=4096, **reserved))
+        reservation=BudgetLimitVector.from_overrides(wall_time_ms=reserved_time_ms, active_time_ms=reserved_time_ms,
+            tool_cost_units=1, step_working_set_bytes=working_set_bytes, **reserved))
     authority = _InteractiveToolAuthority(descriptor, backend, authority_ref)
     return ManagedNonWebToolBundle(descriptors=(descriptor,), attempt_reservation_profiles=(profile,),
         backends={descriptor.descriptor_ref: backend}, backend_identity_authorities={authority.authority_ref: authority})

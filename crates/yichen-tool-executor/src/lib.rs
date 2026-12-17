@@ -881,6 +881,11 @@ pub fn requires_tool_call_confirmation(
     if !requires_tool_confirmation(definition, origin) {
         return false;
     }
+    if requests_native_cu_read_only_access(definition, origin, arguments) {
+        // The live native owner must resolve the exact target and obtain its own
+        // approval. A generic card cannot carry its per-request Run authority.
+        return false;
+    }
     if definition.confirmation_policy == YichenToolConfirmationPolicy::BeforeExecution
         || origin != YichenToolCallOrigin::BeichenGateway
         || !is_browser_tool_definition(definition)
@@ -899,6 +904,26 @@ pub fn requires_tool_call_confirmation(
                     | BrowserServiceAction::SetZoom { .. }
                     | BrowserServiceAction::SetViewport { .. }
             )
+        })
+}
+
+fn requests_native_cu_read_only_access(
+    definition: &YichenToolDefinition,
+    origin: YichenToolCallOrigin,
+    arguments: &Value,
+) -> bool {
+    origin == YichenToolCallOrigin::BeichenGateway
+        && definition.confirmation_policy == YichenToolConfirmationPolicy::NotRequired
+        && definition.tool_id == "yichen.computer_use.request_access"
+        && definition.package_id == "yichen.computer_use"
+        && definition.provider_module == "module.computer_use"
+        && definition.workspace_scopes == [YichenToolWorkspaceScope::Personal]
+        && definition.identity_kinds == [YichenToolIdentityKind::FormalDevice]
+        && matches!(definition.required_permissions.as_slice(),
+            [permission] if permission == "computer_use.native_conversation")
+        // Both callers have validated the schema; only its read-only variant applies.
+        && arguments.as_object().is_some_and(|args| {
+            args.len() == 1 && args.get("target").is_some_and(Value::is_object)
         })
 }
 
@@ -1355,6 +1380,41 @@ mod tests {
             &definition,
             YichenToolCallOrigin::BeichenGateway
         ));
+    }
+
+    #[test]
+    fn native_cu_read_only_access_keeps_the_generic_confirmation_rule_for_other_calls() {
+        let mut definition = package(true).tools.remove(0);
+        definition.tool_id = "yichen.computer_use.request_access".to_owned();
+        definition.package_id = "yichen.computer_use".to_owned();
+        definition.provider_module = "module.computer_use".to_owned();
+        definition.confirmation_policy = YichenToolConfirmationPolicy::NotRequired;
+        definition.required_permissions = vec!["computer_use.native_conversation".to_owned()];
+        let origin = YichenToolCallOrigin::BeichenGateway;
+        let read_only = json!({"target":{"kind":"window","application":"Fixture.exe"}});
+        assert!(requires_tool_confirmation(&definition, origin));
+        assert!(!requires_tool_call_confirmation(&definition, origin, &read_only));
+        for arguments in [
+            json!({"application":"Fixture.exe"}),
+            json!({"target":null}),
+            json!({"target":{"kind":"display","display":"primary"},"application":"Fixture.exe"}),
+        ] {
+            assert!(requires_tool_call_confirmation(&definition, origin, &arguments));
+        }
+        for change in ["explicit", "tool", "package", "provider", "workspace", "identity", "permission"] {
+            let mut altered = definition.clone();
+            match change {
+                "explicit" => altered.confirmation_policy = YichenToolConfirmationPolicy::BeforeExecution,
+                "tool" => altered.tool_id = "yichen.computer_use.enter".to_owned(),
+                "package" => altered.package_id = "yichen.other".to_owned(),
+                "provider" => altered.provider_module = "module.other".to_owned(),
+                "workspace" => altered.workspace_scopes.push(YichenToolWorkspaceScope::Server),
+                "identity" => altered.identity_kinds.push(YichenToolIdentityKind::Temporary),
+                "permission" => altered.required_permissions.clear(),
+                _ => unreachable!(),
+            }
+            assert!(requires_tool_call_confirmation(&altered, origin, &read_only), "{change}");
+        }
     }
 
     fn autonomous_browser_package() -> YichenToolPackage {
