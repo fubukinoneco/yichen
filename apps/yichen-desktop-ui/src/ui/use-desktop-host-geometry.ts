@@ -135,7 +135,8 @@ export function useDesktopHostGeometry({ manager, dispatch, workbench, desktopVi
   const applicationKey = JSON.stringify([surfaceKey, editing, uiScale, width, height, desktopViewportAvailable]);
   const lastRequestedSurface = useRef<string | null>(null);
   const restoreEditingSurface = useRef(false);
-  const readEditingSize = useEffectEvent(() => hostWindowSize);
+  const editingRevision = useRef<number | null>(null);
+  const readDesktopState = useEffectEvent(() => ({ hostWindowSize, layoutRevision, hostRestorePending }));
   const desktopScope = useEffectEvent(() => ({ desktopId: activeDesktopId, layoutEpoch }));
   const canSaveWorkbench = useEffectEvent(() => workbenchSaveEnabled);
   // Resize input is suspended at commit, before a previous listener or timer can write across surfaces.
@@ -148,14 +149,24 @@ export function useDesktopHostGeometry({ manager, dispatch, workbench, desktopVi
     if (lastRequestedSurface.current !== surfaceKey) {
       lastRequestedSurface.current = surfaceKey;
       restoreEditingSurface.current = editing;
+      editingRevision.current = null;
     }
+    const desktop = readDesktopState();
+    if (editing) editingRevision.current = desktop.layoutRevision;
+    // Only a committed edit advances the revision. Cancel and surface changes
+    // must still restore their normal bounds, even from a maximized window.
+    const committedHere = !workbench && !editing && !desktop.hostRestorePending &&
+      editingRevision.current !== null && desktop.layoutRevision > editingRevision.current;
+    if (!editing && !committedHere) editingRevision.current = null;
 
     void (async () => {
-      const restoreSize = workbench && workbenchOwnerId !== null
-        ? workbenchPresentationStorage.load(workbenchOwnerId).hostWindow ?? DEFAULT_DESKTOP_HOST_SIZE
-        : width !== undefined && height !== undefined ? { width, height }
-          : editing && restoreEditingSurface.current ? readEditingSize() : null;
       try {
+        const keepMaximized = committedHere && await desktopWindowRuntime.isMaximized();
+        if (!current) return;
+        const restoreSize = workbench && workbenchOwnerId !== null
+          ? workbenchPresentationStorage.load(workbenchOwnerId).hostWindow ?? DEFAULT_DESKTOP_HOST_SIZE
+          : width !== undefined && height !== undefined && !keepMaximized ? { width, height }
+            : editing && restoreEditingSurface.current ? desktop.hostWindowSize : null;
         let settledViewport: WindowViewport | null = null;
         const awaitSettledHost = async () => {
           if (restoreSize === null) return null;

@@ -7,9 +7,9 @@ index does not replace any original copyright, attribution, source offer
 or license text, grant trademark rights, or approve a binary or model
 for distribution.
 
-Windows 0.2.4 - Beichen combined program
+Windows 0.2.5 - Beichen combined program
 
-On 2026-12-17 the YiChen project assembled beichen-sidecar.exe with
+In Windows 0.2.5 the YiChen project includes beichen-sidecar.exe with
 PyMuPDF 1.26.7 and MuPDF 1.26.12 for PDF and notebook conversion. We
 distribute this combined program as a whole under the GNU Affero General
 Public License, version 3 (AGPLv3), without warranty to the extent
@@ -19,13 +19,18 @@ materials. Preserve upstream notices and license choices.
 
 Corresponding source, build scripts and instructions are available
 without charge at the same release as the Windows binaries:
-  https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4
-  https://github.com/fubukinoneco/yichen/tree/v0.2.4
-  https://github.com/fubukinoneco/yichen/blob/v0.2.4/docs/public/build-from-source.md
-Use both the tagged source and YiChen-0.2.4-Notices-and-Sources.zip.
+  https://github.com/fubukinoneco/yichen/releases/tag/v0.2.5
+  https://github.com/fubukinoneco/yichen/tree/v0.2.5
+  https://github.com/fubukinoneco/yichen/blob/v0.2.5/docs/public/build-from-source.md
+Use both the tagged source and YiChen-0.2.5-Notices-and-Sources.zip.
 The latter includes the license (pdf/AGPL-3.0.txt), the PyMuPDF and
 MuPDF sources and the original notices. License also available at:
   https://www.gnu.org/licenses/agpl-3.0.html
+
+The Windows 0.2.4 combined program, first assembled on 2026-12-17,
+is distributed under the same terms. Its own tagged source and
+YiChen-0.2.4-Notices-and-Sources.zip are available at:
+  https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4
 
 Original notices and component records in the development tree:
 

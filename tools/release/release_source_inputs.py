@@ -42,7 +42,7 @@ RELEASE_BUILD_INPUTS = {"tools/release/build-windows-test-candidate.ps1", "tools
     "tools/release/stage_sovits_bundled_wheels.py", "tools/release/prepare_sovits_managed_lock.py",
     "tools/release/prepare_sovits_dependency_candidate.py", "tools/release/prepare_sovits_source_wheels.py",
     "tools/release/prepare-signed-update.py", "tools/release/prepare-file-delta.py",
-    "tools/release/release_archive_io.py",
+    "tools/release/release_archive_io.py", "tools/release/release_data_guard.py",
     "tools/release/verify_internal_maintenance.py", "tools/release/verify_internal_release_fresh.py",
     "tools/release/release-target-safety.ps1", "tools/release/check-release-purity.ps1",
     "tools/release/assert-resource-tool-package-compatibility.ps1",

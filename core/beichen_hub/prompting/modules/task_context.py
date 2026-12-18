@@ -16,6 +16,12 @@ from ...information_control.contracts import (
 from ...information_control.self_identity import is_beichen_self_identity
 
 
+_PER_EVENT_FACTS = {
+    "boundary_at", "projection", "projection_id", "relations",
+    "safe_boundary_checkpoint", "source_final_hash", "source_information_id",
+}
+
+
 def _group_prompt_line(information: ModelVisibleInformation) -> str:
     identity = information.identity
     governance = information.governance
@@ -139,6 +145,7 @@ def render_task_context(
     current_information: ModelVisibleInformation | None = None,
     auxiliary_attention: bool = False,
     safe_boundary_checkpoint: AgentSafeBoundaryCheckpoint | None = None,
+    event_evidence_last: bool = False,
 ) -> str:
     if current_information is not None:
         excluded_fields = {"content"}
@@ -169,13 +176,18 @@ def render_task_context(
             payload["safe_boundary_checkpoint"] = _safe_boundary_prompt(
                 safe_boundary_checkpoint
             )
+        if event_evidence_last:
+            # Keep actor, route and permission fields ahead of the current
+            # event's time, source IDs and projection evidence. All remain live.
+            ordered_keys = sorted(payload, key=lambda key: (key in _PER_EVENT_FACTS, key))
+            payload = {key: payload[key] for key in ordered_keys}
         return "\n".join(
             (
                 _speaker_identity_block(current_information),
                 json.dumps(
                     payload,
                     ensure_ascii=False,
-                    sort_keys=True,
+                    sort_keys=not event_evidence_last,
                     separators=(",", ":"),
                 ),
             )

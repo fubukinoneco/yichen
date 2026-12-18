@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 SIDECAR_BOOTSTRAP_PROTOCOL = "beichen-sidecar-bootstrap.v1"
 SIDECAR_SUPERVISED_BOOTSTRAP_PROTOCOL = "beichen-sidecar-bootstrap.v2"
-SIDECAR_VERSION = "0.2.4"
+SIDECAR_VERSION = "0.2.5"
 
 _SAFE_BOOTSTRAP_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 

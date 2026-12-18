@@ -219,6 +219,29 @@ def online_release_manifest(version, build, role="update"):
             "activation": {"startup_protocol": 2, "validated_from_build_ids": ["a" * 64]}}
 
 
+def test_public_024_rejects_rehearsal_or_reencoded_predecessor_and_implicit_repair(tmp_path, monkeypatch):
+    source = online_release_manifest("0.2.4", MODULE.PUBLIC_024_BUILD)
+    target = online_release_manifest("0.2.5", "b" * 64)
+    target["activation"]["validated_from_build_ids"] = [MODULE.PUBLIC_024_BUILD]
+    original = json.dumps(source).encode()
+    with pytest.raises(ValueError, match="public_024_source_mismatch"):
+        MODULE._bind_online_source(original, target, None)
+    digest = hashlib.sha256(original).hexdigest()
+    monkeypatch.setattr(MODULE, "PUBLIC_024_MANIFEST", digest)
+    assert MODULE._bind_online_source(original, target, None) == ([MODULE.PUBLIC_024_BUILD], digest)
+    with pytest.raises(ValueError, match="public_024_source_mismatch"):
+        MODULE._bind_online_source(original + b" ", target, None)
+    with pytest.raises(ValueError, match="online_sources_not_validated"):
+        MODULE._bind_online_source(original, online_release_manifest("0.2.5", "b" * 64), None)
+    monkeypatch.setattr(MODULE, "_sealed_layout", lambda *a, **kw: (target, b"", [{"model":"fixture"}]))
+    root = tmp_path / "candidate"
+    root.mkdir()
+    for sources, code in [(None, "explicit_online_sources"), ([MODULE.PUBLIC_024_BUILD], "original_manifest_required")]:
+        with pytest.raises(ValueError, match=code):
+            MODULE.prepare(root, tmp_path / "out", "notice", [], None, None, None, online_framework=True, online_sources=sources)
+    assert not (tmp_path / "out").exists()
+
+
 @pytest.mark.parametrize("declare_online_source", [True, False])
 def test_online_framework_with_bundled_commands_uses_only_explicit_online_source(tmp_path, monkeypatch, declare_online_source):
     from tools.release.windows_command_sandbox_assets import SLOT

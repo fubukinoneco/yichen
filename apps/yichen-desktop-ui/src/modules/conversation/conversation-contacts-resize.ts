@@ -1,4 +1,4 @@
-import { type CSSProperties, type KeyboardEvent, type PointerEvent, useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type KeyboardEvent, type PointerEvent, createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState } from "react";
 
 const DEFAULT_WIDTH = 224;
 const MIN_WIDTH = 76;
@@ -9,6 +9,7 @@ const CHAT_MIN_WIDTH = 360;
 const SPLITTER_WIDTH = 6;
 export const CONVERSATION_MOBILE_MAX_WIDTH = 620;
 const SPLIT_WIDTH = CONVERSATION_MOBILE_MAX_WIDTH + 1;
+export const ConversationPageContext = createContext(false);
 
 export function conversationContactsWidthBounds(containerWidth: number, chatWidth = CHAT_MIN_WIDTH) {
   const safeWidth = Number.isFinite(containerWidth) ? Math.max(0, containerWidth) : 0;
@@ -36,7 +37,8 @@ export function useConversationContactsResize(enabled: boolean, presentation: "s
   const surfaceRef = useRef<HTMLElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   const contactsId = useId();
-  const [wantedWidth, setWantedWidth] = useState(DEFAULT_WIDTH);
+  const fullPage = useContext(ConversationPageContext);
+  const [wantedWidth, setWantedWidth] = useState<number | null>(null);
   const [measured, setMeasured] = useState<Readonly<{ width: number; height: number }> | null>(null);
   const [mobilePane, setMobilePane] = useState<ConversationPane>("contacts");
   const [resizing, setResizing] = useState(false);
@@ -44,7 +46,8 @@ export function useConversationContactsResize(enabled: boolean, presentation: "s
   const drag = useRef<{ handle: HTMLHRElement; pointerId: number; x: number; width: number; scale: number } | null>(null);
   const singlePane = presentation === "contacts" || (measured !== null && measured.width < SPLIT_WIDTH);
   const containerWidth = measured?.width ?? CHAT_MIN_WIDTH + SPLITTER_WIDTH + MAX_WIDTH;
-  const width = clampConversationContactsWidth(wantedWidth, containerWidth);
+  const defaultWidth = fullPage ? Math.min(320, Math.max(DEFAULT_WIDTH, containerWidth * 0.22)) : DEFAULT_WIDTH;
+  const width = clampConversationContactsWidth(wantedWidth ?? defaultWidth, containerWidth);
   const { max } = conversationContactsWidthBounds(containerWidth);
 
   function releaseDrag() {

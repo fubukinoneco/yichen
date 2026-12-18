@@ -47,6 +47,7 @@ from ..contracts import (
     AssistantMessageItem,
     ConfirmationGrant,
     ConfirmationRequestItem,
+    FrozenPromptContext,
     HubResponseItem,
     HubResponseKind,
     HubRunPhase,
@@ -140,7 +141,9 @@ from ..response_projector import (
 )
 from ..speech_delivery import is_speech_delivery_feedback
 from .config import AgentConfig, AgentConfigStore
+from .continuation_projection import project_repeated_text
 from .messages import (
+    RequestContextBudget,
     TranscriptCompaction,
     budget_request_context,
     compact_transcript,
@@ -829,18 +832,7 @@ class AgentRunner:
                             ) + minimum_transcript_tokens <= self.config.max_context_tokens
                         ),
                     )
-                    context_budget = budget_request_context(
-                        fixed_messages=frozen_prompt.fixed_messages,
-                        transcript=[
-                            *frozen_prompt.prior_messages,
-                            *frozen_prompt.continuation_messages,
-                        ],
-                        tools=frozen_prompt.capability_catalog.tools,
-                        max_context_tokens=self.config.max_context_tokens,
-                        reserved_output_tokens=self.config.reserved_output_tokens,
-                        max_transcript_bytes=self.config.max_transcript_bytes,
-                        target_ratio=self.config.compaction_target_ratio,
-                    )
+                    context_budget = self._budget_frozen_prompt(frozen_prompt)
                     session = self._apply_frozen_history_compaction(
                         lease,
                         session,
@@ -867,18 +859,21 @@ class AgentRunner:
                                 compacted_prompt.capability_catalog.tools,
                             ) <= self.config.max_context_tokens,
                         )
-                        context_budget = budget_request_context(
-                            fixed_messages=frozen_prompt.fixed_messages,
-                            transcript=[
-                                *frozen_prompt.prior_messages,
-                                *frozen_prompt.continuation_messages,
-                            ],
-                            tools=frozen_prompt.capability_catalog.tools,
-                            max_context_tokens=self.config.max_context_tokens,
-                            reserved_output_tokens=self.config.reserved_output_tokens,
-                            max_transcript_bytes=self.config.max_transcript_bytes,
-                            target_ratio=self.config.compaction_target_ratio,
-                        )
+                        context_budget = self._budget_frozen_prompt(frozen_prompt)
+                    model = context.model_snapshot
+                    if (
+                        model is not None and model.chat_carries_tool_transcript
+                        and model.tool_continuation is not None
+                        and context.root_event.actor.kind == ActorKind.USER
+                        and context.managed_child_binding is None
+                        and session.handoff_source_run_id is None
+                    ):
+                        # Never seal references into the session or into a
+                        # candidate that still has more history to compact.
+                        projected = project_repeated_text(frozen_prompt)
+                        if projected is not frozen_prompt:
+                            frozen_prompt = projected
+                            context_budget = self._budget_frozen_prompt(frozen_prompt)
                     if not context_budget.fits:
                         self._sessions.delete(lease)
                         return self._fail(
@@ -3996,6 +3991,17 @@ class AgentRunner:
             code,
             public_message,
             f"{resource} reservation ended with lifecycle outcome {kind.value}.",
+        )
+
+    def _budget_frozen_prompt(self, frozen: FrozenPromptContext) -> RequestContextBudget:
+        return budget_request_context(
+            fixed_messages=frozen.fixed_messages,
+            transcript=[*frozen.prior_messages, *frozen.continuation_messages],
+            tools=frozen.capability_catalog.tools,
+            max_context_tokens=self.config.max_context_tokens,
+            reserved_output_tokens=self.config.reserved_output_tokens,
+            max_transcript_bytes=self.config.max_transcript_bytes,
+            target_ratio=self.config.compaction_target_ratio,
         )
 
     def _compact_session_transcript(

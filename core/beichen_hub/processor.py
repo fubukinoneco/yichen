@@ -50,6 +50,7 @@ class RunModelSnapshot:
     tts: Mapping[str, Any] | None = None
     tool_continuation: DeepSeekToolContinuation | None = field(default=None, repr=False, compare=False)
     chat_output_limit: AgentRouteOutputLimit | None = None
+    chat_carries_tool_transcript: bool = False
 
     def interaction_binding(self, run_id: RunId, interaction_id: str) -> str | None:
         if self.routes is None or not self.primary or not self.primary.get("enabled", True):

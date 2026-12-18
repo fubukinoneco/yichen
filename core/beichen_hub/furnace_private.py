@@ -352,6 +352,7 @@ class FurnacePrivateOwner:
         self._scopes: dict[Binding, tuple[str, str | None, _MeterRoute | None]] = {}
         self._review_scopes: dict[tuple, Binding] = {}
         self._continuations: OrderedDict[str, _Continuation] = OrderedDict()
+        self._continuation_meter_salt = uuid4().bytes
         self._active = 0
         self._reserved = 0
         self._cache_root: Path | None = None
@@ -1435,6 +1436,27 @@ class FurnacePrivateOwner:
                 self._continuations.move_to_end(token)
         return result, []
 
+    def _continuation_meter(self, scope, route, token, material):
+        if type(material) is not dict:
+            return {}
+        if isinstance(reasoning := material.get("deepseek_reasoning"), str) and reasoning:
+            # Count the member and its comma, not a second pair of braces.
+            return {token: len(_encode({"reasoning_content": reasoning})) - 1}
+        items = material.get("responses_reasoning")
+        if type(items) is not list:
+            return {}
+        sizes = {}
+        for item in items:
+            if type(item) is not dict or type(source := item.get("id")) is not str:
+                return {}
+            # Responses replays each reasoning ID once, even across handles.
+            # Only a conversation-scoped equality tag leaves the owner.
+            tag = hashlib.blake2s(_encode([scope, route, source]), key=self._continuation_meter_salt,
+                                   digest_size=16).hexdigest()
+            if tag not in sizes:
+                sizes[tag] = len(_encode(item)) + 1  # Includes its array separator.
+        return sizes
+
     def _asset(self, snapshot, attempt_id, body):
         _keys(body, {"snapshot_id", "attempt_id", "direction", "asset_id", "offset"}, {"header", "data_b64"})
         asset_id = _id(body["asset_id"])
@@ -1722,6 +1744,10 @@ class FurnacePrivateOwner:
                      and len(_encode(continuation)) <= _MAX_CONTINUATION_BYTES else None)
             if token is not None:
                 data["continuation"] = token
+                if (snapshot.binding.kind == "interactive" and event.operation is Operation.CHAT
+                        and (sizes := self._continuation_meter(
+                            snapshot.binding.continuation_scope, attempt.route, token, continuation))):
+                    data["continuation_meter"] = sizes
             entry = _event_wire(event, data)
             if staged:
                 entry["assets"] = [asset.header.wire() for asset in staged]

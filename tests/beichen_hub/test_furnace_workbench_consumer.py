@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 from threading import Event
 from time import monotonic, monotonic_ns
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -20,9 +21,13 @@ from core.yichen_llm_workbench.assets import WorkbenchAssetManager
 from core.yichen_llm_workbench.contracts import INTERNAL_NATIVE_TOOL_STATE_KEY, JobRequest, Operation
 from core.yichen_llm_workbench.providers import ProviderExecutionError
 from core.yichen_llm_workbench.sidecar_protocol import SidecarHostGatewayError
-from core.yichen_llm_workbench.v2.furnace_client import FurnaceTransport, FurnaceTransportError
+from core.yichen_llm_workbench.v2.furnace_client import FurnaceTransport, FurnaceTransportError, _result_data
 from core.yichen_llm_workbench.v2.agent_runtime.codec import InteractiveCodec
-from core.yichen_llm_workbench.v2.agent_runtime.provider_items import InteractiveWireOptions
+from core.yichen_llm_workbench.v2.agent_runtime.context import ContextLimits, estimate_context
+from core.yichen_llm_workbench.v2.agent_runtime.provider_items import (
+    PRIVATE_EXCHANGE, PRIVATE_ITEM_ID, PRIVATE_REASONING_COST, InteractiveWireOptions,
+)
+from core.yichen_llm_workbench.v2.agent_runtime.runtime import InteractiveAgentRuntime
 from core.yichen_llm_workbench.v2.provider_media import ManagedProviderInputMaterializer
 from core.yichen_llm_workbench.v2.shared_channel_catalog import SharedWorkbenchProviderCatalog
 from core.yichen_llm_workbench.v2.tools.data_chart import create_data_chart_descriptor
@@ -108,6 +113,23 @@ def _execute(relay, channel, cache, snapshot, operation, source, **kwargs):
     invocation = relay.transport.invocation(snapshot, request=request, channel=channel, assets=cache,
         timeout=1800, request_timeout=120, cancelled=threading.Event(), authority=lambda: True, **kwargs)
     return invocation
+
+
+def _furnace_context(snapshot, materials):
+    registration = SimpleNamespace(private_route_binding=SimpleNamespace(fingerprint=lambda: "fixture-route"))
+    binding = SimpleNamespace(subject_id="fixture-subject", conversation_id="fixture-conversation",
+                              owner_epoch="fixture-epoch", authority_revision=None, read_provider_protocol=None,
+                              write_provider_protocol=None)
+    turn = SimpleNamespace(binding=binding, spec=SimpleNamespace(furnace_snapshot=snapshot,
+                           provider_registration=registration), provider_material={})
+    runtime = InteractiveAgentRuntime(kernel=None, effects=None, validate_binding=None)
+    for uid, material in materials.items():
+        runtime._write_provider_material(turn, uid, material)
+    return runtime, turn
+
+
+def _wire_size(payload):
+    return len(httpx.Request("POST", "https://fixture.invalid", json=payload).content)
 
 
 def test_failed_dependency_recheck_does_not_revoke_another_task_or_dispatch(tmp_path, monkeypatch):
@@ -940,6 +962,84 @@ def test_lost_bind_cleanup_survives_same_generation_outage_and_preserves_capacit
         relay.transport.close_delivery()
 
 
+def test_deepseek_furnace_continuation_meters_closed_exchange_wire_bytes(tmp_path, monkeypatch):
+    from core.llm_core.remote_call.http_transport import HttpTransport
+    from core.llm_core.remote_call.providers.deepseek import adapter
+
+    reasoning = 'FURNACE-ONLY-THOUGHT\n"\\' + "\u4e2d" * 4000
+    sent, events = [], []
+
+    def wire(request):
+        assert request.url.host == "api.deepseek.com" and request.url.path == "/chat/completions"
+        sent.append(request.content)
+        first = len(sent) == 1
+        delta = {"reasoning_content": reasoning, "tool_calls": [{"index": 0, "id": "call_meter",
+                 "function": {"name": "look", "arguments": '{"x":2}'}}]} if first else {"content": "done"}
+        frame = {"choices": [{"index": 0, "delta": delta, "finish_reason": "tool_calls" if first else "stop"}]}
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                              content=f"data: {json.dumps(frame)}\n\ndata: [DONE]\n\n")
+
+    def observe(kind, value):
+        events.append((kind, value))
+
+    monkeypatch.setattr(adapter, "HttpTransport", lambda **kwargs: HttpTransport(
+        **kwargs, transport=httpx.MockTransport(wire)))
+    row = _row("a", endpoint="https://api.deepseek.com", operations={Operation.CHAT}).model_copy(update={
+        "provider_id": "deepseek", "adapter": "deepseek"})
+    owner, core, gateway, checkpoint, calls, release = _setup(tmp_path, monkeypatch, [row], stub=False)
+    try:
+        relay, selected, cache, _ = _ready((owner, core, checkpoint, calls, release), tmp_path)
+        snapshot = relay.transport.bind(kind="interactive", scope_id="meter-turn", parent_id="conversation",
+            catalog_generation=1, furnace_generation=3, routes=[("a", "m", Operation.CHAT)])
+        observe.interactive = InteractiveWireOptions(output_limit=None, expose_items=False, compact=False)
+        parameters = {"tools": [{"type": "function", "function": {"name": "look", "description": "Look up x",
+                       "parameters": {"type": "object"}}}], "thinking": {"type": "enabled"}}
+        user = {"role": "user", "content": "Use the look tool"}
+        first = _execute(relay, selected, cache, snapshot, Operation.CHAT,
+                         {"messages": [user], INTERNAL_NATIVE_TOOL_STATE_KEY: True}, observer=observe)
+        first.request.parameters.update(parameters)
+        result = first.execute(None, None)
+        call = {"role": "assistant", "content": "", "tool_calls": result["data"]["tool_calls"]}
+        tool = {"role": "tool", "tool_call_id": "call_meter", "content": "synthetic tool result"}
+        closed = {"role": "user", "content": "closed exchange", PRIVATE_ITEM_ID: "exchange-meter",
+                  PRIVATE_EXCHANGE: (call, tool)}
+        opaque = observe.interactive.protocol_output
+        runtime, turn = _furnace_context(snapshot, {"exchange-meter": opaque})
+        sampled = runtime._prepare_provider_material(turn, [user, closed], enabled=True)
+        observe.interactive.protocol_material = turn.provider_material
+        replay = _execute(relay, selected, cache, snapshot, Operation.CHAT,
+                          {"messages": sampled, INTERNAL_NATIVE_TOOL_STATE_KEY: True}, observer=observe)
+        replay.request.parameters.update(parameters)
+        following = replay.execute(None, None)
+
+        payload = json.loads(sent[1])
+        assert payload["messages"][1].pop("reasoning_content") == reasoning
+        assert payload["messages"][2]["content"] == tool["content"]
+        added = len(sent[1]) - _wire_size(payload)
+        assert added > len(reasoning)
+        assert opaque["furnace_continuation_meter"] == {opaque["furnace_continuation"]: added}
+        assert sampled[1][PRIVATE_REASONING_COST] == added and sampled[2] == tool
+        limits = ContextLimits(100_000, 90_000, 2048, 80_000, "fixture", 100_000, 15, route_window_tokens=100_000)
+        before = estimate_context([user, call, tool], parameters, limits=limits)
+        after = estimate_context(sampled, parameters, limits=limits)
+        assert after.admission_tokens - before.admission_tokens == added
+        downstream = json.dumps([result, following, events, relay.requests])
+        assert all(value not in downstream for value in ("FURNACE-ONLY-THOUGHT", "reasoning_content", "continuation_meter"))
+    finally:
+        owner.close()
+        gateway.stop()
+
+
+@pytest.mark.parametrize("meter", [None, {}, {"not-opaque": 100}, {"b" * 32: True},
+                                    {"b" * 32: 0}, {"b" * 32: 80_000, "c" * 32: 80_000}])
+def test_missing_or_invalid_private_meter_does_not_discard_the_handle(meter):
+    observer = SimpleNamespace(interactive=InteractiveWireOptions(output_limit=None, expose_items=False, compact=False))
+    result = _result_data(Operation.CHAT, {"text": "visible", "continuation": "a" * 32, "continuation_meter": meter},
+                          observer, SimpleNamespace(options={}))
+    assert result == {"text": "visible"}
+    assert observer.interactive.protocol_output == {"furnace_continuation": "a" * 32}
+
+
 def test_responses_native_tool_decoder_and_opaque_replay(tmp_path, monkeypatch):
     from core.llm_core.remote_call.http_transport import HttpTransport
     from core.llm_core.remote_call.providers.openai import adapter
@@ -1006,20 +1106,33 @@ def test_responses_native_tool_decoder_and_opaque_replay(tmp_path, monkeypatch):
         completed = [value for kind, value in events if kind == "interactive_item_completed"]
         assert all("arguments" not in value for kind, value in events if kind.startswith("interactive_"))
         opaque = observe.interactive.protocol_output
-        assert set(opaque) == {"furnace_continuation"}
+        assert set(opaque) == {"furnace_continuation", "furnace_continuation_meter"}
+        assert "rs_1" not in json.dumps(opaque)
         history = [{"role": "assistant", "content": "checking", "_interactive_item_id": f"owner-item-{index}",
                     **({"phase": phase} if phase else {})}
                    for index, phase in enumerate(("commentary", None, "final_answer"))]
-        observe.interactive.protocol_material = {item["_interactive_item_id"]: opaque for item in history}
+        runtime, turn = _furnace_context(snapshot, {item[PRIVATE_ITEM_ID]: opaque for item in history})
+        sampled = runtime._prepare_provider_material(turn, history, enabled=True)
+        observe.interactive.protocol_material = dict(turn.provider_material)
         replay_input = {INTERNAL_NATIVE_TOOL_STATE_KEY: True,
-                        "messages": [*history, {"role": "user", "content": "continue"}]}
+                        "messages": [*sampled, {"role": "user", "content": "continue"}]}
         replay = _execute(relay, selected, cache, snapshot, Operation.CHAT, replay_input, observer=observe)
         replay.request.parameters.update(tools)
         replay.execute(None, None)
         assert any(item.get("encrypted_content") == "ONLY-AT-FURNACE" for item in sent[1]["input"])
         assert [item.get("phase") for item in sent[1]["input"] if item.get("role") == "assistant"] == [
             "commentary", None, "final_answer"]
+        without_reason = {**sent[1], "input": [item for item in sent[1]["input"] if item.get("type") != "reasoning"]}
+        added = _wire_size(sent[1]) - _wire_size(without_reason)
+        assert list(opaque["furnace_continuation_meter"].values()) == [added]
+        assert [item[PRIVATE_REASONING_COST] for item in sampled] == [added, 0, 0]
+        assert "continuation_meter" not in json.dumps([result, events, relay.requests, sent])
         old_token = observe.interactive.protocol_output
+        assert old_token["furnace_continuation"] != opaque["furnace_continuation"]
+        assert old_token["furnace_continuation_meter"] == opaque["furnace_continuation_meter"]
+        runtime._write_provider_material(turn, history[-1][PRIVATE_ITEM_ID], old_token)
+        mixed_sample = runtime._prepare_provider_material(turn, history, enabled=True)
+        assert [item[PRIVATE_REASONING_COST] for item in mixed_sample] == [added, 0, 0]
         owner._continuations.pop(opaque["furnace_continuation"])
         expired = []
         observe.forget_furnace_continuations = expired.extend

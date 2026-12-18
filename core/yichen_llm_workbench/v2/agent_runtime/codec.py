@@ -83,6 +83,29 @@ def tool_function_name(descriptor_ref: str) -> str:
     return "wb_" + hashlib.sha256(descriptor_ref.encode()).hexdigest()[:32]
 
 
+def _omit_echo_titles(schema):
+    """On the disposable wire copy only, omit generated labels that repeat field names."""
+    if not isinstance(schema, dict):
+        return
+    fields = schema.get("properties")
+    if isinstance(fields, dict):
+        for name, field in fields.items():
+            if isinstance(field, dict) and field.get("title") == name.replace("_", " ").title():
+                del field["title"]
+            _omit_echo_titles(field)
+    for key in ("$defs", "definitions"):
+        if isinstance(definitions := schema.get(key), dict):
+            for field in definitions.values():
+                _omit_echo_titles(field)
+    for key in ("items", "additionalProperties", "anyOf", "oneOf", "allOf", "prefixItems"):
+        child = schema.get(key)
+        if isinstance(child, list):
+            for entry in child:
+                _omit_echo_titles(entry)
+        elif isinstance(child, dict):
+            _omit_echo_titles(child)
+
+
 class _ToolArgumentsRejected(InteractiveError):
     """An advertised call could not become a proposal, before dispatch."""
 
@@ -168,6 +191,8 @@ class InteractiveCodec:
                                  "parameters": QuestionPrompt.model_json_schema()})
         if not declarations:
             return system, {}
+        for declaration in declarations:
+            _omit_echo_titles(declaration["parameters"])
         if self.native:
             parameters = {"tools": [{"type": "function", "function": item} for item in declarations]}
             if self.responses:

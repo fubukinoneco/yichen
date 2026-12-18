@@ -4,6 +4,14 @@
 
 仓库源码和 Windows 安装包是两回事。请在 [Releases](https://github.com/fubukinoneco/yichen/releases) 核对版本说明和完整的安装附件。GitHub 自动生成的 `Source code` 压缩包不能用来安装。
 
+## 0.2.5：完整安装和软件内升级
+
+面向 Windows 11 x64。已安装本仓库[正式发布的原版 0.2.4](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4)时，可以[在软件内检查升级](#更新框架)。维护器只接受匹配该构建的签名差分；其他 0.2.4 构建不会因版本号相同而获得升级资格。0.2.3 不支持直升 0.2.5；要保留原安装和数据，请先用下一节的 0.2.4 完整安装包升级。
+
+1. 从 [0.2.5 发布页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.5) 下载 `YiChen-0.2.5-Setup.exe` 和全部同版 `program.zip` 分卷（`program.zip.001`、`.002` 等）。同放一个目录，不改名、不解压、不混用旧版附件，再运行 Setup。`delta-*.bin` 由软件内维护器使用；`YiChen-0.2.5-Notices-and-Sources.zip` 仅供查阅许可和源码。两者都不是完整安装分卷。
+2. **全新安装**时选择一个还不存在的新目录。**从原版 0.2.4 覆盖**时，先备份资料并从托盘完全退出易辰，再选择原安装目录。确认安装器识别出的原版本、数据目录和备份位置正确；不兼容时请取消，不要绕过检查。
+3. 升级后用原账号读回旧对话、工作台和资料，并重启核对。在确认前保留备份。如果中断或数据异常，保留提示和新旧现场；不要让旧程序打开新版使用过的数据。
+
 ## 0.2.4：全新安装或从 0.2.3 覆盖
 
 面向 Windows 11 x64。从 [0.2.4 下载页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4) 获取**完整安装包**，不通过 0.2.3 的「检查升级」直接更新。

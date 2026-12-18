@@ -412,7 +412,7 @@ def test_reviewed_application_plan_binds_all_sources(tool, reviewed_application)
     assert set(assets) == {"program.zip", "update.json", "update.json.minisig"}
 
 
-def make_file_delta_plan(tool, monkeypatch, version, build_id, sources, validated):
+def make_file_delta_plan(tool, monkeypatch, version, build_id, sources, validated, *, additional_files=None):
     from tests.release.test_signed_update import add_powershell_fixture, candidate, lock as file_lock
     from tools.release.windows_release_policy import requires_bundled_powershell
 
@@ -427,6 +427,9 @@ def make_file_delta_plan(tool, monkeypatch, version, build_id, sources, validate
     update_raw = (tool.ROOT / config["path"]).read_bytes()
     (root / tool.UPDATE_CONFIG).write_bytes(update_raw)
     manifest["program_files"].append(file_lock(tool.UPDATE_CONFIG, update_raw))
+    for name, content in (additional_files or {}).items():
+        (root / name).write_bytes(content)
+        manifest["program_files"].append(file_lock(name, content))
     raw = record(tool.ROOT, "dist/delta/delta-manifest.json", manifest)
     file_rows = sorted(manifest["program_files"], key=lambda row: row["path"])
     packed, files = b"", []

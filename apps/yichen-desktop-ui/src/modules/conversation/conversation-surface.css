@@ -629,6 +629,59 @@
   align-self: flex-end;
 }
 
+.conversation-page-host {
+  container: conversation-page / inline-size;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.conversation-page-host .conversation-module__search:has(button) input::-webkit-search-cancel-button {
+  display: none;
+}
+
+@container conversation-page (min-width: 960px) {
+  .conversation-page-host .conversation-sidebar__header {
+    min-height: 56px;
+    padding-inline: 14px;
+  }
+
+  .conversation-page-host .conversation-sidebar__link {
+    min-height: 38px;
+  }
+
+  .conversation-page-host .unified-conversation[data-embedded="true"][data-split="true"] {
+    grid-template-columns: max(224px, var(--conversation-contacts-width, clamp(224px, 22cqi, 320px))) minmax(0, 1fr);
+  }
+
+  .conversation-page-host .unified-conversation__session-row > button {
+    min-height: 40px;
+  }
+
+  /* Keep the scrollbar at the edge, but align the transcript and composer. */
+  .ui-next .conversation-page-host :is(.ai-conversation, .conversation-module__messages, .conversation-module__composer) {
+    padding-inline: max(3%, (100% - 1120px) / 2);
+  }
+
+  .conversation-page-host .conversation-module__messages {
+    gap: 16px;
+    padding-block: 20px;
+  }
+
+  .conversation-page-host .conversation-module__message {
+    width: min(84%, 920px);
+  }
+
+  .ui-next .conversation-page-host .conversation-module__contact {
+    padding-inline: 14px;
+    min-height: 54px;
+  }
+
+  .conversation-page-host .conversation-module:not([data-contacts-compact="true"]) .conversation-module__contact strong {
+    font-size: 14px;
+  }
+}
+
 .conversation-module__message-author {
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) auto;

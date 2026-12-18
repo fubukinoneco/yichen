@@ -46,6 +46,7 @@ import {
 } from "../src/ui/desktop-shell.js";
 import { WindowLayer } from "../src/ui/window-layer.js";
 import {
+  conversationDesktopWindowInput,
   type DesktopWindowRecord,
   initialWindowManagerState,
   type WindowManagerState,
@@ -1114,15 +1115,15 @@ test("desktop AI uses one embedded surface and never leaks the contextual float"
     },
   });
   const html = render("ai", manager, false, mode, workspacePage, true);
-  assert.equal((html.match(/<section class="unified-conversation"[^>]*data-embedded="true"[^>]*aria-label="AI 对话"/gu) ?? []).length, 1);
-  assert.match(html, /<aside\b[^>]*class="conversation-module__contacts" aria-label="对话联系人"/u);
-  assert.match(html, /class="conversation-module__chat"[^>]*>[\s\S]*?class="unified-conversation" data-full="false" data-embedded="true"/u);
-  assert.match(html, /aria-label="相关会话"/u);
+  assert.equal((html.match(/class="conversation-module personal-conversation"/gu) ?? []).length, 1);
+  assert.match(html, /<aside\b[^>]*class="conversation-module__contacts" aria-label="个人工作区会话列表"/u);
+  assert.match(html, /title="北辰中枢 · 本机"/u);
+  assert.match(html, /其他已有会话/u);
   assert.doesNotMatch(html, /class="ai-conversation-surface-host"/u);
   assert.match(html, /class="window-content"[^>]*data-visual-scope="instance"/);
   assert.match(html, /aria-label="最小化窗口"/);
   assert.match(html, /aria-label="关闭窗口"/);
-  assert.doesNotMatch(html, /aria-label="打开完整页面"/);
+  assert.match(html, /aria-label="打开完整页面"/);
   assert.doesNotMatch(html, /class="ai-floating-layer"/);
   assert.doesNotMatch(html, /class="conversation-floating-layer"/);
 
@@ -1158,6 +1159,47 @@ test("desktop AI uses one embedded surface and never leaks the contextual float"
     />,
   );
   assert.doesNotMatch(suspended, /class="(?:conversation-module personal-conversation|unified-conversation|ai-conversation-surface-host)"/u);
+});
+
+test("conversation enlarges in the full page layer and returns the same chat to its window", async (t) => {
+  const { JSDOM } = createRequire(import.meta.url)("jsdom");
+  const dom = new JSDOM("<div id='root'></div>", { url: "https://conversation.invalid", pretendToBeVisual: true });
+  const doc: Document = dom.window.document;
+  const previous = new Map<string, PropertyDescriptor | undefined>();
+  for (const [key, value] of Object.entries({ window: dom.window, document: doc, HTMLElement: dom.window.HTMLElement,
+    MutationObserver: dom.window.MutationObserver, IS_REACT_ACT_ENVIRONMENT: true })) {
+    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  }
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(doc.getElementById("root")!);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const manager = windowReducer(initialWindowManagerState, { type: "window.open", window: conversationDesktopWindowInput() });
+  await act(async () => root.render(shell("ai", manager, false, mode, workspacePage, true)));
+  const source = doc.querySelector<HTMLElement>('[data-window-kind="ai_conversation"]')!;
+  const chat = source.querySelector(".conversation-module");
+  assert.ok(chat);
+  const rect = source.style.cssText;
+  await act(async () => source.querySelector<HTMLButtonElement>('[aria-label="打开完整页面"]')!.click());
+  assert.equal(doc.querySelector(".full-page-layer .conversation-page-host .conversation-module"), chat);
+  assert.equal(doc.querySelectorAll(".conversation-module__contacts").length, 1);
+  assert.equal(doc.querySelector(".conversation-floating-layer, .next-workbench"), null);
+  await act(async () => chat.querySelector<HTMLButtonElement>('[title="北辰中枢 · 本机"]')!.click());
+  const sessions = chat.querySelector('.unified-conversation[data-embedded="true"]');
+  assert.ok(sessions);
+  assert.equal(doc.querySelectorAll(".unified-conversation").length, 1);
+  await act(async () => doc.querySelector<HTMLButtonElement>('[aria-label="关闭对话"]')!.click());
+  assert.equal(doc.querySelector(".full-page-layer"), null);
+  assert.equal(source.querySelector(".conversation-module"), chat);
+  assert.equal(source.querySelector(".unified-conversation"), sessions);
+  assert.equal(source.style.cssText, rect);
 });
 
 test("the conversation workbench is nonmodal and does not expose the native desktop underneath", () => {

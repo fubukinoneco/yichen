@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import stat
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from core.shared import windows_command_tools as tools
 from tools.release.release_source_inputs import ROOT, _decode_json, plain, read_json
@@ -39,6 +39,16 @@ LOCAL_ONLY = "release.command_sandbox_redistribution_not_admitted"
 TOOLS_PIN = "architecture/windows_command_tools_runtime.json"
 JAVA_PIN = "architecture/windows_command_java_runtime.json"
 JAVA_LOCAL_ONLY = "release.command_java_redistribution_not_admitted"
+# Supplemental public delivery evidence, separate from the installed v2 probe.
+# Changing the latter would invalidate the updater already shipped in 0.2.4.
+_REVIEWED_COMMAND_SOURCES = {
+    "command/CPython-3.13.17-Expat-2.8.5-COPYING.txt": (1144, "31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87"),
+    "command/CPython-3.13.17-HACL-MIT-notice.txt": (1207, "998ce04fb8ad9dedb0bc1b44938f8c3dcf1089780fa105ce1c8c30fb5554d78c"),
+    "command/CPython-3.13.17-libmpdec-4.0.0-COPYRIGHT.txt": (1285, "2713324211652ce4a60e6e21e54f9dc3004299e591b0933a352f1a89c5fb53c2"),
+    "command/OpenJDK21U-jdk-sources_21.0.13.1_2.tar.gz": (115300994, "427e3eaec042f61c93258b5a42c86f3ddbad45a2ba95132dd4a3e3c07414bc8c"),
+    "command/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13.1_2.zip.json": (31266, "eb05ddc92d3be26198938436b58ac49e60a39bfd02a5f1bdf70c45d2b7b9f6a8"),
+    "command/temurin-build-8d9fd6fa96e5066571a13823b07c2934e5958d8b.tar.gz": (625949, "0c9489a96b3c58c463327af7b33c147f2855da79a032ccad7aca2b9f377e5eea"),
+}
 
 
 def byte_lock(path: str, raw: bytes) -> dict:
@@ -233,11 +243,46 @@ def local_only_command_payload(manifest: dict) -> bool:
     return _declares_java(manifest) or (not bundles_commands_in_release(manifest) and sandbox_payload(manifest))
 
 
-def admit_sealed_catalog(manifest: dict, catalog: dict, *, signing: bool) -> bool:
+def _require_command_sources(version: str, packet: Path | None) -> None:
+    if (packet is None or not uses_bundled_windows_delivery(version) or tuple(map(int, version.split("."))) < (0, 2, 4)
+            or packet.name != f"YiChen-{version}-Notices-and-Sources.zip"
+            or tools.JAVA_LOCK.sha256 != "bbebea1469996b276683c9299c227b294f85c847039c82633218186a4ad4fbf2"
+            or tools.PYTHON_LOCK.sha256 != "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"):
+        raise ValueError(JAVA_LOCAL_ONLY)
+    ordinary(packet.absolute())
+    invalid = "release.command_sources_mismatch"
+    try:
+        with ZipFile(packet) as archive:
+            entries = archive.infolist()
+            names = {e.filename.replace("\\", "/").casefold() for e in entries}
+            if len(names) != len(entries):
+                raise ValueError(invalid)
+            for name, (size, expected) in _REVIEWED_COMMAND_SOURCES.items():
+                entry = archive.getinfo(name)
+                if entry.file_size != size:
+                    raise ValueError(invalid)
+                with archive.open(entry) as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                        raise ValueError(invalid)
+            for name, digests in (
+                ("command-runtime-sources.md", (tools.JAVA_LOCK.sha256, tools.PYTHON_LOCK.sha256)),
+                ("command-sandbox-sources.md", (SYMPHONIA_EXE_SHA256,)),
+            ):
+                if not 0 < archive.getinfo(name).file_size <= LIMIT:
+                    raise ValueError(invalid)
+                text = archive.read(name)
+                if not all(digest.encode() in text for digest in digests):
+                    raise ValueError(invalid)
+    except (KeyError, BadZipFile, RuntimeError) as error:
+        raise ValueError(invalid) from error
+
+
+def admit_sealed_catalog(manifest: dict, catalog: dict, *, signing: bool,
+                         notices_and_sources: Path | None = None) -> bool:
     rows = [row for row in catalog["artifacts"] if row.get("id") == RUNTIME_ID]
     java_rows = [row for row in catalog["artifacts"] if row.get("id") == tools.JAVA_ID]
     java_declared = bool(java_rows) or _declares_java(manifest)
-    if signing and java_declared:
+    if signing and java_declared and notices_and_sources is None:
         raise ValueError(JAVA_LOCAL_ONLY)
     pin, raw = load_source()
     if not rows and not java_declared and not sandbox_payload(manifest, pin=pin):
@@ -264,6 +309,8 @@ def admit_sealed_catalog(manifest: dict, catalog: dict, *, signing: bool) -> boo
         if java_rows != [java_reference]:
             raise ValueError("release.command_java_catalog_lock_invalid")
         _validate_sealed_java(manifest, java_reference)
+        if signing:
+            _require_command_sources(manifest["version"], notices_and_sources)
     if bundled:
         if pin["program_files"][0]["sha256"] != SYMPHONIA_EXE_SHA256:
             raise ValueError("release.command_sandbox_symphonia_projection_without_reviewed_exe")

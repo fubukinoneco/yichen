@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import test from "node:test";
-import { DesktopWindowLayoutCoordinator } from "../src/platform/desktop-window-runtime.js";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { DesktopWindowLayoutCoordinator, desktopWindowRuntime } from "../src/platform/desktop-window-runtime.js";
+import { useDesktopHostGeometry } from "../src/ui/use-desktop-host-geometry.js";
+import { initialWindowManagerState, windowReducer, type WindowAction } from "../src/windows/window-state.js";
 
 type NativeLayoutStage = "resizable" | "scale" | "size";
 
@@ -107,6 +112,54 @@ test("scale changes and locked size changes retain the native application order"
     "scale:1.25",
     "size:1200x900",
   ]);
+});
+
+test("saving while maximized locks the host without restoring normal bounds", async (t) => {
+  const { JSDOM } = createRequire(import.meta.url)("jsdom");
+  const dom = new JSDOM('<div id="root"></div>');
+  const globals = { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  Object.assign(globalThis, globals);
+  const root = createRoot(dom.window.document.getElementById("root"));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    dom.window.close();
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  let maximized = false;
+  const operations: string[] = [];
+  t.mock.method(desktopWindowRuntime, "isMaximized", async () => maximized);
+  t.mock.method(desktopWindowRuntime, "setResizable", async (value: boolean) => { operations.push(`resize:${value}`); });
+  t.mock.method(desktopWindowRuntime, "restoreLogicalSize", async () => { operations.push("restore"); });
+  let manager = initialWindowManagerState;
+  const dispatch = () => {};
+  function Host() {
+    useDesktopHostGeometry({
+      manager, dispatch, workbench: false, desktopViewportAvailable: false,
+      workspaceId: "local", personId: "test", workbenchOwnerId: null, workbenchSaveEnabled: false,
+    });
+    return null;
+  }
+  const apply = async (action: WindowAction) => {
+    manager = windowReducer(manager, action);
+    await act(async () => root.render(createElement(Host)));
+  };
+  await act(async () => root.render(createElement(Host)));
+  assert.deepEqual(operations.splice(0), ["resize:false", "restore"]);
+  await apply({ type: "layout.edit_started" });
+  maximized = true;
+  await apply({ type: "layout.save_succeeded", revision: 1 });
+  assert.deepEqual(operations.splice(0), ["resize:true", "resize:false"]);
+  await apply({ type: "layout.edit_started" });
+  await apply({ type: "layout.edit_cancelled" });
+  assert.deepEqual(operations.splice(0), ["resize:true", "resize:false", "restore"]);
+  maximized = false;
+  await apply({ type: "layout.edit_started" });
+  await apply({ type: "layout.save_succeeded", revision: 2 });
+  assert.deepEqual(operations, ["resize:true", "resize:false", "restore"]);
 });
 
 test("editing save and cancel restore their requested mode, scale and size", async (t) => {

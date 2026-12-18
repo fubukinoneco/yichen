@@ -78,7 +78,7 @@ from ..recovery.self_repair_policy import (
     is_self_repair_capability,
     self_repair_event_activation,
 )
-from .config import PromptConfigStore, PromptingConfig
+from .config import DEFAULT_MODULE_ORDER, PromptConfigStore, PromptingConfig
 from .computer_use import computer_use_result_projection
 from .content_adapter import CurrentContentAdapter, project_history_documents, project_tool_model_attachments
 from .context import CompositeContextProvider, ContextRetriever
@@ -100,6 +100,7 @@ from .modules import (
     render_task_context,
     render_tool_navigation,
 )
+from .modules.memory_context import render_current_time
 from .modules.output_protocol import render_output_protocol
 from .modules.tool_navigation import render_conversation_cadence
 from .persona_store import JsonPersonaStateStore, PersonaStateStore
@@ -119,6 +120,7 @@ MODULE_TITLES = {
     PromptModuleId.OUTPUT_PROTOCOL: "输出协议",
 }
 CONVERSATION_CADENCE_SOURCE = "runtime:conversation_cadence"
+_LATE_CLOCK_SOURCE = "runtime:late_context:current_time"
 
 _AUXILIARY_FORBIDDEN_CAPABILITIES = {
     "beichen.personality.update",
@@ -736,6 +738,8 @@ class PromptManager:
                 continuation_messages,
             ),
         )
+        late_live_sections: list[str] = []
+        late_live_sources: list[str] = []
         if strict_formal_input_only:
             context = CompositeContextProvider(
                 max_fragments=0,
@@ -852,9 +856,8 @@ class PromptManager:
                 except Exception:
                     monitoring_text = ''
                     default_tools, default_protocols = empty_navigation()
-            conversation_cadence = (
-                bool(capability_catalog.tools)
-                and not formal_input_only
+            public_conversation = (
+                not formal_input_only
                 and not formal_no_tools
                 and not auxiliary_attention
                 and not managed_child
@@ -864,6 +867,10 @@ class PromptManager:
                     root_event, trigger_event, run_id, current_information,
                 )
             )
+            conversation_cadence = bool(capability_catalog.tools) and public_conversation
+            # Keep factual state live, but after the stable instructions and
+            # retrieved context in the normal conversation layout.
+            late_live_state = public_conversation and self.config.module_order == DEFAULT_MODULE_ORDER
             rendered = {
                 PromptModuleId.PERSONALITY: render_personality(
                     persona_state.personality.replace(
@@ -893,7 +900,9 @@ class PromptManager:
                         planning_prompt_remaining_invocations
                     ),
                 ),
-                PromptModuleId.MEMORY_CONTEXT: render_memory_context(context, fallback_time=frozen_at),
+                PromptModuleId.MEMORY_CONTEXT: render_memory_context(
+                    context, fallback_time=frozen_at, include_current_time=not late_live_state,
+                ),
                 PromptModuleId.TASK_CONTEXT: render_task_context(
                     root_event=root_event,
                     trigger_event=trigger_event,
@@ -903,6 +912,7 @@ class PromptManager:
                     current_information=current_information,
                     auxiliary_attention=auxiliary_attention,
                     safe_boundary_checkpoint=safe_boundary_checkpoint,
+                    event_evidence_last=late_live_state,
                 ),
                 PromptModuleId.OUTPUT_PROTOCOL: render_output_protocol(
                     conversation_cadence=conversation_cadence,
@@ -1021,8 +1031,12 @@ class PromptManager:
                 and not formal_input_only and not formal_no_tools and not auxiliary_attention
                 and self_repair is None and not stale_self_repair
             ):
-                rendered[PromptModuleId.TOOL_NAVIGATION] += "\n\n" + lifecycle_budget_status
-                sources[PromptModuleId.TOOL_NAVIGATION].append("runtime:lifecycle_budget")
+                if late_live_state:
+                    late_live_sections.append(lifecycle_budget_status)
+                    late_live_sources.append("runtime:lifecycle_budget")
+                else:
+                    rendered[PromptModuleId.TOOL_NAVIGATION] += "\n\n" + lifecycle_budget_status
+                    sources[PromptModuleId.TOOL_NAVIGATION].append("runtime:lifecycle_budget")
             if conversation_cadence and pending_cadence_hint is not None:
                 cadence_text = render_conversation_cadence(
                     pending_cadence_hint=pending_cadence_hint,
@@ -1031,8 +1045,15 @@ class PromptManager:
                     consecutive_public_progress_rounds=consecutive_public_progress_rounds,
                 )
                 if cadence_text:
-                    rendered[PromptModuleId.TOOL_NAVIGATION] += "\n\n" + cadence_text
-                    sources[PromptModuleId.TOOL_NAVIGATION].append(CONVERSATION_CADENCE_SOURCE)
+                    if late_live_state:
+                        late_live_sections.append(cadence_text)
+                        late_live_sources.append(CONVERSATION_CADENCE_SOURCE)
+                    else:
+                        rendered[PromptModuleId.TOOL_NAVIGATION] += "\n\n" + cadence_text
+                        sources[PromptModuleId.TOOL_NAVIGATION].append(CONVERSATION_CADENCE_SOURCE)
+            if late_live_state:
+                late_live_sections.append(render_current_time(context, fallback_time=frozen_at))
+                late_live_sources.append(_LATE_CLOCK_SOURCE)
             module_order = tuple(self.config.module_order)
 
         meme_profile = None
@@ -1058,6 +1079,10 @@ class PromptManager:
             except Exception:
                 # A catalog fault disables this optional projection only.
                 meme_profile = None
+
+        if late_live_sections:
+            rendered[PromptModuleId.OUTPUT_PROTOCOL] += "\n\n" + "\n\n".join(late_live_sections)
+            sources[PromptModuleId.OUTPUT_PROTOCOL].extend(late_live_sources)
 
         modules: list[RenderedPromptModule] = []
         for module_id in module_order:
@@ -1178,9 +1203,7 @@ class PromptManager:
                 )
             }
         )
-        return self._replace_memory_context(
-            updated, context, render_memory_context(context, fallback_time=frozen.frozen_at)
-        )
+        return self._replace_context_rendering(updated, context)
 
     def drop_lowest_priority_context_fragment(
         self,
@@ -1208,8 +1231,7 @@ class PromptManager:
                 "token_limit_reached": True,
             }
         )
-        memory_content = render_memory_context(context, fallback_time=frozen.frozen_at)
-        return self._replace_memory_context(frozen, context, memory_content)
+        return self._replace_context_rendering(frozen, context)
 
     def trim_context_to_fit(
         self,
@@ -1230,7 +1252,7 @@ class PromptManager:
                 retained_characters[-1] + len(item.fragment.content)
             )
 
-        def candidate(keep: int) -> tuple[ContextRetrievalResult, str, list[ChatMessage]]:
+        def candidate(keep: int) -> tuple[ContextRetrievalResult, dict[PromptModuleId, tuple[str, str]], list[ChatMessage]]:
             context = frozen.context.model_copy(
                 update={
                     "selected": selected[:keep],
@@ -1239,22 +1261,13 @@ class PromptManager:
                     "token_limit_reached": True,
                 }
             )
-            content = render_memory_context(context, fallback_time=frozen.frozen_at)
-            block = self._module_block(PromptModuleId.MEMORY_CONTEXT, content)
-            system = "\n\n".join(
-                block if module.module_id == PromptModuleId.MEMORY_CONTEXT
-                else module.rendered_block
-                for module in frozen.modules
-            )
-            return context, content, [
-                ChatMessage(role="system", content=[CoreContentPart(type="text", text=system)]),
-                frozen.fixed_messages[1],
-            ]
+            blocks = self._context_blocks(frozen, context)
+            return context, blocks, self._fixed_messages_with_context(frozen, blocks)
 
         # Every complete retrieved record adds bytes. Search the longest fitting
         # priority prefix, rather than rebuilding the full prompt per removal.
         low, high = 0, len(selected) - 1
-        best: tuple[ContextRetrievalResult, str, list[ChatMessage]] | None = None
+        best = None
         while low <= high:
             keep = (low + high) // 2
             current = candidate(keep)
@@ -1263,51 +1276,79 @@ class PromptManager:
                 low = keep + 1
             else:
                 high = keep - 1
-        context, content, _ = best if best is not None else candidate(0)
-        return self._replace_memory_context(frozen, context, content)
+        context, blocks, _ = best if best is not None else candidate(0)
+        return self._replace_context_rendering(frozen, context, blocks)
 
-    def _replace_memory_context(
+    def _context_blocks(
         self,
         frozen: FrozenPromptContext,
         context: ContextRetrievalResult,
-        memory_content: str,
+    ) -> dict[PromptModuleId, tuple[str, str]]:
+        clock_module = next((module for module in frozen.modules if _LATE_CLOCK_SOURCE in module.sources), None)
+        replacements = {
+            PromptModuleId.MEMORY_CONTEXT: render_memory_context(
+                context, fallback_time=frozen.frozen_at, include_current_time=clock_module is None,
+            ),
+        }
+        if clock_module is not None:
+            old_clock = render_current_time(frozen.context, fallback_time=frozen.frozen_at)
+            new_clock = render_current_time(context, fallback_time=frozen.frozen_at)
+            if old_clock != new_clock:
+                tail = "\n\n" + old_clock
+                if not clock_module.rendered_content.endswith(tail):
+                    raise ValueError("frozen live state is missing its current time")
+                replacements[clock_module.module_id] = (
+                    clock_module.rendered_content.removesuffix(tail) + "\n\n" + new_clock
+                )
+        return {module_id: (text, self._module_block(module_id, text)) for module_id, text in replacements.items()}
+
+    @staticmethod
+    def _fixed_messages_with_context(
+        frozen: FrozenPromptContext,
+        blocks: dict[PromptModuleId, tuple[str, str]],
+    ) -> list[ChatMessage]:
+        system = "\n\n".join(
+            blocks[module.module_id][1] if module.module_id in blocks else module.rendered_block
+            for module in frozen.modules
+        )
+        return [
+            ChatMessage(role="system", content=[CoreContentPart(type="text", text=system)]),
+            frozen.fixed_messages[1],
+        ]
+
+    def _replace_context_rendering(
+        self,
+        frozen: FrozenPromptContext,
+        context: ContextRetrievalResult,
+        blocks: dict[PromptModuleId, tuple[str, str]] | None = None,
     ) -> FrozenPromptContext:
+        if not any(module.module_id == PromptModuleId.MEMORY_CONTEXT for module in frozen.modules):
+            raise ValueError("frozen prompt does not contain a memory context module")
+        if blocks is None:
+            blocks = self._context_blocks(frozen, context)
         modules: list[RenderedPromptModule] = []
-        replaced = False
         for module in frozen.modules:
-            if module.module_id != PromptModuleId.MEMORY_CONTEXT:
+            replacement = blocks.get(module.module_id)
+            if replacement is None:
                 modules.append(module)
                 continue
-            replaced = True
+            content, block = replacement
             modules.append(
                 module.model_copy(
                     update={
-                        "rendered_content": memory_content,
-                        "rendered_block": self._module_block(
-                            PromptModuleId.MEMORY_CONTEXT,
-                            memory_content,
-                        ),
-                        "content_hash": self._hash_text(memory_content),
+                        "rendered_content": content,
+                        "rendered_block": block,
+                        "content_hash": self._hash_text(content),
                     }
                 )
             )
-        if not replaced:
-            raise ValueError("frozen prompt does not contain a memory context module")
-        system_prompt = "\n\n".join(module.rendered_block for module in modules)
-        fixed_messages = [
-            ChatMessage(
-                role="system",
-                content=[CoreContentPart(type="text", text=system_prompt)],
-            ),
-            frozen.fixed_messages[1],
-        ]
         return self._seal_frozen_context(
             FrozenPromptContext.model_validate(
                 frozen.model_copy(
                     update={
                         "context": context,
                         "modules": modules,
-                        "fixed_messages": fixed_messages,
+                        "fixed_messages": self._fixed_messages_with_context(frozen, blocks),
                         "source_fingerprint": None,
                     }
                 )

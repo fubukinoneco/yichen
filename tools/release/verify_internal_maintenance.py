@@ -49,6 +49,18 @@ V2_SCOPE = "modern_v2_cold_stop_and_reviewed_identity_webview_cache_preservation
 LABEL = "maintenance-contracts"
 V2_COMMAND = ("cargo", "test", "-p", "yichen-maintenance", "--lib", "--locked", "--offline", "internal_", "--", "--format", "pretty")
 MODEL_LOCK = "architecture/windows_builtin_model_assets.json"
+DATA_GUARD = "tools/release/release_data_guard.py"
+DATA_REQUIRED = (
+    "updates::github::public_023_rehearsal::public_same_contract_signed_delta_keeps_both_identities_and_their_cold_backup",
+    "updates::delta_acquire::tests::merged_range_authenticates_every_member_and_never_retries_a_digest_mismatch",
+    "updates::delta_acquire::tests::retry_budget_is_shared_and_exhaustion_does_not_skip_a_signed_member",
+    "transaction::activation_tests::resource_data_injected_candidate_and_fresh_target_are_rejected_without_writes",
+    "transaction::activation_tests::resource_data_update_payload_is_rejected_before_backup_or_activation",
+    "transaction::activation_tests::resource_data_is_not_snapshotted_or_touched_by_program_only_update",
+    "transaction::tests::security_stage_failure_preserves_active_program_and_data_before_any_clear",
+    "transaction::tests::interrupted_replacement_restores_entire_program_and_data_and_preserves_failure",
+    "copy_security::tests::copy_security_preserves_excluded_data_writer_and_container_dacls",
+)
 SPLIT_MODEL_REQUIRED = (
     "builtin_models::tests::complete_fresh_install_materializes_stock_only_at_the_installation_model_root",
     "builtin_models::tests::selected_framework_start_does_not_move_or_repopulate_legacy_models",
@@ -137,6 +149,8 @@ def _read_bound(path: Path, limit: int) -> bytes:
 def _required(inputs):
     files = {row["path"] for row in inputs["files"] if not row.get("deleted")}
     required = V2_REQUIRED + (SPLIT_MODEL_REQUIRED if MODEL_LOCK in files else ())
+    if DATA_GUARD in files:
+        required += DATA_REQUIRED
     if "architecture/reviewed_local_upgrade_0_2_1.json" in files:
         required += ("manifest::local_020_to_021::tests::reviewed_local_upgrade_requires_exact_predecessor_and_real_target_contract",
                      "builtin_models::tests::moving_legacy_models_preserves_user_bytes_missing_leaves_and_ntfs_identity",

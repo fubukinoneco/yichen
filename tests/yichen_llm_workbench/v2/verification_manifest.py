@@ -590,6 +590,14 @@ MODULE_VERIFICATION: Final[dict[str, ModuleVerification]] = {
             "Repeated tools are identified by exact capability, typed arguments and unchanged results.",
         ),
         _module(
+            "test_tool_replay.py",
+            "semantic",
+            ("B02",),
+            _SEMANTIC,
+            _NO_SHARED_STATE,
+            "Wire-only references require the same visible source, complete text and matching revision.",
+        ),
+        _module(
             "test_interactive_codex_ledger.py",
             "recovery",
             ("B02", "B04", "B14A"),

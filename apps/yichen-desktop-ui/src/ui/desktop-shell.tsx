@@ -64,7 +64,6 @@ import type {
   WorkspacePageDeclaration,
 } from "../../../../.tmp/yichen-contracts/index.js";
 import {
-  AI_DESKTOP_WINDOW_ID,
   shouldShowContextualAiFloat,
 } from "../ai/ai-surface-policy.js";
 import {
@@ -558,7 +557,7 @@ function resolveContextualAiActivity(
   workspacePage: WorkspacePageDeclaration,
 ): ActivityContext | null {
   if (expandedWindow !== undefined) {
-    return expandedWindow.id === AI_DESKTOP_WINDOW_ID
+    return expandedWindow.kind === "ai_conversation"
       ? null
       : activityContextForWindow(expandedWindow, "full_page");
   }
@@ -759,6 +758,7 @@ export function DesktopShell({
   const [componentInstancePrompt, setComponentInstancePrompt] =
     useState<ComponentInstancePrompt | null>(null);
   const [expandedWindowId, setExpandedWindowIdState] = useState<string | null>(null);
+  const [conversationPageHost, setConversationPageHost] = useState<HTMLDivElement | null>(null);
   const expandedWindowIdRef = useRef<string | null>(null);
   const setExpandedWindowId = useCallback((windowId: string | null) => {
     expandedWindowIdRef.current = windowId;
@@ -1067,8 +1067,10 @@ export function DesktopShell({
   const activeBrowserExecutionSignature =
     browserExecutionSignature(windowManager);
   const expandedWindow = windowManager.windows.find(
-    (window) => window.id === expandedWindowId,
+    (window) => window.id === expandedWindowId && (window.kind !== "ai_conversation" ||
+      (window.desktopId === windowManager.activeDesktopId && windowPresentation(window) === "desktop")),
   );
+  const conversationExpanded = expandedWindow?.kind === "ai_conversation";
   const expandedWindowProjection = useMemo(
     () => (expandedWindow === undefined ? [] : [expandedWindow]),
     [expandedWindow],
@@ -4380,10 +4382,11 @@ export function DesktopShell({
                 onRequestWindowPresentation={requestWindowPresentation}
                 aiConversation={aiConversation}
                 aiActivityContext={desktopAiActivityContext}
+                conversationPage={conversationExpanded ? { windowId: expandedWindow.id, host: conversationPageHost } : null}
                 aiSurfaceActive={!blockingLayerOpen && !workbenchOpen && !designAppFullscreen && !designDisplayFullscreen}
                 designSurfaceActive={!blockingLayerOpen && !workbenchOpen && !nativeSurfaceOverlayBlocked &&
                   !workspaceBusy && !logoutBusy}
-                suspendedWindowId={expandedWindow?.id ?? null}
+                suspendedWindowId={conversationExpanded ? null : expandedWindow?.id ?? null}
                 previewWindowId={previewedMinimizedWindowId}
                 pixelRoomPresentation={pixelRoomPresentation}
               />
@@ -4421,7 +4424,7 @@ export function DesktopShell({
       ) : expandedWindow !== undefined ? (
         <FullPageLayer
           title={expandedWindow.title}
-          showTerminal={expandedWindow.kind !== "fixed_module" || expandedWindow.moduleInstance === undefined}
+          showTerminal={!conversationExpanded && (expandedWindow.kind !== "fixed_module" || expandedWindow.moduleInstance === undefined)}
           onClose={() => void closeExpandedWindow()}
           visualOwner={
             auth.person_id === null ||
@@ -4449,7 +4452,9 @@ export function DesktopShell({
               : undefined
           }
         >
-          <WindowContentHost
+          {conversationExpanded ? (
+            <div className="conversation-page-host" ref={setConversationPageHost} />
+          ) : <WindowContentHost
             onOpenTransfers={() => onOpenSubpage("downloads")}
             localFilesSessions={fileWindowSessions ?? undefined}
             onOpenLocalFileMedia={openLocalFileMedia}
@@ -4497,7 +4502,7 @@ export function DesktopShell({
                 title,
               })
             }
-          />
+          />}
         </FullPageLayer>
       ) : activeSubpage !== null ? (
         <FullPageLayer

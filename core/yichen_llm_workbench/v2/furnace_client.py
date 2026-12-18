@@ -48,6 +48,7 @@ _CHUNK = 256 * 1024
 _FRAME_PAYLOAD = 1024 * 1024 - 8192
 _REQUEST_LIMIT = 16 * 1024 * 1024
 _RESULT_BLOB_LIMIT = 48 * 1024 * 1024
+_MAX_CONTINUATION_BYTES = 96 << 10  # The owner bounds each retained continuation.
 _MAX_DELIVERY_BINDINGS = 256
 _ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}\Z")
 _HEX = re.compile(r"[a-f0-9]{32}\Z")
@@ -1359,4 +1360,10 @@ def _result_data(operation, data, observer, channel):
         token = data.get("continuation")
         if isinstance(token, str) and _HEX.fullmatch(token):
             interactive.protocol_output = {"furnace_continuation": token}
+            sizes = data.get("continuation_meter")
+            if (type(sizes) is dict and 0 < len(sizes) <= _MAX_CONTINUATION_BYTES
+                    and all(type(tag) is str and _HEX.fullmatch(tag) and type(size) is int
+                            and 0 < size <= _MAX_CONTINUATION_BYTES for tag, size in sizes.items())
+                    and sum(sizes.values()) <= _MAX_CONTINUATION_BYTES):
+                interactive.protocol_output["furnace_continuation_meter"] = sizes.copy()
     return result

@@ -54,6 +54,7 @@ import { PixelRoomWorkspaceSurface } from "../modules/pixel-room/index.js";
 import type { WorldRoomPresentationPorts } from "../modules/pixel-room/pixel-room-workspace-surface.js";
 import { publishNotification } from "../notifications/notification-center.js";
 import { DesignWindow } from "../modules/conversation/design/design-window.js";
+import { ConversationPageContext } from "../modules/conversation/conversation-contacts-resize.js";
 import type { AuthenticatedServerRuntimeBundle } from "../platform/authenticated-server-runtime-bundle.js";
 import { browserRuntime } from "../platform/browser-runtime.js";
 import { componentRuntime } from "../platform/component-runtime.js";
@@ -153,6 +154,7 @@ export function WindowLayer({
   aiConversation = null,
   aiActivityContext = null,
   aiSurfaceActive = true,
+  conversationPage = null,
   designSurfaceActive = true,
   suspendedWindowId = null,
   previewWindowId = null,
@@ -186,6 +188,7 @@ export function WindowLayer({
   aiConversation?: AiConversationBindings | null;
   aiActivityContext?: ActivityContextEnvelope | null;
   aiSurfaceActive?: boolean;
+  conversationPage?: Readonly<{ windowId: string; host: HTMLDivElement | null }> | null;
   designSurfaceActive?: boolean;
   suspendedWindowId?: string | null;
   previewWindowId?: string | null;
@@ -686,6 +689,8 @@ export function WindowLayer({
         const instanceModuleWindow = window.kind === "fixed_module" && window.moduleInstance !== undefined;
         if ((pixelRoomWindow || localFilesWindow || instanceModuleWindow) && presentation === "closed") return null;
         const onActiveDesktop = window.desktopId === manager.activeDesktopId;
+        const page = onActiveDesktop && window.kind === "ai_conversation" &&
+          conversationPage?.windowId === window.id ? conversationPage : null;
         const previewed =
           onActiveDesktop &&
           presentation === "minimized" &&
@@ -945,12 +950,13 @@ export function WindowLayer({
                       }}
                       aiConversation={aiConversation}
                       aiActivityContext={aiActivityContext}
+                      conversationPageHost={page?.host ?? null}
                       {...(pixelRoomPresentation === undefined
                         ? {}
                         : { pixelRoomPresentation })}
                       active={
                         window.kind === "ai_conversation"
-                          ? aiSurfaceActive &&
+                          ? (aiSurfaceActive || page !== null) &&
                             onActiveDesktop &&
                             (presentation === "desktop" || previewed)
                           : pixelRoomWindow
@@ -1021,6 +1027,31 @@ export function WindowLayer({
   );
 }
 
+// Moving a single portal container keeps the selected chat, drafts and live
+// subscriptions mounted when the desktop is made inert behind the full page.
+function ConversationProjection({ page, children }: Readonly<{
+  page: HTMLDivElement | null;
+  children: ReactNode;
+}>) {
+  const slot = useRef<HTMLDivElement>(null);
+  const [host] = useState(() => {
+    if (typeof document === "undefined") return null;
+    const element = document.createElement("div");
+    element.className = "ai-conversation-window-slot";
+    return element;
+  });
+  useLayoutEffect(() => {
+    if (!host) return;
+    (page ?? slot.current)?.appendChild(host);
+    return () => host.remove();
+  }, [host, page]);
+  return <div ref={slot} className="ai-conversation-window-slot">
+    <ConversationPageContext value={page !== null}>
+      {host === null ? children : createPortal(children, host)}
+    </ConversationPageContext>
+  </div>;
+}
+
 export function WindowContentHost({
   window,
   auth,
@@ -1042,6 +1073,7 @@ export function WindowContentHost({
   componentPresentationHost = UNAVAILABLE_COMPONENT_PRESENTATION_HOST,
   aiConversation = null,
   aiActivityContext = null,
+  conversationPageHost = null,
   active = true,
   onBrowserFocus,
   onBrowserSnapshotChange,
@@ -1074,6 +1106,7 @@ export function WindowContentHost({
   componentPresentationHost?: ComponentAppPresentationHost;
   aiConversation?: AiConversationBindings | null;
   aiActivityContext?: ActivityContextEnvelope | null;
+  conversationPageHost?: HTMLDivElement | null;
   active?: boolean;
   onBrowserFocus?: () => void;
   onBrowserSnapshotChange?: (url: string | null, title: string) => void;
@@ -1195,16 +1228,18 @@ export function WindowContentHost({
       workspacePage === undefined ? (
       <div className="ai-conversation-window-slot" data-unavailable="true" />
     ) : (
-      <ConversationWindowSurface
-        active={active}
-        nativeBrowserAvailable={auth.phase === "authenticated" && auth.person_id != null &&
-          workspacePage.kind === "local_personal" && workspacePage.workspace_id === auth.personal_workspace_id}
-        serverRuntimes={serverRuntimes}
-        aiConversation={aiConversation}
-        aiActivityContext={aiActivityContext}
-        modeStatus={modeStatus}
-        workspacePage={workspacePage}
-      />
+      <ConversationProjection page={conversationPageHost}>
+        <ConversationWindowSurface
+          active={active}
+          nativeBrowserAvailable={auth.phase === "authenticated" && auth.person_id != null &&
+            workspacePage.kind === "local_personal" && workspacePage.workspace_id === auth.personal_workspace_id}
+          serverRuntimes={serverRuntimes}
+          aiConversation={aiConversation}
+          aiActivityContext={aiActivityContext}
+          modeStatus={modeStatus}
+          workspacePage={workspacePage}
+        />
+      </ConversationProjection>
     );
   }
   if (window.kind === "server_forum") {
@@ -1320,7 +1355,6 @@ export function WindowContentHost({
 }
 
 export function windowSupportsFullPage(window: DesktopWindowRecord): boolean {
-  if (window.kind === "ai_conversation") return false;
   if (window.kind !== "fixed_module") return true;
   return fixedModuleInstanceProjectionSupported(window.contextRef, window.moduleInstance) &&
     fixedModuleWindowDefinition(window.contextRef)?.instanceProjection?.fullPage === true;

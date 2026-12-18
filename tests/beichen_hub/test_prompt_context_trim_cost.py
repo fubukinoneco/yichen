@@ -100,4 +100,6 @@ def test_context_trim_keeps_exact_priority_prefix_with_bounded_rendering(
     actual = manager.trim_context_to_fit(frozen, counted_fits)
     assert actual == expected
     assert comparisons <= 8
-    assert hashes == (0 if actual is frozen else 1)
+    # A removed clock fragment can change the last block as well as memory.
+    changed = sum(a.content_hash != b.content_hash for a, b in zip(frozen.modules, actual.modules, strict=True))
+    assert hashes == changed <= 2

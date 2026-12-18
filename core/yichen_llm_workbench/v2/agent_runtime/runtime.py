@@ -56,6 +56,7 @@ from .queue import empty_queue, entry_view, queue_event
 from .timeline import PhysicalTiming, binding_lane, segment_event_id
 from .tool_attachments import ToolAttachmentFollowup, committed_tool_attachments, tool_attachment_inputs
 from .tool_loop import ToolLoopGuard
+from .tool_replay import project_tool_replays
 from .window_note import WINDOW_NOTE_REF, WINDOW_NOTE_TOOL_NAME, confirmed_window_note_update, with_window_note
 from ..plugins.lifecycle import (
     MAX_NOTICES_PER_TURN, PluginModelProjection, PluginTurnSnapshot, notice_metadata, project_material,
@@ -1292,7 +1293,8 @@ class InteractiveAgentRuntime:
         ids = tuple(dict.fromkeys(item[PRIVATE_ITEM_ID] for item in messages if PRIVATE_ITEM_ID in item))
         if not ids:
             return messages
-        if turn.spec.furnace_snapshot is not None:
+        furnace = turn.spec.furnace_snapshot is not None
+        if furnace:
             prefix = self._provider_material_key(turn, route)
             with self._lock:
                 materials = {uid: self._provider_continuations[(*prefix, uid)] for uid in ids
@@ -1306,14 +1308,22 @@ class InteractiveAgentRuntime:
                 raise InteractiveError("llm.interactive.provider_protocol_unavailable") from None
         turn.provider_material.update(materials)
         result = []
+        metered = set()
         for item in messages:
             uid = item.get(PRIVATE_ITEM_ID)
             material = materials.get(uid)
             if material is None:
                 result.append(item)
                 continue
-            counted = len(json.dumps(material, ensure_ascii=False).encode("utf-8"))
             exchange = item.get(PRIVATE_EXCHANGE)
+            if furnace:
+                # The opaque handle and its meter never enter the provider prompt.
+                sizes = (material.get("furnace_continuation_meter", {})
+                         if exchange is not None or item["role"] == "assistant" else {})
+                counted = sum(size for tag, size in sizes.items() if tag not in metered)
+                metered.update(sizes)
+            else:
+                counted = len(json.dumps(material, ensure_ascii=False).encode("utf-8"))
             if exchange is None:
                 result.append({**item, PRIVATE_REASONING_COST: counted})
             else:
@@ -1858,7 +1868,8 @@ class InteractiveAgentRuntime:
                 snapshot, historical, capture_index, _ = yield from self._prepare_context(
                     turn, sample_fixed, snapshot, messages, parameters, capture_media or baseline_media,
                     active_prefix_groups, evidence=evidence, capture_index=original_capture_index, media_costs=media_costs,
-                    protocol_enabled=protocol_enabled, plugin_user_data=plugin_user_data, history_projection=history_projection)
+                    protocol_enabled=protocol_enabled, structured_tools=codec.uses_json_calls,
+                    plugin_user_data=plugin_user_data, history_projection=history_projection)
             else:
                 capture_index = original_capture_index
             # The initial input always reaches the first sample. After a tool
@@ -1873,7 +1884,8 @@ class InteractiveAgentRuntime:
                     snapshot, historical, capture_index, _ = yield from self._prepare_context(
                         turn, sample_fixed, snapshot, messages, parameters, capture_media or baseline_media,
                         active_prefix_groups, evidence=evidence, capture_index=capture_index, media_costs=media_costs,
-                        protocol_enabled=protocol_enabled, plugin_user_data=plugin_user_data, history_projection=history_projection)
+                        protocol_enabled=protocol_enabled, structured_tools=codec.uses_json_calls,
+                        plugin_user_data=plugin_user_data, history_projection=history_projection)
             drain_pending = False
             if read_agent_context is not None:
                 # A compaction attempt can park this turn. Refresh the local
@@ -1888,6 +1900,8 @@ class InteractiveAgentRuntime:
             model_fixed = self._plugin_fixed(sample_fixed, plugin_user_data)
             model_messages = [*model_fixed, *historical, *active_wire]
             model_messages = self._prepare_provider_material(turn, model_messages, enabled=protocol_enabled)
+            model_messages = project_tool_replays(model_messages, snapshot,
+                structured_tail=len(active_wire) if codec.uses_json_calls else 0)
             notices = ({"role": "system", "content": text} for text in monitoring_notices
                        if type(text) is str and 0 < len(text) <= 1800)
             # Advisory data cannot cause compaction or crowd out the actual turn.
@@ -2289,7 +2303,8 @@ class InteractiveAgentRuntime:
                 turn.compacting = False
 
     def _prepare_context_with_compaction(self, turn, fixed, snapshot, messages, parameters, materialized, groups, *, evidence, capture_index,
-                         manual=False, media_costs=None, protocol_enabled=False, plugin_user_data=None, diagnostic_capture=None,
+                         manual=False, media_costs=None, protocol_enabled=False, structured_tools=False,
+                         plugin_user_data=None, diagnostic_capture=None,
                          history_projection=None):
         from .context import (
             CompactionSummaryRejected, DirectCompactionTrace, estimate_context, minimum_checkpoint_growth, plan_compaction,
@@ -2315,6 +2330,7 @@ class InteractiveAgentRuntime:
             if protocol_enabled:
                 wire = self._prepare_provider_material(turn, wire, enabled=True)
                 turn.provider_material.clear()
+            wire = project_tool_replays(wire, snapshot, structured_tail=len(active_wire) if structured_tools else 0)
             return estimate_context(wire, parameters, limits=limits, materialized_inputs=materialized,
                                     **media_options).admission_tokens
 

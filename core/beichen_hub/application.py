@@ -3770,17 +3770,24 @@ class BeichenApplication:
         keys = {(*identity(row), operation) for row, operation in ((primary, Operation.CHAT),
                 (vision_route, Operation.IMAGE_UNDERSTANDING), (stt, Operation.SPEECH_TO_TEXT), (tts, Operation.TEXT_TO_SPEECH))
                 if row is not None and row.get("enabled", True)}
-        output_limit = next((
-            agent_route_output_limit(channel, model)
+        chat_route = next((
+            (channel, model)
             for channel in registered.channels
             for model in channel.models
             if (channel.channel_id, model.model_id) == identity(primary)
         ), None)
+        # These Chat Completions adapters transmit intact earlier arguments and
+        # their tool result IDs; don't assume other transports expose that source.
+        carries_tool_transcript = chat_route is not None and (
+            chat_route[0].adapter in {"deepseek", "glm", "qwen", "openai", "volcengine"}
+            and chat_route[0].options.get("api_variant") == "openai_chat_completions"
+        )
         return RunModelSnapshot(MappingProxyType(primary) if primary is not None else None,
                                 MappingProxyType(vision) if vision is not None else None,
                                 routes.restricting(keys), MappingProxyType(stt) if stt is not None else None,
                                 MappingProxyType(tts) if tts is not None else None,
-                                chat_output_limit=output_limit)
+                                chat_output_limit=agent_route_output_limit(*chat_route) if chat_route is not None else None,
+                                chat_carries_tool_transcript=carries_tool_transcript)
 
     def _synthesize_speech_path(
         self,

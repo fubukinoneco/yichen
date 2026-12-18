@@ -455,6 +455,7 @@ test("contextual conversation float reuses the complete conversation window", ()
   assert.match(html, /class="conversation-floating-layer"/);
   assert.match(html, /data-collapsed="false"/);
   assert.match(html, /aria-label="对话视窗"/);
+  assert.match(html, /aria-label="放大对话视窗"/);
   assert.match(html, /class="conversation-module personal-conversation"/);
   assert.match(html, /aria-label="个人工作区会话列表"/);
   assert.match(html, /title="北辰中枢 · 本机"/);

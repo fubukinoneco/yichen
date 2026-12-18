@@ -188,6 +188,30 @@ def test_new_java_slot_is_source_bound_and_never_added_to_the_legacy_signed_reci
         assets.admit_sealed_catalog(manifest, catalog, signing=False)
 
 
+def test_public_command_sources_require_exact_archive_members_and_target_name(tmp_path, monkeypatch):
+    file = tmp_path / "YiChen-0.2.5-Notices-and-Sources.zip"
+    member = "command/test-source"
+    expected = b"source"
+    monkeypatch.setattr(assets, "_REVIEWED_COMMAND_SOURCES", {member: (len(expected), hashlib.sha256(expected).hexdigest())})
+    for value, sandbox in ((b"broken", assets.SYMPHONIA_EXE_SHA256), (expected, "other"), (expected, assets.SYMPHONIA_EXE_SHA256)):
+        with zipfile.ZipFile(file, "w") as archive:
+            archive.writestr(member, value)
+            archive.writestr("command-sandbox-sources.md", sandbox)
+            archive.writestr("command-runtime-sources.md", f"{tools.JAVA_LOCK.sha256} {tools.PYTHON_LOCK.sha256}")
+        if value != expected or sandbox != assets.SYMPHONIA_EXE_SHA256:
+            with pytest.raises(ValueError, match="command_sources_mismatch"):
+                assets._require_command_sources("0.2.5", file)
+    assets._require_command_sources("0.2.5", file)
+    with pytest.raises(ValueError, match="redistribution_not_admitted"):
+        assets._require_command_sources("0.2.6", file)
+    with pytest.raises(ValueError, match="redistribution_not_admitted"):
+        assets._require_command_sources("0.2.5", None)
+    with zipfile.ZipFile(file, "a") as archive:
+        archive.writestr(member.upper(), expected)
+    with pytest.raises(ValueError, match="command_sources_mismatch"):
+        assets._require_command_sources("0.2.5", file)
+
+
 def test_omit_command_java_requires_explicit_opt_out_and_absent_inventory(java_bundle):
     b = java_bundle
     pin = assets.byte_lock(assets.JAVA_PIN, (b.root / assets.JAVA_PIN).read_bytes())

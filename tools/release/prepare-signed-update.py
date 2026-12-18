@@ -51,6 +51,10 @@ MAX_MANIFEST_BYTES = 128 * 1024**2
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 MAINTENANCE_ENTRYPOINTS = ("maintenance.ps1", "update.bat")
 LEGACY_DEPENDENCY_ENTRYPOINTS = ("check-deps.bat", "update-deps.bat")
+# v0.2.4 was a manual Setup delivery. Other 0.2.4 builds are local rehearsals,
+# not interchangeable with the installed public predecessor.
+PUBLIC_024_BUILD = "24c7e99f7f04f3c123da7e62dec9042e96caee935023407ac2f7d89799b08b6a"
+PUBLIC_024_MANIFEST = "97dfb1ef3929691d07a667fdd805b0dbdd4d805f43a3d8e1c7d7b3d0dcf0032c"
 OFFICIAL_IDS = ["beichen.sequence.authoring_guide", "beichen.hub.operating_guide",
                 "yichen.framework.operating_guide", "beichen.data_chart.design", "beichen.media.reading"]
 
@@ -78,7 +82,8 @@ def require_bundled_asset(files: dict, probe: dict) -> None:
         raise ValueError("release.required_bundled_asset_lock_mismatch")
 
 
-def admit_layout(manifest: dict, catalog: dict, *, signing: bool = False, model_rows: Sequence[dict] = ()) -> None:
+def admit_layout(manifest: dict, catalog: dict, *, signing: bool = False, model_rows: Sequence[dict] = (),
+                 notices_and_sources: Path | None = None) -> None:
     if type(catalog.get("schema_version")) is not int or catalog["schema_version"] != 2:
         raise ValueError("release.explicit_catalog_v2_required")
     if not model_rows and manifest.get("model_assets") == "embedded" and split_version(manifest.get("version")):
@@ -96,7 +101,7 @@ def admit_layout(manifest: dict, catalog: dict, *, signing: bool = False, model_
     artifacts = {entry["id"]: entry for entry in catalog["artifacts"]}
     if len(artifacts) != len(catalog["artifacts"]):
         raise ValueError("release.dependency_catalog_invalid")
-    commands_bundled = admit_sealed_catalog(manifest, catalog, signing=signing)
+    commands_bundled = admit_sealed_catalog(manifest, catalog, signing=signing, notices_and_sources=notices_and_sources)
     admit_powershell_catalog(manifest, catalog,
         required=signing and requires_bundled_powershell(manifest.get("version")))
     for required in ("ocr-runtime", "speech-tts", "speech-stt", "sovits-weights"):
@@ -182,7 +187,8 @@ def _unique_pairs(pairs):
     return result
 
 
-def _sealed_layout(candidate: Path, *, signing: bool = False) -> tuple[dict, bytes, list[dict]]:
+def _sealed_layout(candidate: Path, *, signing: bool = False,
+                   notices_and_sources: Path | None = None) -> tuple[dict, bytes, list[dict]]:
     raw_manifest = read_bounded(candidate / MANIFEST, MAX_MANIFEST_BYTES)
     manifest = json.loads(raw_manifest, object_pairs_hook=_unique_pairs)
     build_id = manifest.get("build_id")
@@ -201,7 +207,8 @@ def _sealed_layout(candidate: Path, *, signing: bool = False) -> tuple[dict, byt
     if bound[0].get("size_bytes") != len(raw) or bound[0].get("sha256") != hashlib.sha256(raw).hexdigest():
         raise ValueError("release.dependency_catalog_seal_mismatch")
     model_rows = local_sealed_model_rows(candidate, manifest)
-    admit_layout(manifest, json.loads(raw, object_pairs_hook=_unique_pairs), signing=signing, model_rows=model_rows)
+    admit_layout(manifest, json.loads(raw, object_pairs_hook=_unique_pairs), signing=signing,
+                 model_rows=model_rows, notices_and_sources=notices_and_sources)
     if uses_llvm_openmp(manifest):
         source_rows = [row for row in manifest["program_files"] if row["path"] == SOURCE_SNAPSHOT]
         source = read_bounded(candidate / SOURCE_SNAPSHOT, MAX_CATALOG_BYTES)
@@ -240,7 +247,13 @@ def select_online_sources(manifest: dict, requested: list[str] | None = None) ->
 
 def exact_online_source_digest(path: Path, target: dict, sources: list[str]) -> str:
     raw = read_bounded(path, MAX_MANIFEST_BYTES)
+    return _bind_online_source(raw, target, sources)[1]
+
+
+def _bind_online_source(raw: bytes, target: dict, sources: list[str] | None) -> tuple[list[str], str]:
     source = json.loads(raw, object_pairs_hook=_unique_pairs)
+    if sources is None and isinstance(source, dict):
+        sources = select_online_sources(target, [source.get("build_id")])
     if not isinstance(source, dict) or len(sources) != 1 or source.get("build_id") != sources[0]:
         raise ValueError("release.online_source_manifest_build_mismatch")
     for manifest in (source, target):
@@ -255,7 +268,11 @@ def exact_online_source_digest(path: Path, target: dict, sources: list[str]) -> 
     if (source.get("release_role") not in ("baseline", "update") or target.get("release_role") != "update"
             or tuple(map(int, source["version"].split("."))) >= tuple(map(int, target["version"].split(".")))):
         raise ValueError("release.online_source_manifest_profile_invalid")
-    return hashlib.sha256(raw).hexdigest()
+    digest = hashlib.sha256(raw).hexdigest()
+    if ((source["version"] == "0.2.4" or source["build_id"] == PUBLIC_024_BUILD)
+            and (source["build_id"] != PUBLIC_024_BUILD or digest != PUBLIC_024_MANIFEST)):
+        raise ValueError("release.public_024_source_mismatch")
+    return sources, digest
 
 
 def _program_binding(manifest: dict, raw_manifest: bytes, model_rows: Sequence[dict] = ()) -> tuple[dict, int]:
@@ -450,7 +467,7 @@ def _create_archive(candidate: Path, output: Path, manifest: dict, raw_manifest:
 def prepare(candidate: Path, output: Path, notice: str, risks: list[str], seven_zip: Path | None,
             signer: Path | None, key: Path | None, *, maintenance_gate_receipt: Path | None = None,
             online_sources: list[str] | None = None, online_framework: bool = False,
-            online_source_manifest: Path | None = None) -> dict:
+            online_source_manifest: Path | None = None, notices_and_sources: Path | None = None) -> dict:
     candidate = candidate.absolute()
     output = output.absolute()
     plain(candidate)
@@ -459,7 +476,10 @@ def prepare(candidate: Path, output: Path, notice: str, risks: list[str], seven_
         raise ValueError("release.fresh_external_output_required")
     if candidate.is_relative_to(output):
         raise ValueError("release.fresh_external_output_required")
-    manifest, raw_manifest, model_rows = _sealed_layout(candidate, signing=online_framework or signer is not None or key is not None)
+    if notices_and_sources is not None and not online_framework:
+        raise ValueError("release.command_sources_require_online_framework")
+    manifest, raw_manifest, model_rows = _sealed_layout(candidate,
+        signing=online_framework or signer is not None or key is not None, notices_and_sources=notices_and_sources)
     if online_framework and not model_rows:
         raise ValueError("release.framework_online_archive_requires_split_models")
     if model_rows and not online_framework and (signer is not None or key is not None or online_sources is not None):
@@ -472,8 +492,12 @@ def prepare(candidate: Path, output: Path, notice: str, risks: list[str], seven_
         online_sources = formal.online_sources
     if online_framework and online_sources is None:
         # Setup predecessors are not automatically supported by their old desktop updaters.
+        if uses_bundled_windows_delivery(manifest["version"]) and tuple(map(int, manifest["version"].split("."))) > (0, 2, 4):
+            raise ValueError("release.explicit_online_sources_or_repair_only_required")
         online_sources = []
     sources = select_online_sources(manifest, online_sources)
+    if online_framework and PUBLIC_024_BUILD in sources and online_source_manifest is None:
+        raise ValueError("release.public_024_original_manifest_required")
     source_digest = None
     if online_source_manifest is not None:
         source_path = online_source_manifest.absolute()
@@ -564,14 +588,15 @@ def main() -> None:
     parser.add_argument("--maintenance-gate-receipt", type=Path)
     parser.add_argument("--online-source-manifest", type=Path,
                         help="Bind the sole reviewed online source to its exact archived manifest bytes.")
+    parser.add_argument("--notices-and-sources", type=Path, help="Version-matched public command runtime notices and sources.")
     routes = parser.add_mutually_exclusive_group()
-    routes.add_argument("--online-source-build-id", action="append", help="Declare exact desktop-tested source builds (repeat per source). A framework archive defaults to repair-only.")
+    routes.add_argument("--online-source-build-id", action="append", help="Declare exact desktop-tested source builds; for a repair-only tag pass --repair-only instead.")
     routes.add_argument("--repair-only", action="store_true", help="Prepare an online note with no incoming upgrade edges.")
     args = parser.parse_args()
     if args.check_layout_only or args.check_installer_archive:
         if any(value is not None for value in (args.output, args.notice, args.seven_zip, args.minisign, args.secret_key,
                                                args.maintenance_gate_receipt, args.online_source_build_id,
-                                               args.online_source_manifest)) or args.risk or args.repair_only or args.online_framework:
+                                               args.online_source_manifest, args.notices_and_sources)) or args.risk or args.repair_only or args.online_framework:
             parser.error("layout checks cannot be combined with archive or signing arguments")
         if args.check_layout_only and args.check_installer_archive:
             parser.error("select only one layout check")
@@ -589,7 +614,8 @@ def main() -> None:
         result = prepare(args.candidate, args.output, args.notice, args.risk, args.seven_zip, args.minisign, args.secret_key,
                          maintenance_gate_receipt=args.maintenance_gate_receipt,
                          online_sources=[] if args.repair_only else args.online_source_build_id,
-                         online_framework=args.online_framework, online_source_manifest=args.online_source_manifest)
+                         online_framework=args.online_framework, online_source_manifest=args.online_source_manifest,
+                         notices_and_sources=args.notices_and_sources)
     except (ValueError, OSError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         parser.exit(2, f"{error}\n")
     print(json.dumps(result, indent=2))

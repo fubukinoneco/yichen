@@ -7,7 +7,7 @@
 >
 > 你用易辰做过什么？备一堂课、整理一摞书，还是记下突然冒出来的灵感？欢迎进群晒作品、聊用法、提需求。哪怕只有一句「要是能这样就好了」，也欢迎讲给大家听。
 
-> **Windows 桌面端 · [0.2.4 完整安装包](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4)**
+> **Windows 桌面端 · [0.2.5 安装与升级](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.5)**
 > 公开测试阶段的临时首页由氖猫代写，内容随文档完善持续修订。
 > 本仓库提供易辰桌面端（Windows 11 x64）的源码与技术文档；源码快照不包含预编译安装器、完整第三方运行库、大模型权重或个人数据。
 
@@ -32,8 +32,8 @@
 
 ### 方式 A：使用 Windows 安装包（推荐普通用户）
 - **系统要求**：Windows 11 x64（不支持 Windows 10、Windows Server 或 ARM64）。
-- **获取方式**：在 [0.2.4 下载页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4) 取齐 `YiChen-0.2.4-Internal-Test-Setup.exe` 和 `program.zip.001`、`program.zip.002`、`program.zip.003`，放在同一文件夹，不改名、不解压。`Source code` 和许可源码资料不是安装文件。
-- **安装与升级**：双击安装器，全新安装或覆盖本仓库发布的原版 0.2.3。升级前请备份资料并从托盘退出易辰。0.2.3 不能在应用内直接升级到此版。详见 [Windows 安装、更新与修复](docs/public/install.md)。
+- **完整安装包**：在 [0.2.5 下载页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.5) 取齐 `YiChen-0.2.5-Setup.exe` 与本次发布的全部 `program.zip` 分卷，放在同一文件夹，不改名、不解压。双击 Setup 可全新安装，也可覆盖本仓库发布的原版 0.2.4。`Source code` 和许可源码资料不是安装文件。
+- **软件内升级**：原版 [0.2.4](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4) 可在「易辰设置 → 易辰框架 → 版本管理」点「检查升级」，由维护器校验和下载签名差分。升级前请备份资料。0.2.3 不支持直升 0.2.5，请先使用 0.2.4 完整安装包升级。详见 [Windows 安装、更新与修复](docs/public/install.md)。
 
 ### 方式 B：从源码构建（面向开发者）
 构建桌面端需要 Windows 11 x64、Git、PowerShell 7、MSVC C++ 构建工具、Rust (`stable-x86_64-pc-windows-msvc`)、Python `3.13.9`（64-bit）与 Node.js `24.22.1`（x64）。复现某个版本时，请使用对应版本的源码，不要假定 `main` 与已发布的安装包相同。
@@ -130,6 +130,7 @@
 - **2026 年**：在 AI 辅助下完成大规模架构重构，形成“北辰中枢 + 对话工作台 + 星核熔炉”的受控宿主 Harness 体系，整理公开源码并发布至 GitHub。
 - **`0.2.3`**：公开 Windows 桌面端源码，采用 Mochi2D 运行时，提供软件内签名差分更新框架。
 - **`0.2.4`**：新增设计窗口；改进图文、表格、图表、附件展示和资源整理，支持与安卓 0.2.8 互传图文、引用和分段长答。使用完整安装包升级。
+- **`0.2.5`**：提供 Windows 完整安装包，以及从本仓库原版 0.2.4 软件内升级的签名差分。
 
 ### 文档导航
 
@@ -150,4 +151,4 @@
 ### 反馈与许可
 - **问题反馈**：请在 Issues 中附上源码/安装包版本、系统版本、复现步骤与去标识化的错误信息，切勿粘贴 API 密钥、个人资料或完整运行时数据。
 - **开源许可**：本源码发布中易辰自有的代码与文档采用 **[Apache License 2.0](LICENSE)**（包含明确的专利授权与商标边界条款）。第三方代码、运行时与素材仍遵循各自原许可，品牌标识不由软件许可授予商标使用权。详情请查阅 **[NOTICE](NOTICE)** 与 **[素材来源记录](assets/SOURCES.md)**；模型权重、运行库和安装包的再分发需按各自来源条款另行审核。
-- **北辰后台程序**：Windows 0.2.4 中直接集成 PyMuPDF 和 MuPDF 的北辰组合程序整体按 AGPLv3 提供。对应源码包括[同版源码和构建脚本](https://github.com/fubukinoneco/yichen/tree/v0.2.4)与[下载页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4)中的 `YiChen-0.2.4-Notices-and-Sources.zip`，免费取得。详见[构建与许可说明](docs/public/build-from-source.md#北辰组合程序)。
+- **北辰后台程序**：Windows 0.2.5 中直接集成 PyMuPDF 和 MuPDF 的北辰组合程序整体按 AGPLv3 提供。对应源码包括[同版源码和构建脚本](https://github.com/fubukinoneco/yichen/tree/v0.2.5)与[下载页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.5)中的 `YiChen-0.2.5-Notices-and-Sources.zip`，免费取得。详见[构建与许可说明](docs/public/build-from-source.md#北辰组合程序)。

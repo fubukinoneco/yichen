@@ -2,7 +2,7 @@
 
 # Windows 源码构建
 
-这里说明如何在 Windows 11 x64 上构建桌面端。先核对所选源码的 [工作区版本](../../Cargo.toml) 和 [桌面版本](../../apps/yichen-desktop/src-tauri/tauri.conf.json)。复现 Windows 0.2.4 时，请选择 [v0.2.4](https://github.com/fubukinoneco/yichen/tree/v0.2.4)，不要直接使用可能已向前更新的主分支。源码快照不包含安装包、完整 Windows 运行库、模型权重或个人数据。可以先编译前端、检查 Rust 维护器；完整桌面运行另有配套输入，不能由一次前端构建或 `cargo check` 推断成功。
+这里说明如何在 Windows 11 x64 上构建桌面端。先核对所选源码的 [工作区版本](../../Cargo.toml) 和 [桌面版本](../../apps/yichen-desktop/src-tauri/tauri.conf.json)。构建 Windows 0.2.5 时，请选择 [v0.2.5](https://github.com/fubukinoneco/yichen/tree/v0.2.5)，不要直接使用可能已向前更新的主分支。源码快照不包含安装包、完整 Windows 运行库、模型权重或个人数据。可以先编译前端、检查 Rust 维护器；完整桌面运行另有配套输入，不能由一次前端构建或 `cargo check` 推断成功。
 
 ## 1. 安装开发工具
 
@@ -78,12 +78,14 @@ python -I -B tools/sidecar/note_conversion_wheels.py prepare --fetch
 
 ### 北辰组合程序
 
-Windows 0.2.4 的 `beichen-sidecar.exe` 直接集成 PyMuPDF 1.26.7 和 MuPDF 1.26.12。易辰项目将这个组合程序整体按 [GNU AGPL 第 3 版](https://www.gnu.org/licenses/agpl-3.0.html) 提供，在适用法律允许的范围内不提供担保。易辰自有源码仍以 [Apache-2.0](../../LICENSE) 提供；独立程序和第三方组件保留各自的许可、例外和告知。
+Windows 0.2.5 的 `beichen-sidecar.exe` 直接集成 PyMuPDF 1.26.7 和 MuPDF 1.26.12。易辰项目将这个组合程序整体按 [GNU AGPL 第 3 版](https://www.gnu.org/licenses/agpl-3.0.html) 提供，在适用法律允许的范围内不提供担保。易辰自有源码仍以 [Apache-2.0](../../LICENSE) 提供；独立程序和第三方组件保留各自的许可、例外和告知。
 
-从[同一发布页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4)免费取得以下两份材料，它们共同提供对应源码：
+从 [0.2.5 发布页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.5)免费取得以下两份材料，它们共同提供对应源码：
 
-- [v0.2.4 源码归档](https://github.com/fubukinoneco/yichen/archive/refs/tags/v0.2.4.zip)：包括[北辰代码](../../core/beichen_hub)、[笔记转换](../../core/shared/note_conversion)、接口定义、[构建依赖锁](../../tools/sidecar/requirements-sidecar-build.lock)、[打包配方](../../tools/sidecar/beichen-sidecar.spec)及[转换器装配规则](../../tools/sidecar/pyinstaller_note_conversion.py)。
-- [YiChen-0.2.4-Notices-and-Sources.zip](https://github.com/fubukinoneco/yichen/releases/download/v0.2.4/YiChen-0.2.4-Notices-and-Sources.zip)：包含许可全文 `pdf/AGPL-3.0.txt`、`pdf/pymupdf-1.26.7.tar.gz` 和 `pdf/mupdf-1.26.12-source.tar.gz`。解包到独立目录，从其中的 `README.md` 和 `SHA256SUMS` 开始。
+- [v0.2.5 源码归档](https://github.com/fubukinoneco/yichen/archive/refs/tags/v0.2.5.zip)：包括[北辰代码](../../core/beichen_hub)、[笔记转换](../../core/shared/note_conversion)、接口定义、[构建依赖锁](../../tools/sidecar/requirements-sidecar-build.lock)、[打包配方](../../tools/sidecar/beichen-sidecar.spec)及[转换器装配规则](../../tools/sidecar/pyinstaller_note_conversion.py)。
+- [YiChen-0.2.5-Notices-and-Sources.zip](https://github.com/fubukinoneco/yichen/releases/download/v0.2.5/YiChen-0.2.5-Notices-and-Sources.zip)：包含许可全文 `pdf/AGPL-3.0.txt`、`pdf/pymupdf-1.26.7.tar.gz` 和 `pdf/mupdf-1.26.12-source.tar.gz`。解包到独立目录，从其中的 `README.md` 和 `SHA256SUMS` 开始。
+
+构建旧版 0.2.4 时，从 [0.2.4 发布页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4)取得它自己的标签源码及资料包，不与 0.2.5 混用。
 
 按上一节准备 CPython 3.13.9、引导依赖、语音和固定 wheel 后，可以在仓库根单独[构建北辰](../../tools/sidecar/build-beichen-sidecar.ps1)：
 

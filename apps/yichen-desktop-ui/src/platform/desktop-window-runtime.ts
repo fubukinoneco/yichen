@@ -94,6 +94,10 @@ export const desktopWindowRuntime = {
     ]);
   },
 
+  async isMaximized(): Promise<boolean> {
+    return hasDesktopWindowRuntime() && getCurrentWindow().isMaximized();
+  },
+
   async restoreLogicalSize(size: WindowViewport): Promise<void> {
     if (!hasDesktopWindowRuntime()) return;
     const currentWindow = getCurrentWindow();

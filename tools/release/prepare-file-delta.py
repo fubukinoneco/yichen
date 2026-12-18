@@ -129,12 +129,12 @@ def _index_bytes(index: dict) -> bytes:
     return raw
 
 
-def _plan(candidate: Path, root: Path) -> tuple[dict, dict, bytes, int]:
+def _plan(candidate: Path, root: Path, notices_and_sources: Path | None = None) -> tuple[dict, dict, bytes, int]:
     if not candidate.is_dir():
         raise ValueError("release.delta_candidate_directory_required")
     if not 0 < _ordinary(candidate / archive.MANIFEST).st_size <= MAX_MANIFEST_BYTES:
         raise ValueError("release.delta_manifest_limit_exceeded")
-    manifest, raw_manifest, _ = archive._sealed_layout(candidate, signing=True)
+    manifest, raw_manifest, _ = archive._sealed_layout(candidate, signing=True, notices_and_sources=notices_and_sources)
     version = manifest.get("version")
     if (not isinstance(version, str) or not version or manifest.get("product") != "\u6613\u8fb0"
             or manifest.get("platform") != "windows-x86_64" or manifest.get("distribution") != "portable-release"
@@ -174,11 +174,18 @@ def _summary(index: dict, index_bytes: int) -> dict:
             "publishable": False, "external_publication_and_acceptance_required": True}
 
 
-def plan(candidate: Path, *, root: Path = ROOT) -> dict:
+def plan(candidate: Path, *, root: Path = ROOT, notices_and_sources: Path | None = None,
+         online_source_manifest: Path | None = None) -> dict:
     root = _local(root).resolve(strict=True)
     candidate = _owned(candidate, root, CANDIDATE_AREAS)
-    index, _, _, size = _plan(candidate, root)
-    return {**_summary(index, size), "status": "metadata_plan_only", "payload_verified": False, "candidate": str(candidate)}
+    index, manifest, _, size = _plan(candidate, root, notices_and_sources)
+    summary = _summary(index, size)
+    if online_source_manifest is not None:
+        # The signed note must bind a reviewed predecessor, not just a lower version.
+        original = archive.read_bounded(online_source_manifest.absolute(), MAX_MANIFEST_BYTES)
+        selected, digest = archive._bind_online_source(original, manifest, None)
+        summary.update(source_build_ids=selected, source_manifest_sha256=digest)
+    return {**summary, "status": "metadata_plan_only", "payload_verified": False, "candidate": str(candidate)}
 
 
 def _identity(info: os.stat_result) -> tuple[int, ...]:
@@ -253,7 +260,7 @@ def _sign(stage: Path, raw: bytes, signer: Path, key: Path, public_key: Path) ->
 
 def prepare(candidate: Path, output: Path, evidence: Path, verifier: Path, *, root: Path = ROOT,
             signer: Path | None = None, key: Path | None = None, public_key: Path | None = None,
-            maintenance_gate_receipt: Path | None = None) -> dict:
+            maintenance_gate_receipt: Path | None = None, notices_and_sources: Path | None = None) -> dict:
     root = _local(root).resolve(strict=True)
     sign = any(value is not None for value in (signer, key, public_key))
     if sign and any(value is None for value in (signer, key, public_key)):
@@ -282,7 +289,7 @@ def prepare(candidate: Path, output: Path, evidence: Path, verifier: Path, *, ro
               "staged_output": None, "publishable": False, "signature_created": False}
     with evidence.open("x", encoding="utf-8", newline="\n") as receipt:
         try:
-            index, manifest, raw_manifest, size = _plan(candidate, root)
+            index, manifest, raw_manifest, size = _plan(candidate, root, notices_and_sources)
             report.update(_summary(index, size))
             if manifest["package_profile"] == "internal":
                 report["maintenance_gate"] = archive.verify_candidate_receipt(
@@ -324,6 +331,8 @@ def prepare(candidate: Path, output: Path, evidence: Path, verifier: Path, *, ro
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path, required=True, help="Exact, sealed x64 PortableRelease target.")
+    parser.add_argument("--notices-and-sources", type=Path, help="Version-matched public command runtime notices and sources.")
+    parser.add_argument("--online-source-manifest", type=Path, help="With --plan, check the original manifest against the target's reviewed sources.")
     parser.add_argument("--plan", action="store_true", help="Read sealed metadata and estimate output, without verifying payload or writing files.")
     parser.add_argument("--output", type=Path, help="New package directory in build/ or dist/ (.tmp/ for unsigned diagnostics).")
     parser.add_argument("--evidence", type=Path, help="New preparation receipt in .validation/.")
@@ -338,11 +347,14 @@ def main() -> None:
         parser.error("--plan cannot be combined with output, verification, or signing arguments")
     if not args.plan and any(value is None for value in required):
         parser.error("preparation requires --output, --evidence, and --verifier")
+    if not args.plan and args.online_source_manifest is not None:
+        parser.error("--online-source-manifest is a --plan check; bind the source in prepare-signed-update.py")
     try:
-        result = plan(args.candidate) if args.plan else prepare(
+        result = plan(args.candidate, notices_and_sources=args.notices_and_sources,
+                      online_source_manifest=args.online_source_manifest) if args.plan else prepare(
             args.candidate, args.output, args.evidence, args.verifier,
             signer=args.minisign, key=args.secret_key, public_key=args.public_key,
-            maintenance_gate_receipt=args.maintenance_gate_receipt)
+            maintenance_gate_receipt=args.maintenance_gate_receipt, notices_and_sources=args.notices_and_sources)
     except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
         parser.exit(2, f"{error}\n")
     print(json.dumps(result, indent=2, ensure_ascii=True))

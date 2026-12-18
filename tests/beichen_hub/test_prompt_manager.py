@@ -50,6 +50,7 @@ from core.beichen_hub.information_control import (
 from core.beichen_hub.information_control.contracts import SenderPersonProfile
 from core.beichen_hub.information_control.self_identity import BEICHEN_SELF_PERSON_ID
 from core.beichen_hub.prompting.manager import CONVERSATION_CADENCE_SOURCE
+from core.beichen_hub.prompting.modules.task_context import render_task_context
 from core.beichen_hub.prompting.modules.memory_context import (
     COGNITION_CONTEXT_GUIDE,
     FORMAL_MEMORY_GUIDE,
@@ -611,9 +612,17 @@ def test_prompt_uses_final_information_projection_instead_of_legacy_event_body(
     assert assembly.messages[1].content[0].text == "FINAL_STANDARD_INFORMATION_BODY"
     assert "LEGACY_EVENT_BODY_MUST_NOT_BE_USED" not in serialized
     assert projection.source_final_hash in assembly.snapshot.system_prompt
+    task = next(module for module in assembly.snapshot.modules
+                if module.module_id == PromptModuleId.TASK_CONTEXT)
+    previous_layout = render_task_context(
+        root_event=event, trigger_event=event, run_id=assembly.snapshot.run_id,
+        invocation_id=assembly.snapshot.invocation_id, work_mode_id=assembly.snapshot.work_mode_id,
+        current_information=projection,
+    ).splitlines()[-1]
+    current_layout = task.rendered_content.splitlines()[-1]
+    assert json.loads(current_layout) == json.loads(previous_layout)
+    assert current_layout.index('"runtime_attention"') < current_layout.index('"boundary_at"')
     if self_sender:
-        task = next(module for module in assembly.snapshot.modules
-                    if module.module_id == PromptModuleId.TASK_CONTEXT)
         title, payload, permission, _ = task.rendered_content.splitlines()
         assert title == "对话者身份：本软件的通信身份。"
         assert title in assembly.messages[0].content[0].text
@@ -1835,7 +1844,7 @@ def test_engineering_navigation_states_real_limits_without_forcing_a_reply(tmp_p
 
 
 @pytest.mark.parametrize("profile", ["ordinary", "formal", "tool_free", "auxiliary"])
-def test_host_lifecycle_budget_status_enters_only_ordinary_tool_navigation(tmp_path, profile) -> None:
+def test_host_lifecycle_budget_status_enters_only_eligible_prompts(tmp_path, profile) -> None:
     persona = JsonPersonaStateStore(tmp_path / "persona.json")
     registry = CapabilityRegistry(providers=(FoundationCapabilityProvider(persona),), persona_store=persona)
     registry.start()
@@ -1847,11 +1856,23 @@ def test_host_lifecycle_budget_status_enters_only_ordinary_tool_navigation(tmp_p
             metadata = ({"context_policy": "formal_input_only"} if profile == "formal"
                         else {"tool_policy": "formal_no_tools"})
             event = event.model_copy(update={"source": event.source.model_copy(update={"metadata": metadata})})
+        run_id = new_run_id()
         frozen = prompt_manager.freeze(root_event=event, trigger_event=event,
-            run_id=new_run_id(), invocation_id=new_invocation_id(), auxiliary_attention=profile == "auxiliary",
+            run_id=run_id, invocation_id=new_invocation_id(), auxiliary_attention=profile == "auxiliary",
             lifecycle_budget_status="trusted host budget fixture")
         assert any("trusted host budget fixture" in module.rendered_content for module in frozen.modules) is (profile == "ordinary")
         assert any("runtime:lifecycle_budget" in module.sources for module in frozen.modules) is (profile == "ordinary")
+        if profile == "ordinary":
+            next_prompt = prompt_manager.freeze(root_event=event, trigger_event=event,
+                run_id=run_id, invocation_id=new_invocation_id(), lifecycle_budget_status="changed host budget fixture")
+            assert frozen.capability_catalog.tools == next_prompt.capability_catalog.tools
+            assert frozen.context.selected == next_prompt.context.selected
+            first, second = [prompt.fixed_messages[0].content[0].text for prompt in (frozen, next_prompt)]
+            assert first.split("trusted host budget fixture")[0] == second.split("changed host budget fixture")[0]
+            assert first.count("当前时间：") == second.count("当前时间：") == 1
+            runtime = next(module for module in frozen.modules if "runtime:lifecycle_budget" in module.sources)
+            assert runtime.module_id == PromptModuleId.OUTPUT_PROTOCOL
+            assert "当前时间：" in runtime.rendered_content
     finally:
         registry.stop()
 
@@ -1948,4 +1969,4 @@ def test_conversation_cadence_is_scoped_to_public_human_tool_invocations(
     assert [
         module.module_id for module in snapshot.modules
         if CONVERSATION_CADENCE_SOURCE in module.sources
-    ] == ([PromptModuleId.TOOL_NAVIGATION] if hinted else [])
+    ] == ([PromptModuleId.OUTPUT_PROTOCOL] if hinted else [])

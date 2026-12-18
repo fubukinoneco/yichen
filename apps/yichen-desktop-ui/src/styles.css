@@ -5019,6 +5019,20 @@ select:focus-visible {
   display: none;
 }
 
+.conversation-floating-panel[data-expanded="true"] {
+  inset: var(--full-page-inset-block) var(--full-page-inset-inline);
+  grid-template-rows: var(--full-page-title-height) minmax(0, 1fr);
+}
+
+.conversation-floating-panel[data-expanded="true"] .conversation-floating-header button {
+  height: 100%;
+}
+
+.conversation-floating-panel[data-expanded="true"] .conversation-floating-drag-area {
+  cursor: default;
+  opacity: 1;
+}
+
 .conversation-floating-layer[data-visual-scope="instance"]
   > .conversation-floating-panel {
   isolation: isolate;
@@ -5045,7 +5059,7 @@ select:focus-visible {
 .conversation-floating-header {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(0, 1fr) 42px;
+  grid-template-columns: minmax(0, 1fr) repeat(2, 42px);
   border-bottom: 1px solid var(--window-frame-title-divider);
   background: var(--window-frame-title-active-surface);
   user-select: none;
@@ -5071,6 +5085,7 @@ select:focus-visible {
   white-space: nowrap;
 }
 
+.conversation-floating-expand,
 .conversation-floating-close {
   display: grid;
   width: 42px;
@@ -5082,6 +5097,11 @@ select:focus-visible {
   border-radius: 0;
   background: transparent;
   color: var(--color-text-secondary);
+}
+
+.conversation-floating-expand:is(:hover, :focus-visible) {
+  background: var(--color-surface-control-hover);
+  color: var(--color-text-strong);
 }
 
 .conversation-floating-close:hover,

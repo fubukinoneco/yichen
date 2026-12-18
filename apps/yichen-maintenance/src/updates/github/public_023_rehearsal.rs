@@ -40,6 +40,15 @@ fn delta_controls(root: &Path, release: &PortableRelease) -> (Vec<u8>, Vec<u8>, 
 
 #[test]
 fn public_022_to_023_signed_delta_reviews_resumes_and_commits_without_changing_owner_data() {
+    signed_delta("0.2.2", "0.2.3", true);
+}
+
+#[test]
+fn public_same_contract_signed_delta_keeps_both_identities_and_their_cold_backup() {
+    signed_delta("0.2.4", "0.2.5", false);
+}
+
+fn signed_delta(from: &str, to: &str, additive: bool) {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().join("source");
     let target = temp.path().join("next");
@@ -51,16 +60,32 @@ fn public_022_to_023_signed_delta_reviews_resumes_and_commits_without_changing_o
         fs::create_dir_all(root.join("runtime/maintenance")).unwrap();
         tree::write_json(&root.join(CONFIG_FILE), &config).unwrap();
     }
-    let previous = seal_update_fixture(&base, "0.2.2", vec!["a".repeat(64)]);
+    let previous = seal_update_fixture(&base, from, vec!["a".repeat(64)]);
     let a = b"first changed member";
     let b = b"second changed member";
     fs::write(target.join("aaa-one.bin"), a).unwrap();
     fs::write(target.join("aaa-two.bin"), b).unwrap();
-    let release = seal_update_fixture(&target, "0.2.3", vec![previous.build_id.clone().unwrap()]);
-    let release = append_public_forward_fixture(&previous, release, &target);
-    let owner = base.join("data/owner-witness.bin");
-    fs::create_dir(owner.parent().unwrap()).unwrap();
-    fs::write(&owner, b"opaque original").unwrap();
+    let release = seal_update_fixture(&target, to, vec![previous.build_id.clone().unwrap()]);
+    let release = if additive { append_public_forward_fixture(&previous, release, &target) } else { release };
+    // Opaque owner content, not a database mock that could silently regenerate missing rows.
+    let witnesses = [
+        ("owner-witness.bin", b"opaque original".as_slice()),
+        ("identities/first/notes/lesson.txt", b"first identity"),
+        ("identities/second/notes/lesson.txt", b"second identity"),
+        ("identities/first/runtime_state/beichen_hub/history.sqlite3", b"\x00\xffinert history"),
+        ("identities/second/workbench/attachments/two.bin", b"\x11\x00\x22"),
+        ("unregistered-owner/future.bin", b"new schema not required"),
+        ("unregistered-owner/empty-file", b""),
+    ];
+    for (name, bytes) in witnesses {
+        let path = base.join("data").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+    }
+    fs::create_dir(base.join("data/unregistered-owner/empty-dir")).unwrap();
+    let user_resource = base.join("resource-data/original.bin");
+    fs::create_dir(user_resource.parent().unwrap()).unwrap();
+    fs::write(&user_resource, b"external user resource").unwrap();
     let source = ManagedContext::open(&base.canonicalize().unwrap()).unwrap();
     let config = UpdateConfig::read(&source).unwrap();
     let access = release_access(&config, || Ok(json!({"id":42,"full_name":config.repository,"private":false})),
@@ -86,10 +111,10 @@ fn public_022_to_023_signed_delta_reviews_resumes_and_commits_without_changing_o
     let assets = objects.iter().enumerate().map(|(i,(name, bytes))| json!({"id":i+1,"name":name,
         "size":bytes.len(),"state":"uploaded","digest":format!("sha256:{}",sha(bytes))})).collect::<Vec<_>>();
     let public_asset = |version: &str, asset: &Asset| {
-        assert!(matches!(access.asset(version, asset), GitHubAsset::Public {version:"0.2.3", name} if name == asset.name));
+        assert!(matches!(access.asset(version, asset), GitHubAsset::Public {version, name} if version == to && name == asset.name));
         Ok(objects[asset.name.as_str()].clone())
     };
-    let signed = read_signed_release(&config, json!({"draft":false,"prerelease":false,"tag_name":"v0.2.3","assets":assets}),
+    let signed = read_signed_release(&config, json!({"draft":false,"prerelease":false,"tag_name":format!("v{to}"),"assets":assets}),
         true, public_asset).unwrap();
     let (signed, delta) = select_upgrade(&source, signed, |_,_| panic!("direct edge"), |_| panic!("no bridge"), |candidate| {
         let delta = SignedDelta::read_from(&config, candidate, |asset| public_asset(&candidate.note.version, asset))?;
@@ -116,10 +141,19 @@ fn public_022_to_023_signed_delta_reviews_resumes_and_commits_without_changing_o
     let journal = package::apply_rehearsal(&source, &mut prepared).unwrap();
     assert_eq!(journal.phase, crate::MaintenancePhase::ActivatedWithoutDataMigration, "{:?}", journal.error_code);
     let active = ManagedContext::open(&source.installation_root).unwrap();
-    assert_eq!((active.version.as_str(), &active.build_id), ("0.2.3", &notice.build_id));
+    assert_eq!((active.version.as_str(), &active.build_id), (to, &notice.build_id));
     assert_eq!(fs::read(active.resource_root.join("aaa-one.bin")).unwrap(), a);
     assert_eq!(fs::read(active.resource_root.join("aaa-two.bin")).unwrap(), b);
-    assert_eq!(fs::read(owner).unwrap(), b"opaque original");
-    assert_eq!(fs::read(prepared.request.journal_path().with_file_name("old-data/owner-witness.bin")).unwrap(), b"opaque original");
+    assert_eq!(active.data_root, source.data_root);
+    let backup = prepared.request.journal_path().with_file_name("old-data");
+    for root in [&active.data_root, &backup] {
+        for (name, bytes) in witnesses {
+            assert_eq!(fs::read(root.join(name)).unwrap(), bytes, "{name}");
+        }
+        assert!(root.join("unregistered-owner/empty-dir").is_dir());
+    }
+    assert_eq!(fs::read(user_resource).unwrap(), b"external user resource");
+    assert!(!backup.join("resource-data").exists());
+    assert!(!active.resource_root.join("resource-data").exists());
     assert!(!source.data_root.join(crate::PENDING_FILE).exists());
 }

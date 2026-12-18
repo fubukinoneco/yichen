@@ -1,6 +1,8 @@
 # Windows 软件内更新兼容规则
 
-**0.2.3 → 0.2.4 仅使用[本地完整安装包](install.md)。** 这条路径不提供软件内在线直升，也不能用同版本修复代替升级。下面是维护各版本时通用的兼容要求。
+**0.2.4 → 0.2.5：** 软件内签名差分只接受本仓库正式发布的原版 0.2.4 构建和原始程序清单，不接纳其他同号构建。另提供 0.2.5 Setup 和全部同版安装分卷，用于全新安装或从原版 0.2.4 覆盖。参见[安装与更新方法](install.md)。
+
+**0.2.3 → 0.2.4：** 仍使用[原版 0.2.4 的本地完整安装包](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4)。这条路径没有软件内直升；0.2.3 也不能跳过 0.2.4 直接升级到 0.2.5。同版本修复不代替升级。
 
 **兼容责任在新版本，不在旧客户端。** 旧端实现稳定的签名、下载、切换和数据保护规则；发布方用新产物声明并验证哪些已发布旧版本可以直接升。本地 Setup、在线直升和同版本修复是不同的能力，不能相互代签。0.2.1 → 0.2.2 只以标准本地 Setup 做验收，不为未经验证的在线路径发布报价。
 
@@ -13,7 +15,7 @@
 ## 下一版发布流程
 
 - 用原来发行的旧更新器跑 `yichen-updater check-forward-edge <旧版封存程序目录> <新版封存程序目录>`（从 0.2.2 提供）。命令核对运行的是旧清单中的更新器，只读两份清单和更新器字节。`metadata_compatible_only` 只代表旧端认识声明，不证明已下载、已安装或业务数据可读。再用同一旧程序和真实旧版合成数据完成步骤 5；只通过 Setup 的前驱不得声明在线直升。
-- `--online-framework` 默认生成仅修复的更新说明。只有桌面在线验收通过后，才用 `--online-source-build-id` 列出经过验证的精确来源。单一来源再用 `--online-source-manifest` 绑定其原始清单，在审核过的发布 plan 同时填写 `source_manifest_sha256`。新旧两份原始清单、签名目标和验收回执需一并留档。
+- 从 0.2.5 起，随包命令环境的 `--online-framework` 必须明确给出升级来源，或用 `--repair-only` 生成仅修复说明。使用 `--online-source-build-id` 声明经过验证的精确来源；公开发布的单一来源须用 `--online-source-manifest` 绑定其原始清单，在审核过的发布计划同时填写 `source_manifest_sha256`。新旧两份原始清单、签名目标和验收回执需一并留档。
 - 差分是传输优化，不是数据迁移许可。未变文件在本地核对后复用；缺失或不同的完整成员从签名差分索引取得并验哈希。HTTP 200 只可替代覆盖整个已签名分卷的单成员请求，部分请求仍须是准确的 206。若目标不能直升，可以发布已验证的中间版本或提供标准 Setup；签名、长度或哈希异常必须中止，不能把它当线路不兼容重试另一种不受验证的方式。
 - 新版能读旧数据与旧版能读新版写入是两项不同能力。新版写入后不应自动换回旧程序并覆盖数据；专用转换由新版的数据所有者实现，先检查、再备份、最后提交，明确可恢复的边界。参考 [Chromium Omaha 协议](https://chromium.googlesource.com/chromium/src/+/main/docs/updater/protocol_4.md)、[MSIX 的数据与降级说明](https://learn.microsoft.com/en-us/windows/msix/desktop/managing-your-msix-deployment-targetdevices#downgrade)和 [PostgreSQL 的新版预检与恢复流程](https://www.postgresql.org/docs/18/pgupgrade.html)。
 

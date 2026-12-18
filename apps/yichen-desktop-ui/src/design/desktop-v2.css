@@ -721,6 +721,11 @@
 }
 .ui-next .workbench-presentation { display: contents; }
 .ui-next.desktop-ui-v2 .full-page-content:has(> .settings-shell) { padding: 0; overflow: hidden; }
+.ui-next.desktop-ui-v2 .full-page-content:has(> .conversation-page-host) {
+  padding: 0;
+  overflow: hidden;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
 .ui-next.desktop-ui-v2 .settings-shell {
   --settings-surface: var(--visual-systemSubpage-color);
   --settings-text: var(--visual-systemSubpage-text);

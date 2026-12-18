@@ -57,9 +57,23 @@ def _retrieved_data_record(item: SelectedContextFragment) -> str:
     )
 
 
-def render_memory_context(result: ContextRetrievalResult, *, fallback_time: datetime | None = None) -> str:
+def render_current_time(result: ContextRetrievalResult, *, fallback_time: datetime | None = None) -> str:
+    records = [
+        _retrieved_data_record(item)
+        for item in result.selected
+        if item.fragment.category == "current_time"
+    ]
+    current_time = (
+        "\n".join(records).strip()
+        or f"{(fallback_time or datetime.now(timezone.utc)).isoformat()} (Etc/UTC)"
+    )
+    return f"当前时间：\n{current_time}"
+
+
+def render_memory_context(
+    result: ContextRetrievalResult, *, fallback_time: datetime | None = None, include_current_time: bool = True,
+) -> str:
     notebook_parts: list[str] = []
-    current_time_parts: list[str] = []
     formal_memory_parts: list[str] = []
     other_context_parts: list[str] = []
     cognition_parts: list[str] = []
@@ -67,6 +81,8 @@ def render_memory_context(result: ContextRetrievalResult, *, fallback_time: date
     ledger_footer_required = False
     for item in result.selected:
         fragment = item.fragment
+        if fragment.category == "current_time":
+            continue
         if (
             fragment.category == "formal_memory"
             and fragment.metadata.get("eligible_for_live_source_dedup") is True
@@ -95,9 +111,6 @@ def render_memory_context(result: ContextRetrievalResult, *, fallback_time: date
         if fragment.category == "active_subagents":
             active_subagent_parts.append(record)
             continue
-        if fragment.category == "current_time":
-            current_time_parts.append(record)
-            continue
         if fragment.category == "formal_memory":
             formal_memory_parts.append(record)
             continue
@@ -109,10 +122,6 @@ def render_memory_context(result: ContextRetrievalResult, *, fallback_time: date
     if result.omitted_count:
         other_context_parts.append(f"[context_omitted_count={result.omitted_count}]")
     notebook = "\n".join(notebook_parts).strip()
-    current_time = (
-        "\n".join(current_time_parts).strip()
-        or f"{(fallback_time or datetime.now(timezone.utc)).isoformat()} (Etc/UTC)"
-    )
     formal_memory = "\n\n".join(formal_memory_parts).strip()
     other_context = "\n\n".join(other_context_parts).strip()
     cognition_context = "\n\n".join(cognition_parts).strip()
@@ -145,6 +154,6 @@ def render_memory_context(result: ContextRetrievalResult, *, fallback_time: date
         sections.append(f"其他冻结上下文：\n{other_context}")
     if cognition_context:
         sections.append(f"{COGNITION_CONTEXT_GUIDE}\n认知候选线索：\n{cognition_context}")
-    # The clock changes more often than memory; keep it out of their common prefix.
-    sections.append(f"当前时间：\n{current_time}")
+    if include_current_time:
+        sections.append(render_current_time(result, fallback_time=fallback_time))
     return "\n\n".join(sections)

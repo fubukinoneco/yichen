@@ -1,4 +1,4 @@
-import { MessageSquareText, X } from "lucide-react";
+import { Maximize2, MessageSquareText, Minimize2, X } from "lucide-react";
 import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
@@ -17,6 +17,7 @@ import {
   AI_FLOATING_MIN_WIDTH,
 } from "../ai/ai-floating-state.js";
 import { effectAttributes } from "../design/effects.js";
+import { ConversationPageContext } from "../modules/conversation/conversation-contacts-resize.js";
 import type { AuthenticatedServerRuntimeBundle } from "../platform/authenticated-server-runtime-bundle.js";
 import {
   type ResizeDirection,
@@ -44,6 +45,7 @@ type ConversationCollapseSurface = Pick<
 export type ConversationCollapseState = Readonly<{
   surfaceKey: string;
   collapsed: boolean;
+  expanded: boolean;
 }>;
 
 function conversationCollapseSurfaceKey(
@@ -59,6 +61,7 @@ export function createConversationCollapseState(
   return {
     surfaceKey: conversationCollapseSurfaceKey(surface),
     collapsed,
+    expanded: false,
   };
 }
 
@@ -108,7 +111,8 @@ export function ConversationFloatingLayer({
     collapseState,
     collapseSurface,
   );
-  const collapsed = collapseStateForSurface.collapsed;
+  const { collapsed, expanded } = collapseStateForSurface;
+  const expandLabel = expanded ? "还原对话视窗" : "放大对话视窗";
   const surfaceVisible = active && aiConversation.state.open;
 
   useEffect(() => {
@@ -141,7 +145,7 @@ export function ConversationFloatingLayer({
     kind: PointerInteraction["kind"],
     direction: ResizeDirection | null,
   ) {
-    if (event.button !== 0) return;
+    if (expanded || event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     interaction.current = {
@@ -207,8 +211,9 @@ export function ConversationFloatingLayer({
           aria-label="对话视窗"
           data-activity-kind={activityContext.projection.surface.kind}
           data-activity-id={activitySurfaceId}
+          data-expanded={expanded}
           hidden={collapsed}
-          style={{
+          style={expanded ? { opacity: windowOpacity } : {
             left: aiConversation.state.rect.x,
             top: aiConversation.state.rect.y,
             width: aiConversation.state.rect.width,
@@ -222,6 +227,7 @@ export function ConversationFloatingLayer({
               type="button"
               className="conversation-floating-drag-area"
               aria-label="移动对话视窗"
+              disabled={expanded}
               onPointerDown={(event) => beginInteraction(event, "move", null)}
               onPointerMove={continueInteraction}
               onPointerUp={endInteraction}
@@ -230,6 +236,20 @@ export function ConversationFloatingLayer({
             >
               <MessageSquareText size={16} aria-hidden="true" />
               <span>对话</span>
+            </button>
+            <button
+              type="button"
+              className="conversation-floating-expand"
+              aria-label={expandLabel}
+              title={expandLabel}
+              aria-pressed={expanded}
+              onClick={() => {
+                interaction.current = null;
+                setCollapseState({ ...collapseStateForSurface, expanded: !expanded });
+              }}
+              {...effectAttributes("press_feedback")}
+            >
+              {expanded ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
             </button>
             <button
               type="button"
@@ -246,19 +266,21 @@ export function ConversationFloatingLayer({
               <X size={16} aria-hidden="true" />
             </button>
           </header>
-          <div className="conversation-floating-content">
-            <ConversationWindowSurface
-              active={!collapsed}
-              nativeBrowserAvailable={workspacePage.kind === "local_personal" &&
-                aiConversation.nativeDirectoryReadyWorkspaceId === workspacePage.workspace_id}
-              aiConversation={aiConversation}
-              aiActivityContext={activityContext}
-              modeStatus={modeStatus}
-              serverRuntimes={serverRuntimes}
-              workspacePage={workspacePage}
-            />
+          <div className={expanded ? "conversation-floating-content conversation-page-host" : "conversation-floating-content"}>
+            <ConversationPageContext value={expanded}>
+              <ConversationWindowSurface
+                active={!collapsed}
+                nativeBrowserAvailable={workspacePage.kind === "local_personal" &&
+                  aiConversation.nativeDirectoryReadyWorkspaceId === workspacePage.workspace_id}
+                aiConversation={aiConversation}
+                aiActivityContext={activityContext}
+                modeStatus={modeStatus}
+                serverRuntimes={serverRuntimes}
+                workspacePage={workspacePage}
+              />
+            </ConversationPageContext>
           </div>
-          {resizeDirections.map((direction) => (
+          {!expanded && resizeDirections.map((direction) => (
             <div
               key={direction}
               className={`window-resize-handle resize-${direction}`}
