@@ -2,7 +2,7 @@
 
 # Windows 源码构建
 
-这里说明如何在 Windows 11 x64 上构建桌面端。先核对所选源码的 [工作区版本](../../Cargo.toml) 和 [桌面版本](../../apps/yichen-desktop/src-tauri/tauri.conf.json)。构建 Windows 0.2.5 时，请选择 [v0.2.5](https://github.com/fubukinoneco/yichen/tree/v0.2.5)，不要直接使用可能已向前更新的主分支。源码快照不包含安装包、完整 Windows 运行库、模型权重或个人数据。可以先编译前端、检查 Rust 维护器；完整桌面运行另有配套输入，不能由一次前端构建或 `cargo check` 推断成功。
+这里说明如何在 Windows 11 x64 上构建桌面端。先核对所选源码的 [工作区版本](../../Cargo.toml) 和 [桌面版本](../../apps/yichen-desktop/src-tauri/tauri.conf.json)。构建 Windows 0.2.6 时，请选择 [v0.2.6](https://github.com/fubukinoneco/yichen/tree/v0.2.6)，不要直接使用可能已向前更新的主分支。源码快照不包含安装包、完整 Windows 运行库、模型权重或个人数据。可以先编译前端、检查 Rust 维护器；完整桌面运行另有配套输入，不能由一次前端构建或 `cargo check` 推断成功。
 
 ## 1. 安装开发工具
 
@@ -17,13 +17,13 @@
 
 ## 2. 获取源码并做第一次构建
 
-本地 0.2.6 使用 `YiChen-0.2.6-Notices-and-Sources.zip` 内的 `yichen-source/`。解包到独立目录后，从该源码根开始配置 Node，跳过下面的 Git 检出。不要从旧版标签或主分支补文件。
+要构建 0.2.6，可从 [YiChen-0.2.6-Notices-and-Sources.zip](https://github.com/fubukinoneco/yichen/releases/download/v0.2.6/YiChen-0.2.6-Notices-and-Sources.zip) 取得 `yichen-source/`。解包到独立目录后，从该源码根开始配置 Node，跳过下面的 Git 检出。不要从旧版标签或主分支补文件。
 
-要构建公共主分支时，在 PowerShell 7 中先切到你希望存放代码的目录。从本仓库的 **Code** 菜单取得 HTTPS 地址：
+使用 Git 时，在 PowerShell 7 中先切到你希望存放代码的目录。从本仓库的 **Code** 菜单取得 HTTPS 地址。下面检出 0.2.6；如需开发中的主分支，将 `v0.2.6` 改为 `main`。
 
 ```powershell
 $sourceUrl = Read-Host 'Source repository HTTPS URL'
-git clone --config core.autocrlf=false --branch main -- $sourceUrl yichen-source
+git clone --config core.autocrlf=false --branch v0.2.6 -- $sourceUrl yichen-source
 if ($LASTEXITCODE -ne 0) { throw 'Source checkout failed' }
 Set-Location .\yichen-source
 ```
@@ -82,7 +82,7 @@ python -I -B tools/sidecar/note_conversion_wheels.py prepare --fetch
 
 Windows 0.2.6 和 0.2.5 的 `beichen-sidecar.exe` 直接集成 PyMuPDF 1.26.7 和 MuPDF 1.26.12。易辰项目将这个组合程序整体按 [GNU AGPL 第 3 版](https://www.gnu.org/licenses/agpl-3.0.html) 提供，在适用法律允许的范围内不提供担保。易辰自有源码仍以 [Apache-2.0](../../LICENSE) 提供；独立程序和第三方组件保留各自的许可、例外和告知。
 
-**本地 0.2.6**：使用同批告知与源码资料包。易辰源码与构建脚本在 `yichen-source/`，组合程序的许可与 PDF 库原件在 `pdf/`。请同时核对资料包附带的来源和适用范围。独立媒体工具、部分编译工具和第三方库的传递依赖仍需另备，资料包不是整套安装器的离线重建环境。
+**Windows 0.2.6**：使用[同版许可告知与源码资料包](https://github.com/fubukinoneco/yichen/releases/download/v0.2.6/YiChen-0.2.6-Notices-and-Sources.zip)。易辰源码与构建脚本在 `yichen-source/`，组合程序的许可与 PDF 库原件在 `pdf/`。请同时核对资料包附带的来源和适用范围。独立媒体工具、部分编译工具和第三方库的传递依赖仍需另备，资料包不是整套安装器的离线重建环境。
 
 以下两份材料共同提供原 Windows 0.2.5 对应源码。桌面 0.2.5 发行附件已撤下，源码标签保留。需要原资料包时，请在项目 Issues 中联系维护方，说明版本与资料包名称即可，无需上传安装、日志或个人文件。
 
