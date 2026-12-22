@@ -89,7 +89,7 @@ Windows 0.2.6 和 0.2.5 的 `beichen-sidecar.exe` 直接集成 PyMuPDF 1.26.7 �
 - [v0.2.5 源码归档](https://github.com/fubukinoneco/yichen/archive/refs/tags/v0.2.5.zip)：包括[北辰代码](../../core/beichen_hub)、[笔记转换](../../core/shared/note_conversion)、接口定义、[构建依赖锁](../../tools/sidecar/requirements-sidecar-build.lock)、[打包配方](../../tools/sidecar/beichen-sidecar.spec)及[转换器装配规则](../../tools/sidecar/pyinstaller_note_conversion.py)。
 - `YiChen-0.2.5-Notices-and-Sources.zip`（原发行附件）：包含许可全文 `pdf/AGPL-3.0.txt`、`pdf/pymupdf-1.26.7.tar.gz` 和 `pdf/mupdf-1.26.12-source.tar.gz`。解包到独立目录，从其中的 `README.md` 和 `SHA256SUMS` 开始。
 
-构建旧版 0.2.4 时，从 [0.2.4 发布页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4)取得它自己的标签源码及资料包，不与 0.2.5 混用。
+查阅旧版 0.2.4 时，从 [0.2.4 发布记录](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4)取得它自己的标签源码及许可资料，不与其他版本混用。旧版安装器和分卷已撤下。
 
 按上一节准备 CPython 3.13.9、引导依赖、语音和固定 wheel 后，可以在仓库根单独[构建北辰](../../tools/sidecar/build-beichen-sidecar.ps1)：
 
