@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
 import {test, type TestContext} from 'node:test';
 import type {CommandEnvelope, NotebookCheckpoint, NotebookCommitResult, NotebookScopeToken, NotebookSourceOpenResult, NotebookSourceSaveReceipt} from '../../../.tmp/yichen-contracts/index.js';
 import {NotebookController, createNotebookSourceProjection} from '../src/modules/notebook/controller.js';
@@ -117,7 +119,7 @@ test('uncertain native write recovery uses its durable operation receipt instead
   let result: NotebookCommitResult | null = null;
   const port: NotebookNativePort = {async invoke<T>(command: string, payload: unknown) {
     const input = payload as Record<string, unknown>;
-    if (command === 'notebook.inspect') return {scope_token: token, store_version: 2, max_document_bytes: 32 * 1024 * 1024} as T;
+    if (command === 'notebook.inspect') return {scope_token: token, store_version: 3, max_document_bytes: 32 * 1024 * 1024} as T;
     assert.deepEqual(input.scope_token, token);
     if (command === 'notebook.commit') {
       mutationCount++;
@@ -132,12 +134,64 @@ test('uncertain native write recovery uses its durable operation receipt instead
   assert.equal(saved.revision, 2); assert.equal(mutationCount, 1);
   result = null;
   const noReceipt: NotebookNativePort = {async invoke<T>(command: string) {
-    if (command === 'notebook.inspect') return {scope_token: token, store_version: 2, max_document_bytes: 32 * 1024 * 1024} as T;
+    if (command === 'notebook.inspect') return {scope_token: token, store_version: 3, max_document_bytes: 32 * 1024 * 1024} as T;
     if (command === 'notebook.operation_get') return null as T;
     throw new TypeError('No receipt available');
   }};
   await assert.rejects((await NotebookRepository.open(noReceipt)).save(document, 1, {operationId: 'uncertain-operation'}), RepositoryUncertainError);
 });
+
+for (const rejectionAt of ['checkpoint_put', 'commit'] as const) {
+  test(`a rejected oversized ${rejectionAt} does not freeze the next notebook save after undo`, async context => {
+    const document = savedDocument('Before');
+    const oversized = '\u56fe'.repeat(120);
+    const attempts: string[] = [];
+    let latest = clone(document);
+    let checkpoint: NotebookCheckpoint | null = null;
+    const port: NotebookNativePort = {async invoke<T>(command: string, payload: unknown) {
+      const input = payload as {document?: NotebookDocument; operation_id?: string; document_id: string;
+        instance_id: string; draft_id: string; generation: number; base_revision: number | null; expected_revision: number};
+      switch (command) {
+        case 'notebook.inspect': return {store_version: 3, max_document_bytes: 512, scope_token: {
+          owner_person_id: 'owner', workspace_id: 'workspace', auth_epoch: 'epoch',
+        }} as T;
+        case 'notebook.list': return {documents: [{id: latest.id, kind: 'paged'}], next_after_id: null} as T;
+        case 'notebook.get': return clone(latest) as T;
+        case 'notebook.templates_list': return [] as T;
+        case 'notebook.checkpoint_get': return (checkpoint ? [clone(checkpoint)] : []) as T;
+        case 'notebook.checkpoint_put':
+          if (rejectionAt === 'checkpoint_put' && input.document?.title === oversized) throw {code: 'notebook.document_too_large'};
+          checkpoint = {instance_id: input.instance_id, document_id: input.document_id, draft_id: input.draft_id,
+            revision: (checkpoint?.revision ?? 0) + 1, base_revision: input.base_revision, generation: input.generation,
+            document: clone(input.document!), recovery_intent: null};
+          return clone(checkpoint) as T;
+        case 'notebook.commit':
+          attempts.push(input.operation_id!);
+          if (input.document?.title === oversized) throw {code: 'notebook.document_too_large'};
+          assert.equal(input.expected_revision, latest.revision);
+          latest = {...clone(input.document!), revision: latest.revision + 1}; checkpoint = null;
+          return {document: clone(latest), receipt: {operation_id: input.operation_id, document_id: latest.id,
+            revision: latest.revision, updated_at: latest.updatedAt}} as T;
+      }
+      throw new Error(`Unexpected operation: ${command}`);
+    }};
+    const book = new NotebookController({instanceId: 'oversize', repository: () => NotebookRepository.open(port), autosaveMs: 60_000});
+    context.after(() => book.retire());
+    await book.ready(); await book.select(document.id);
+    book.mutate(draft => {draft.title = oversized;});
+    await assert.rejects(book.flush(), {code: 'notebook.document_too_large'});
+    assert.equal(book.getSnapshot().doc?.title, oversized);
+    assert.equal(latest.title, 'Before');
+    book.step('undo');
+    book.mutate(draft => {draft.title = 'After undo';});
+    await book.flush();
+    assert.equal(book.getSnapshot().saveState, 'saved');
+    assert.equal(new Set(attempts).size, rejectionAt === 'commit' ? 2 : 1);
+    const reopened = await NotebookRepository.open(port);
+    assert.equal((await reopened.load(document.id))?.title, 'After undo');
+    assert.deepEqual(await reopened.checkpoints('oversize'), []);
+  });
+}
 
 test('source snapshot validates every offset, baseline, total length and digest before opening', async () => {
   const bytes = new TextEncoder().encode('Source bytes\r\n');
@@ -201,6 +255,46 @@ test('source writer stages bounded chunks and reconciles response loss without d
   assert.equal(await writer.close(), true);
 });
 
+test('confirmed failed source operation releases staging without advancing the baseline', async () => {
+  const bytes = new TextEncoder().encode('old');
+  const fixture = sourceFixture(bytes);
+  const opened = await fixture.port.invoke<NotebookSourceOpenResult>('notebook.source_open', {read_reference_id: 'read', write_reference_id: 'write'});
+  const writer = createNotebookSourceWriter({async invoke<T>(command: string, payload: unknown) {
+    if (command === 'notebook.source_save_commit') {
+      const operation = await fixture.port.invoke<NotebookSourceSaveReceipt>('notebook.source_save_status', payload);
+      return {...operation, state: 'failed', failure: 'io_unavailable'} as T;
+    }
+    return fixture.port.invoke<T>(command, payload);
+  }}, opened);
+  await assert.rejects(writer.write(new TextEncoder().encode('new'), 'baseline-1'), /source_io_unavailable/);
+  assert.equal(await writer.close(), true);
+  assert.deepEqual(fixture.bytes(), bytes);
+});
+
+test('proved source drift blocks overwrite and preserves the current text as an independent draft', async context => {
+  const bytes = new TextEncoder().encode('original\r\n');
+  const fixture = sourceFixture(bytes);
+  const opened = await fixture.port.invoke<NotebookSourceOpenResult>('notebook.source_open', {read_reference_id: 'read', write_reference_id: 'write'});
+  let commits = 0;
+  const writer = createNotebookSourceWriter({async invoke<T>(command: string, payload: unknown) {
+    if (command === 'notebook.source_save_commit') {
+      commits++;
+      const operation = await fixture.port.invoke<NotebookSourceSaveReceipt>('notebook.source_save_status', payload);
+      return {...operation, state: 'failed', failure: 'source_changed'} as T;
+    }
+    return fixture.port.invoke<T>(command, payload);
+  }}, opened);
+  const session = await openOriginalDocumentSession({source: {sourceId: opened.session_id, displayName: opened.display_name, baselineId: 'baseline-1', writeSupported: true}, bytes, write: writer.write});
+  context.after(() => session.dispose());
+  await session.setPresentation('full'); session.replaceText('unsaved\r\n');
+  await assert.rejects(session.save(), /source_changed/);
+  assert.equal(session.getSnapshot().capabilities.actions.save.reason, 'source_changed');
+  assert.equal(session.getSnapshot().dirty, true);
+  assert.equal(new TextDecoder().decode((await session.exportDraftBytes()).bytes), 'unsaved\r\n');
+  assert.equal(await writer.close(), true);
+  assert.equal(commits, 1);
+});
+
 test('source projection rejects direct and buffer write paths in read mode and after handoff without closing session', async context => {
   const raw = await openOriginalDocumentSession({source: {sourceId: 'source-a', displayName: 'source.txt', baselineId: 'v1', writeSupported: true}, bytes: new TextEncoder().encode('original'), write: async () => ({baselineId: 'v2'})});
   context.after(() => raw.dispose());
@@ -228,7 +322,7 @@ function runtimePort(documents: NotebookDocument[] = []): NotebookHostRuntime {
   return {
     native: {async invoke<T>(command: string, payload: unknown) {
       const request = payload as Record<string, unknown>;
-      if (command === 'notebook.inspect') return {scope_token: {owner_person_id: 'a'.repeat(64), workspace_id: 'b'.repeat(32), auth_epoch: 'epoch'}, store_version: 2, max_document_bytes: 32 * 1024 * 1024} as T;
+      if (command === 'notebook.inspect') return {scope_token: {owner_person_id: 'a'.repeat(64), workspace_id: 'b'.repeat(32), auth_epoch: 'epoch'}, store_version: 3, max_document_bytes: 32 * 1024 * 1024} as T;
       if (command === 'notebook.list') return {documents: [...rows.values()].map(document => ({id: document.id, title: document.title, kind: document.kind ?? 'paged', updated_at: document.updatedAt, revision: document.revision})), next_after_id: null} as T;
       if (command === 'notebook.get') return clone(rows.get(request.document_id as string) ?? null) as T;
       if (command === 'notebook.templates_list' || command === 'notebook.checkpoint_get') return [] as T;
@@ -373,6 +467,7 @@ function selectedPickerIpc(context: TestContext) {
         data = {read_reference_id: control.mismatchedRead ? 'unexpected-read' : 'picker-read',
           write_reference_id: request.payload.edit_intent ? 'selected-write' : null, display_name: control.name};
       } else if (command === 'system_file_picker_release') data = {released: true};
+      else if (command === 'system_file_picker_save_file') data = {status: 'cancelled', display_name: null, size_bytes: null, failure: null};
       else throw new Error(`Unexpected selected-source IPC: ${command}`);
       return {protocol_version: request.protocol_version, trace: request.trace, command_id: request.command_id, outcome: {status: 'succeeded', data}};
     },
@@ -421,6 +516,37 @@ test('selected-source preparation failure revokes only its picker reference and 
   await assert.rejects(host.chooseOriginalSource(), /selection_invalid/);
   assert.equal(calls.some(call => call.command === 'notebook_source_prepare_selected'), false);
   assert.deepEqual(calls.at(-1)!.payload, {component_scope: null, item_refs: ['picker-read']});
+});
+
+test('notebook export submits bounded Windows suggestions and the exact normalized format to native Save As', async context => {
+  const {calls} = selectedPickerIpc(context);
+  const host = createNotebookHostRuntime();
+  const long = '\u7b14\u8bb0'.repeat(100) + '\u{1f4dd}';
+  const cases = [
+    ['CON', 'docx', '_CON.docx'],
+    ['AUX.budget. ', 'PDF', '_AUX.budget.pdf'],
+    ['REPORT.XLSX', '.XlSX', 'REPORT.xlsx'],
+    [long, 'ycnote', /^\p{Script=Han}+\.ycnote$/u],
+    ['a'.repeat(249) + '\u{1f4dd}', 'txt', /^a+\.txt$/u],
+    [' \u0000filename?\u0085. ', 'txt', '_filename__.txt'],
+  ] as const;
+  for (const [name, format, expected] of cases) {
+    assert.equal(await host.exportBytes(Uint8Array.of(9), name, 'application/octet-stream', format), 'cancelled');
+    const call = calls.at(-1)!;
+    assert.equal(call.command, 'system_file_picker_save_file');
+    assert.equal(call.payload.component_scope, null);
+    const file = call.payload.file as {suggested_name: string; format: string; bytes: number[]};
+    if (typeof expected === 'string') assert.equal(file.suggested_name, expected);
+    else assert.match(file.suggested_name, expected);
+    assert.equal(file.suggested_name.split('.').at(-1), file.format);
+    assert.ok(Buffer.byteLength(file.suggested_name) <= 256);
+    assert.ok(file.suggested_name.length <= 255);
+    assert.deepEqual(file.bytes, [9]);
+  }
+  await assert.rejects(host.exportBytes(Uint8Array.of(9), 'untouched', 'application/octet-stream', '../pdf'), /export_invalid_format/);
+  assert.equal(calls.length, cases.length, 'Invalid formats never open the native picker.');
+  const evidence = process.env.YICHEN_ARTIFACT_EVIDENCE;
+  if (evidence) await writeFile(join(evidence, 'notebook-export-requests.json'), JSON.stringify(calls.map(call => call.payload.file), null, 2));
 });
 
 test('selected text opens full, transfers references until flush-close, and cannot claim ResourceUse references', async () => {
@@ -542,9 +668,20 @@ test('uncertain selected-source save keeps its draft and references until its or
     assert.equal(session.getSnapshot().dirty, true);
     assert.equal(book.getSnapshot().retired, false);
     assert.equal(closes, 0); assert.deepEqual(released, []); assert.equal(fixture.commits(), 1);
+    session.replaceText('original');
+    assert.equal(session.getSnapshot().dirty, false);
+    assert.equal(session.getSnapshot().saveResultPending, true, 'Editing back to the old baseline cannot hide an unknown write.');
     uncertain = false;
-    await closeNotebookSource(selected.instanceId);
+    await assert.rejects(closeNotebookSource(selected.instanceId), /unsaved_original_source/);
     assert.equal(fixture.commits(), 1, 'Recovery queries the exact accepted operation rather than committing again.');
+    assert.equal(session.getSnapshot().dirty, true);
+    assert.equal(session.getSnapshot().saveResultPending, false);
+    assert.equal(session.getSnapshot().sourceText, 'original');
+    assert.equal(new TextDecoder().decode(fixture.bytes()), 'retained draft');
+    assert.equal(closes, 0); assert.deepEqual(released, []);
+    await closeNotebookSource(selected.instanceId);
+    assert.equal(fixture.commits(), 2, 'A later flush can write the newer draft against the verified baseline.');
+    assert.equal(new TextDecoder().decode(fixture.bytes()), 'original');
     assert.equal(closes, 1); assert.deepEqual(released, [['picker-read', 'selected-write']]);
   } finally {unhost(); resetNotebookRuntimeScope('selected-uncertain-end');}
 });

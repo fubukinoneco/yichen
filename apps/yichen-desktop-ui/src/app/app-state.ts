@@ -108,6 +108,7 @@ export type SettingsSection =
   | "pixel_room"
   | "llm"
   | "dependencies"
+  | "network"
   | "update"
   | "beichen";
 export type ActivitySelection = Readonly<{

@@ -158,6 +158,24 @@ fn original_unknown_is_never_reclassified_as_a_new_open_or_freed_by_reload() {
 }
 
 #[test]
+fn create_rejection_requires_a_correlated_pre_effect_host_error() {
+    use yichen_contracts::{ErrorCategory, ErrorEnvelope, ErrorSeverity, Retryability};
+    let host = |code: &str| ClientError::Remote(Box::new(ErrorEnvelope::new(code, ErrorCategory::Authorization,
+        format!("error.{code}"), Retryability::Manual, ErrorSeverity::Warning, "1".repeat(32)).unwrap()));
+    for code in ["remote.capability_forbidden", "server.authorization_denied", "component.catalog_stale", "remote.component_instance_capacity_reached"] {
+        assert!(transport::create_was_refused(&host(code)), "{code}");
+        assert!(!transport::create_was_refused(&ClientError::Local(code)), "local code is not a host fact");
+    }
+    for code in ["remote.component_runtime_unavailable", "remote.component_operation_pending", "remote.mutation_effect_uncertain",
+        "server.authorization_effect_uncertain", "remote.component_create_failed"] {
+        assert!(!transport::create_was_refused(&host(code)), "{code}");
+    }
+    for code in ["remote.response_binding_invalid", "remote.response_receive_failed", "remote.request_send_failed"] {
+        assert!(!transport::create_was_refused(&ClientError::Local(code)));
+    }
+}
+
+#[test]
 fn contention_is_a_distinct_try_only_result_not_an_authentication_failure() {
     let lock = Mutex::new(());
     let _held = lock.lock().unwrap();

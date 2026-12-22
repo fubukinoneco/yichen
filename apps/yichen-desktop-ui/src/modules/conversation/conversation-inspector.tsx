@@ -65,7 +65,7 @@ export function useConversationInspector(root: RefObject<HTMLElement | null>, en
 
 type InspectorLayout = ReturnType<typeof useConversationInspector>;
 type PlusAnchor = Readonly<{ element: HTMLButtonElement; x: number; y: number }>;
-export function ConversationInspector({ root, layout, visible, optionalTabs = false, timeline = false, onlyView, allowedViews, initialView = "info", render, requestedView }: Readonly<{
+export function ConversationInspector({ root, layout, visible, optionalTabs = false, timeline = false, onlyView, allowedViews, initialView = "info", render, requestedView, closeButtonRef }: Readonly<{
   root: RefObject<HTMLElement | null>;
   layout: InspectorLayout;
   visible: boolean;
@@ -76,6 +76,7 @@ export function ConversationInspector({ root, layout, visible, optionalTabs = fa
   initialView?: ConversationInspectorView;
   render: (view: ConversationInspectorView) => ReactNode;
   requestedView?: ConversationInspectorRequest;
+  closeButtonRef?: RefObject<HTMLButtonElement | null> | undefined;
 }>) {
   const [view, setView] = useState<ConversationInspectorView>(initialView);
   const [tabs, setTabs] = useState<ReadonlySet<ConversationInspectorView>>(() => new Set(["info"]));
@@ -130,7 +131,7 @@ export function ConversationInspector({ root, layout, visible, optionalTabs = fa
               const element = event.currentTarget, rect = element.getBoundingClientRect();
               setAdd(add === null ? { element, x: rect.right - 224, y: rect.bottom + 4 } : null);
             }}><Plus size={16} aria-hidden="true" /></button> : null}
-          <button type="button" title="收起会话侧栏" aria-label="收起会话侧栏" onClick={() => { closeAdd(); layout.close(); }}><X size={16} aria-hidden="true" /></button>
+          <button ref={closeButtonRef} type="button" title="收起会话侧栏" aria-label="收起会话侧栏" onClick={() => { closeAdd(); layout.close(); }}><X size={16} aria-hidden="true" /></button>
         </div>
       </header>
       <div className="unified-conversation__inspect-body" data-view={selectedView} id={bodyId}>{render(selectedView)}</div>

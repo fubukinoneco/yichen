@@ -168,6 +168,7 @@ impl Fixture {
             "server_host",
             Some(transfer),
             None,
+            None,
             |mut connection, _| {
                 while let Ok(request) = connection.receive::<Value>() {
                     if connection.send(&request).is_err() {

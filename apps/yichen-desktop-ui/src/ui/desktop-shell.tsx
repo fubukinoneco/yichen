@@ -6,7 +6,7 @@ import { interactiveVoiceRuntime } from "../platform/interactive-voice-runtime.j
 export { resolveSettingsSection } from "../components/settings/settings-content.js";
 import { fixedModuleInstanceProjectionSupported, fixedModuleWindowDefinition, sameModuleInstanceBinding, type NotebookModuleProjectionInput } from "../modules/fixed-module-window-registry.js";
 import { setNotebookProjectionHost } from "../modules/notebook/host-ports.js";
-import { getNotebookController, getNotebookRuntimeScopeVersion, prepareNotebookProjectionHandoff, resetNotebookRuntimeScope, restoreNotebookInstance } from "../modules/notebook/notebook-runtime.js";
+import { getNotebookController, getNotebookRuntimeScopeVersion, notebookOpenFailureMessage, prepareNotebookProjectionHandoff, resetNotebookRuntimeScope, restoreNotebookInstance } from "../modules/notebook/notebook-runtime.js";
 import { assertDesktopMultimediaCanEnd, configureMultimediaRuntimeOwner, endDesktopMultimediaInstance, getDesktopMultimediaRuntime, getMultimediaRuntimeScopeVersion, openDesktopMultimedia, openMultimediaLocalFile, setMultimediaProjectionHost, type MultimediaProjectionInput } from "../platform/multimedia-runtime.js";
 
 export { embeddedFrontendFailureMessage } from "../components/settings/beichen/frontend-error.js";
@@ -523,12 +523,12 @@ const primaryTools: ReadonlyArray<{
   { target: "planner", label: "计划", icon: ListChecks },
   { target: "mods", label: "模组", icon: PackageOpen },
   { target: "components", label: "组件", icon: Blocks },
-  { target: "resource_manager", label: "资源管理模块", icon: Database },
+  { target: "resource_manager", label: "资源管理", icon: Database },
   { target: "local_files", label: "本机文件", icon: Folder },
   { target: "downloads", label: "上传与下载", icon: Download },
-  { target: "mod_store", label: "仓库", icon: PackageOpen },
+  { target: "mod_store", label: "扩展仓库", icon: PackageOpen },
   { target: "server_control", label: "互联状态", icon: ServerCog },
-  { target: "vision_control", label: "北辰中枢扩展", icon: Camera },
+  { target: "vision_control", label: "北辰中枢：屏幕视觉与形象", icon: Camera },
   { target: "forum", label: "论坛", icon: MessageSquareText },
 ];
 
@@ -537,7 +537,7 @@ const systemTools: ReadonlyArray<{
   label: string;
   icon: Icon;
 }> = [
-  { target: "jobs", label: "系统工作状态", icon: Activity },
+  { target: "jobs", label: "任务与运行状态", icon: Activity },
   { target: "settings", label: "设置", icon: Settings },
 ];
 
@@ -2859,7 +2859,7 @@ export function DesktopShell({
     if (moduleId === "system.multimedia") {
       const open = (createNew = false, instanceId?: string) => {
         void openDesktopMultimedia(createNew, instanceId).catch(() => publishNotification({
-          source: "多媒体", message: "多媒体未能打开，请检查实例数量及本机歌单存储。", level: "error",
+          source: "多媒体", message: "播放器未能打开，请检查已开的播放器数量和本机歌单存储。", level: "error",
         }));
       };
       if (event.type === "click") {
@@ -2870,7 +2870,7 @@ export function DesktopShell({
         const instances = getDesktopMultimediaRuntime().module.snapshot().instances;
         showContextMenu(event, `${label}菜单`, [
           { commandId: "module.multimedia.open", label: "打开多媒体", run: () => open() },
-          { commandId: "module.multimedia.create", label: "新建实例", disabled: instances.length >= 5, run: () => open(true) },
+          { commandId: "module.multimedia.create", label: "再打开一个播放器", disabled: instances.length >= 5, run: () => open(true) },
           ...instances.map(instance => ({ commandId: `module.multimedia.open.${instance.id}`,
             label: instance.current?.title || instance.name, run: () => open(false, instance.id) })),
           ...instances.map(instance => ({ commandId: `module.multimedia.end.${instance.id}`,
@@ -2889,7 +2889,7 @@ export function DesktopShell({
         },
         {
           commandId: "module.ai.appearance",
-          label: "设置北辰对话外观",
+          label: "设置北辰中枢（AI）对话外观",
           disabled: auth.person_id === null || auth.person_id === undefined,
           run: () => setAiAppearanceOpen(true),
         },
@@ -3688,7 +3688,7 @@ export function DesktopShell({
     if (auth.person_id == null) return;
     const instanceId = `notebook.library:${auth.person_id}`;
     try {
-      const controller = await restoreNotebookInstance({ instanceId, binding: { kind: "library" } });
+      const controller = await restoreNotebookInstance({ instanceId, binding: { kind: "library" } }, { retryOpen: true });
       await prepareNotebookProjectionHandoff(instanceId);
       controller.showLibrary();
       await openNotebookProjection({ moduleId: "system.notebook", instanceId, binding: { kind: "library" } });
@@ -3698,8 +3698,8 @@ export function DesktopShell({
         latestWindowManager.current = windowReducer(latestWindowManager.current, action);
         dispatchWindow(action);
       }
-    } catch {
-      publishNotification({ source: "笔记本", message: "笔记本未能打开，原有内容已保留。", level: "error" });
+    } catch (error) {
+      publishNotification({ source: "笔记本", message: notebookOpenFailureMessage(error), level: "error" });
     }
   }
 
@@ -3886,7 +3886,7 @@ export function DesktopShell({
       });
       setMultimediaEnd(null);
     } catch {
-      setMultimediaEnd({ ...confirmation, busy: false, error: "实例或布局状态已变化，或资源释放尚未完成。请检查系统状态后重试。" });
+      setMultimediaEnd({ ...confirmation, busy: false, error: "播放器或布局状态已变化，或资源释放尚未完成。请检查系统状态后重试。" });
     } finally { multimediaEndInFlight.current = false; }
   }
 
@@ -4512,8 +4512,6 @@ export function DesktopShell({
           <FullToolSurface
             auth={auth}
             {...(localWorkbenchAvailable ? { onOpenProjectWorkbench: () => onOpenSubpage("ai") } : {})}
-            onOpenTransfers={() => onOpenSubpage("downloads")}
-            onOpenLocalFileMedia={openLocalFileMedia}
             onOpenStandardTasks={() => {
               if (auth.personal_workspace_id == null) return;
               systemJobStatusCoordinatorFor(
@@ -4569,6 +4567,7 @@ export function DesktopShell({
           section={settingsSection}
           initialBeichenEntry={externalCliEntrySurface === externalCliEntryScope ? "external-cli" : undefined}
           personId={auth.person_id ?? null}
+          updateOwnerScope={logoutBusy ? null : JSON.stringify([serverRuntimes.runtimeScope, workspacePage.kind, workspacePage.workspace_id])}
           assistantName={aiConversation.state.assistantName}
           personalWorkspaceId={auth.personal_workspace_id ?? null}
           modeStatus={modeStatus}
@@ -4608,9 +4607,9 @@ export function DesktopShell({
         />
       )}
       {multimediaEnd === null ? null : <LocalConfirmationLayer
-        model={{ risk: "destructive", title: "结束多媒体实例", summary: `结束“${multimediaEnd.title}”？`,
-          details: ["播放将停止，此实例的临时队列和日志草稿将被丢弃。", "已保存的歌单和资源文件不会删除。"],
-          confirmLabel: "结束实例", cancelLabel: "取消" }} busy={multimediaEnd.busy} error={multimediaEnd.error}
+        model={{ risk: "destructive", title: "结束这个播放器", summary: `结束“${multimediaEnd.title}”？`,
+          details: ["播放将停止，这个播放器的临时队列和日志草稿将被丢弃。", "已保存的歌单和资源文件不会删除。"],
+          confirmLabel: "结束播放器", cancelLabel: "取消" }} busy={multimediaEnd.busy} error={multimediaEnd.error}
         onCancel={() => { if (!multimediaEndInFlight.current) setMultimediaEnd(null); }} onConfirm={confirmMultimediaEnd} />}
       {desktopPrompt === null ? null : (
         <div className="desktop-management-backdrop">
@@ -4691,10 +4690,10 @@ export function DesktopShell({
             aria-labelledby="ai-appearance-title"
           >
             <header>
-              <h2 id="ai-appearance-title">北辰对话外观</h2>
+              <h2 id="ai-appearance-title">北辰中枢（AI）对话外观</h2>
               <button
                 type="button"
-                aria-label="关闭北辰对话外观"
+                aria-label="关闭北辰中枢（AI）对话外观"
                 title="关闭"
                 onClick={() => setAiAppearanceOpen(false)}
                 {...effectAttributes("press_feedback")}
@@ -4706,7 +4705,7 @@ export function DesktopShell({
               personId={auth.person_id}
               ownerRef={AI_VISUAL_OWNER_REF}
               disabled={false}
-              subjectLabel="北辰对话"
+              subjectLabel="北辰中枢（AI）对话"
             />
           </section>
         </div>
@@ -5152,7 +5151,7 @@ function SidebarSurface({
           </div>
         </header>
         {auth.person_id === null || auth.person_id === undefined ? (
-          <p role="alert">当前身份不可用。</p>
+          <p role="alert">当前无法确认登录身份。</p>
         ) : (
           <ProfileSummary
             personId={auth.person_id}
@@ -5475,8 +5474,6 @@ function ModuleSidebarSurface({
 function FullToolSurface({
   auth,
   onOpenProjectWorkbench,
-  onOpenTransfers,
-  onOpenLocalFileMedia,
   onOpenStandardTasks,
   modeStatus,
   modeBusy,
@@ -5513,8 +5510,6 @@ function FullToolSurface({
   onOpenProjectWorkbench?: () => void;
   modeStatus: RuntimeModeStatus;
   modeBusy: boolean;
-  onOpenTransfers: () => void;
-  onOpenLocalFileMedia: OpenLocalFileMedia;
   onOpenStandardTasks: () => void;
   workspaces: WorkspaceListResult;
   workspacePage: WorkspacePageDeclaration;
@@ -5754,7 +5749,7 @@ function FullToolSurface({
   }
   if (activeTool === "mod_store") {
     if (workspacePage.kind !== "local_personal" || workspacePage.workspace_id !== auth.personal_workspace_id) {
-      return <p role="status">仓库管理仅在本机个人工作区可用。</p>;
+      return <p role="status">只能在本机个人工作区管理扩展仓库。</p>;
     }
     return (
       <ModStorePanel
@@ -5783,7 +5778,7 @@ function FullToolSurface({
     return (
       <section className="system-surface empty-system-surface" role="status">
         <PanelsTopLeft size={28} strokeWidth={1.6} aria-hidden="true" />
-        <h1>当前模式未启用此工作面</h1>
+        <h1>当前模式下无法使用此功能</h1>
       </section>
     );
   }
@@ -5794,7 +5789,7 @@ function FullToolSurface({
           个人信息
         </h1>
         {auth.person_id === null || auth.person_id === undefined ? (
-          <p role="alert">当前身份不可用。</p>
+          <p role="alert">当前无法确认登录身份。</p>
         ) : (
           <ProfilePage
             personId={auth.person_id}
@@ -5919,7 +5914,7 @@ function surfaceLabel(target: SystemToolTarget): string {
   if (target === "profile") return "个人信息";
   if (target === "workspaces") return "工作区";
   if (target === "notifications" || target === "llm_jobs") {
-    return "系统作业状态";
+    return "任务与运行状态";
   }
   return (
     primaryTools.concat(systemTools).find((item) => item.target === target)
@@ -6237,10 +6232,6 @@ function availabilityLabel(state: string): string {
   }
 }
 
-function modeLabel(mode: RuntimeMode): string {
-  return mode === "personal" ? "个人" : mode === "server" ? "服务器" : "混合";
-}
-
 function emptyState(target: SystemToolTarget): {
   title: string;
   message: string;
@@ -6284,14 +6275,14 @@ function sidebarSummary(target: SystemToolTarget): {
   switch (target) {
     case "resource_manager":
       return {
-        title: "资源管理器",
+        title: "资源管理",
         message: "管理本地资源凭证",
         icon: Database,
       };
     case "jobs":
       return {
-        title: "系统作业状态",
-        message: "查看持续作业、LLM 状态与提醒",
+        title: "任务与运行状态",
+        message: "查看后台任务、模型运行状态和提醒",
         icon: Activity,
       };
     case "downloads":
@@ -6322,13 +6313,13 @@ function sidebarSummary(target: SystemToolTarget): {
       };
     case "mod_store":
       return {
-        title: "仓库",
+        title: "扩展仓库",
         message: "浏览和管理当前工作区可用模组",
         icon: PackageOpen,
       };
     case "llm_jobs":
       return {
-        title: "系统作业状态",
+        title: "任务与运行状态",
         message: "查看持续作业、LLM 状态与提醒",
         icon: Activity,
       };

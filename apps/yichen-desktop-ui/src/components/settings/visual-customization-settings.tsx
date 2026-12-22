@@ -484,7 +484,7 @@ export function VisualCustomizationSettings({
         </button>
         <button
           type="button"
-          className="settings-button"
+          className="settings-button settings-button--primary"
           disabled={!dirty || saving || importing || resetting || sourceChanged}
           onClick={() => void saveDraft()}
           {...effectAttributes("press_feedback")}
@@ -552,7 +552,7 @@ function SlideshowFields({
           张
         </small>
       </div>
-      <small>文件夹导入只读取所选文件夹的直接子级，不递归读取子文件夹。</small>
+      <small>只导入这个文件夹里的图片，不包含子文件夹中的图片。</small>
       {appearance.slideshow.assetIds.length === 0 ? (
         <small>尚未添加图片，当前使用纯色。</small>
       ) : (
@@ -638,7 +638,7 @@ function folderPickerRequest(): SystemFilePickerRequest {
     mode: "directories",
     multiple: false,
     recursive: false,
-    title: "选择桌面图片文件夹（仅直接子级）",
+    title: "选择桌面背景文件夹",
     filters: [],
     purpose: "visual.background.select_directory",
   };
@@ -650,10 +650,10 @@ function desktopFolderImportError(caught: unknown): string {
       ? (caught as { code?: unknown }).code
       : null;
   if (code === "visual_asset.directory_empty") {
-    return "所选文件夹的直接子级中没有合格图片。支持 16 MB 以内的 PNG、JPEG、WebP 和 GIF。";
+    return "所选文件夹里没有符合要求的图片，不检查子文件夹。支持 16 MB 以内的 PNG、JPEG、WebP 和 GIF。";
   }
   if (code === "visual_asset.directory_capacity_exceeded") {
     return `文件夹内合格图片超过剩余容量；桌面最多保存 ${VISUAL_SLIDESHOW_MAX_ASSETS} 张。`;
   }
-  return "图片文件夹未导入。只读取直接子级，并仅复制 16 MB 以内、内容有效的 PNG、JPEG、WebP 或 GIF。";
+  return "图片未导入。只导入这个文件夹里 16 MB 以内、内容有效的 PNG、JPEG、WebP 和 GIF，不包含子文件夹中的图片。";
 }

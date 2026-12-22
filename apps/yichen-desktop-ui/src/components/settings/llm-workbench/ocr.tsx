@@ -37,7 +37,7 @@ export function useWorkbenchOcrSettings(runtime: LlmWorkbenchRuntimePort, active
       .catch((cause: unknown) => {
         if (current !== epoch.current) return;
         setNeedsRead(true);
-        setError(runtimeErrorText(cause, "OCR 设置读取失败"));
+        setError(runtimeErrorText(cause, "暂时无法读取文字识别设置"));
       })
       .finally(() => {
         if (current === epoch.current) setLoading(false);
@@ -73,7 +73,7 @@ export function useWorkbenchOcrSettings(runtime: LlmWorkbenchRuntimePort, active
       return true;
     } catch (cause: unknown) {
       if (current === epoch.current) {
-        setError(runtimeErrorText(cause, "OCR 设置保存未确认，请刷新核对。"));
+        setError(runtimeErrorText(cause, "还不能确认文字识别设置是否已保存，请刷新核对。"));
         setNeedsRead(true);
       }
       return false;
@@ -92,18 +92,18 @@ export function useWorkbenchOcrSettings(runtime: LlmWorkbenchRuntimePort, active
 export function OcrSection({ editor, disabled }: Readonly<{ editor: ReturnType<typeof useWorkbenchOcrSettings>; disabled: boolean }>) {
   const { settings, loading, catalog, error, value, model } = editor;
   return (
-    <div className="llm-settings__model-voice" role="group" aria-label="工作台 OCR">
+    <div className="llm-settings__model-voice" role="group" aria-label="工作台文字识别（OCR）">
         {error === null ? null : (
           <LlmSettingsNotice kind="error">{error}</LlmSettingsNotice>
         )}
         {loading && settings === null ? (
           <div className="llm-settings__placeholder" role="status">
             <LoaderCircle size={17} className="spin" aria-hidden="true" />
-            正在读取 OCR 设置
+            正在读取文字识别设置
           </div>
         ) : settings === null || value === null ? (
           <div className="llm-settings__placeholder" role="status">
-            <strong>当前无法读取 OCR 设置</strong>
+            <strong>当前无法读取文字识别设置</strong>
             <span>请稍后刷新。</span>
           </div>
         ) : (
@@ -115,10 +115,10 @@ export function OcrSection({ editor, disabled }: Readonly<{ editor: ReturnType<t
                 disabled={disabled || loading}
                 onChange={(event) => editor.editEnabled(event.target.checked)}
               />
-              <span>启用本地 OCR</span>
+              <span>启用本地文字识别（OCR）</span>
             </label>
             <label className="settings-field llm-settings__field">
-              <span>OCR 模型</span>
+              <span>文字识别模型（OCR）</span>
               <select value={model} disabled={disabled || loading || !value}
                 onChange={(event) => editor.editModel(event.target.value)}>
                 {!catalog?.models.some((item) => item.model_id === model) ? <option value={model}>当前模型不可用</option> : null}

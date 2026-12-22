@@ -71,7 +71,7 @@ const screenshot = async (name) => {
   report.screenshots.push(path);
 };
 const contact = (name) =>
-  page.locator(`.conversation-module__contact[title="${name}"]`);
+  page.locator(".conversation-module__contact").filter({ has: page.getByText(name, { exact: true }) });
 const projection = (sessionId) =>
   page.waitForFunction((expected) => {
     const { projection, visible } = window.normalConversationRestoreFixture;
@@ -109,10 +109,12 @@ async function openPage(width, height, query = "") {
 
 async function verifyDirectoryStartup(fullPage) {
   await openPage(1280, 800, `?directory_startup=1${fullPage ? "&full_page=1" : ""}`);
-  const directory = page.getByRole("navigation", { name: "会话列表", exact: true });
+  if (!fullPage) await contact("本机北辰").click();
+  const directory = page.getByRole("navigation", { name: "北辰会话列表", exact: true });
   const notReady = directory.getByText("暂时无法访问会话来源。", { exact: true });
   const session = directory.getByRole("button", { name: "合成会话：周末计划", exact: true });
   await notReady.waitFor();
+  assert.equal(await session.count(), 0, "an unavailable source must not show a selectable session");
   if (fullPage) await page.waitForFunction(() => window.normalConversationRestoreFixture.personalDirectoryReads > 0);
   const reads = ({ ipcReads }) => ipcReads.filter((command) => command === "beichen_conversation_session_list").length;
   const beforeReady = await snapshot();
@@ -128,6 +130,8 @@ async function verifyDirectoryStartup(fullPage) {
   const afterReady = await snapshot();
   assert.equal(reads(afterReady), reads(beforeReady) + 1, "same owner must get one read-only refresh on readiness");
   assert.equal(afterReady.personalDirectoryReads, beforeReady.personalDirectoryReads, "native readiness must not refresh another authority");
+  await projection(null);
+  assert.deepEqual(afterReady.selections, [], "readiness must not activate a session");
   assert.deepEqual(afterReady.sent, []);
   assert.deepEqual(afterReady.denied, []);
   report.pages.push({ name: fullPage ? "full-page-directory-startup" : "normal-directory-startup", state: afterReady });
@@ -136,56 +140,30 @@ async function verifyDirectoryStartup(fullPage) {
 
 async function verifyNormal(name, width, height, narrow) {
   await openPage(width, height);
-  const sidebar = page.locator(
-    ".personal-conversation > .conversation-module__contacts",
-  );
-  const chat = page.locator(
-    ".personal-conversation > .conversation-module__chat",
-  );
+  const workspace = page.locator('.personal-conversation[data-managed="false"]');
+  const sidebar = workspace.locator(":scope > .conversation-module__contacts");
+  const sharedChat = workspace.locator(":scope > .conversation-module__chat");
+  const native = workspace.locator(":scope > .conversation-sidebar__scope > .unified-conversation");
+  const chat = native.locator(".unified-conversation__main");
   const sidebarSnapshot = async () => ({
     bounds: await sidebar.boundingBox(),
     contacts: await sidebar
       .locator(".conversation-module__contact")
       .evaluateAll((items) =>
         items.map((item) => ({
-          title: item.title,
+          label: item.querySelector("strong")?.textContent,
           active: item.getAttribute("aria-current"),
         })),
       ),
-    hasRelated: await sidebar.getByLabel("相关会话", { exact: true }).count(),
+    hasOtherSessions: await sidebar.getByRole("button", { name: "其他已有会话", exact: true }).count(),
   });
   await contact("合成协作群").waitFor();
-  const sidebarElement = await sidebar.elementHandle();
-  const contactList = await sidebarSnapshot();
+  const workspaceElement = await workspace.elementHandle();
   assert.deepEqual(
-    contactList.contacts.map(({ title }) => title),
-    ["本机北辰", "工作区公屏", "测试设备北辰", "合成协作群"],
+    (await sidebarSnapshot()).contacts.map(({ label }) => label),
+    ["本机北辰", "工作区公屏", "测试设备北辰", "合成协作群", "本机北辰的工作区会话"],
   );
-  assert.equal(contactList.hasRelated, 1);
-  if (narrow) await contact("本机北辰").click();
-  const transcript = chat.locator(".ai-conversation");
-  const reply = transcript.getByText("这是合成回复，仅用于界面验证。", {
-    exact: false,
-  });
-  const input = chat.getByRole("textbox", { name: "对话输入" });
-  const toolbar = chat.getByRole("toolbar", { name: "消息工具" });
-  const back = chat.getByRole("button", { name: "返回会话列表", exact: true });
-  const directory = chat.getByRole("navigation", {
-    name: "会话列表",
-    exact: true,
-  });
-  const first = directory.getByRole("button", {
-    name: "合成会话：周末计划",
-    exact: true,
-  });
-  const second = directory.getByRole("button", {
-    name: "合成会话：读书笔记",
-    exact: true,
-  });
-  await reply.waitFor();
-  await projection("fixture-native-primary");
-  await back.waitFor();
-  const splitter = page.getByRole("separator", { name: "调整联系人列表宽度" });
+  const splitter = workspace.getByRole("separator", { name: "调整联系人列表宽度" });
   assert.equal(await splitter.isVisible(), !narrow);
   if (!narrow) {
     const grab = await splitter.boundingBox(), original = await sidebar.boundingBox();
@@ -198,44 +176,94 @@ async function verifyNormal(name, width, height, narrow) {
     const widened = Number(await splitter.getAttribute("aria-valuenow"));
     await splitter.press("End");
     assert.equal(await splitter.getAttribute("aria-valuenow"), await splitter.getAttribute("aria-valuemax"));
-    assert.ok((await chat.boundingBox()).width >= 360);
+    assert.ok((await sharedChat.boundingBox()).width >= 360);
     await splitter.press("ArrowLeft");
     assert.ok(Number(await splitter.getAttribute("aria-valuenow")) < Number(await splitter.getAttribute("aria-valuemax")));
     await splitter.press("Home");
     assert.equal(await splitter.getAttribute("aria-valuenow"), await splitter.getAttribute("aria-valuemin"));
     for (let width = Number(await splitter.getAttribute("aria-valuemin")); width < widened; width += 16) await splitter.press("ArrowRight");
   }
+  const publicMessage = sharedChat.getByText("合成公屏消息，仅用于界面验证。", { exact: true });
+  const contactsBack = sharedChat.getByRole("button", { name: "返回会话列表", exact: true });
+  const publicContact = contact("工作区公屏");
+  await publicContact.click();
+  await publicMessage.waitFor();
+  if (narrow) {
+    await contactsBack.press("Enter");
+    await publicContact.waitFor();
+    assert.ok(await publicContact.evaluate((button) => button === document.activeElement));
+  }
+  assert.equal(await publicContact.getAttribute("aria-current"), "page");
+  const contactList = await sidebarSnapshot();
+  assert.ok(contactList.bounds);
+  assert.equal(contactList.hasOtherSessions, 1);
+  const publicHistory = async () => {
+    const { historyReads } = await snapshot();
+    assert.ok(historyReads.length > 0 && historyReads.every((id) => id === "d".repeat(32)),
+      "opening only the public room must not read group or private history");
+    return historyReads;
+  };
+  let sharedReads = await publicHistory();
+
+  // The native browser is a nested view of the same personal workspace.
+  await contact("本机北辰").click();
+  const transcript = chat.locator(".ai-conversation");
+  const reply = transcript.getByText("这是合成回复，仅用于界面验证。", {
+    exact: false,
+  });
+  const input = chat.getByRole("textbox", { name: "对话输入" });
+  const toolbar = chat.getByRole("toolbar", { name: "消息工具" });
+  const header = chat.locator(".unified-conversation__session-header");
+  const back = header.getByRole("button", { name: "返回会话列表", exact: true });
+  const directory = native.locator('nav[aria-label="北辰会话列表"]');
+  const workspaceBack = directory.getByRole("button", { name: "返回个人工作区对话", exact: true });
+  const first = directory.getByRole("button", {
+    name: "合成会话：周末计划",
+    exact: true,
+  });
+  const second = directory.getByRole("button", {
+    name: "合成会话：读书笔记",
+    exact: true,
+  });
+  await reply.waitFor();
+  await header.getByRole("heading", { name: "合成会话：周末计划", exact: true }).waitFor();
+  await projection("fixture-native-primary");
+  let directoryElement = await directory.elementHandle();
+  assert.ok(directoryElement);
+  assert.equal(await sidebar.isVisible(), false);
+  assert.equal(await sharedChat.isVisible(), false);
+  assert.equal(await back.isVisible(), narrow);
   assert.equal(
     await directory.isVisible(),
-    false,
-    "normal detail must not show the session directory",
+    !narrow,
+    "wide native detail shares the window with the directory; narrow detail does not",
   );
   assert.deepEqual(
     (await snapshot()).historyReads,
-    [],
+    sharedReads,
     "native detail must not load hidden public/group history",
   );
   assert.ok(await verifyNoOverflow(), "detail must fit the module viewport");
-  const detailSidebar = await sidebarSnapshot();
-  assert.equal(detailSidebar.bounds !== null, !narrow);
   const composer = chat.locator(".ai-composer");
-  const [composerBounds, transcriptBounds, backBounds, chatBounds] =
+  const [composerBounds, transcriptBounds, headerBounds, chatBounds] =
     await Promise.all(
-      [composer, transcript, back, chat].map((item) => item.boundingBox()),
+      [composer, transcript, header, chat].map((item) => item.boundingBox()),
     );
-  assert.ok(composerBounds && transcriptBounds && backBounds && chatBounds);
+  const backBounds = narrow ? await back.boundingBox() : null;
+  assert.ok(composerBounds && transcriptBounds && headerBounds && chatBounds);
   assert.ok(
     transcriptBounds.y + transcriptBounds.height <= composerBounds.y + 1,
     "composer cannot overlap the transcript",
   );
   assert.ok(
-    backBounds.y + backBounds.height <= transcriptBounds.y + 1,
-    "Back must be in the header above the transcript",
+    headerBounds.y + headerBounds.height <= transcriptBounds.y + 1,
+    "the session title must be in the header above the transcript",
   );
-  assert.ok(
-    backBounds.y + backBounds.height <= chatBounds.y + chatBounds.height + 1,
-    "Back must stay in the chat area",
-  );
+  if (narrow) {
+    assert.ok(backBounds && backBounds.y >= headerBounds.y - 1 &&
+      backBounds.y + backBounds.height <= headerBounds.y + headerBounds.height + 1,
+    "Back must stay in the detail header");
+  }
   for (const button of ["添加附件", "表情包", "单次语音", "连续语音"]) {
     const control = toolbar.getByRole("button", { name: button, exact: true });
     assert.ok(
@@ -273,10 +301,22 @@ async function verifyNormal(name, width, height, narrow) {
   assert.equal(await transcript.getByText("正在思考", { exact: true }).count(), 0);
   await input.fill("默认不传");
   await send.click();
+  await currentView.hover();
+  const offBackground = await currentView.evaluate((button) => getComputedStyle(button).backgroundColor);
   await currentView.click();
   assert.equal(await currentView.getAttribute("aria-pressed"), "true");
-  const pressedBackground = await currentView.evaluate(button => getComputedStyle(button).backgroundColor);
-  assert.equal(pressedBackground, "rgb(44, 48, 53)");
+  const [pressedBackground, activeColor] = await currentView.evaluate((button) => {
+    const style = getComputedStyle(button);
+    const probe = document.createElement("span");
+    probe.hidden = true;
+    probe.style.color = style.getPropertyValue("--color-text-primary");
+    button.append(probe);
+    const activeColor = getComputedStyle(probe).color;
+    probe.remove();
+    return [style.backgroundColor, activeColor];
+  });
+  assert.equal(pressedBackground, activeColor);
+  assert.notEqual(pressedBackground, offBackground, "the selected state must be visually distinct");
   await input.fill("发送并传递");
   await input.press("Enter");
   assert.deepEqual((await snapshot()).sent, [
@@ -305,86 +345,100 @@ async function verifyNormal(name, width, height, narrow) {
   await removeAttachment.waitFor();
   await screenshot(`${name}-detail`);
 
-  await back.click();
-  await first.waitFor();
+  const returnToWorkspace = async () => {
+    assert.deepEqual((await snapshot()).historyReads, sharedReads, "native navigation must not read hidden shared history");
+    await workspaceBack.press("Enter");
+    await sidebar.waitFor();
+    await native.waitFor({ state: "detached" });
+    await projection(null);
+    assert.ok(await workspace.evaluate((current, original) => current === original, workspaceElement),
+      "returning from the nested native browser must not remount the personal workspace");
+    assert.deepEqual(await sidebarSnapshot(), contactList,
+      "returning from the nested native browser must restore contacts, selection and geometry");
+  };
+  const returnToDirectory = async (active) => {
+    await back.press("Enter");
+    await active.waitFor();
+    await projection(null);
+    assert.equal(await input.isVisible(), false, "the narrow directory must hide the composer");
+    assert.equal(await transcript.isVisible(), false);
+    assert.equal(await active.getAttribute("aria-current"), "true");
+    assert.ok(await directory.evaluate((list) => list.contains(document.activeElement)),
+      "Back must restore keyboard focus to the directory, not leave it in hidden detail");
+  };
+  if (narrow) await returnToDirectory(first);
+  else await first.waitFor();
   await second.waitFor();
-  await projection(null);
-  assert.equal(
-    await input.isVisible(),
-    false,
-    "session browsing must not display a composer for the previous session",
-  );
-  assert.equal(await reply.isVisible(), false);
-  assert.deepEqual(
-    (await snapshot()).selections,
-    [],
-    "Back must not clear or reselect the underlying session",
-  );
-  assert.deepEqual(
-    await sidebarSnapshot(),
-    detailSidebar,
-    "Back must keep the same contact sidebar and geometry",
-  );
   assert.ok(
-    await sidebar.evaluate(
+    await directory.evaluate(
       (current, original) => current === original,
-      sidebarElement,
+      directoryElement,
     ),
-    "Back must not remount the contact sidebar",
+    "narrow Back must reveal the same native directory, not replace it",
   );
+  assert.equal(await first.getAttribute("aria-current"), "true");
+  assert.deepEqual((await snapshot()).selections, [], "entering and browsing must not clear or reselect the underlying session");
   assert.ok(await verifyNoOverflow(), "directory must fit the module viewport");
   const directoryBounds = await directory.boundingBox();
+  const nativeBounds = await native.boundingBox();
   assert.ok(
-    directoryBounds &&
-      directoryBounds.x >= chatBounds.x - 1 &&
-      directoryBounds.x + directoryBounds.width <=
-        chatBounds.x + chatBounds.width + 1,
-    "directory must replace only the chat area",
+    directoryBounds && nativeBounds &&
+      directoryBounds.x >= nativeBounds.x - 1 &&
+      directoryBounds.x + directoryBounds.width <= nativeBounds.x + nativeBounds.width + 1,
+    "directory must stay inside the native workspace view",
   );
+  if (narrow) {
+    assert.ok(Math.abs(directoryBounds.x - chatBounds.x) <= 1 &&
+      Math.abs(directoryBounds.width - chatBounds.width) <= 1, "the narrow directory must use the detail column");
+  } else {
+    assert.ok(directoryBounds.x + directoryBounds.width <= chatBounds.x + 1, "the wide directory must not cover the detail");
+    assert.ok(await reply.isVisible());
+  }
   await screenshot(`${name}-session-list`);
 
-  await first.click();
+  if (!narrow) {
+    // Wide mode has no directory-only pane. Close the nested view to prove draft restoration.
+    await returnToWorkspace();
+    await publicMessage.waitFor();
+    sharedReads = await publicHistory();
+    await contact("本机北辰").press("Enter");
+    await reply.waitFor();
+    await projection("fixture-native-primary");
+    assert.deepEqual((await snapshot()).selections, [], "reopening the nested view must retain the native selection");
+    directoryElement = await directory.elementHandle();
+    assert.ok(directoryElement);
+  }
+  await first.press("Enter");
   await reply.waitFor();
   await projection("fixture-native-primary");
+  if (narrow) assert.ok(await back.evaluate((button) => button === document.activeElement), "keyboard entry must focus detail Back");
   assert.equal(await input.inputValue(), "这是未发送的合成草稿。");
   await removeAttachment.click();
   await removeAttachment.waitFor({ state: "hidden" });
-  assert.deepEqual(
-    await sidebarSnapshot(),
-    detailSidebar,
-    "reselecting the native session must not rebuild the contact sidebar",
-  );
-  await back.click();
-  await second.click();
+  assert.ok(await directory.evaluate((current, original) => current === original, directoryElement),
+    "reselecting the native session must not remount its directory");
+  if (narrow) await returnToDirectory(first);
+  await second.press("Enter");
+  await header.getByRole("heading", { name: "合成会话：读书笔记", exact: true }).waitFor();
   await transcript
     .getByText("这是第二个会话的合成回复。", { exact: true })
     .waitFor();
   await projection("fixture-native-secondary");
+  assert.equal(await reply.count(), 0, "switching sessions must not show the old transcript");
 
-  if (narrow) {
-    await chat.getByRole("button", { name: "返回联系人", exact: true }).click();
-    await contact("工作区公屏").waitFor();
-    assert.deepEqual(
-      (await sidebarSnapshot()).contacts.map(({ title }) => title),
-      contactList.contacts.map(({ title }) => title),
-    );
-  } else {
-    await contact("工作区公屏").click();
-    await chat
-      .getByText("合成公屏消息，仅用于界面验证。", { exact: true })
-      .waitFor();
-    await contact("合成协作群").click();
-    await chat
-      .getByText("合成群聊消息，仅用于界面验证。", { exact: true })
-      .waitFor();
-    await sidebar.getByLabel("相关会话", { exact: true }).click();
-    await sidebar
-      .getByRole("button", { name: "本机北辰的工作区会话", exact: true })
-      .click();
-    await chat
-      .getByText("合成相关会话消息，仅用于界面验证。", { exact: true })
-      .waitFor();
-  }
+  if (narrow) await returnToDirectory(second);
+  await returnToWorkspace();
+  assert.deepEqual((await snapshot()).selections, ["fixture-native-primary", "fixture-native-secondary"],
+    "only explicit native row selections may change the active native session");
+
+  await publicContact.click();
+  await publicMessage.waitFor();
+  if (narrow) await contactsBack.press("Enter");
+  await contact("合成协作群").click();
+  await sharedChat.getByText("合成群聊消息，仅用于界面验证。", { exact: true }).waitFor();
+  if (narrow) await contactsBack.press("Enter");
+  await contact("本机北辰的工作区会话").click();
+  await sharedChat.getByText("合成相关会话消息，仅用于界面验证。", { exact: true }).waitFor();
   const state = await snapshot();
   assert.deepEqual(state.picked, ["file"]);
   assert.deepEqual(state.removed, ["fixture-attachment"]);
@@ -392,7 +446,7 @@ async function verifyNormal(name, width, height, narrow) {
   report.pages.push({
     name,
     viewport: { width, height },
-    sidebar: detailSidebar,
+    sidebar: contactList,
     composerBounds,
     backBounds,
     directoryBounds,
@@ -402,20 +456,106 @@ async function verifyNormal(name, width, height, narrow) {
   page = undefined;
 }
 
+async function verifyCompactInspectorKeyboard() {
+  await openPage(1440, 850, "?native_browser=1&outer_layer=1");
+  await contact("本机北辰").click();
+  const host = page.locator(".native-conversation-browser");
+  const main = host.locator(".native-conversation-browser__main");
+  const toggle = main.getByRole("button", { name: "会话浏览器侧栏" });
+  const input = main.getByRole("textbox", { name: "对话输入" });
+  const pane = host.getByRole("complementary", { name: "会话侧栏" });
+  const dismiss = pane.getByRole("button", { name: "收起会话侧栏" });
+  const containsFocus = (owner) => owner.evaluate((el) => el.contains(document.activeElement));
+  const resize = async (width) => {
+    await host.evaluate((el, px) => { el.style.width = px + "px"; }, width);
+    await page.waitForFunction((px) => {
+      const el = document.querySelector(".native-conversation-browser");
+      return el.clientWidth === px && el.dataset.compact === String(px < 680);
+    }, width);
+  };
+  await toggle.waitFor();
+  await resize(679);
+  const draft = "保留原稿，不能误发送。";
+  await input.fill(draft);
+  const composer = await input.elementHandle();
+  await toggle.click();
+  await dismiss.waitFor();
+  const covered = await main.evaluate((el) => {
+    const send = el.querySelector('button[title="发送"], button[aria-label="发送"]');
+    if (!send) throw new Error("Missing actual composer send button");
+    const box = send.getBoundingClientRect();
+    return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+      ?.closest(".unified-conversation__inspector") != null;
+  });
+  assert.ok(covered, "the compact sidebar actually covers the send action");
+  const entered = await containsFocus(pane);
+  await composer.focus();
+  const canFocusCoveredComposer = await containsFocus(main);
+  await dismiss.focus();
+  await dismiss.dispatchEvent("keydown", { key: "Escape", isComposing: true, bubbles: true });
+  await dismiss.evaluate((el) => el.addEventListener("keydown", (event) => event.preventDefault(), { once: true }));
+  await page.keyboard.press("Escape");
+  assert.equal(await pane.count(), 1);
+  assert.equal((await snapshot()).outerCloses, 0, "composition and nested handlers get first refusal");
+  await page.keyboard.press("Escape");
+  const observed = { covered, entered, canFocusCoveredComposer, open: await pane.count(),
+    returned: await containsFocus(toggle), outerCloses: (await snapshot()).outerCloses };
+  report.keyboard = observed;
+  assert.deepEqual(observed, { covered: true, entered: true, canFocusCoveredComposer: false, open: 0, returned: true, outerCloses: 0 });
+  assert.equal(await input.inputValue(), draft);
+  await page.keyboard.press("Enter");
+  await dismiss.waitFor();
+  for (const key of ["Tab", "Shift+Tab"]) {
+    await dismiss.focus();
+    for (let count = 0; count < 15; count++) {
+      await page.keyboard.press(key);
+      assert.equal(await containsFocus(main), false, key + " reached the occluded conversation");
+    }
+  }
+  await dismiss.click();
+  assert.equal(await containsFocus(toggle), true);
+  await resize(680);
+  await toggle.click();
+  await input.focus();
+  assert.ok(await containsFocus(input), "the wide split keeps both columns available");
+  await resize(679);
+  assert.ok(await containsFocus(pane), "narrowing must not strand focus under the panel");
+  await dismiss.click();
+  assert.ok(await containsFocus(input));
+  await resize(680);
+  await toggle.click();
+  const outerClose = page.getByRole("button", { name: "关闭合成对话" });
+  await outerClose.focus();
+  await resize(679);
+  assert.ok(await containsFocus(outerClose), "resizing a background conversation must not steal focus");
+  assert.equal(await composer.inputValue(), draft);
+  const state = await snapshot();
+  assert.deepEqual(state.sent, []);
+  assert.deepEqual(state.denied, []);
+  assert.equal(state.browserCalls.filter((call) => call.action === "close_page").length, 0);
+  await page.keyboard.press("Escape");
+  assert.equal((await snapshot()).outerCloses, 1, "outside focus still belongs to the shell");
+  await page.close();
+  page = undefined;
+}
+
 async function verifyNativeBrowser(name, width, height, narrow) {
   await openPage(width, height, "?native_browser=1");
-  const chat = page.locator(".personal-conversation > .conversation-module__chat");
-  if (narrow) await contact("本机北辰").click();
+  await contact("本机北辰").click();
+  const chat = page.locator('.personal-conversation .unified-conversation[data-embedded="true"]');
   const toggle = chat.getByRole("button", { name: "会话浏览器侧栏" });
   const pane = chat.getByRole("complementary", { name: "会话侧栏" });
   const input = chat.getByRole("textbox", { name: "对话输入" });
   const create = pane.getByRole("button", { name: "新建网页" });
   await toggle.waitFor();
-  await page.waitForFunction(() => window.normalConversationRestoreFixture.browserCalls.some(call => call.action === "document_offers"));
-  assert.deepEqual((await snapshot()).browserCalls, [
+  await page.waitForFunction(() => ["document_offers", "public_page_offers"].every(
+    (action) => window.normalConversationRestoreFixture.browserCalls.some((call) => call.action === action)));
+  const [opened, ...offers] = (await snapshot()).browserCalls;
+  assert.deepEqual([opened, ...offers.sort((left, right) => left.action.localeCompare(right.action))], [
     { action: "open_native_conversation", session: "202611130230-1" },
     { action: "document_offers", session: "202611130230-1" },
-  ], "an unopened browser pane only reads scoped document offers");
+    { action: "public_page_offers", session: "202611130230-1" },
+  ], "an unopened browser pane only reads scoped offers");
   assert.equal(await pane.count(), 0);
   await input.fill("侧栏不会丢弃北辰草稿。");
   await toggle.click();
@@ -438,17 +578,18 @@ async function verifyNativeBrowser(name, width, height, narrow) {
   await pane.getByRole("button", { name: "人工新建网页", exact: true }).waitFor();
   assert.equal((await snapshot()).browserCalls.filter((call) => call.action === "open_native_conversation").length, 1);
   await pane.getByRole("button", { name: "收起会话侧栏" }).click();
-  await chat.getByRole("button", { name: "返回会话列表", exact: true }).click();
-  await page.waitForFunction(() => window.normalConversationRestoreFixture.browserCalls.some((call) => call.action === "close_page"));
+  if (narrow) await chat.getByRole("button", { name: "返回会话列表", exact: true }).click();
   await chat.getByRole("button", { name: "合成会话：读书笔记", exact: true }).click();
+  await page.waitForFunction(() => window.normalConversationRestoreFixture.browserCalls.some((call) => call.action === "close_page"));
   await toggle.click();
   await pane.getByText("暂无网页", { exact: true }).waitFor();
   await page.waitForFunction(() => window.normalConversationRestoreFixture.browserCalls.some((call) => call.action === "snapshot" && call.session === "202611130235-2"));
   assert.equal(await pane.getByRole("button", { name: /本会话模型网页|人工新建网页/u }).count(), 0);
   await pane.getByRole("button", { name: "收起会话侧栏" }).click();
-  if (narrow) await chat.getByRole("button", { name: "返回联系人", exact: true }).click();
+  if (narrow) await chat.getByRole("button", { name: "返回会话列表", exact: true }).click();
+  await chat.getByRole("button", { name: "返回个人工作区对话", exact: true }).click();
   await contact("工作区公屏").click();
-  await chat.getByText("合成公屏消息，仅用于界面验证。", { exact: true }).waitFor();
+  await page.getByText("合成公屏消息，仅用于界面验证。", { exact: true }).waitFor();
   assert.equal(await toggle.count(), 0, "no browser page is attached to the shared conversation");
   const state = await snapshot();
   assert.deepEqual(state.denied, []);
@@ -468,38 +609,39 @@ try {
       : {}),
   });
   if (nativeBrowserOnly) {
+    await verifyCompactInspectorKeyboard();
     await verifyNativeBrowser("native-desktop", 1280, 800, false);
     await verifyNativeBrowser("native-narrow", 620, 760, true);
   } else {
-  await verifyDirectoryStartup(false);
-  await verifyDirectoryStartup(true);
-  await verifyNormal("desktop", 1280, 800, false);
-  await verifyNormal("narrow-module", 360, 760, true);
+    await verifyDirectoryStartup(false);
+    await verifyDirectoryStartup(true);
+    await verifyNormal("desktop", 1280, 800, false);
+    await verifyNormal("narrow-module", 360, 760, true);
 
-  await openPage(1440, 900, "?full_page=1");
-  const standalone = page.locator('.unified-conversation[data-full="true"]');
-  await standalone
-    .getByRole("navigation", { name: "会话列表", exact: true })
-    .waitFor();
-  await standalone
-    .getByRole("button", { name: "合成会话：周末计划", exact: true })
-    .waitFor();
-  await standalone
-    .getByText("这是合成回复，仅用于界面验证。", { exact: false })
-    .waitFor();
-  await standalone
-    .getByRole("complementary", { name: "会话侧栏", exact: true })
-    .waitFor();
-  assert.equal(
-    await standalone
-      .getByRole("button", { name: "返回会话列表", exact: true })
-      .count(),
-    0,
-  );
-  assert.ok(await verifyNoOverflow());
-  assert.deepEqual((await snapshot()).denied, []);
-  await screenshot("standalone-desktop");
-  report.pages.push({ name: "standalone-desktop", state: await snapshot() });
+    // The standalone presentation is distinct from the shell's expansion of a module.
+    await openPage(1440, 900, "?full_page=1");
+    const standalone = page.locator('.unified-conversation[data-full="true"]');
+    const directory = standalone.getByRole("navigation", { name: "北辰会话列表", exact: true });
+    const first = directory.getByRole("button", { name: "合成会话：周末计划", exact: true });
+    const detail = standalone.locator(".unified-conversation__main");
+    const inspector = standalone.getByRole("complementary", { name: "会话侧栏", exact: true });
+    await first.waitFor();
+    await detail.getByRole("heading", { name: "合成会话：周末计划", exact: true }).waitFor();
+    await detail.getByText("这是合成回复，仅用于界面验证。", { exact: false }).waitFor();
+    await inspector.waitFor();
+    await projection("fixture-native-primary");
+    assert.equal(await first.getAttribute("aria-current"), "true");
+    assert.equal(
+      await detail.getByRole("button", { name: "返回会话列表", exact: true }).count(),
+      0,
+    );
+    assert.ok(await verifyNoOverflow());
+    const state = await snapshot();
+    assert.deepEqual(state.selections, []);
+    assert.deepEqual(state.sent, []);
+    assert.deepEqual(state.denied, []);
+    await screenshot("standalone-desktop");
+    report.pages.push({ name: "standalone-desktop", state });
   }
   assert.deepEqual(report.pageErrors, []);
   assert.deepEqual(report.blockedRequests, []);

@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::{DataWriterLease, tree};
 
 mod cross_volume;
+mod private_data;
 
 fn fingerprint(path: &Path) -> [u8; 32] {
     let parent = NativeDirectory::open_trusted(path.parent().expect("member parent")).expect("held parent");

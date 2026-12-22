@@ -7,9 +7,10 @@ mod close_port;
 
 use std::collections::BTreeMap;
 use std::sync::{
-    Arc, Mutex, OnceLock, TryLockError,
+    Arc, Condvar, Mutex, MutexGuard, OnceLock, TryLockError,
     atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
 };
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use yichen_contracts::*;
@@ -184,6 +185,8 @@ pub(crate) struct ComponentProjectionOwner {
     client: RemoteClient,
     generation: Arc<AtomicU64>,
     ports: Arc<Mutex<BTreeMap<String, Arc<ViewSlot>>>>,
+    retirement: Arc<Mutex<()>>,
+    closing: Arc<AtomicBool>,
 }
 
 const OPENING: u8 = 0;
@@ -199,11 +202,14 @@ struct ViewSlot {
     generation: u64,
     state: AtomicU8,
     inflight: AtomicBool,
+    open_finished: (Mutex<()>, Condvar),
     ui_dropped: AtomicBool,
     ui_created: AtomicBool,
     has_intent: AtomicBool,
     complete: AtomicBool,
     route: OnceLock<Arc<Route>>,
+    instance: OnceLock<ComponentInstanceRecord>,
+    close: close_port::ClosePortState,
     port: OnceLock<Arc<PortLease>>,
     progress: Mutex<OpenProgress>,
 }
@@ -211,7 +217,6 @@ struct ViewSlot {
 #[derive(Clone, Default)]
 struct OpenProgress {
     create: Option<WorkspaceRemoteCapabilityInvokeRequest>,
-    instance: Option<ComponentInstanceRecord>,
     activate: Option<WorkspaceRemoteCapabilityInvokeRequest>,
     binding: Option<ComponentViewBinding>,
     view: String,
@@ -228,6 +233,7 @@ impl ViewSlot {
 
     fn unresolved(&self) -> bool {
         self.has_intent.load(Ordering::Acquire) && !self.complete.load(Ordering::Acquire)
+            && !self.close.confirmed()
     }
 
     fn releasable(&self) -> bool {
@@ -236,8 +242,19 @@ impl ViewSlot {
             self.inflight.load(Ordering::Acquire),
             self.ui_dropped.load(Ordering::Acquire),
             self.unresolved(),
-            self.port.get().is_none_or(|port| port.host_close_confirmed()),
+            self.instance.get().is_none() || self.close.confirmed(),
         )
+    }
+
+    fn wait_for_original_open(&self, deadline: Option<Instant>) -> Result<(), ClientError> {
+        if !self.inflight.load(Ordering::Acquire) { return Ok(()); }
+        let deadline = deadline.ok_or("component.view_cleanup_pending")?;
+        let guard = self.open_finished.0.lock().map_err(|_| "component.port_unavailable")?;
+        let (_guard, _) = self.open_finished.1.wait_timeout_while(guard,
+            deadline.saturating_duration_since(Instant::now()), |_| self.inflight.load(Ordering::Acquire))
+            .map_err(|_| "component.port_unavailable")?;
+        if self.inflight.load(Ordering::Acquire) { return Err("component.view_cleanup_pending".into()); }
+        Ok(())
     }
 
     fn same_owner_component(&self, scope: &Scope, request: &OpenRequest) -> bool {
@@ -279,7 +296,13 @@ impl ComponentProjectionOwner {
             client,
             generation: Arc::new(AtomicU64::new(1)),
             ports: Arc::new(Mutex::new(BTreeMap::new())),
+            retirement: Arc::new(Mutex::new(())),
+            closing: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn enter_retirement(&self) -> Result<MutexGuard<'_, ()>, &'static str> {
+        self.retirement.try_lock().map_err(try_lock_error)
     }
 
     // Called before scheduling worker/UI work. Capacity is a local view budget, not a Host instance quota.
@@ -303,6 +326,8 @@ impl ComponentProjectionOwner {
         if let Some(seed) = &request.canonical_file_media_seed {
             seed.validate()?;
         }
+        let _gate = self.enter_retirement()?;
+        if self.closing.load(Ordering::Acquire) { return Err("client.stopped".into()); }
         let work = self.client.admit()?;
         let scope = self.client.selected_scope(selection)?;
         let mut ports = self.ports.try_lock().map_err(try_lock_error)?;
@@ -330,11 +355,14 @@ impl ComponentProjectionOwner {
             generation,
             state: AtomicU8::new(OPENING),
             inflight: AtomicBool::new(true),
+            open_finished: (Mutex::new(()), Condvar::new()),
             ui_dropped: AtomicBool::new(false),
             ui_created: AtomicBool::new(false),
             has_intent: AtomicBool::new(false),
             complete: AtomicBool::new(false),
             route: OnceLock::new(),
+            instance: OnceLock::new(),
+            close: Default::default(),
             port: OnceLock::new(),
             progress: Mutex::new(OpenProgress::default()),
         });
@@ -395,38 +423,59 @@ impl ComponentProjectionOwner {
     }
 
     pub fn close_retired(&self, ids: &[String]) -> Result<(), ClientError> {
+        self.close_retired_until(ids, None)
+    }
+
+    pub fn close_retired_until(&self, ids: &[String], deadline: Option<Instant>) -> Result<(), ClientError> {
         if ids.len() > MAX_VIEWS { return Err("component.port_request_invalid".into()); }
-        let slots: Vec<_> = {
+        let mut slots: Vec<_> = {
             let ports = self.ports.try_lock().map_err(try_lock_error)?;
             ids.iter().filter_map(|id| ports.get(id).cloned()).collect()
         };
+        // A stuck Open cannot consume the budget before already-known views.
+        slots.sort_by_key(|slot| slot.inflight.load(Ordering::Acquire));
         let mut first_error = None;
         for slot in &slots {
             if slot.state.load(Ordering::Acquire) != RETIRED
                 || !slot.ui_dropped.load(Ordering::Acquire)
-                || slot.inflight.load(Ordering::Acquire)
-                || slot.unresolved()
             {
                 first_error.get_or_insert_with(|| ClientError::from("component.view_cleanup_pending"));
                 continue;
             }
-            if let Some(port) = slot.port.get() {
+            if let Err(error) = slot.wait_for_original_open(deadline) {
+                first_error.get_or_insert(error);
+                continue;
+            }
+            if deadline.is_none() && let Some(port) = slot.port.get() {
                 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                 if let Err(error) = port.media_sources.cleanup_retired(None) {
                     first_error.get_or_insert(error);
                 }
-                if let Err(error) = port.close_original_instance() {
+            }
+            if let (Some(route), Some(instance)) = (slot.route.get(), slot.instance.get()) {
+                if let Err(error) = slot.close.close(route, &instance.instance_id, deadline) {
                     first_error.get_or_insert(error);
+                }
+            } else if slot.unresolved() {
+                first_error.get_or_insert_with(|| ClientError::from("component.view_cleanup_pending"));
+            }
+        }
+        if deadline.is_none() {
+            let mut ports = self.ports.try_lock().map_err(try_lock_error)?;
+            for slot in slots {
+                if slot.releasable() {
+                    ports.remove(&slot.id);
                 }
             }
         }
-        let mut ports = self.ports.try_lock().map_err(try_lock_error)?;
-        for slot in slots {
-            if slot.releasable() {
-                ports.remove(&slot.id);
-            }
-        }
         first_error.map_or(Ok(()), Err)
+    }
+
+    pub fn retire_matching(&self, epoch: &str, scope: Option<&Scope>) -> Result<Vec<String>, &'static str> {
+        let ports = self.ports.try_lock().map_err(try_lock_error)?;
+        Ok(ports.values().filter(|slot| slot.scope.epoch == epoch && scope.is_none_or(|scope|
+            slot.scope.workspace_id == scope.workspace_id && slot.scope.source_revision == scope.source_revision))
+            .map(|slot| { slot.retire(); slot.id.clone() }).collect())
     }
 
     pub fn retire_stale(&self) -> Result<Vec<String>, &'static str> {
@@ -455,7 +504,8 @@ impl ComponentProjectionOwner {
     }
 
     // Retire admission before destroying any UI or replacing its native identity/source context.
-    pub fn retire_all(&self) -> Result<Vec<String>, &'static str> {
+    pub fn retire_all(&self, terminal: bool) -> Result<Vec<String>, &'static str> {
+        if terminal { self.closing.store(true, Ordering::Release); }
         self.generation.fetch_add(1, Ordering::AcqRel);
         let ports = self.ports.try_lock().map_err(try_lock_error)?;
         for slot in ports.values() {
@@ -473,6 +523,8 @@ pub(crate) struct OpenWork {
 }
 
 impl OpenWork {
+    pub fn id(&self) -> &str { &self.slot.id }
+
     pub fn ui_created(&self) {
         self.slot.ui_created.store(true, Ordering::Release);
     }
@@ -562,17 +614,25 @@ impl OpenWork {
             progress.create = Some(create.clone());
             progress.view = view.clone();
             progress.style = style.clone();
-            self.slot.has_intent.store(true, Ordering::Release);
         }
         // No automatic replay. The precise original request remains in this slot on every uncertain path.
-        let created: ComponentInstanceCreateResult = route.invoke_prepared(&create)?;
+        let created: ComponentInstanceCreateResult = route.invoke_prepared_until(&create, None, || {
+            self.current()?;
+            self.slot.has_intent.store(true, Ordering::Release);
+            Ok(())
+        }).inspect_err(|error| {
+            if transport::create_was_refused(error) {
+                self.slot.has_intent.store(false, Ordering::Release);
+            }
+        })?;
         created
             .validate()
             .map_err(|_| "remote.capability_response_invalid")?;
-        let instance = created
-            .instance
-            .filter(|instance| instance.state == ComponentInstanceState::Active)
-            .ok_or("remote.component_unavailable")?;
+        let Some(instance) = created.instance else {
+            // Validation above makes this the explicit no-instance dependency result.
+            self.slot.has_intent.store(false, Ordering::Release);
+            return Err("remote.component_unavailable".into());
+        };
         if instance.component_id != route.component_id
             || instance.component_version != route.version
             || instance.person_id != route.session.person_id
@@ -581,11 +641,8 @@ impl OpenWork {
         {
             return Err("remote.capability_response_binding_invalid".into());
         }
-        self.slot
-            .progress
-            .lock()
-            .map_err(|_| "component.port_unavailable")?
-            .instance = Some(instance.clone());
+        self.slot.instance.set(instance.clone()).map_err(|_| "component.port_unavailable")?;
+        if instance.state != ComponentInstanceState::Active { return Err("remote.component_unavailable".into()); }
         self.current()?;
         let activate = route.prepare(
             "component.view_activate",
@@ -651,7 +708,9 @@ impl OpenWork {
 
 impl Drop for OpenWork {
     fn drop(&mut self) {
-        self.slot.inflight.store(false, Ordering::Release);
+        if !self.slot.ui_created.load(Ordering::Acquire) {
+            self.slot.ui_dropped.store(true, Ordering::Release);
+        }
         if self.slot.unresolved() {
             let _ = self.slot.state.compare_exchange(
                 OPENING,
@@ -659,11 +718,13 @@ impl Drop for OpenWork {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             );
-            return;
-        }
-        if !self.slot.ui_created.load(Ordering::Acquire) {
+        } else if !self.slot.ui_created.load(Ordering::Acquire) {
             self.slot.retire();
-            self.slot.ui_dropped.store(true, Ordering::Release);
+        }
+        {
+            let _guard = self.slot.open_finished.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.slot.inflight.store(false, Ordering::Release);
+            self.slot.open_finished.1.notify_all();
         }
         if self.slot.releasable()
             && let Ok(mut ports) = self.owner.ports.try_lock()

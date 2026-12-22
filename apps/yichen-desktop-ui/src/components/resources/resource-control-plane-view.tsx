@@ -486,7 +486,7 @@ export function ResourceControlPlaneView({
       {controller.ownerId === null ? (
         <div className="resource-control-plane__state" role="status">
           <Info size={17} />
-          当前身份不可用
+          当前无法确认登录身份
         </div>
       ) : controller.resourceError !== null ? (
         <div className="resource-control-plane__state is-error" role="alert">

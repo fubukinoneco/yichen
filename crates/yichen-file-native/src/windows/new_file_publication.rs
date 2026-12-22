@@ -145,6 +145,124 @@ pub(super) fn directory_parent_dacl(parent: &NativeDirectory) -> Result<[u8; 32]
     Ok(dacl_evidence(read_security(parent.strict_file()?, DACL_SECURITY_INFORMATION)?.0)?.1.sha256())
 }
 
+impl NativeDirectory {
+    /// Whether a new control file can be staged here without changing the
+    /// access it would have received if created directly in the destination.
+    pub fn same_new_file_security(&self, destination: &Self) -> Result<bool, NativeError> {
+        require_local_directory_peers(self, destination)?;
+        let token = current_user()?;
+        let source = local_file_defaults(self, &token)?;
+        let target = local_file_defaults(destination, &token)?;
+        same_child_security(source.0, target.0)
+    }
+
+    pub fn matches_new_file_security(&self, candidate: &NativeFile) -> Result<bool, NativeError> {
+        require_local_directory_peers(self, &candidate._parent)?;
+        let expected = local_file_defaults(self, &current_user()?)?;
+        let actual = read_security(&candidate.file, DACL_SECURITY_INFORMATION
+            | OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION)?;
+        same_child_security(actual.0, expected.0)
+    }
+
+    /// Compare the Windows default security of new directories, not the rights
+    /// that only apply to their parents. `under_new_child` derives the target
+    /// below one ordinary directory that has not been created yet.
+    pub fn same_new_directory_security(&self, destination: &Self, under_new_child: bool)
+        -> Result<bool, NativeError> {
+        require_local_directory_peers(self, destination)?;
+        let token = current_user()?;
+        let source = local_directory_defaults(self, &token, false)?;
+        let destination = local_directory_defaults(destination, &token, under_new_child)?;
+        same_child_security(source.0, destination.0)
+    }
+
+    /// Read back an empty candidate's actual DACL and owner/group against the
+    /// unchanged destination's default; no ACL is applied to a live object.
+    pub fn matches_new_directory_security(&self, candidate: &Self) -> Result<bool, NativeError> {
+        require_local_directory_peers(self, candidate)?;
+        let expected = local_directory_defaults(self, &current_user()?, false)?;
+        let actual = read_security(candidate.strict_file()?, DACL_SECURITY_INFORMATION
+            | OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION)?;
+        same_child_security(actual.0, expected.0)
+    }
+}
+
+fn require_local_directory_peers(left: &NativeDirectory, right: &NativeDirectory) -> Result<(), NativeError> {
+    for directory in [left, right] {
+        directory.require_strict()?;
+        let evidence = directory.continuity_evidence()?;
+        if evidence.profile.scheme != WindowsIdentityScheme::WindowsFileId128
+            || !matches!(evidence.profile.provider, WindowsSourceProvider::LocalKernelVolume)
+            || !matches!(&evidence.profile.volume, WindowsApiEvidence::Available(volume)
+                if volume.filesystem_name.to_string_lossy().eq_ignore_ascii_case("NTFS")) {
+            return Err(NativeError::UnsupportedIdentityProfile);
+        }
+    }
+    if left.snapshot()?.identity.volume() != right.snapshot()?.identity.volume() {
+        return Err(NativeError::UnsupportedIdentityProfile);
+    }
+    Ok(())
+}
+
+fn ordinary_child_security(parent: *mut c_void, token: &TokenUserBuffer, directory: bool)
+    -> Result<DefaultFileSecurity, NativeError> {
+    // NTFS CREATE marks the inherited ACEs even when the parent has not
+    // opted into automatic propagation. Flags=0 loses those per-ACE marks.
+    let automatic = inheritance_control(parent)? & SE_DACL_AUTO_INHERITED;
+    let predicted = DefaultFileSecurity::create(parent, null_mut(), token._handle.0, SEF_DACL_AUTO_INHERIT, directory)?;
+    if automatic == 0 {
+        // SAFETY: this only edits our private, in-memory prediction. Never
+        // change the parent, the on-disk child or the readback comparator.
+        if unsafe { SetSecurityDescriptorControl(predicted.0, SE_DACL_AUTO_INHERITED, 0) } == 0 {
+            return Err(security_error(unsafe { GetLastError() }));
+        }
+    }
+    if inheritance_control(predicted.0)? != automatic { return Err(NativeError::Unavailable); }
+    Ok(predicted)
+}
+
+fn local_file_defaults(parent: &NativeDirectory, token: &TokenUserBuffer) -> Result<DefaultFileSecurity, NativeError> {
+    let file = parent.strict_file()?;
+    let security = read_security(file, DACL_SECURITY_INFORMATION)?;
+    if !matches!(dacl_evidence(security.0)?.1, DaclEvidence::Acl { .. }) { return Err(NativeError::Unavailable); }
+    let defaults = ordinary_child_security(security.0, token, false)?;
+    let after = read_security(file, DACL_SECURITY_INFORMATION)?;
+    if !same_directory_dacl(security.0, after.0)? { return Err(NativeError::VersionConflict); }
+    Ok(defaults)
+}
+
+fn local_directory_defaults(parent: &NativeDirectory, token: &TokenUserBuffer, under_new_child: bool)
+    -> Result<DefaultFileSecurity, NativeError> {
+    let file = parent.strict_file()?;
+    let before = read_security(file, DACL_SECURITY_INFORMATION)?;
+    let (_, dacl) = dacl_evidence(before.0)?;
+    if !matches!(dacl, DaclEvidence::Acl { .. }) { return Err(NativeError::Unavailable); }
+    let defaults = ordinary_child_security(before.0, token, true)?;
+    let after = read_security(file, DACL_SECURITY_INFORMATION)?;
+    if !same_directory_dacl(before.0, after.0)? { return Err(NativeError::VersionConflict); }
+    if under_new_child {
+        ordinary_child_security(defaults.0, token, true)
+    } else { Ok(defaults) }
+}
+
+fn inheritance_control(descriptor: *mut c_void) -> Result<u16, NativeError> {
+    let mut control = 0;
+    let mut revision = 0;
+    // SAFETY: the caller retains the Windows security descriptor for this read.
+    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0
+        || control & SE_DACL_AUTO_INHERIT_REQ != 0 { return Err(NativeError::Unavailable); }
+    Ok(control & (SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED))
+}
+
+fn same_directory_dacl(left: *mut c_void, right: *mut c_void) -> Result<bool, NativeError> {
+    Ok(dacl_evidence(left)?.1 == dacl_evidence(right)?.1
+        && inheritance_control(left)? == inheritance_control(right)?)
+}
+
+fn same_child_security(left: *mut c_void, right: *mut c_void) -> Result<bool, NativeError> {
+    Ok(same_directory_dacl(left, right)? && require_same_owner_group(left, right).is_ok())
+}
+
 impl NativeFile {
     /// Publish an original private new-file stage, never an existing object.
     /// Local defaults use the process token; qualified SMB uses only inherited

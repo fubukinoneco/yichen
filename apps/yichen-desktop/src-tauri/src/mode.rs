@@ -130,6 +130,13 @@ impl DesktopModeState {
         Ok(controller.snapshot().capabilities().personal_browser)
     }
 
+    pub(crate) fn listener_hosting_revision(&self) -> Result<(u64, bool, bool), &'static str> {
+        let controller = self.controller.lock().map_err(|_| "runtime.mode_state_unavailable")?;
+        let snapshot = controller.snapshot();
+        let policy = snapshot.capabilities();
+        Ok((snapshot.revision(), policy.personal_device_service, policy.circle_service))
+    }
+
     pub fn personal_beichen_available(&self) -> Result<bool, &'static str> {
         let controller = self
             .controller

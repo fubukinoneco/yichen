@@ -332,7 +332,7 @@ export function BeichenSettingsPanel({
     if (personId !== null && state.timedOut) {
       return (
         <BeichenUnavailableStatus
-          message="北辰身份作用域与当前登录身份不一致"
+          message="北辰中枢设置与当前登录身份不匹配。请确认账号和工作区后再打开。"
           stage={state.status.phase}
           diagnosticCode={
             state.status.diagnostic_code ?? "beichen.identity_changed"
@@ -349,7 +349,7 @@ export function BeichenSettingsPanel({
     return (
       <BeichenLoadingStatus
         status={state.status}
-        label="正在切换北辰身份作用域"
+        label="正在为当前登录身份加载北辰中枢设置…"
       />
     );
   }
@@ -357,7 +357,7 @@ export function BeichenSettingsPanel({
     return (
       <BeichenLoadingStatus
         status={state.status}
-        label="正在连接北辰设置页面"
+        label="正在打开北辰中枢设置页面"
       />
     );
   }
@@ -412,7 +412,7 @@ export function BeichenSettingsPanel({
     );
   }
   if (readyStatus === null || bridgeUrl === null) {
-    return <BeichenLoadingStatus status={state.status} label="正在切换北辰身份作用域" />;
+    return <BeichenLoadingStatus status={state.status} label="正在为当前登录身份加载北辰中枢设置…" />;
   }
   return (
     <section className="beichen-settings-panel" aria-label="北辰中枢设置">

@@ -37,6 +37,9 @@ use super::{
     validate_source_fields, validate_text, validate_time,
 };
 
+mod rebuild;
+pub use rebuild::ExternalIndexV2RebuildError;
+
 const EXTERNAL_COLLECTION_MIGRATION_SQL: &str = r#"
 CREATE SCHEMA IF NOT EXISTS yichen_resource;
 
@@ -616,6 +619,16 @@ const V2_LOCK_MODULE_PROJECTION_SQL: &str =
     "SELECT pg_advisory_xact_lock(hashtextextended($1, 92762))";
 const V2_LOCK_IMPORT_SCOPE_SQL: &str = "SELECT pg_advisory_xact_lock(hashtextextended($1, 92763))";
 
+const V2_KNOWLEDGE_PAGE_LEAF_LIMIT: usize = 512;
+const V2_KNOWLEDGE_PACKAGE_LEAF_LIMIT: usize = 64;
+
+pub struct ExternalIndexV2KnowledgeSubjects {
+    pub module_id: String,
+    pub module_resource_id: u64,
+    /// None when the exact group cannot be resolved within the read budget.
+    pub leaves: Option<Vec<(u64, Value)>>,
+}
+
 fn v2_lock_import_scope(
     transaction: &mut Transaction<'_>,
     owner_id: &str,
@@ -642,6 +655,34 @@ fn v2_lock_module_projection(
         )
         .map(|_| ())
         .map_err(|_| storage_unavailable())
+}
+
+// A package deletion includes its members. The revision a user selects must
+// therefore cover the entire cascade, even if the package's own text is unchanged.
+// Call under the module lock and project the returned keys in this transaction.
+fn v2_advance_parent_revisions(
+    transaction: &mut Transaction<'_>,
+    owner_id: &str,
+    module_id: &str,
+    parents: impl IntoIterator<Item = u64>,
+) -> Result<BTreeSet<u64>, ExternalCollectionError> {
+    let parents = parents.into_iter().collect::<BTreeSet<_>>();
+    if !parents.is_empty() {
+        let ids = parents.iter().copied().map(db_u64).collect::<Result<Vec<_>, _>>()?;
+        let changed = transaction
+            .execute(
+                "UPDATE yichen_resource.external_index_entries_v2
+                 SET row_revision=row_revision+1, updated_at_unix_ms=GREATEST(updated_at_unix_ms,$4)
+                 WHERE owner_id=$1 AND module_id=$2 AND module_resource_id=ANY($3::bigint[])
+                   AND role='package' AND parent_module_resource_id IS NULL",
+                &[&owner_id, &module_id, &ids, &db_u64(now_unix_ms()?)?],
+            )
+            .map_err(|_| storage_unavailable())?;
+        if changed != parents.len() as u64 {
+            return Err(storage_integrity());
+        }
+    }
+    Ok(parents)
 }
 
 fn v2_role_db(role: ExternalIndexV2Role) -> &'static str {
@@ -736,7 +777,7 @@ fn v2_row_to_entry(row: &Row) -> Result<ExternalIndexV2Entry, ExternalCollection
         row_revision: checked_u64(row.get::<_, i64>("row_revision"))?,
         created_at_unix_ms: checked_u64(row.get::<_, i64>("created_at_unix_ms"))?,
         updated_at_unix_ms: checked_u64(row.get::<_, i64>("updated_at_unix_ms"))?,
-        knowledge_indexed: false,
+        knowledge_indexed: None,
     })
 }
 
@@ -1020,7 +1061,7 @@ impl PostgresExternalCollectionStore {
                 break;
             }
             exhausted = rows.len() < batch_limit as usize;
-            for row in &rows {
+            for (index, row) in rows.iter().enumerate() {
                 let (row_module_id, row_resource_id) = v2_row_identity(row)?;
                 scan_after = row_resource_id;
                 match v2_row_to_entry(row) {
@@ -1039,6 +1080,8 @@ impl PostgresExternalCollectionStore {
                 if entries.len() > limit as usize
                     || newly_quarantined >= V2_MAX_NEW_QUARANTINE_ROWS_PER_READ
                 {
+                    // A short fetch is final only if the budget allowed us to consume it.
+                    exhausted &= index + 1 == rows.len();
                     break;
                 }
             }
@@ -1179,9 +1222,92 @@ impl PostgresExternalCollectionStore {
                         result.module_status = vec![status];
                     }
                 }
+            } else {
+                for status in &mut result.module_status {
+                    if status.status == "healthy" {
+                        status.status = "unknown".to_owned();
+                        status.error_code = Some("resource.external_index.state_unavailable".to_owned());
+                    }
+                }
             }
         }
         Ok(result)
+    }
+
+    /// Read exact current page anchors and only their bounded immediate leaves.
+    /// This advisory query never quarantines rows or affects the list result.
+    pub fn external_index_v2_knowledge_subjects(
+        &self, owner_id: &str, entries: &[ExternalIndexV2Entry],
+    ) -> Result<Vec<ExternalIndexV2KnowledgeSubjects>, ExternalCollectionError> {
+        validate_owner_id(owner_id)?;
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        if entries.len() > yichen_contracts::EXTERNAL_INDEX_V2_LIST_LIMIT as usize {
+            return Err(invalid_input());
+        }
+        let modules = entries.iter().map(|entry| entry.module_id.as_str()).collect::<Vec<_>>();
+        let ids = entries.iter().map(|entry| db_u64(entry.module_resource_id)).collect::<Result<Vec<_>, _>>()?;
+        let births = entries.iter().map(|entry| db_u64(entry.created_at_unix_ms)).collect::<Result<Vec<_>, _>>()?;
+        let revisions = entries.iter().map(|entry| db_u64(entry.row_revision)).collect::<Result<Vec<_>, _>>()?;
+        let remote_ids = entries.iter().map(|entry| entry.remote_id.as_str()).collect::<Vec<_>>();
+        let rows = {
+            let mut client = self.client()?;
+            let mut transaction = client.transaction().map_err(|_| storage_unavailable())?;
+            transaction.batch_execute("SET LOCAL statement_timeout='1500ms'").map_err(|_| storage_unavailable())?;
+            let rows = transaction.query(
+                "SELECT a.module_id, a.module_resource_id, c.id AS leaf_id,
+                        CASE WHEN octet_length(c.fields) <= $9 THEN c.fields END AS fields
+                 FROM unnest($2::text[], $3::bigint[], $4::bigint[], $5::bigint[], $6::text[])
+                        AS k(module_id, id, birth, revision, remote_id)
+                 JOIN LATERAL (
+                     SELECT a.* FROM yichen_resource.external_index_entries_v2 a WHERE a.owner_id=$1
+                       AND a.module_id=k.module_id AND a.module_resource_id=k.id
+                       AND a.created_at_unix_ms=k.birth AND a.row_revision=k.revision AND a.remote_id=k.remote_id
+                     LIMIT 1
+                 ) a ON true
+                 LEFT JOIN LATERAL (
+                     SELECT a.module_resource_id AS id, a.source_fields_json::text AS fields WHERE a.role='item'
+                     UNION ALL
+                     (SELECT e.module_resource_id,
+                        CASE WHEN NOT EXISTS (SELECT 1 FROM yichen_resource.external_index_quarantine_v2 q
+                            WHERE q.owner_id=e.owner_id AND q.module_id=e.module_id AND q.module_resource_id=e.module_resource_id)
+                        THEN e.source_fields_json::text END
+                      FROM yichen_resource.external_index_entries_v2 e
+                      WHERE a.role='package' AND e.owner_id=$1 AND e.module_id=a.module_id AND e.role='item'
+                        AND e.parent_module_id=a.module_id AND e.parent_module_resource_id=a.module_resource_id
+                      ORDER BY e.module_resource_id LIMIT $7)
+                 ) c ON true
+                 WHERE NOT EXISTS (SELECT 1 FROM yichen_resource.external_index_quarantine_v2 q
+                     WHERE q.owner_id=a.owner_id AND q.module_id=a.module_id AND q.module_resource_id=a.module_resource_id)
+                 LIMIT $8",
+                &[&owner_id, &modules, &ids, &births, &revisions, &remote_ids,
+                    &((V2_KNOWLEDGE_PACKAGE_LEAF_LIMIT + 1) as i64), &((V2_KNOWLEDGE_PAGE_LEAF_LIMIT + 1) as i64),
+                    &(super::EXTERNAL_COLLECTION_MAX_SOURCE_FIELDS_BYTES as i32)],
+            ).map_err(|_| storage_unavailable())?;
+            transaction.commit().map_err(|_| storage_unavailable())?;
+            rows
+        };
+        if rows.len() > V2_KNOWLEDGE_PAGE_LEAF_LIMIT {
+            return Err(ExternalCollectionError::new(ExternalCollectionErrorKind::ResultTooLarge));
+        }
+        let mut subjects = std::collections::BTreeMap::<_, Option<Vec<_>>>::new();
+        for row in rows {
+            let key = (row.get::<_, String>("module_id"), checked_u64(row.get("module_resource_id"))?);
+            let leaves = subjects.entry(key).or_insert_with(|| Some(Vec::new()));
+            let Some(id) = row.get::<_, Option<i64>>("leaf_id") else { continue };
+            let Some(current) = leaves.as_mut() else { continue };
+            let value = row.get::<_, Option<String>>("fields").and_then(|fields| serde_json::from_str::<Value>(&fields).ok());
+            match value {
+                Some(value) if current.len() < V2_KNOWLEDGE_PACKAGE_LEAF_LIMIT && validate_source_fields(&value).is_ok() => {
+                    current.push((checked_u64(id)?, value));
+                }
+                _ => *leaves = None,
+            }
+        }
+        Ok(subjects.into_iter().map(|((module_id, module_resource_id), leaves)| ExternalIndexV2KnowledgeSubjects {
+            module_id, module_resource_id, leaves,
+        }).collect())
     }
 
     /// Reads every row (packages and their member items) of one module for the
@@ -1248,14 +1374,15 @@ impl PostgresExternalCollectionStore {
                     ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
                 })?;
             let has_more = rows.len() as u32 > limit;
-            let mut page_entries = Vec::with_capacity(rows.len().min(limit as usize));
-            let page_rows = if quarantine_invalid { rows.len() } else { limit as usize };
-            for row in rows.iter().take(page_rows) {
+            for row in rows.iter().take(limit as usize) {
                 let (row_module_id, row_resource_id) = v2_row_identity(row)?;
                 after = row_resource_id;
                 match v2_row_to_entry(row) {
-                    Ok(entry) => page_entries.push(entry),
+                    Ok(entry) => entries.push(entry),
                     Err(error) if !quarantine_invalid => return Err(error),
+                    Err(_) if newly_quarantined >= V2_MAX_NEW_QUARANTINE_ROWS_PER_READ => {
+                        return Err(storage_integrity());
+                    }
                     Err(error) => {
                         v2_quarantine_invalid_row(
                             &mut client,
@@ -1268,23 +1395,13 @@ impl PostgresExternalCollectionStore {
                     }
                 }
             }
-            let page_count = page_entries.len();
-            entries.extend(page_entries);
             if v2_logic_snapshot_limit_exceeded(entries.len(), has_more, max_entries) {
                 return Err(ExternalCollectionError::new(
                     ExternalCollectionErrorKind::ResultTooLarge,
                 ));
             }
-            if newly_quarantined >= V2_MAX_NEW_QUARANTINE_ROWS_PER_READ && has_more {
-                return Err(ExternalCollectionError::new(
-                    ExternalCollectionErrorKind::StorageIntegrity,
-                ));
-            }
             if !has_more {
                 break;
-            }
-            if page_count == 0 {
-                continue;
             }
         }
         Ok(entries)
@@ -1530,7 +1647,7 @@ impl PostgresExternalCollectionStore {
     }
 
     fn external_index_v2_project_keys(
-        &self,
+        transaction: &mut Transaction<'_>,
         owner_id: &str,
         module_id: &str,
         module_resource_ids: &[u64],
@@ -1552,9 +1669,6 @@ impl PostgresExternalCollectionStore {
             .position(|candidate| *candidate == module_id)
             .ok_or_else(invalid_input)? as i64;
         let now = now_unix_ms()?;
-        let mut client = self.client()?;
-        let mut transaction = client.transaction().map_err(|_| storage_unavailable())?;
-        v2_lock_module_projection(&mut transaction, owner_id, module_id)?;
         let current_status = transaction
             .query_opt(
                 "SELECT status FROM yichen_resource.external_index_module_state_v2 \
@@ -1566,14 +1680,11 @@ impl PostgresExternalCollectionStore {
         if current_status.as_deref() == Some("error") {
             // An errored module stays hidden until the explicit full repair
             // reconciles all prior rows; a partial batch must not mark it good.
-            transaction.commit().map_err(|_| storage_unavailable())?;
             return Ok(());
         }
         // Projection payloads are keys, never caller snapshots. Deleting the
-        // affected cache rows and re-reading authoritative raw rows while the
-        // module projection lock is held makes out-of-order projections
-        // converge: a stale import cannot overwrite a newer revision or
-        // resurrect a row that was deleted after its source transaction.
+        // affected cache rows and re-reading authoritative raw rows in the
+        // same transaction publishes only the completed source change.
         transaction
             .execute(
                 V2_PROJECT_KEYS_DELETE_SQL,
@@ -1588,7 +1699,7 @@ impl PostgresExternalCollectionStore {
             .map_err(|_| storage_unavailable())?;
         for row in &rows {
             let entry = v2_row_to_entry(row)?;
-            v2_aggregate_replace_in_transaction(&mut transaction, owner_id, &entry)?;
+            v2_aggregate_replace_in_transaction(transaction, owner_id, &entry)?;
         }
         transaction
             .execute(
@@ -1604,12 +1715,11 @@ impl PostgresExternalCollectionStore {
                 &[&owner_id, &module_id, &module_order, &db_u64(now)?],
             )
             .map_err(|_| storage_unavailable())?;
-        transaction.commit().map_err(|_| storage_unavailable())?;
         Ok(())
     }
 
     fn external_index_v2_project_package_delete(
-        &self,
+        transaction: &mut Transaction<'_>,
         owner_id: &str,
         module_id: &str,
         package_resource_id: i64,
@@ -1621,9 +1731,6 @@ impl PostgresExternalCollectionStore {
             .position(|candidate| *candidate == module_id)
             .ok_or_else(invalid_input)? as i64;
         let now = now_unix_ms()?;
-        let mut client = self.client()?;
-        let mut transaction = client.transaction().map_err(|_| storage_unavailable())?;
-        v2_lock_module_projection(&mut transaction, owner_id, module_id)?;
         let current_status = transaction
             .query_opt(
                 "SELECT status FROM yichen_resource.external_index_module_state_v2 \
@@ -1633,7 +1740,6 @@ impl PostgresExternalCollectionStore {
             .map_err(|_| storage_unavailable())?
             .map(|row| row.get::<_, String>(0));
         if current_status.as_deref() == Some("error") {
-            transaction.commit().map_err(|_| storage_unavailable())?;
             return Ok(());
         }
         transaction
@@ -1659,7 +1765,6 @@ impl PostgresExternalCollectionStore {
                 &[&owner_id, &module_id, &module_order, &db_u64(now)?],
             )
             .map_err(|_| storage_unavailable())?;
-        transaction.commit().map_err(|_| storage_unavailable())?;
         Ok(())
     }
 
@@ -1686,6 +1791,7 @@ impl PostgresExternalCollectionStore {
             ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
         })?;
         v2_lock_import_scope(&mut transaction, owner_id, &request.module_id)?;
+        v2_lock_module_projection(&mut transaction, owner_id, &request.module_id)?;
         let mut result = ExternalIndexV2ImportResult {
             created: Vec::new(),
             existing: Vec::new(),
@@ -1789,34 +1895,31 @@ impl PostgresExternalCollectionStore {
                 row_revision: 1,
                 created_at_unix_ms,
                 updated_at_unix_ms: created_at_unix_ms,
-                knowledge_indexed: false,
+                knowledge_indexed: None,
             };
             v2_insert_entry_in_transaction(&mut transaction, owner_id, &entry)?;
             result.created.push(entry);
         }
-        transaction.commit().map_err(|_| {
-            ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
-        })?;
-        drop(client);
         if !result.created.is_empty() || !result.existing.is_empty() {
             // Normal imports project only rows written by this batch.
             // Full module reconciliation remains a repair path rather than an
             // O(total module size) tax on every successful import.
+            let parents = v2_advance_parent_revisions(
+                &mut transaction,
+                owner_id,
+                &request.module_id,
+                result.existing.iter().filter_map(|entry| entry.parent_module_resource_id),
+            )?;
             let changed_ids = result
                 .created
                 .iter()
                 .chain(&result.existing)
                 .map(|entry| entry.module_resource_id)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
+                .chain(parents)
                 .collect::<Vec<_>>();
-            if let Err(error) =
-                self.external_index_v2_project_keys(owner_id, &request.module_id, &changed_ids)
-            {
-                let _ =
-                    self.external_index_v2_mark_module_error(owner_id, &request.module_id, &error);
-            }
+            Self::external_index_v2_project_keys(&mut transaction, owner_id, &request.module_id, &changed_ids)?;
         }
+        transaction.commit().map_err(|_| storage_unavailable())?;
         Ok(result)
     }
 
@@ -1914,13 +2017,17 @@ impl PostgresExternalCollectionStore {
     ) -> Result<ExternalIndexV2MutationResult, ExternalCollectionError> {
         validate_owner_id(owner_id)?;
         validate_module_id(&request.module_id).map_err(v2_map_error)?;
-        if request.new_name.trim().is_empty() || request.package_ids.len() < 2 {
+        if request.new_name.trim().is_empty()
+            || request.package_ids.len() < 2
+            || request.package_ids.iter().collect::<BTreeSet<_>>().len() != request.package_ids.len()
+        {
             return Err(invalid_input());
         }
         let mut client = self.client()?;
         let mut transaction = client.transaction().map_err(|_| {
             ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
         })?;
+        v2_lock_module_projection(&mut transaction, owner_id, &request.module_id)?;
         let mut members = Vec::new();
         for package_id in &request.package_ids {
             let key = db_u64(*package_id)?;
@@ -1975,7 +2082,7 @@ impl PostgresExternalCollectionStore {
             row_revision: 1,
             created_at_unix_ms: now,
             updated_at_unix_ms: now,
-            knowledge_indexed: false,
+            knowledge_indexed: None,
         };
         v2_insert_entry_in_transaction(&mut transaction, owner_id, &new_package)?;
         let mut entries = vec![new_package];
@@ -1987,19 +2094,12 @@ impl PostgresExternalCollectionStore {
             v2_update_entry_in_transaction(&mut transaction, owner_id, &member)?;
             entries.push(member);
         }
-        transaction.commit().map_err(|_| {
-            ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
-        })?;
-        drop(client);
         let changed_ids = entries
             .iter()
             .map(|entry| entry.module_resource_id)
             .collect::<Vec<_>>();
-        if let Err(error) =
-            self.external_index_v2_project_keys(owner_id, &request.module_id, &changed_ids)
-        {
-            let _ = self.external_index_v2_mark_module_error(owner_id, &request.module_id, &error);
-        }
+        Self::external_index_v2_project_keys(&mut transaction, owner_id, &request.module_id, &changed_ids)?;
+        transaction.commit().map_err(|_| storage_unavailable())?;
         Ok(ExternalIndexV2MutationResult { entries })
     }
 
@@ -2010,11 +2110,15 @@ impl PostgresExternalCollectionStore {
     ) -> Result<ExternalIndexV2MutationResult, ExternalCollectionError> {
         validate_owner_id(owner_id)?;
         validate_module_id(&request.module_id).map_err(v2_map_error)?;
+        if request.item_ids.is_empty() {
+            return Err(invalid_input());
+        }
         let package_key = db_u64(request.package_module_resource_id)?;
         let mut client = self.client()?;
         let mut transaction = client.transaction().map_err(|_| {
             ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
         })?;
+        v2_lock_module_projection(&mut transaction, owner_id, &request.module_id)?;
         let package = v2_get_entry_in_transaction(
             &mut transaction,
             owner_id,
@@ -2044,19 +2148,18 @@ impl PostgresExternalCollectionStore {
             v2_update_entry_in_transaction(&mut transaction, owner_id, &item)?;
             entries.push(item);
         }
-        transaction.commit().map_err(|_| {
-            ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
-        })?;
-        drop(client);
+        v2_advance_parent_revisions(
+            &mut transaction, owner_id, &request.module_id, [request.package_module_resource_id],
+        )?;
+        entries[0] = v2_get_entry_in_transaction(
+            &mut transaction, owner_id, &request.module_id, package_key,
+        )?.ok_or_else(storage_integrity)?;
         let changed_ids = entries
             .iter()
             .map(|entry| entry.module_resource_id)
             .collect::<Vec<_>>();
-        if let Err(error) =
-            self.external_index_v2_project_keys(owner_id, &request.module_id, &changed_ids)
-        {
-            let _ = self.external_index_v2_mark_module_error(owner_id, &request.module_id, &error);
-        }
+        Self::external_index_v2_project_keys(&mut transaction, owner_id, &request.module_id, &changed_ids)?;
+        transaction.commit().map_err(|_| storage_unavailable())?;
         Ok(ExternalIndexV2MutationResult { entries })
     }
 
@@ -2068,19 +2171,31 @@ impl PostgresExternalCollectionStore {
         validate_owner_id(owner_id)?;
         validate_module_id(&request.module_id).map_err(v2_map_error)?;
         let package_key = db_u64(request.module_resource_id)?;
+        let expected_birth = db_u64(request.expected_created_at_unix_ms)?;
+        let expected_revision = db_u64(request.expected_row_revision)?;
+        if package_key == 0 || expected_birth == 0 || expected_revision == 0
+            || request.expected_remote_id.is_empty() || request.expected_remote_id.chars().count() > 2_048
+        {
+            return Err(invalid_input());
+        }
         let mut client = self.client()?;
         let mut transaction = client.transaction().map_err(|_| {
             ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
         })?;
-        let package = v2_get_entry_in_transaction(
-            &mut transaction,
-            owner_id,
-            &request.module_id,
-            package_key,
-        )?
-        .ok_or_else(invalid_input)?;
-        if package.role != ExternalIndexV2Role::Package {
-            return Err(invalid_input());
+        v2_lock_module_projection(&mut transaction, owner_id, &request.module_id)?;
+        let package = transaction.query_opt(
+            "SELECT role, remote_id, created_at_unix_ms, row_revision \
+             FROM yichen_resource.external_index_entries_v2 \
+             WHERE owner_id=$1 AND module_id=$2 AND module_resource_id=$3 FOR UPDATE",
+            &[&owner_id, &request.module_id, &package_key],
+        ).map_err(|_| storage_unavailable())?
+            .ok_or_else(|| ExternalCollectionError::new(ExternalCollectionErrorKind::NotFound))?;
+        if package.get::<_, &str>("role") != "package"
+            || package.get::<_, &str>("remote_id") != request.expected_remote_id
+            || package.get::<_, i64>("created_at_unix_ms") != expected_birth
+            || package.get::<_, i64>("row_revision") != expected_revision
+        {
+            return Err(ExternalCollectionError::new(ExternalCollectionErrorKind::RevisionConflict));
         }
         transaction
             .execute(
@@ -2088,7 +2203,7 @@ impl PostgresExternalCollectionStore {
                  (owner_id, module_id, module_resource_id) \
                  SELECT owner_id, module_id, module_resource_id \
                  FROM yichen_resource.external_index_entries_v2 \
-                 WHERE owner_id=$1 AND parent_module_id=$2 AND parent_module_resource_id=$3 \
+                 WHERE owner_id=$1 AND module_id=$2 AND parent_module_id=$2 AND parent_module_resource_id=$3 \
                  ON CONFLICT DO NOTHING",
                 &[&owner_id, &request.module_id, &package_key],
             )
@@ -2096,13 +2211,13 @@ impl PostgresExternalCollectionStore {
         let member_count = transaction
             .execute(
                 "DELETE FROM yichen_resource.external_index_entries_v2 \
-                 WHERE owner_id=$1 AND parent_module_id=$2 AND parent_module_resource_id=$3",
+                 WHERE owner_id=$1 AND module_id=$2 AND parent_module_id=$2 AND parent_module_resource_id=$3",
                 &[&owner_id, &request.module_id, &package_key],
             )
             .map_err(|_| {
                 ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
             })?;
-        transaction
+        let package_count = transaction
             .execute(
                 "DELETE FROM yichen_resource.external_index_entries_v2 \
                  WHERE owner_id=$1 AND module_id=$2 AND module_resource_id=$3",
@@ -2111,15 +2226,11 @@ impl PostgresExternalCollectionStore {
             .map_err(|_| {
                 ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
             })?;
-        transaction.commit().map_err(|_| {
-            ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
-        })?;
-        drop(client);
-        if let Err(error) =
-            self.external_index_v2_project_package_delete(owner_id, &request.module_id, package_key)
-        {
-            let _ = self.external_index_v2_mark_module_error(owner_id, &request.module_id, &error);
+        if package_count != 1 {
+            return Err(ExternalCollectionError::new(ExternalCollectionErrorKind::StorageIntegrity));
         }
+        Self::external_index_v2_project_package_delete(&mut transaction, owner_id, &request.module_id, package_key)?;
+        transaction.commit().map_err(|_| storage_unavailable())?;
         Ok(usize::try_from(member_count)
             .unwrap_or(usize::MAX)
             .saturating_add(1))
@@ -2187,6 +2298,7 @@ impl PostgresExternalCollectionStore {
         let mut transaction = client.transaction().map_err(|_| {
             ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
         })?;
+        v2_lock_module_projection(&mut transaction, owner_id, &request.module_id)?;
         let changed = transaction
             .execute(
                 "UPDATE yichen_resource.external_index_entries_v2 \
@@ -2226,17 +2338,17 @@ impl PostgresExternalCollectionStore {
         let entry =
             v2_get_entry_in_transaction(&mut transaction, owner_id, &request.module_id, key)?
                 .ok_or_else(storage_integrity)?;
-        transaction.commit().map_err(|_| {
-            ExternalCollectionError::new(ExternalCollectionErrorKind::StorageUnavailable)
-        })?;
-        drop(client);
-        if let Err(error) = self.external_index_v2_project_keys(
+        let mut changed_ids = v2_advance_parent_revisions(
+            &mut transaction,
             owner_id,
             &request.module_id,
-            std::slice::from_ref(&entry.module_resource_id),
-        ) {
-            let _ = self.external_index_v2_mark_module_error(owner_id, &request.module_id, &error);
-        }
+            entry.parent_module_resource_id,
+        )?;
+        changed_ids.insert(entry.module_resource_id);
+        Self::external_index_v2_project_keys(
+            &mut transaction, owner_id, &request.module_id, &changed_ids.into_iter().collect::<Vec<_>>(),
+        )?;
+        transaction.commit().map_err(|_| storage_unavailable())?;
         Ok(ExternalIndexV2UpdateEntryResult { entry })
     }
 
@@ -2889,7 +3001,7 @@ mod v2_tests {
             row_revision: 1,
             created_at_unix_ms: 1,
             updated_at_unix_ms: 1,
-            knowledge_indexed: false,
+            knowledge_indexed: None,
         };
         let detail = entry.clone();
         project_v2_content_preview(&mut entry);
@@ -3010,7 +3122,7 @@ mod v2_tests {
             row_revision: 1,
             created_at_unix_ms: 1,
             updated_at_unix_ms: 1,
-            knowledge_indexed: false,
+            knowledge_indexed: None,
         };
         let renamed = ExternalIndexV2Entry {
             user_display_name: Some("新名称".to_owned()),

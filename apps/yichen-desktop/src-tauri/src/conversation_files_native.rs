@@ -44,14 +44,16 @@ pub(crate) struct FrameworkConversationImageDownloadRequest {
 
 pub(crate) fn download_from_desktop(
     app: &AppHandle,
+    window: &tauri::Window,
     scope: &AuthenticatedInterconnectScope,
     request: DesktopConversationFileDownloadRequest,
     main_renderer: bool,
+    command_id: &str,
 ) -> Result<NativeConversationFileDownloadResultV1, &'static str> {
     match request {
-        DesktopConversationFileDownloadRequest::Standard(request) => download(app, scope, &request),
+        DesktopConversationFileDownloadRequest::Standard(request) => download(app, window, scope, &request, command_id),
         DesktopConversationFileDownloadRequest::Framework(request) if main_renderer => {
-            download_framework_image(app, scope, request)
+            download_framework_image(app, window, scope, request, command_id)
         }
         DesktopConversationFileDownloadRequest::Framework(_) => Err("workspace.access_denied"),
     }
@@ -445,10 +447,12 @@ fn file_metadata(
     }
 }
 
-pub(crate) fn download(
+fn download(
     app: &AppHandle,
+    window: &tauri::Window,
     scope: &AuthenticatedInterconnectScope,
     request: &NativeConversationFileDownloadRequestV1,
+    command_id: &str,
 ) -> Result<NativeConversationFileDownloadResultV1, &'static str> {
     let known = WorkspaceConnectionStore::load(&scope.profile)?
         .into_iter()
@@ -510,7 +514,7 @@ pub(crate) fn download(
                 .ok_or("conversation.file_not_found")?;
         }
     }
-    let Some(target) = choose_download_target(app, name)? else {
+    let Some(target) = choose_download_target(app, window, scope, name)? else {
         return Ok(cancelled_download());
     };
     app.state::<DesktopIdentityState>()
@@ -539,13 +543,15 @@ pub(crate) fn download(
     };
     app.state::<DesktopIdentityState>()
         .check_interconnect_scope(scope)?;
-    finish_download(&target, &bytes, length)
+    finish_download(app, scope, &target, &bytes, length, command_id)
 }
 
 fn download_framework_image(
     app: &AppHandle,
+    window: &tauri::Window,
     scope: &AuthenticatedInterconnectScope,
     request: FrameworkConversationImageDownloadRequest,
+    command_id: &str,
 ) -> Result<NativeConversationFileDownloadResultV1, &'static str> {
     let FrameworkImageReference::Image { media_ref } = request.reference;
     let name = image_download_name(&media_ref);
@@ -556,7 +562,7 @@ fn download_framework_image(
         request.message_id,
         media_ref,
     )?;
-    let Some(target) = choose_download_target(app, &name)? else {
+    let Some(target) = choose_download_target(app, window, scope, &name)? else {
         return Ok(cancelled_download());
     };
     let identity = app.state::<DesktopIdentityState>();
@@ -564,7 +570,7 @@ fn download_framework_image(
     let _work = app.state::<DesktopInterconnectState>().register_owned_source_work()?;
     let bytes = super::conversation_media_native::read_explicit_framework_image(app, scope, &source)?;
     identity.check_interconnect_scope(scope)?;
-    finish_download(&target, &bytes, length)
+    finish_download(app, scope, &target, &bytes, length, command_id)
 }
 
 fn image_download_name(media: &ConversationMediaRefV1) -> String {
@@ -572,14 +578,41 @@ fn image_download_name(media: &ConversationMediaRefV1) -> String {
     format!("image-{}.{}", media.media_id, extension)
 }
 
-fn choose_download_target(app: &AppHandle, name: &str) -> Result<Option<std::path::PathBuf>, &'static str> {
-    app.dialog()
+#[cfg(windows)]
+type DownloadTarget = crate::file_picker::NativeLocalSaveSelection;
+#[cfg(not(windows))]
+type DownloadTarget = std::path::PathBuf;
+
+fn choose_download_target(
+    app: &AppHandle,
+    window: &tauri::Window,
+    scope: &AuthenticatedInterconnectScope,
+    name: &str,
+) -> Result<Option<DownloadTarget>, &'static str> {
+    let identity = app.state::<DesktopIdentityState>();
+    identity.check_interconnect_scope(scope)?;
+    #[cfg(windows)]
+    let file_picker = app.state::<crate::file_picker::DesktopFilePickerState>();
+    #[cfg(windows)]
+    let _dialog_permit = file_picker.begin_native_save_dialog()?;
+    let target = app.dialog()
         .file()
+        .set_parent(window)
         .set_title("保存聊天文件")
         .set_file_name(name)
         .blocking_save_file()
         .map(|target| target.into_path().map_err(|_| "file_picker.save_target_invalid"))
-        .transpose()
+        .transpose()?;
+    #[cfg(windows)]
+    {
+        let Some(target) = target else { return Ok(None); };
+        let target = yichen_files::local_save::LocalSaveTarget::from_native_file_dialog(target)
+            .map_err(|_| "file_picker.save_target_invalid")?;
+        let authority = crate::file_picker::NativeLocalSaveAuthority::personal(&identity, scope);
+        DownloadTarget::confirm(target, window, &authority)
+    }
+    #[cfg(not(windows))]
+    { Ok(target) }
 }
 
 fn cancelled_download() -> NativeConversationFileDownloadResultV1 {
@@ -592,10 +625,23 @@ fn cancelled_download() -> NativeConversationFileDownloadResultV1 {
 }
 
 fn finish_download(
-    target: &std::path::Path,
+    app: &AppHandle,
+    scope: &AuthenticatedInterconnectScope,
+    target: &DownloadTarget,
     bytes: &[u8],
     length: u64,
+    command_id: &str,
 ) -> Result<NativeConversationFileDownloadResultV1, &'static str> {
+    if u64::try_from(bytes.len()).ok() != Some(length) { return Err("conversation.file_save_failed"); }
+    #[cfg(windows)]
+    let result = {
+        let identity = app.state::<DesktopIdentityState>();
+        let mut authority = crate::file_picker::NativeLocalSaveAuthority::personal(&identity, scope);
+        target.save_bytes(bytes, &format!("conversation-file/{command_id}"), &mut authority)?
+    };
+    #[cfg(not(windows))]
+    let _ = (app, scope, command_id);
+    #[cfg(not(windows))]
     let result = crate::file_picker::save_native_file_bytes(target, bytes)?;
     if result.status != SystemSaveFileStatus::Saved {
         return Err("conversation.file_save_failed");

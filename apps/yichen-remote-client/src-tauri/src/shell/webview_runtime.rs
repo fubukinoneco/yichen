@@ -2,9 +2,16 @@ use tauri::Manager;
 
 #[cfg(windows)]
 #[derive(Clone)]
-struct SelectedRuntime {
+pub(super) struct SelectedRuntime {
     version: String,
     bundled: Option<yichen_webview_native::runtime::BundledRuntime>,
+}
+
+#[cfg(windows)]
+impl SelectedRuntime {
+    pub(super) fn bundled_runtime(&self) -> Option<&yichen_webview_native::runtime::BundledRuntime> {
+        self.bundled.as_ref()
+    }
 }
 
 pub(super) fn configure(context: &mut tauri::Context<tauri::Wry>) -> Result<(), String> {

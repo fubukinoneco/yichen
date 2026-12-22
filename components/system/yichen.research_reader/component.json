@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "component_id": "yichen.research_reader",
-  "component_version": "0.2.5",
+  "component_version": "0.2.6",
   "display_name": "研读剧场",
   "summary": "有证据的阅读包、分支阅读、课件与原文研读，本机保存阅读进度，支持随读问答。",
   "icon_ref": "icon.book_open",

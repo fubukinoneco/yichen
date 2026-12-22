@@ -21,6 +21,8 @@
   max-block-size: none;
   overflow: auto;
   scrollbar-gutter: stable;
+  border-radius: var(--ui-panel-radius);
+  scroll-padding-block-start: 44px;
 }
 
 .resource-table-frame > :not(.resource-table-viewport) {
@@ -37,6 +39,8 @@
   table-layout: fixed;
   border-collapse: separate;
   border-spacing: 0;
+  font-size: var(--ui-body-size);
+  line-height: 1.5;
 }
 
 .resource-table-frame .resource-table > :is(thead, tbody) > tr > :is(th, td) {
@@ -51,6 +55,9 @@
   position: sticky;
   inset-block-start: 0;
   white-space: normal;
+  font-size: var(--ui-label-size);
+  font-weight: 600;
+  color: var(--color-text-secondary);
 }
 
 :where(.resource-table-frame .resource-table > thead > tr) > th {
@@ -86,7 +93,7 @@
 }
 
 .resource-table__resize:is(:hover, :focus-visible, [data-resizing]) {
-  background: var(--color-surface-hover);
+  background: var(--color-surface-control-hover);
   color: var(--color-accent-text);
   outline-offset: -2px;
 }

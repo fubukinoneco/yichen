@@ -847,10 +847,10 @@ export function ResourceStage2ReviewSheetView({
   };
 
   return (
-    <section className="stage2-sheet" aria-label="第二阶段资源审查表">
+    <section className="stage2-sheet" aria-label="第二阶段：资源审核">
       <header className="stage2-sheet-toolbar">
         <div>
-          <h2>第二阶段资源审查表</h2>
+          <h2>第二阶段：资源审核</h2>
           <p>
             {rows.length} 个资源项，{redCellCount} 个红色单元格
           </p>
@@ -896,12 +896,12 @@ export function ResourceStage2ReviewSheetView({
       ) : null}
 
       <ResourceTable
-        label="第二阶段资源审查表格"
+        label="第二阶段资源审核表格"
         viewportClassName="stage2-sheet-scroll"
         data-red-cell-count={redCellCount}
         loading={loading}
         scrollKey={page.pageKey}
-        pager={<WorkListPager {...page.pager} label="第二阶段资源审查表分页" loading={loading} />}
+        pager={<WorkListPager {...page.pager} label="第二阶段资源审核表分页" loading={loading} />}
         columns={[
           { id: "package", label: "资源包", className: "stage2-sheet-package-column", width: 150, min: 84 },
           { id: "item", label: "资源项", className: "stage2-sheet-item-column", width: 168, min: 98 },

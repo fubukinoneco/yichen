@@ -3076,6 +3076,26 @@ impl DesktopBeichenState {
         Ok(guard)
     }
 
+    #[cfg(windows)]
+    pub(crate) fn try_local_save_profile_read(
+        &self,
+        person_id: &str,
+    ) -> Result<std::sync::RwLockReadGuard<'_, ()>, &'static str> {
+        let guard = self.profile_transition.try_read().map_err(|error| match error {
+            TryLockError::WouldBlock => "beichen.profile_transition",
+            TryLockError::Poisoned(_) => "beichen.state_unavailable",
+        })?;
+        if !valid_person_id(person_id) {
+            return Err("beichen.person_id_invalid");
+        }
+        let inner = self.inner.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => "beichen.profile_transition",
+            TryLockError::Poisoned(_) => "beichen.state_unavailable",
+        })?;
+        Self::validate_normal_profile_owner(&inner, person_id)?;
+        Ok(guard)
+    }
+
     pub(crate) fn normal_profile_read(
         &self,
         person_id: &str,
@@ -3107,6 +3127,10 @@ impl DesktopBeichenState {
             return Err("beichen.person_id_invalid");
         }
         let inner = self.inner.lock().map_err(|_| "beichen.state_unavailable")?;
+        Self::validate_normal_profile_owner(&inner, person_id)
+    }
+
+    fn validate_normal_profile_owner(inner: &BeichenDesktopInner, person_id: &str) -> Result<(), &'static str> {
         let owner = inner
             .desired_owner
             .as_ref()
@@ -8037,6 +8061,7 @@ impl DesktopBeichenState {
         trace: &TraceContext,
         request: &SidecarFormalSubmitRequest,
         cancellation: &AtomicBool,
+        before_dispatch: impl FnOnce() -> bool,
     ) -> Result<SidecarFormalSubmitResult, XingshiFormalSidecarFailure> {
         let trusted_task_context = TrustedFormalTaskHostContext::from_submit(request);
         let payload = serde_json::to_value(request)
@@ -8050,6 +8075,7 @@ impl DesktopBeichenState {
             &request.workspace_id,
             trusted_task_context,
             cancellation,
+            before_dispatch,
         )
     }
 
@@ -8604,6 +8630,7 @@ impl DesktopBeichenState {
         workspace_id: &str,
         trusted_task_context: TrustedFormalTaskHostContext,
         cancellation: &AtomicBool,
+        before_dispatch: impl FnOnce() -> bool,
     ) -> Result<SidecarFormalSubmitResult, XingshiFormalSidecarFailure> {
         let request_id = format!(
             "xingshi-formal-{}",
@@ -8701,6 +8728,14 @@ impl DesktopBeichenState {
             .map_err(|_| {
                 XingshiFormalSidecarFailure::local("xingshi.formal.host_gateway_unavailable")
             })?;
+        // Preparation and material transfer cannot admit a model invocation.
+        // From the next call onward even an error may follow durable admission.
+        if !before_dispatch() {
+            manager_guard.unregister_background_host_request_handler(&request_id);
+            return Err(XingshiFormalSidecarFailure::local(
+                "xingshi.formal_dispatch_fence_unavailable",
+            ));
+        }
         let immediate_handler = Arc::clone(&handler);
         let value = match manager_guard.execute_request_with_host_gateway(
             request_id.clone(),

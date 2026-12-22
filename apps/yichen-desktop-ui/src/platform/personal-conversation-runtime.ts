@@ -47,9 +47,9 @@ export function personalConversationError(
   if (code === "conversation.personal.reply_unsupported")
     return "此工作区尚不支持回复原消息，内容已保留。";
   if (code === "conversation.target_offline")
-    return "对方北辰当前未在线，消息未发送；内容已保留。";
+    return "对方的北辰中枢（AI）当前不在线，消息未发送；内容已保留。";
   if (code === "conversation.files_target_unsupported")
-    return "当前北辰私聊暂不支持普通附件，内容已保留。";
+    return "与北辰中枢（AI）私聊时暂不支持普通附件，内容已保留。";
   if (code === "interconnect.runtime_stopped" && operation !== "mutation")
     return "共享对话服务已停止。";
   if (operation === "read") return "暂时无法读取共享对话。";

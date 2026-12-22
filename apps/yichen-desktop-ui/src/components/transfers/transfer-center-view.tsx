@@ -12,6 +12,7 @@ import { byteSize, cancelDownloadAndReadOriginal, legacyTransferJobs, replaceTas
   transferIdentityKey, transferIsActive, transferName, transferStateLabels, type TransferCenterSourceChoice } from "./transfer-center-model.js";
 import type { ServerControlRuntimePort } from "../../platform/server-control-runtime.js";
 import { sameTransferIdentity } from "../../platform/workspace-transfer-runtime.js";
+import { mergeTransferPage } from "../../platform/transfer-projection.js";
 import "./transfer-center.css";
 
 const PAGE_SIZE = 50;
@@ -75,82 +76,72 @@ export function TransferCenterSource({ workspace, personId, runtime, sourceSelec
   const [tasks, setTasks] = useState<ReadonlyArray<TransferTaskStatus>>([]);
   const [loading, setLoading] = useState(false);
   const [nextSequence, setNextSequence] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [busyTask, setBusyTask] = useState<string | null>(null);
   const [detail, setDetail] = useState<WorkspaceTransferTaskView | null>(null);
-  const generation = useRef(0);
-  const mounted = useRef(false);
-  const pending = useRef(false);
-  const firstPageOnly = useRef(true);
+  const source = useRef<{ list: symbol | null; action: symbol | null; firstPageOnly: boolean } | null>(null);
   const titleId = useId();
   const readable = personId !== null;
 
   const load = useCallback(async (after = 0, manual = true) => {
-    if (!readable || pending.current) return;
-    pending.current = true;
-    const ticket = ++generation.current;
+    const active = source.current;
+    if (personId === null || active === null || active.list !== null) return;
+    const ticket = Symbol("transfer list");
+    active.list = ticket;
+    const current = () => source.current === active && active.list === ticket;
     setLoading(true);
     try {
       const page = await runtime.queue({ workspace_id: workspace.workspace_id, after_sequence: after, limit: PAGE_SIZE });
-      if (!mounted.current || ticket !== generation.current) return;
-      setTasks((current) => after === 0 ? page.tasks : [...current, ...page.tasks]);
+      if (!current()) return;
+      setTasks((rows) => mergeTransferPage(rows, page.tasks, after !== 0));
       setNextSequence(page.next_sequence);
-      if (manual) firstPageOnly.current = after === 0;
-      setError(null);
+      if (manual) active.firstPageOnly = after === 0;
+      setListError(null);
     } catch (cause) {
-      if (mounted.current && ticket === generation.current) setError(transferErrorText(cause));
+      if (current()) setListError(transferErrorText(cause));
     } finally {
-      if (mounted.current && ticket === generation.current) setLoading(false);
-      pending.current = false;
+      if (current()) { active.list = null; setLoading(false); }
     }
-  }, [readable, runtime, workspace.workspace_id]);
+  }, [personId, runtime, workspace.workspace_id]);
 
   useEffect(() => {
-    mounted.current = true;
+    const active = { list: null, action: null, firstPageOnly: true };
+    source.current = active;
+    setTasks([]); setDetail(null); setBusyTask(null); setListError(null); setActionError(null); setNextSequence(null); setLoading(false);
     void load();
-    return () => { mounted.current = false; generation.current += 1; };
+    return () => { if (source.current === active) source.current = null; };
   }, [load]);
 
   useEffect(() => {
     if (!readable || !tasks.some(transferIsActive)) return;
     const timer = window.setInterval(() => {
-      if (firstPageOnly.current && document.visibilityState !== "hidden") void load(0, false);
+      if (source.current?.firstPageOnly && document.visibilityState !== "hidden") void load(0, false);
     }, 2500);
     return () => window.clearInterval(timer);
   }, [load, readable, tasks]);
 
-  async function readTask(task: TransferTaskStatus) {
-    const ticket = generation.current;
+  async function taskAction(task: TransferTaskStatus, cancel: boolean) {
+    const active = source.current;
+    if (!readable || active === null || active.action !== null || task.identity.source_id !== workspace.workspace_id) return;
+    const ticket = Symbol("transfer action");
+    active.action = ticket;
+    const current = () => source.current === active && active.action === ticket;
     setBusyTask(transferIdentityKey(task));
+    setActionError(null);
+    const request = { workspace_id: workspace.workspace_id, identity: task.identity };
     try {
-      const actual = await runtime.query({ workspace_id: workspace.workspace_id, identity: task.identity });
-      if (!mounted.current || ticket !== generation.current) return;
-      setTasks((current) => replaceTask(current, actual.task));
-      setDetail(actual);
-      setError(null);
+      const { view, error } = cancel ? await cancelDownloadAndReadOriginal(runtime, { ...request, expected_revision: task.revision })
+        : { view: await runtime.query(request), error: null };
+      if (!current()) return;
+      setTasks((rows) => replaceTask(rows, view.task));
+      setDetail(cancel ? null : view);
+      if (cancel && (error !== null || view.task.state !== "cancelled"))
+        setActionError(transferErrorText(error, "取消结果尚未确认，请读取原任务。"));
     } catch (cause) {
-      if (mounted.current && ticket === generation.current) setError(transferErrorText(cause));
+      if (current()) setActionError(transferErrorText(cause, cancel ? "取消结果尚未确认，请读取原任务。" : undefined));
     } finally {
-      if (mounted.current) setBusyTask(null);
-    }
-  }
-
-  async function cancelTask(task: TransferTaskStatus) {
-    const ticket = generation.current;
-    setBusyTask(transferIdentityKey(task));
-    try {
-      const { view: actual, error: actionError } = await cancelDownloadAndReadOriginal(runtime, {
-        workspace_id: workspace.workspace_id, identity: task.identity, expected_revision: task.revision,
-      });
-      if (!mounted.current || ticket !== generation.current) return;
-      setTasks((current) => replaceTask(current, actual.task));
-      setDetail(null);
-      setError(actionError === null && actual.task.state === "cancelled" ? null :
-        transferErrorText(actionError, "取消结果尚未确认，请读取原任务。"));
-    } catch (cause) {
-      if (mounted.current && ticket === generation.current) setError(transferErrorText(cause, "取消结果尚未确认，请读取原任务。"));
-    } finally {
-      if (mounted.current) setBusyTask(null);
+      if (current()) { active.action = null; setBusyTask(null); }
     }
   }
 
@@ -163,32 +154,33 @@ export function TransferCenterSource({ workspace, personId, runtime, sourceSelec
         <RefreshCw size={17} aria-hidden="true" />
       </button>
     </header>
-      {error ? <p className="surface-error" role="alert">{error}</p> : null}
+      {listError ? <p className="surface-error" role="alert">{listError}</p> : null}
+      {actionError ? <p className="surface-error" role="alert">{actionError}</p> : null}
       {personId === null ? <p className="transfer-center__empty">请先完成本机身份认证。</p> : null}
       {loading && tasks.length === 0 ? <p className="transfer-center__empty" role="status">正在读取传输任务...</p> : null}
-      {readable && !loading && tasks.length === 0 && error === null ? <p className="transfer-center__empty">当前没有获准查看的传输任务。</p> : null}
+      {readable && !loading && tasks.length === 0 && listError === null ? <p className="transfer-center__empty">当前没有获准查看的传输任务。</p> : null}
       {tasks.length > 0 ? <div className="transfer-center__scroll"><table className="transfer-center__table" aria-busy={loading}>
-        <thead><tr><th>文件</th><th>状态</th><th>已核验</th>{showOwner ? <th>提交人</th> : null}<th><span className="visually-hidden">操作</span></th></tr></thead>
+        <thead><tr><th scope="col">文件</th><th scope="col">状态</th><th scope="col">已核验</th>{showOwner ? <th scope="col">提交人</th> : null}<th scope="col"><span className="visually-hidden">操作</span></th></tr></thead>
         <tbody>{tasks.map((task) => {
-          const expanded = detail !== null && sameTransferIdentity(detail.task.identity, task.identity);
+          const expanded = detail !== null && detail.task.revision === task.revision && sameTransferIdentity(detail.task.identity, task.identity);
           const Direction = task.direction === "upload" ? Upload : Download;
           return <tr key={transferIdentityKey(task)}>
-            <td><div className="transfer-center__name"><Direction size={16} aria-hidden="true" />
+            <td className="transfer-center__file-cell"><div className="transfer-center__name"><Direction size={16} aria-hidden="true" />
               <div><strong title={transferName(task)}>{transferName(task)}</strong><small>{task.direction === "local_copy" ? "移动" : task.direction === "upload" ? "上传" : "下载"} · #{task.accepted_sequence}</small></div>
             </div></td>
-            <td><span className={`transfer-center__state transfer-center__state--${task.state}`}>{transferStateLabels[task.state]}</span>
+            <td className="transfer-center__state-cell"><span className={`transfer-center__state transfer-center__state--${task.state}`}>{transferStateLabels[task.state]}</span>
               {expanded && detail ? <small className="transfer-center__receipt">{detail.receipt ? `SHA-256 ${detail.receipt.sha256}` : "尚无保存回执"}</small> : null}
             </td>
-            <td><div className="transfer-center__progress"><progress aria-label={`${transferName(task)}已核验字节`}
+            <td className="transfer-center__progress-cell"><div className="transfer-center__progress"><span className="transfer-center__compact-label" aria-hidden="true">已核验</span><progress aria-label={`${transferName(task)}已核验字节`}
               max={Math.max(1, task.total_bytes)} value={task.total_bytes === 0 && task.state === "completed" ? 1 : task.verified_bytes} />
               <small>{byteSize(task.verified_bytes)} / {byteSize(task.total_bytes)}</small></div></td>
-            {showOwner ? <td className="transfer-center__owner">{task.owner?.display_name ?? task.owner?.member_id ?? "未公开"}</td> : null}
-            <td><div className="transfer-center__actions">
-              <button type="button" aria-label="读取原任务" title="读取原任务" disabled={busyTask !== null}
-                onClick={() => expanded ? setDetail(null) : void readTask(task)} {...effectAttributes("press_feedback")}>
+            {showOwner ? <td className="transfer-center__owner"><span className="transfer-center__compact-label" aria-hidden="true">提交人</span>{task.owner?.display_name ?? task.owner?.member_id ?? "未公开"}</td> : null}
+            <td className="transfer-center__actions-cell"><div className="transfer-center__actions">
+              <button type="button" aria-label="读取原任务" title="读取原任务" aria-expanded={expanded} disabled={busyTask !== null}
+                onClick={() => expanded ? setDetail(null) : void taskAction(task, false)} {...effectAttributes("press_feedback")}>
                 {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
               </button>
-              <TransferCancelButton task={task} busy={busyTask !== null} onCancel={() => void cancelTask(task)} />
+              <TransferCancelButton task={task} busy={busyTask !== null} onCancel={() => void taskAction(task, true)} />
             </div></td>
           </tr>;
         })}</tbody>

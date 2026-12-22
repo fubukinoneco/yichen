@@ -495,8 +495,9 @@ html[data-yichen-surface="live2d"] #root {
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 16px;
-  padding: 0;
+  padding: 8px 0 0;
   border: 0;
+  border-block-start: 1px solid var(--color-border-subtle);
 }
 
 .live2d-preview-actions button {
@@ -604,6 +605,11 @@ html[data-yichen-surface="live2d"] #root {
   gap: 8px;
 }
 
+.live2d-settings-full .live2d-scale-control {
+  width: min(176px, 100%);
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
 .live2d-setting-row .live2d-scale-control input[type="range"] {
   width: 100%;
   min-width: 0;
@@ -613,6 +619,7 @@ html[data-yichen-surface="live2d"] #root {
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
   text-align: right;
+  white-space: nowrap;
 }
 
 .live2d-settings-savebar {

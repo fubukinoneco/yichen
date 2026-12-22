@@ -169,7 +169,7 @@ export function AuthenticatedDesktop({
       if (targets.size > 128) targets.delete(targets.keys().next().value!);
     },
     activityContext: buildActivityContextEnvelope({ surfaceKind: "desktop", surfaceId: "desktop:automatic_voice",
-      title: "北辰对话", component: null, scope: "desktop", moduleId: "system.desktop" }, authStatus, mode),
+      title: "北辰中枢（AI）对话", component: null, scope: "desktop", moduleId: "system.desktop" }, authStatus, mode),
     send: controller.sendAiVoice,
   });
   const { messages, pendingAutoPlayAudioAttachmentIds } = state.aiFloating;

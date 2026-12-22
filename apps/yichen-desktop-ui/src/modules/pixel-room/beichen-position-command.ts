@@ -16,7 +16,7 @@ export function planOwnBeichenPosition(
 ): WorldRoomPresenceUpdate {
   const current = actors.find((actor) => actor.id === ownBeichenActorId);
   if (ownBeichenActorId !== "beichen" && !ownBeichenActorId.startsWith("beichen:")) {
-    throw new Error("当前没有可以指挥的本人北辰");
+    throw new Error("目前没有你可以指挥的北辰中枢（AI）");
   }
   // A conflicted anchor can be hidden; this planning-only origin is never rendered or saved.
   const actor: Actor = { ...(current ?? { id: ownBeichenActorId, direction: "down", status: "" }), mapId: map.id,

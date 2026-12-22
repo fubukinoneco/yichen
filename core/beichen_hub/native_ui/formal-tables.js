@@ -101,7 +101,7 @@ const XINGSHI_TABLE_DEFINITIONS = {
     exactEditor: true,
     fields: [
       ["objective_identity_attributes", "客观身份（姓名等）", "json"],
-      ["channel_identities", "渠道身份", "json"],
+      ["channel_identities", "关联账号", "json"],
       ["objective_relationships", "客观关系", "json"],
       ["subjective_relationships", "主观关系", "json"],
       ["subjective_affinity", "主观亲近度", "number"],
@@ -109,7 +109,7 @@ const XINGSHI_TABLE_DEFINITIONS = {
       ["long_term_summary", "长期摘要", "text"],
       ["temporary_notes", "临时备注", "text"],
       ["occurred_week", "发生周", "text"],
-      ["person_relationships", "人物有向关系", "json"],
+      ["person_relationships", "人物关系（区分方向）", "json"],
     ],
   },
   social_organizations: {
@@ -129,13 +129,13 @@ const XINGSHI_TABLE_DEFINITIONS = {
     ],
   },
   relationship_account_bindings: {
-    title: "人物关系身份索引",
+    title: "人物、关系与身份查询",
     id: "record_id",
     readonly: true,
     fields: [
       ["account_key", "账号键", "text"],
       ["account_value", "账号值", "text"],
-      ["person_id", "人物 PID", "text"],
+      ["person_id", "人物编号（PID）", "text"],
       ["relationship_record_id", "人物记录 ID", "text"],
       ["modified_at", "更新时间", "text"],
     ],
@@ -149,9 +149,9 @@ const XINGSHI_TABLE_LAYOUTS = {
   weekly_journals: { columns: [["period", "周期"], ["title", "标题"], ["content", "正文摘要"]], groups: [["周期", ["period_start", "period_end"]], ["日记", ["title", "content"]]] },
   monthly_journals: { columns: [["period", "周期"], ["title", "标题"], ["content", "正文摘要"]], groups: [["周期", ["period_start", "period_end"]], ["月记", ["title", "content"]], ["计划", ["last_month_plan_review", "new_month_plan"]]] },
   yearly_journals: { columns: [["period", "记录周期"], ["title", "标题"], ["content", "正文摘要"]], groups: [["周期", ["period_start", "period_end"]], ["年记", ["title", "content"]]] },
-  relationship_records: { columns: [["person_id", "人物 PID"], ["person_label", "身份与渠道"], ["long_term_summary", "长期摘要"]], groups: [["身份与渠道", ["objective_identity_attributes", "channel_identities", "channel_identity_index"]], ["关系", ["objective_relationships", "subjective_relationships", "subjective_affinity", "person_relationships"]], ["经历与摘要", ["knowledge_and_experiences", "long_term_summary", "temporary_notes", "occurred_week"]]] },
+  relationship_records: { columns: [["person_id", "人物编号（PID）"], ["person_label", "身份与关联账号"], ["long_term_summary", "长期摘要"]], groups: [["身份与关联账号", ["objective_identity_attributes", "channel_identities", "channel_identity_index"]], ["关系", ["objective_relationships", "subjective_relationships", "subjective_affinity", "person_relationships"]], ["经历与摘要", ["knowledge_and_experiences", "long_term_summary", "temporary_notes", "occurred_week"]]] },
   social_organizations: { columns: [["title", "名称"], ["organization_kind", "类型"], ["perception", "认知摘要"], ["member_count", "成员"]], groups: [["组织", ["title", "organization_kind", "perception", "tags"]], ["交往记录", ["member_notes", "acquaintance_notes", "memo"]]] },
-  relationship_account_bindings: { columns: [["account_key", "渠道账号"], ["account_value", "账号值"], ["person_id", "人物 PID"], ["relationship_record_id", "人物记录"]], groups: [["身份索引", ["account_key", "account_value", "person_id", "relationship_record_id"]]] },
+  relationship_account_bindings: { columns: [["account_key", "渠道账号"], ["account_value", "账号值"], ["person_id", "人物编号（PID）"], ["relationship_record_id", "人物记录"]], groups: [["身份索引", ["account_key", "account_value", "person_id", "relationship_record_id"]]] },
 };
 const XINGSHI_MUTATION_LABELS = { create: "新增", update: "保存修改", delete: "删除", retire: "退役", membership_attach: "添加成员关联", membership_update: "修改成员关联", membership_detach: "移除成员关联" };
 const XINGSHI_NULLABLE_FIELDS = new Set(["notes", "classification_basis", "short_summary", "domain", "action_hint", "perception", "member_notes", "acquaintance_notes", "memo", "last_month_plan_review", "new_month_plan", "tags", "score"]);
@@ -616,12 +616,12 @@ async function loadXingshiData() {
         : uncertain ? { kind: "confirm", message: "所选记录仍有结果待核对。" } : null)
       : () => {};
     batchOpen = true;
-    dialog.innerHTML = `<header class="xingshiRecordDialogHeader"><h3>${definition.deleteAction === "retire" ? "退役" : "删除"}明确选中的 ${entries.length} 条记录</h3><button type="button" data-batch-close class="secondary">关闭</button></header><div class="xingshiRecordDialogBody"><p>每条记录分别核对版本并验证密码；不是原子批量事务。</p><ol class="xingshiBatchResults">${entries.map((entry, index) => `<li><strong>${escapeHtml(xingshiRecordLabel(definition, entry.record))}</strong><small>${escapeHtml(xingshiRecordId(definition, entry.record))}</small><span data-batch-result="${index}">待处理</span></li>`).join("")}</ol></div><footer class="xingshiRecordDialogFooter"><div class="settings-actions"><button type="button" data-batch-start>逐条验证并处理</button><button type="button" data-batch-stop class="secondary" disabled>停止后续处理</button></div><div data-batch-state class="status" role="status"></div></footer>`;
+    dialog.innerHTML = `<header class="xingshiRecordDialogHeader"><h3>${definition.deleteAction === "retire" ? "退役" : "删除"}明确选中的 ${entries.length} 条记录</h3><button type="button" data-batch-close class="secondary">关闭</button></header><div class="xingshiRecordDialogBody"><p>系统会逐条核对版本并验证密码。中途停止或某条失败，不会撤销已完成的操作。</p><ol class="xingshiBatchResults">${entries.map((entry, index) => `<li><strong>${escapeHtml(xingshiRecordLabel(definition, entry.record))}</strong><small>${escapeHtml(xingshiRecordId(definition, entry.record))}</small><span data-batch-result="${index}">待处理</span></li>`).join("")}</ol></div><footer class="xingshiRecordDialogFooter"><div class="settings-actions"><button type="button" data-batch-start>逐条验证并处理</button><button type="button" data-batch-stop class="secondary" disabled>停止后续处理</button></div><div data-batch-state class="status" role="status"></div></footer>`;
     document.body.append(dialog); dialog.showModal();
     const get = (name) => dialog.querySelector(`[data-batch-${name}]`);
     const close = async () => { if (running) return; unregisterLeave(); dialog.close(); dialog.remove(); batchOpen = false; if (completed) await read(); };
     get("close").onclick = close; dialog.oncancel = (event) => { event.preventDefault(); if (running) stop = true; else void close(); };
-    get("stop").onclick = () => { stop = true; get("state").textContent = "当前已受理条目继续核对，后续条目不会发送。"; };
+    get("stop").onclick = () => { stop = true; get("state").textContent = "正在处理的这一条会继续，其余条目不会再提交。"; };
     get("start").onclick = async () => {
       if (running || completed) return; running = true; get("start").disabled = get("close").disabled = true; get("stop").disabled = false;
       let confirmed = 0, rejected = 0, unconfirmed = 0, cancelled = 0;
@@ -733,7 +733,7 @@ async function loadXingshiNotebook() {
     if (value === null) render();
     else byId("notebookPageState").textContent = message;
   };
-  const readNotebook = createXingshiNotebookReader(viewScope, () => showReadState("北辰正在处理其他操作，正在等待读取主动笔记..."));
+  const readNotebook = createXingshiNotebookReader(viewScope, () => showReadState("北辰中枢（AI）正在处理其他操作，正在等待读取主动笔记…"));
   const read = async () => {
     try {
       const fresh = await readNotebook();
@@ -742,7 +742,7 @@ async function loadXingshiNotebook() {
     } catch (error) {
       if (error?.name === "AbortError" || !viewScope.isCurrent()) return;
       if (error?.code !== "beichen.operation_busy") throw error;
-      showReadState("北辰仍在处理其他操作，主动笔记暂未更新。请稍后手动刷新。");
+      showReadState("北辰中枢（AI）仍在处理其他操作，主动笔记暂未更新。请稍后手动刷新。");
     }
   };
   const open = async (row) => {
@@ -758,7 +758,7 @@ async function loadXingshiNotebook() {
     const pendingKey = xingshiMutationKey(dialogScope, "active_notebook", row.field_key);
     const dialog = document.createElement("dialog"); let dirty = false, saving = false, uncertain = xingshiUnconfirmedMutations.has(pendingKey), saved = false;
     dialog.className = "xModal xingshiRecordDialog settings-dialog"; dialog.setAttribute("aria-label", row.display_name + "详情"); detail = dialog;
-    dialog.innerHTML = `<header class="xingshiRecordDialogHeader"><h3>${escapeHtml(row.display_name)}</h3><button type="button" data-note-close class="secondary">关闭</button></header><div class="xingshiRecordDialogBody"><section class="xingshiDetailGroup"><h4>笔记</h4><label class="settings-field"><span>内容</span><textarea data-note-content>${escapeHtml(row.content || "")}</textarea></label>${row.field_key === "emotion_calibration" ? `<label class="settings-field"><span>情绪原因</span><textarea data-note-reason>${escapeHtml(row.reason || "")}</textarea></label>` : ""}</section><section class="xingshiDetailGroup"><h4>字段与版本</h4><div data-note-metadata></div></section></div><footer class="xingshiRecordDialogFooter"><div class="settings-actions"><button type="button" data-note-save>保存修改</button><button type="button" data-note-discard class="secondary" hidden>放弃修改并关闭</button></div><div data-note-state class="status" role="status"></div></footer>`;
+    dialog.innerHTML = `<header class="xingshiRecordDialogHeader"><h3>${escapeHtml(row.display_name)}</h3><button type="button" data-note-close class="secondary">关闭</button></header><div class="xingshiRecordDialogBody"><section class="xingshiDetailGroup"><h4>笔记</h4><label class="settings-field"><span>内容</span><textarea data-note-content>${escapeHtml(row.content || "")}</textarea></label>${row.field_key === "emotion_calibration" ? `<label class="settings-field"><span>情绪原因</span><textarea data-note-reason>${escapeHtml(row.reason || "")}</textarea></label>` : ""}</section><section class="xingshiDetailGroup"><h4>字段与版本</h4><div data-note-metadata></div></section></div><footer class="xingshiRecordDialogFooter"><div class="settings-actions"><button type="button" data-note-save>保存修改</button><button type="button" data-note-discard class="secondary" hidden>放弃笔记修改并关闭</button></div><div data-note-state class="status" role="status"></div></footer>`;
     document.body.append(dialog); dialog.showModal();
     const unregisterLeave = typeof registerSettingsHostLeaveGuard === "function"
       ? registerSettingsHostLeaveGuard(() => saving ? { kind: "block", message: "正在提交并核对笔记修改。" }
@@ -808,7 +808,7 @@ async function loadXingshiNotebook() {
       app.innerHTML = `<div class="pageShell xingshiBusinessPage"><header class="settings-page-actions">${refreshToolbarMarkup()}</header><div id="notebookPageState" class="status" role="status"></div></div>`;
     } else {
     const prompt = value.prompt || {};
-    app.innerHTML = `<div class="pageShell xingshiBusinessPage"><header class="settings-page-actions">${refreshToolbarMarkup()}</header><section class="settings-group"><div class="settings-group-body"><div class="settings-table-scroll"><table class="v3Table xingshiSummaryTable xingshiNotebookTable"><thead><tr><th>字段</th><th>内容摘要</th><th>修改时间</th><th>详情</th></tr></thead><tbody>${(value.rows || []).map((row, index) => `<tr><td><strong>${escapeHtml(row.display_name)}</strong></td><td><div class="xingshiRecordPreview">${escapeHtml(row.content || "未记录")}</div></td><td class="xingshiRecordTime" title="${escapeHtml(row.modified_at || "")}">${escapeHtml(xingshiTableTimestamp(row.modified_at))}</td><td class="xingshiRecordActions"><button type="button" data-note-open="${index}" class="secondary">查看</button></td></tr>`).join("")}</tbody></table></div></div></section><section class="settings-group"><header class="settings-group-head"><h3>实际提示词</h3><label>来源 <select id="notebookPromptSource"><option value="latest">最近实际调用</option><option value="configuration">当前配置投影</option></select></label></header><div class="settings-group-body"><details><summary>查看完整提示词</summary><textarea class="settingsLargeText" readonly>${escapeHtml(prompt.content || "")}</textarea></details><dl class="xingshiPromptMetadata"><dt>记录时间</dt><dd title="${escapeHtml(prompt.created_at || "")}">${escapeHtml(xingshiTableTimestamp(prompt.created_at))}</dd><dt>Token 预估</dt><dd>${escapeHtml(prompt.token_estimate ?? 0)}</dd><dt>口径</dt><dd>${escapeHtml(prompt.token_estimate_kind || "未报告")}</dd><dt>包含工具 Schema</dt><dd>${prompt.includes_tool_schemas ? "是" : "否"}</dd></dl></div></section><div id="notebookPageState" class="status" role="status"></div></div>`;
+    app.innerHTML = `<div class="pageShell xingshiBusinessPage"><header class="settings-page-actions">${refreshToolbarMarkup()}</header><section class="settings-group"><div class="settings-group-body"><div class="settings-table-scroll"><table class="v3Table xingshiSummaryTable xingshiNotebookTable"><thead><tr><th>字段</th><th>内容摘要</th><th>修改时间</th><th>详情</th></tr></thead><tbody>${(value.rows || []).map((row, index) => `<tr><td><strong>${escapeHtml(row.display_name)}</strong></td><td><div class="xingshiRecordPreview">${escapeHtml(row.content || "未记录")}</div></td><td class="xingshiRecordTime" title="${escapeHtml(row.modified_at || "")}">${escapeHtml(xingshiTableTimestamp(row.modified_at))}</td><td class="xingshiRecordActions"><button type="button" data-note-open="${index}" class="secondary">查看</button></td></tr>`).join("")}</tbody></table></div></div></section><section class="settings-group"><header class="settings-group-head"><h3>笔记提示词</h3><label>来源 <select id="notebookPromptSource"><option value="latest">上次实际发送的内容</option><option value="configuration">按当前设置预览</option></select></label></header><div class="settings-group-body"><details><summary>查看完整提示词</summary><textarea class="settingsLargeText" readonly>${escapeHtml(prompt.content || "")}</textarea></details><dl class="xingshiPromptMetadata"><dt>记录时间</dt><dd title="${escapeHtml(prompt.created_at || "")}">${escapeHtml(xingshiTableTimestamp(prompt.created_at))}</dd><dt>Token 预估</dt><dd>${escapeHtml(prompt.token_estimate ?? 0)}</dd><dt>口径</dt><dd>${escapeHtml(prompt.token_estimate_kind || "未报告")}</dd><dt>包含工具 Schema</dt><dd>${prompt.includes_tool_schemas ? "是" : "否"}</dd></dl></div></section><div id="notebookPageState" class="status" role="status"></div></div>`;
     app.querySelectorAll("[data-note-open]").forEach((button) => { button.onclick = () => open(value.rows[Number(button.dataset.noteOpen)]); });
     byId("notebookPromptSource").value = source;
     byId("notebookPromptSource").onchange = async (event) => {

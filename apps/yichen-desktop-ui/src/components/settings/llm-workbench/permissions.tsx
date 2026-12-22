@@ -17,7 +17,7 @@ const decisionLabels: Readonly<Record<CustomDecision, string>> = {
 };
 const riskLabels = { low: "低风险", medium: "中风险", high: "高风险", unknown: "未知风险" } as const;
 const riskDecisions = { allow: "直接允许", auto_review: "自动审查", user_approval: "每次问我" } as const;
-const kindLabels = { local_owner: "本机身份", member: "注册成员", guest_ai: "来客北辰", native_software: "个人设备软件", host_framework: "本机北辰" };
+const kindLabels = { local_owner: "本机身份", member: "注册成员", guest_ai: "访客的北辰中枢（AI）", native_software: "个人设备软件", host_framework: "本机北辰中枢（AI）" };
 const featureLabels: Readonly<Record<string, string>> = {
   "project.read": "查看项目", "project.create": "新建项目", "project.create_session": "在项目中新建会话",
   "project.manage": "管理项目", "session.read": "查看会话", "session.create": "新建会话", "session.send": "发送及控制对话",
@@ -269,7 +269,7 @@ export function PermissionSettings({
   );
   const controls = (changed: boolean, onSave: () => void, onReset: () => void, label: string, disabled = false) => (
     <SettingsSaveStatus message={changed ? "修改尚未保存" : "没有待保存的修改"}>
-      {changed ? <button type="button" className="settings-button" disabled={locked} onClick={onReset}>放弃修改</button> : null}
+      {changed ? <button type="button" className="settings-button" disabled={locked} onClick={onReset}>放弃此处修改</button> : null}
       <button type="button" className="settings-button" disabled={locked || disabled || !changed} onClick={onSave}>
         <Save size={16} aria-hidden="true" />{label}
       </button>
@@ -295,7 +295,7 @@ export function PermissionSettings({
           {permissionModes.map((item) => <option key={item} value={item}>{permissionModeLabels[item]}</option>)}
         </select></SettingsField>
         {mode === "full" ? <p className="settings-status">{fullApprovalHostCommandNotice}</p> : null}
-        <details><summary>帮我审批 · 按风险处理</summary>
+        <details><summary>按风险辅助审批</summary>
           {reviewRiskLevels.map((level) => <SettingsField key={level} label={riskLabels[level]}>
             <select value={risk[level]} disabled={locked || subjectDirty || grantDirty}
               onChange={(event) => {
@@ -331,12 +331,12 @@ export function PermissionSettings({
           () => { setMode(snapshot.default_mode); setRules(snapshot.custom_rules);
             setRisk(snapshot.review_risk_rules ?? defaultReviewRisk); }, "保存默认审批")}
       </SettingsGroup>
-      <SettingsGroup title="注册主体权限">
+      <SettingsGroup title="成员、设备与助手权限">
         {snapshot.server_status !== "ready" ? <p className="settings-status" role="status">
           {snapshot.server_status === "not_configured" ? "本机服务器尚未登记" : "本机服务器名单暂不可读"}
         </p> : null}
-        <SettingsField label="注册主体"><select value={subject} disabled={locked || dirty} onChange={(event) => setSubject(event.currentTarget.value)}>
-          <option value="">选择注册主体</option>
+        <SettingsField label="授权对象"><select value={subject} disabled={locked || dirty} onChange={(event) => setSubject(event.currentTarget.value)}>
+          <option value="">选择授权对象</option>
           {snapshot.subjects.map((row) => <option value={row.subject_id} key={row.subject_id}>
             {row.display_name}（{kindLabels[row.kind]} · {row.core_admin ? "核心管理员" : row.status === "active" ? "有效" : row.status === "inactive" ? "未启用" : "资格未确认"}）
           </option>)}
@@ -353,8 +353,8 @@ export function PermissionSettings({
               <span>{permissionModeLabels[item]}</span>
             </label>)}
           </fieldset>
-          <fieldset className="llm-settings__choice-fieldset"><legend>可用渠道与模型</legend>
-            {models.size === 0 ? <p className="settings-status">暂无可用渠道模型</p> : null}
+          <fieldset className="llm-settings__choice-fieldset"><legend>可用的服务连接与模型</legend>
+            {models.size === 0 ? <p className="settings-status">暂无可授权的模型</p> : null}
             {[...models].map(([channel, options]) => <fieldset className="llm-settings__choice-fieldset" key={channel}>
               <legend>{channel}</legend>
               <label className="llm-settings__choice"><input type="checkbox" checked={options.every((option) => ceiling.model_refs.includes(option.ref))}
@@ -362,7 +362,7 @@ export function PermissionSettings({
                   const refs = options.map((option) => option.ref);
                   setCeiling({ ...ceiling, model_refs: event.currentTarget.checked ? [...new Set([...ceiling.model_refs, ...refs])]
                     : ceiling.model_refs.filter((ref) => !refs.includes(ref)) });
-                }} /><span>选择此渠道当前模型</span></label>
+                }} /><span>选择此连接下列出的模型</span></label>
               {checks(options.map((option) => option.ref), ceiling.model_refs, Object.fromEntries(options.map((option) => [option.ref, option.display_name])),
                 (value, checked) => setCeiling({ ...ceiling, model_refs: toggled(ceiling.model_refs, value, checked) }))}
             </fieldset>)}
@@ -374,11 +374,11 @@ export function PermissionSettings({
               (value, checked) => setCeiling({ ...ceiling, tool_refs: toggled(ceiling.tool_refs, value, checked) }))}
           </details>
           {controls(subjectDirty, () => { if (snapshot.subject) save({ kind: "subject", subject_id: subject,
-            expected_revision: snapshot.subject.revision, ceiling }); }, () => setCeiling(snapshot.subject?.ceiling ?? null), "保存主体权限")}
+            expected_revision: snapshot.subject.revision, ceiling }); }, () => setCeiling(snapshot.subject?.ceiling ?? null), "保存授权对象的权限")}
         </fieldset> : null}
       </SettingsGroup>
       <SettingsGroup title="项目与会话授权">
-        <SettingsField label="授权对象"><select value={targetValue} disabled={locked || dirty || targetLoading}
+        <SettingsField label="授权范围"><select value={targetValue} disabled={locked || dirty || targetLoading}
           onChange={(event) => setTargetValue(event.currentTarget.value)}>
           <option value="">选择项目或会话</option>
           <optgroup label="项目">{projects.map((row) => <option key={row.project_id} value={`project:${row.project_id}`}>{row.title}</option>)}</optgroup>
@@ -391,7 +391,7 @@ export function PermissionSettings({
           {checks(target.conversation_id ? sessionRights : projectRights, grantRights, rightLabels,
             (value, checked) => setGrantRights(toggled(grantRights, value, checked)))}
           {controls(grantDirty, () => { if (snapshot.grant) save({ kind: "grant", expected_revision: snapshot.grant.revision,
-            subject_id: subject, target, rights: grantRights }); }, () => setGrantRights(snapshot.grant?.rights ?? []), "保存对象授权")}
+            subject_id: subject, target, rights: grantRights }); }, () => setGrantRights(snapshot.grant?.rights ?? []), "保存项目或会话授权")}
         </fieldset> : null}
       </SettingsGroup>
       {target !== null ? <SettingsGroup title={target.conversation_id === null ? "项目只读文件夹" : "会话额外文件夹"}

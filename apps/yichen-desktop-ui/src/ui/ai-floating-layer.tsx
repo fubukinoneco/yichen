@@ -297,7 +297,7 @@ function AiConversationSnapshot({ state }: Readonly<{ state: AiFloatingState }>)
   );
   return (
     <div className="ai-conversation-surface-host" data-open="true" data-presentation="embedded">
-      <aside className="ai-conversation-surface-panel" aria-label="已加载的北辰对话">
+      <aside className="ai-conversation-surface-panel" aria-label="已加载的北辰中枢（AI）对话">
         <div className="ai-conversation">
           <div className="ai-message-list">
             {conversationDisplayRows(state.messages).map((row) => {
@@ -324,7 +324,7 @@ function AiConversationSnapshot({ state }: Readonly<{ state: AiFloatingState }>)
         </div>
         <div className="conversation-module__composer ai-composer">
           <div className="conversation-module__composer-input">
-            <textarea aria-label="对话输入" placeholder="发消息给北辰" value={state.draft} disabled />
+            <textarea aria-label="对话输入" placeholder="发消息给北辰中枢（AI）" value={state.draft} disabled />
           </div>
           <div className="conversation-module__composer-toolbar" role="toolbar" aria-label="消息工具">
             <button type="button" className="conversation-module__composer-button" aria-label="添加附件" disabled>
@@ -1028,7 +1028,7 @@ function AiConversationLayer({
         <aside
           ref={panelRef}
           className="ai-conversation-surface-panel"
-          aria-label="北辰对话"
+          aria-label="北辰中枢（AI）对话"
           data-activity-kind={activityContext.projection.surface.kind}
           data-activity-id={activityContext.projection.surface.surface_id}
           data-authorized-object-count={
@@ -1205,7 +1205,7 @@ function AiConversationLayer({
               {state.historyLoading && (state.messages.length === 0 || state.historyRetryCode) ? (
                 <p className="ai-conversation-status" role="status">
                   {state.historyRetryCode === "beichen.conversation_history_busy"
-                    ? "北辰正在处理请求，稍后会自动加载对话。"
+                    ? "北辰中枢（AI）正在处理请求，稍后会自动加载对话。"
                     : state.historyRetryCode
                       ? `${conversationErrorText(state.historyRetryCode)}，正在重试。`
                       : "正在加载对话"}
@@ -1309,7 +1309,7 @@ function AiConversationLayer({
                           ? "请先确认或拒绝当前操作"
                           : state.pendingAttachments.length > 0
                             ? "可补充说明，或直接发送附件"
-                            : "发消息给北辰"
+                            : "发消息给北辰中枢（AI）"
                 }
                 value={state.draft}
                 disabled={
@@ -1341,7 +1341,7 @@ function AiConversationLayer({
                       ? "安全修复模式仅支持文字"
                       : richMediaEnabled
                         ? "添加附件"
-                        : "北辰富媒体能力尚未就绪"
+                        : "北辰中枢（AI）还不能处理多媒体消息"
                   }
                   aria-haspopup="menu"
                   aria-expanded={attachmentMenuOpen}
@@ -1427,7 +1427,7 @@ function AiConversationLayer({
                   repairMode
                     ? "安全修复模式仅支持文字"
                     : !richMediaEnabled
-                      ? "北辰语音能力尚未就绪"
+                      ? "北辰中枢（AI）的语音功能还没准备好"
                       : recordingVoice ? "停止录音并发送" : manualVoiceStatus.phase === "retained" ? "重试发送已录语音" : "单次语音"
                 }
                 data-recording={recordingVoice}
@@ -1808,11 +1808,11 @@ function conversationErrorText(code: string): string {
     case "beichen.not_running":
     case "beichen.not_ready":
     case "beichen.runtime_unavailable":
-      return "北辰服务尚未就绪";
+      return "北辰中枢（AI）还没准备好";
     case "beichen.request_timed_out":
-      return "等待北辰回复超时";
+      return "等待北辰中枢（AI）回复超时";
     case "beichen.agent_model_failed":
-      return "北辰模型调用失败（beichen.agent_model_failed）";
+      return "北辰中枢（AI）调用模型失败（beichen.agent_model_failed）";
     case "beichen.agent_tool_loop_stalled":
       return "重复活动无进展，已停止";
     case "beichen.voice_playback_failed":
@@ -1820,7 +1820,7 @@ function conversationErrorText(code: string): string {
     case "beichen.conversation_busy":
       return "上一条消息仍在处理中";
     case "beichen.conversation_queue_full":
-      return "北辰消息队列已满，请稍后再试";
+      return "北辰中枢（AI）的消息队列已满，请稍后再试";
     case "beichen.request_cancelled":
       return "已停止生成";
     case "beichen.conversation_history_unavailable":

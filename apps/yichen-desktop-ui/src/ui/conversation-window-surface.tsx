@@ -101,7 +101,7 @@ function NormalConversationWindowSurface(props: ConversationWindowSurfaceProps) 
     beichenHasSidebar={workspacePage.kind === "trusted_device" || (nativeEnabled && !aiConversation.repairMode)}
     beichenConversation={(conversationActive, parent) => workspacePage.kind === "trusted_device" ? renderEmbeddedSessions({
       active: conversationActive, authority: "framework", workspaceId, target: beichenSessionTarget,
-      name: "北辰", port: trustedDirectory, parent,
+      name: "北辰中枢（AI）", port: trustedDirectory, parent,
       renderSession: (summary, detailActive) => <>
         <NativeProjectionTarget active={detailActive} session={summary.session} observer={onProjectionTarget} runtime={remoteCapability} />
         <RemoteBeichenConversation runtime={remoteCapability} workspaceId={workspaceId} conversationId={summary.session.conversation_id}
@@ -141,7 +141,7 @@ function EmbeddedConversationSessions({
 }>) {
   const [localSelection, setLocalSelection] = useState<ConversationSessionRef | null>(null);
   const sources = useMemo<readonly UnifiedConversationSource[]>(() => [{
-    id: authority, authority, workspaceId, label: "北辰对话", port, targets: [{ target, name }],
+    id: authority, authority, workspaceId, label: "北辰中枢（AI）对话", port, targets: [{ target, name }],
   }], [authority, workspaceId, port, target, name]);
   return <UnifiedConversation active={active} fullPage={false} embedded sources={sources} parent={parent}
     selected={selected === undefined ? localSelection : selected} onSelect={onSelect ?? setLocalSelection}
@@ -198,29 +198,29 @@ function FullPageConversationWindowSurface({
     if (workspaceKind === "local_personal" || workspaceKind === "trusted_device") {
       const port = personalConversation.sessionDirectory?.(workspaceId);
       if (port) sources.push(readDirectory(personalConversation, workspaceId).then((directory) => ({
-        id: "personal", authority: "personal", workspaceId, label: "联网北辰", port,
+        id: "personal", authority: "personal", workspaceId, label: "个人工作区的北辰中枢（AI）", port,
         targets: directory.contacts.map((contact) => ({ target: { kind: "actor", actor_id: contact.actor_id }, name: contact.display_name, context: "联网" })),
       })));
     }
     if (workspaceKind === "trusted_device") sources.push(readFrameworkProfile(remoteCapability, workspaceId, false, null).then((profile) => profile.enabled ? ({
-      id: "framework", authority: "framework", workspaceId, label: "设备北辰", port: remoteConversationDirectory(remoteCapability, workspaceId, "framework"),
-      targets: [{ target: { kind: "beichen" }, name: profile.display_name ?? "北辰", context: "联网" }],
+      id: "framework", authority: "framework", workspaceId, label: "可信设备上的北辰中枢（AI）", port: remoteConversationDirectory(remoteCapability, workspaceId, "framework"),
+      targets: [{ target: { kind: "beichen" }, name: profile.display_name ?? "北辰中枢（AI）", context: "联网" }],
     }) : null));
     if (serverAvailable) sources.push(listAllConversationDirectory(workspaceId, remoteConversation).then((directory) => ({
-      id: "server", authority: "server", workspaceId, label: "服务器北辰", port: remoteConversationDirectory(remoteCapability, workspaceId, "server"),
+      id: "server", authority: "server", workspaceId, label: "服务器中的北辰中枢（AI）", port: remoteConversationDirectory(remoteCapability, workspaceId, "server"),
       targets: directory.members.filter((member) => !member.is_self && (member.role_id === "framework" || member.role_id === "guest_framework"))
         .map((member) => ({ target: { kind: "member", member_id: member.member_id }, name: member.display_name, context: "联网" })),
     })));
     void Promise.allSettled(sources).then((results) => {
       if (!current) return;
       setDiscovery({ scope, sources: results.flatMap((result) => result.status === "fulfilled" && result.value ? [result.value] : []),
-        error: results.some((result) => result.status === "rejected") ? "部分联网北辰暂不可用" : null });
+        error: results.some((result) => result.status === "rejected") ? "暂时无法读取部分北辰中枢（AI）的联系人信息" : null });
     });
     return () => { current = false; };
   }, [active, scope, workspaceId, workspaceKind, serverAvailable, personalConversation, remoteCapability, remoteConversation]);
 
   const sources = useMemo<readonly UnifiedConversationSource[]>(() => [
-    ...(nativeEnabled ? [{ id: "native", authority: "native" as const, workspaceId, label: "北辰对话", port: nativeConversationDirectory,
+    ...(nativeEnabled ? [{ id: "native", authority: "native" as const, workspaceId, label: "北辰中枢（AI）对话", port: nativeConversationDirectory,
       targets: [{ target: { kind: "beichen" as const }, name: aiConversation.state.assistantName, context: "本机" }] }] : []),
     ...(discovery?.scope === scope ? discovery.sources : []),
   ], [nativeEnabled, workspaceId, scope, discovery, aiConversation.state.assistantName]);
@@ -262,6 +262,7 @@ function FullPageConversationWindowSurface({
 
   if (nativeEnabled && aiConversation.repairMode) return renderNative(nativeProps, active);
   return <UnifiedConversation key={scope} active={active} fullPage={presentation === "full_page"} sources={sources}
+    localPersonalWorkspaceId={workspaceKind === "local_personal" ? workspaceId : undefined}
     mutationLedger={mutationLedgerFor(serverRuntimes, workspaceId)}
     sourceStatus={discovery?.scope === scope ? discovery.error ?? (sources.length === 0 ? "没有可用的 AI 对话来源" : undefined) : "正在读取对话来源"}
     selected={selected} onSelect={(ref) => {

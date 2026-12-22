@@ -48,7 +48,7 @@ const emptyDirectory: Directory = { sessions: [], cursor: null, loading: true, e
 
 export function UnifiedConversation({
   active, fullPage, embedded = false, sources, sourceStatus, selected, onSelect, directoryEpoch, nativeDirectoryReady = false,
-  parent, mutationLedger, renderSession, renderBrowser, renderFiles, renderShared,
+  parent, mutationLedger, renderSession, renderBrowser, renderFiles, renderShared, localPersonalWorkspaceId,
 }: Readonly<{
   active: boolean;
   fullPage: boolean;
@@ -65,6 +65,7 @@ export function UnifiedConversation({
   renderBrowser?: ((session: ConversationSessionRef, active: boolean) => ReactNode) | undefined;
   renderFiles?: ((session: ConversationSessionRef, active: boolean) => ReactNode) | undefined;
   renderShared?: ((active: boolean, parent: ConversationSidebarParent) => ReactNode) | undefined;
+  localPersonalWorkspaceId?: string | undefined;
 }>) {
   const root = useRef<HTMLElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -76,6 +77,10 @@ export function UnifiedConversation({
   const [shared, setShared] = useState(false);
   const [query, setQuery] = useState("");
   const nav = useRef<HTMLElement>(null);
+  const main = useRef<HTMLElement>(null);
+  const inspectorTrigger = useRef<HTMLButtonElement>(null);
+  const inspectorClose = useRef<HTMLButtonElement>(null);
+  const restoreInspectorFocus = useRef(false);
   const detailBack = useRef<HTMLButtonElement>(null);
   const focusTarget = useRef<"list" | "detail" | null>(null);
   const inspector = useConversationInspector(root, fullPage || embedded, 256 + 420, 1000,
@@ -242,6 +247,30 @@ export function UnifiedConversation({
   const showDetail = split || (detail && (!embedded || summary !== null));
   const DetailPanel = embedded ? "div" : "main";
   const showInspector = fullPage && inspector.open && showDetail;
+  const compactPersonalInspector = active && !shared && showInspector && inspector.compact && localPersonalWorkspaceId !== undefined &&
+    summary?.session.authority === "personal" && summary.session.source_workspace_id === localPersonalWorkspaceId;
+  useLayoutEffect(() => {
+    const panel = main.current;
+    if (panel === null) return;
+    const doc = panel.ownerDocument;
+    if (compactPersonalInspector) {
+      if (panel.contains(doc.activeElement)) inspectorClose.current?.focus({ preventScroll: true });
+      panel.inert = true;
+      return () => { panel.inert = false; };
+    }
+    if (!showInspector && restoreInspectorFocus.current) {
+      restoreInspectorFocus.current = false;
+      if (active && (doc.activeElement === doc.body || root.current?.contains(doc.activeElement))) {
+        inspectorTrigger.current?.focus({ preventScroll: true });
+      }
+    }
+  }, [active, compactPersonalInspector, showInspector]);
+
+  function closeInspector() {
+    restoreInspectorFocus.current = compactPersonalInspector;
+    inspector.close();
+  }
+
   const back = !split ? <button ref={detailBack} type="button" className="unified-conversation__back"
     onClick={() => { focusTarget.current = "list"; setDetail(false); }}><ArrowLeft size={16} aria-hidden="true" />返回会话列表</button> : null;
   const search = query.trim().toLocaleLowerCase();
@@ -254,8 +283,18 @@ export function UnifiedConversation({
 
   return <section ref={root} className="unified-conversation" data-full={fullPage} data-embedded={embedded ? "true" : undefined} data-detail={showDetail}
     data-compact={inspector.compact} data-split={split} data-inspector={showInspector}
-    style={{ "--unified-right-width": `${inspector.width}px` } as CSSProperties} aria-label="AI 对话">
-    <nav ref={nav} className="unified-conversation__nav" aria-label="北辰会话列表">
+    style={{ "--unified-right-width": `${inspector.width}px` } as CSSProperties} aria-label="AI 对话"
+    onKeyDown={compactPersonalInspector ? (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 ||
+        !(event.target instanceof Element)) return;
+      const aside = event.target.closest(".unified-conversation__inspector");
+      if (aside?.parentElement !== event.currentTarget ||
+        aside.querySelector('dialog[open], [role="dialog"][aria-modal="true"], [role="menu"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeInspector();
+    } : undefined}>
+    <nav ref={nav} className="unified-conversation__nav" aria-label="北辰中枢（AI）会话列表">
       <ConversationSidebarHeader title={directoryState === "closed" ? "已关闭会话" : "会话"} parent={parent}
         subtitle={embedded ? sources[0]?.targets[0]?.name : undefined}>
         <ConversationContactActions>{(close) => <>
@@ -324,10 +363,10 @@ export function UnifiedConversation({
         })}
       </div>
     </nav>
-    <DetailPanel className="unified-conversation__main">
+    <DetailPanel ref={(element: HTMLElement | null) => { main.current = element; }} className="unified-conversation__main">
       {embedded ? <header className="unified-conversation__bar unified-conversation__session-header">
         <div className="unified-conversation__leading">{back}<div className="unified-conversation__heading"><h2 title={summary?.title}>
-          {summary?.title ?? "北辰会话"}
+          {summary?.title ?? "北辰中枢（AI）会话"}
         </h2></div></div>
       </header> :
         <header className="unified-conversation__bar">
@@ -338,14 +377,15 @@ export function UnifiedConversation({
         <div className="unified-conversation__actions">
           {selectedSource && summary && summary.capabilities.rename && <button type="button" disabled={pending !== null} onClick={() => openModal({ kind: "rename", source: selectedSource, target: summary.target, summary })}>重命名</button>}
           {selectedSource && summary && summary.capabilities.close && <button type="button" disabled={pending !== null} title="关闭会话" aria-label="关闭会话" onClick={() => openModal({ kind: "close", source: selectedSource, target: summary.target, summary })}><Archive size={16} /></button>}
-          {fullPage && <button type="button" title="会话侧栏" aria-label="会话侧栏" aria-pressed={inspector.open} onClick={inspector.toggle}><PanelRight size={17} /></button>}
+          {fullPage && <button ref={inspectorTrigger} type="button" title="会话侧栏" aria-label="会话侧栏" aria-pressed={inspector.open} onClick={inspector.toggle}><PanelRight size={17} /></button>}
         </div>
       </header>}
       <div className="unified-conversation__body">
         {summary && (!embedded || (active && showDetail)) ? renderSession(summary, active && showDetail) : <p className="unified-conversation__empty">选择一个会话</p>}
       </div>
     </DetailPanel>
-    {fullPage ? <ConversationInspector root={root} layout={inspector} visible={showInspector} render={(view) =>
+    {fullPage ? <ConversationInspector root={root} layout={compactPersonalInspector ? { ...inspector, close: closeInspector } : inspector}
+      closeButtonRef={compactPersonalInspector ? inspectorClose : undefined} visible={showInspector} render={(view) =>
       view === "info" ? <>
         <section><h3>会话信息</h3>{summary ? <dl><dt>名称</dt><dd>{summary.title}</dd><dt>状态</dt><dd>{summary.state === "closed" ? "已关闭" : "打开"}</dd></dl> : <p>未选择会话</p>}</section>
         {active && <section><h3>工作台活动 · 全局</h3><WorkbenchAgentsPanel compact /></section>}

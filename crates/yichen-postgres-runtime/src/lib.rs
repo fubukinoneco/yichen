@@ -30,7 +30,7 @@ pub use migration::{
     MigrationStatus,
 };
 pub use process::{
-    PostgresHealth, PostgresMaintenanceOutcome, PostgresProcessManager, PostgresStartOutcome,
+    PostgresHealth, PostgresInstanceGeneration, PostgresMaintenanceOutcome, PostgresProcessManager, PostgresStartOutcome,
     PostgresStopOutcome,
 };
 pub use resource::PostgresResourceSampler;

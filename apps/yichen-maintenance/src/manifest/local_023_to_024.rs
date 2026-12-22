@@ -219,4 +219,4 @@ fn only_reviewed_database_advances(old: &MaintenanceSupport, new: &MaintenanceSu
 }
 
 #[cfg(all(test, windows))]
-mod tests;
+pub(super) mod tests;

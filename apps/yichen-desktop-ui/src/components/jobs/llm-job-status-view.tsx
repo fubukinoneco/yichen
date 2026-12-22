@@ -102,7 +102,7 @@ export function LlmJobStatusView({
     if (routeResult.status === "fulfilled") {
       setWorkbenchDefaultRoute(routeResult.value);
     } else {
-      nextErrors.push("LLM 工作台默认模型读取失败");
+      nextErrors.push("对话工作台默认模型读取失败");
     }
     if (resourceResult.status === "fulfilled") {
       setResources(resourceResult.value);
@@ -338,10 +338,10 @@ function YiChenCompactStatus({
   return (
     <section
       className="llm-job-status__section"
-      aria-label="易辰 LLM 工作台摘要"
+      aria-label="易辰 对话工作台摘要"
     >
       <header className="llm-job-status__section-header">
-        <h3>易辰 LLM 工作台</h3>
+        <h3>易辰 对话工作台</h3>
       </header>
       <div className="llm-workbench-summary">
         <span>记录 {loading ? "--" : jobs.length}</span>
@@ -394,10 +394,10 @@ function YiChenFullStatus({
       </section>
       <section
         className="llm-job-status__section"
-        aria-label="LLM 工作台默认模型"
+        aria-label="对话工作台默认模型"
       >
         <header className="llm-job-status__section-header">
-          <h3>LLM 工作台默认模型</h3>
+          <h3>对话工作台默认模型</h3>
         </header>
         {!loading && workbenchDefaultRoute === null ? (
           <p className="llm-job-status__empty">尚未取得工作台模型状态</p>

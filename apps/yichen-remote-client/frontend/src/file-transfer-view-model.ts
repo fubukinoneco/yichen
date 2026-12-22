@@ -1,4 +1,5 @@
 import type { LocalFileListPage, LocalFilePublishedEntry, TransferTaskStatus, UnifiedTransferIdentity } from "../../../../.tmp/yichen-contracts/index.js";
+import { mergeTransferPage, transferProjectionKey } from "../../../yichen-desktop-ui/src/platform/transfer-projection.js";
 
 export function publishedEntryKey(entry: LocalFilePublishedEntry): string {
   return entry.selector.kind === "root" ? `root:${entry.selector.root_id}:${entry.selector.security_generation}`
@@ -11,16 +12,11 @@ export function appendDirectoryPage(previous: LocalFileListPage, next: LocalFile
 }
 
 export function transferRowKey(identity: UnifiedTransferIdentity): string {
-  return JSON.stringify([identity.protocol_version, identity.source_id, identity.transfer_id, identity.idempotency_key]);
+  return transferProjectionKey(identity);
 }
 
 export function appendTransferRows(previous: readonly TransferTaskStatus[], next: readonly TransferTaskStatus[]): TransferTaskStatus[] {
-  const rows = new Map(previous.map((task) => [transferRowKey(task.identity), task]));
-  for (const task of next) {
-    const key = transferRowKey(task.identity), old = rows.get(key);
-    if (!old || task.revision >= old.revision) rows.set(key, task);
-  }
-  return [...rows.values()];
+  return mergeTransferPage(previous, next, true);
 }
 
 export function fileSize(bytes: number | null): string {

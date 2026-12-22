@@ -260,7 +260,8 @@ def _sign(stage: Path, raw: bytes, signer: Path, key: Path, public_key: Path) ->
 
 def prepare(candidate: Path, output: Path, evidence: Path, verifier: Path, *, root: Path = ROOT,
             signer: Path | None = None, key: Path | None = None, public_key: Path | None = None,
-            maintenance_gate_receipt: Path | None = None, notices_and_sources: Path | None = None) -> dict:
+            maintenance_gate_receipt: Path | None = None, notices_and_sources: Path | None = None,
+            public_source_readers: dict | None = None) -> dict:
     root = _local(root).resolve(strict=True)
     sign = any(value is not None for value in (signer, key, public_key))
     if sign and any(value is None for value in (signer, key, public_key)):
@@ -296,6 +297,9 @@ def prepare(candidate: Path, output: Path, evidence: Path, verifier: Path, *, ro
                     maintenance_gate_receipt, candidate, sealed=(manifest, index["target"]["manifest_sha256"]), root=root)
             elif maintenance_gate_receipt is not None:
                 raise ValueError("release.maintenance_gate_internal_v2_candidate_required")
+            if public_source_readers is not None or (sign and archive.rolling_successor(manifest)):
+                archive.public_reader_digests(root, candidate, manifest, index["target"]["manifest_sha256"], public_source_readers)
+                report["source_readers"] = public_source_readers
             needed = report["payload_size_bytes"] + len(raw_manifest) + size + (MAX_SIGNATURE_BYTES if sign else 0)
             if shutil.disk_usage(output.parent).free < needed:
                 raise ValueError("release.delta_insufficient_output_space")
@@ -341,9 +345,15 @@ def main() -> None:
     parser.add_argument("--secret-key", type=Path)
     parser.add_argument("--public-key", type=Path, help="Minisign public-key file matching the update channel; required when signing.")
     parser.add_argument("--maintenance-gate-receipt", type=Path, help="Required when preparing an internal candidate.")
+    parser.add_argument("--public-source-readers", type=Path, help="Original reader receipt for this sealed successor.")
+    parser.add_argument("--public-source-readers-sha256", help="Reviewed digest of --public-source-readers.")
     args = parser.parse_args()
     required = (args.output, args.evidence, args.verifier)
-    if args.plan and any(value is not None for value in (*required, args.minisign, args.secret_key, args.public_key, args.maintenance_gate_receipt)):
+    if bool(args.public_source_readers) != bool(args.public_source_readers_sha256):
+        parser.error("source reader receipt and its digest must be provided together")
+    readers = ({"path": str(args.public_source_readers), "sha256": args.public_source_readers_sha256}
+               if args.public_source_readers is not None else None)
+    if args.plan and any(value is not None for value in (*required, args.minisign, args.secret_key, args.public_key, args.maintenance_gate_receipt, readers)):
         parser.error("--plan cannot be combined with output, verification, or signing arguments")
     if not args.plan and any(value is None for value in required):
         parser.error("preparation requires --output, --evidence, and --verifier")
@@ -354,7 +364,8 @@ def main() -> None:
                       online_source_manifest=args.online_source_manifest) if args.plan else prepare(
             args.candidate, args.output, args.evidence, args.verifier,
             signer=args.minisign, key=args.secret_key, public_key=args.public_key,
-            maintenance_gate_receipt=args.maintenance_gate_receipt, notices_and_sources=args.notices_and_sources)
+            maintenance_gate_receipt=args.maintenance_gate_receipt, notices_and_sources=args.notices_and_sources,
+            public_source_readers=readers)
     except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
         parser.exit(2, f"{error}\n")
     print(json.dumps(result, indent=2, ensure_ascii=True))

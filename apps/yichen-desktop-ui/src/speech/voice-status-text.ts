@@ -13,7 +13,7 @@ export function automaticVoicePhaseText(phase: AutomaticVoiceStatus["phase"], du
 }
 
 export function voiceStatusText(code: string): string {
-  if (code === "speech.stt_unavailable") return "当前北辰 STT 未启用或不可用，请先检查语音识别模型设置。";
+  if (code === "speech.stt_unavailable") return "北辰中枢（AI）的语音识别（STT）未开启或当前无法使用，请先检查语音识别模型设置。";
   if (code === "speech.wake_platform_unsupported") return "当前系统不支持本机唤醒词，可选择连续语音。";
   if (code === "speech.wake_language_unavailable" || code === "speech.wake_engine_unavailable") return "没有可用的本机语言识别器，请检查系统语音语言或选择连续语音。";
   if (code === "speech.wake_lifecycle_unavailable") return "本机唤醒生命周期保护不可用，请选择连续语音。";

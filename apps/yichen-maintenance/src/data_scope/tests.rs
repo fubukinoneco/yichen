@@ -173,7 +173,7 @@ fn internal_identity_webview_cache_scope_only_omits_reviewed_live_members() {
     let target = fixture.0.join("backup");
     let profile = profile_root(&data);
     let target_profile = profile_root(&target);
-    fs::create_dir(&target).unwrap();
+    let private = tree::create_private_copy_target(&target).unwrap();
     for leaf in CACHE_PATHS {
         fs::create_dir_all(profile.join(leaf)).unwrap();
         fs::write(profile.join(leaf).join("opaque.bin"), b"disk cache").unwrap();
@@ -202,12 +202,12 @@ fn internal_identity_webview_cache_scope_only_omits_reviewed_live_members() {
     drop(denied);
     for member in [&cookie, &unknown] {
         let fence = DenyFixtureRead::new(member, false);
-        assert!(tree::copy_scoped_cold_data(&data, &target, scope).unwrap_err().contains("maintenance.file_unreadable"));
+        assert!(tree::copy_scoped_cold_data(&data, &target, &private, scope).unwrap_err().contains("maintenance.file_unreadable"));
         assert!(fs::read_dir(&target).unwrap().next().is_none());
         drop(fence);
     }
 
-    tree::copy_scoped_cold_data(&data, &target, scope).expect("exact source-only exclusions");
+    tree::copy_scoped_cold_data(&data, &target, &private, scope).expect("exact source-only exclusions");
     let relative = |leaf: &str| profile.join(leaf).strip_prefix(&data).unwrap().to_str().unwrap().replace('\\', "/");
     let (_, retained) = tree::live_data_inventory(&data, scope).unwrap();
     assert_eq!(retained.directories, CACHE_PATHS.map(relative));

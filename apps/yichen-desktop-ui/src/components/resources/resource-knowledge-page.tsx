@@ -76,9 +76,9 @@ const sourceResultLabels: Record<KnowledgeSourceResult["status"], string> = {
 const sourceKinds = ["local", "external"] as const;
 const taskPhase = (task: KnowledgeTask) =>
   task.beichen_phase === "waiting_for_confirmation"
-    ? "等待北辰确认"
+    ? "等待北辰中枢（AI）确认"
     : task.beichen_phase === "waiting_for_input"
-      ? "等待北辰输入"
+      ? "等待北辰中枢（AI）输入"
       : phases[task.phase];
 
 type KnowledgeTab = (typeof tabs)[number]["id"];
@@ -201,7 +201,7 @@ function TaskActivity({
                 </div>
                 {task.beichen_run_id && (
                   <div>
-                    北辰运行 <code>{task.beichen_run_id}</code>
+                    北辰中枢（AI）运行编号 <code>{task.beichen_run_id}</code>
                   </div>
                 )}
                 {task.source_results?.length ? (
@@ -435,7 +435,7 @@ export function ResourceKnowledgePage({
                       <span className="resource-knowledge__route">
                         <Unplug size={15} aria-hidden="true" />
                         {knowledgeDiagnostic(
-                          "北辰知识任务暂不可用。",
+                          "北辰中枢（AI）知识任务暂不可用。",
                           workspace.route.reason,
                         )}
                       </span>

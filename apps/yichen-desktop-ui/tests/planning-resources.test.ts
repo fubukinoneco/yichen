@@ -146,6 +146,11 @@ test("recurrence projection uses actual occurrence facts, not the template sched
     task_date: "2026-10-02",
     task_status: "completed",
   });
+  assert.deepEqual(
+    planningCalendarProjection([base, completedTask], null, [], true, "all"),
+    [completedTask],
+    "unavailable recurrence classification cannot advertise a template as a real event",
+  );
   assert.equal(
     planningCalendarProjection([completedTask], [], [], false, "all").length,
     0,

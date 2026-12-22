@@ -59,10 +59,8 @@ impl Selection {
                 return Err(UNPROVED.into());
             }
         }
-        let active = activation::read_active_record(installation)?;
-        if let Some((descriptor, _)) = &active {
-            if descriptor.data_root != context.data_root { return Err(UNPROVED.into()); }
-        } else {
+        let active = activation::read_active_record(installation, Some((&context.data_root, UNPROVED)))?;
+        if active.is_none() {
             if context.data_root != installation.join("data") { return Err(UNPROVED.into()); }
             activation::reject_unowned_slots(installation)?;
         }

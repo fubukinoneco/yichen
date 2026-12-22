@@ -18,15 +18,15 @@ export function beichenRuntimePhaseLabel(
 ): string {
   switch (phase) {
     case "identity_transition":
-      return "正在切换北辰身份作用域";
+      return "正在为当前登录身份加载北辰中枢设置…";
     case "preparing_generation":
       return "正在准备受保护的数据副本";
     case "starting_core":
-      return "北辰核心正在启动";
+      return "北辰中枢的核心功能正在启动";
     case "loading_normal":
-      return "北辰模块正在依次加载";
+      return "北辰中枢的模块正在依次加载";
     case "starting_repair":
-      return "正在启动安全修复模式";
+      return "正在启动北辰安全修复模式";
     case "stopping":
       return "北辰中枢正在停止";
     case "normal_ready":

@@ -34,6 +34,16 @@ export function standardTaskSourceErrorLabel(code: string | null): string {
 }
 
 export function standardTaskStateLabel(task: StandardTaskProjection): string {
+  if (task.state === "interrupted" && task.terminal === false &&
+      task.available_actions.length === 0 && task.owner_detail?.kind === "framework") {
+    const { job } = task.owner_detail;
+    if (job.state === "interrupted" && job.job_type.startsWith("xingshi.formal.") &&
+        job.steps.some(step => step.step_id === job.current_step_id &&
+          step.state === "interrupted" && step.operation.startsWith("xingshi.formal.") &&
+          step.replay_policy === "non_replayable")) {
+      return "模型回执待核对";
+    }
+  }
   const state =
     task.state === "terminal" && task.receipt !== null
       ? task.receipt.state
@@ -110,9 +120,9 @@ export function OriginalTaskProgress({
     progress.total_units == null ||
     progress.total_units <= 0
   ) {
-    return task.terminal === true ? (
+    return task.terminal === true || task.state === "interrupted" ? (
       <span className="system-job-status__progress-label">
-        {standardTaskStateLabel(task)}
+        {task.state === "interrupted" ? standardTaskStateText(task.state) : standardTaskStateLabel(task)}
       </span>
     ) : (
       <progress aria-label={`${task.title}，总量未知`} />

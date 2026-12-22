@@ -16,17 +16,17 @@ export function frameworkConversationError(
 ): string {
   if (cause instanceof DesktopRuntimeError) {
     const messages: Readonly<Record<string, string>> = {
-      "beichen.operation_busy": "北辰正在处理其他请求，请稍后重试",
-      "beichen.ordinary_request_slots_exhausted": "北辰仍有多条请求未确认，暂不能接收新请求。请先刷新查看已有结果，不要重复提交",
-      "beichen.not_running": "远端北辰尚未运行或尚未就绪",
-      "beichen.not_ready": "远端北辰正在初始化，请稍后重试",
-      "beichen.request_timed_out": "未及时收到北辰回执。请先刷新查看结果，避免重复提交",
-      "beichen.protocol_timed_out": "等待北辰连接响应超时。请先刷新查看状态，避免重复提交",
-      "beichen.protocol_disconnected": "远端北辰进程连接已断开",
+      "beichen.operation_busy": "北辰中枢（AI）正在处理其他请求，请稍后重试",
+      "beichen.ordinary_request_slots_exhausted": "北辰中枢（AI）仍有多条请求未确认，暂不能接收新请求。请先刷新查看已有结果，不要重复提交",
+      "beichen.not_running": "远端的北辰中枢（AI）尚未运行或尚未就绪",
+      "beichen.not_ready": "远端的北辰中枢（AI）正在初始化，请稍后重试",
+      "beichen.request_timed_out": "未及时收到北辰中枢（AI）的处理结果。请先刷新查看结果，避免重复提交",
+      "beichen.protocol_timed_out": "等待北辰中枢（AI）响应连接超时。请先刷新查看状态，避免重复提交",
+      "beichen.protocol_disconnected": "远端的北辰中枢（AI）进程连接已断开",
       "beichen.request_owner_mismatch": "身份已切换，请重新连接",
-      "beichen.request_cancelled": "本次北辰请求已取消",
-      "beichen.state_unavailable": "远端北辰状态暂时不可用",
-      "beichen.conversation_history_busy": "北辰正在处理请求，状态将稍后更新",
+      "beichen.request_cancelled": "本次北辰中枢（AI）请求已取消",
+      "beichen.state_unavailable": "远端的北辰中枢（AI）状态暂时不可用",
+      "beichen.conversation_history_busy": "北辰中枢（AI）正在处理请求，状态将稍后更新",
       "personal.link_local_binding_not_ready":
         "设备已连接，渠道身份绑定尚未就绪",
       "personal.link_local_binding_unavailable": "无法读取设备渠道身份绑定",
@@ -249,7 +249,7 @@ export function readFrameworkRuns(
     }) ||
     new Set(value.map((run) => run.run_id)).size !== value.length
   ) {
-    throw new Error("远端北辰返回的请求状态无效。");
+    throw new Error("远端的北辰中枢（AI）返回的请求状态无效。");
   }
   return value as ReadonlyArray<FrameworkRun>;
 }
@@ -274,7 +274,7 @@ export function readFrameworkRunPageFields(
         !requestIds.every(isNonemptyString) ||
         new Set(requestIds).size !== requestIds.length))
   )
-    throw new Error("远端北辰返回的请求状态分页无效。");
+    throw new Error("远端的北辰中枢（AI）返回的请求状态分页无效。");
   return {
     ...(runs === undefined ? {} : { framework_runs: runs }),
     ...(cursor === undefined
@@ -307,14 +307,14 @@ export async function readFrameworkRunWindow<Page extends FrameworkRunPage>(
   let cursor = first.runs_next_cursor ?? null;
   const cursors = new Set<number>();
   while (cursor !== null && isCurrent()) {
-    if (cursors.has(cursor)) throw new Error("远端北辰的请求状态分页未推进。");
+    if (cursors.has(cursor)) throw new Error("远端的北辰中枢（AI）的请求状态分页未推进。");
     cursors.add(cursor);
     const page = await load(cursor, first.run_request_ids);
     if (!isCurrent()) return null;
     if (page.framework_state_error !== undefined)
       return { runs: undefined, stateError: page.framework_state_error };
     if (page.framework_runs === undefined)
-      throw new Error("远端北辰的请求状态续页无效。");
+      throw new Error("远端的北辰中枢（AI）的请求状态续页无效。");
     for (const run of page.framework_runs) runs.set(run.run_id, run);
     cursor = page.runs_next_cursor ?? null;
   }
@@ -412,10 +412,10 @@ async function readFrameworkMessagePage(
       (Number.isSafeInteger(data.next_cursor) && Number(data.next_cursor) > 0)
     )
   )
-    throw new Error("远端北辰返回的消息记录无效。");
+    throw new Error("远端的北辰中枢（AI）返回的消息记录无效。");
   const messages = data.messages as FrameworkMessage[];
   if (new Set(messages.map(frameworkMessageKey)).size !== messages.length)
-    throw new Error("远端北辰返回了重复的消息记录。");
+    throw new Error("远端的北辰中枢（AI）返回了重复的消息记录。");
   return {
     messages,
     next_cursor: data.next_cursor as number | null,
@@ -500,7 +500,7 @@ async function mutateFrameworkRun(
     result.data.accepted !== true ||
     result.data.run_id !== run.run_id
   )
-    throw new Error("远端北辰返回的交互结果无效。");
+    throw new Error("远端的北辰中枢（AI）返回的交互结果无效。");
   lease.clear();
 }
 

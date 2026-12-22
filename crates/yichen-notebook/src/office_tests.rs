@@ -1,4 +1,13 @@
 impl Fixture {
+    fn inspect_legacy(&self) -> Result<()> {
+        self.store.inspect_guarded(
+            &self.scope,
+            &migration::tests::LocalFiles::unlimited(),
+            || Ok(()),
+            || Ok(()),
+        )
+    }
+
     fn database_path(&self) -> PathBuf {
         self.root
             .join(&self.scope.owner_person_id)
@@ -456,22 +465,22 @@ fn office_unacknowledged_admission_rolls_back_record_receipt_and_draft_clear_tog
 }
 
 #[test]
-fn v1_to_v2_migration_preserves_nonempty_payload_and_receipt_bytes() {
+fn v1_to_v3_migration_preserves_nonempty_payload_and_receipt_bytes() {
     let fixture = Fixture::new();
     let (legacy, bytes) = fixture.seed_v1();
-    fixture.store.inspect(&fixture.scope).unwrap();
+    fixture.inspect_legacy().unwrap();
     let connection = Connection::open(fixture.database_path()).unwrap();
     assert_eq!(
         connection
             .query_row("SELECT version FROM owner", [], |row| row.get::<_, u16>(0))
             .unwrap(),
-        2
+        3
     );
     for (query, expected) in [
-        "SELECT payload FROM documents",
-        "SELECT payload FROM templates",
-        "SELECT result FROM operations",
-        "SELECT payload FROM checkpoints",
+        "SELECT payload FROM documents_v3",
+        "SELECT payload FROM templates_v3",
+        "SELECT result FROM operations_v3",
+        "SELECT payload FROM checkpoints_v3",
     ]
     .into_iter()
     .zip(bytes)
@@ -485,12 +494,9 @@ fn v1_to_v2_migration_preserves_nonempty_payload_and_receipt_bytes() {
     }
     assert!(
         connection
-            .query_row("SELECT recovery_intent FROM checkpoints", [], |row| row
-                .get::<_, Option<
-                String,
-            >>(
-                0
-            ))
+            .query_row("SELECT recovery_intent FROM checkpoints_v3", [], |row| {
+                row.get::<_, Option<String>>(0)
+            })
             .unwrap()
             .is_none()
     );
@@ -535,7 +541,122 @@ fn v1_to_v2_migration_preserves_nonempty_payload_and_receipt_bytes() {
 }
 
 #[test]
-fn failed_v1_migration_rolls_back_schema_and_version_and_can_retry() {
+fn migrated_packed_office_receipt_can_confirm_original_v2_recovery_intent() {
+    let fixture = Fixture::new();
+    fixture.seed_v1();
+    let mut request = fixture.office_request("deck", "legacy-office-save", None);
+    request.document["nativeDocument"]["model"]["pages"][0]["notes"] =
+        json!("Notes:".repeat(14_000));
+    request.draft_id = Some("office-draft".into());
+    request.draft_generation = Some(2);
+    let checkpoint = office_checkpoint(&fixture, &request, 2);
+    let intent = checkpoint.recovery_intent.unwrap();
+    let raw_intent = format!("\n{}  ", serde_json::to_string(&intent).unwrap());
+    let mut saved = request.document.clone();
+    saved["revision"] = json!(1);
+    let date = "2026-12-20T06:00:00.000Z";
+    saved["updatedAt"] = json!(date);
+    let old_operation = json!({"document":saved,"receipt":{"operation_id":request.operation_id,
+        "document_id":request.document_id,"revision":1,"updated_at":date}});
+    let db = Connection::open(fixture.database_path()).unwrap();
+    db.execute_batch(
+        "ALTER TABLE checkpoints ADD COLUMN recovery_intent TEXT; UPDATE owner SET version=2;",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO documents VALUES(?1,?2,'deck',1,?3,?4)",
+        params![
+            request.document_id,
+            saved["title"].as_str(),
+            date,
+            saved.to_string()
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO operations VALUES(?1,?2,?3)",
+        params![
+            request.operation_id,
+            commit_fingerprint(&request).unwrap(),
+            old_operation.to_string()
+        ],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO checkpoints VALUES(?1,?2,?3,1,NULL,2,?4,?5)",
+        params![
+            checkpoint.draft_id,
+            checkpoint.instance_id,
+            request.document_id,
+            request.document.to_string(),
+            raw_intent
+        ],
+    )
+    .unwrap();
+    drop(db);
+
+    fixture.inspect_legacy().unwrap();
+    let actual = fixture
+        .store
+        .checkpoints(&fixture.scope, "office-instance")
+        .unwrap();
+    assert_eq!(
+        actual[0].recovery_intent.as_ref().unwrap().document,
+        intent.document
+    );
+    let db = Connection::open(fixture.database_path()).unwrap();
+    assert_eq!(
+        db.query_row(
+            "SELECT recovery_intent FROM checkpoints_v3 WHERE draft_id='office-draft'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        raw_intent
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT typeof(result) FROM operations_v3 WHERE id='legacy-office-save'",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "blob"
+    );
+    drop(db);
+    request.scope_token.auth_epoch = "after-reauth".into();
+    let replay = fixture
+        .store
+        .commit(&fixture.scope, request.clone(), 99)
+        .unwrap();
+    assert_eq!(serde_json::to_value(replay).unwrap(), old_operation);
+    let clear = NotebookCheckpointClearRequest {
+        scope_token: request.scope_token,
+        operation_id: request.operation_id,
+        instance_id: "office-instance".into(),
+        draft_id: "office-draft".into(),
+        document_id: request.document_id,
+        expected_checkpoint_revision: 1,
+        through_generation: 2,
+    };
+    assert!(
+        fixture
+            .store
+            .checkpoint_clear_guarded(&fixture.scope, clear, || Ok(()))
+            .unwrap()
+            .cleared
+    );
+    assert!(
+        fixture
+            .store
+            .checkpoints(&fixture.scope, "office-instance")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn unexpected_legacy_trigger_blocks_upgrade_without_writes_and_can_retry_after_review() {
     let fixture = Fixture::new();
     fixture.seed_v1();
     let connection = Connection::open(fixture.database_path()).unwrap();
@@ -543,8 +664,8 @@ fn failed_v1_migration_rolls_back_schema_and_version_and_can_retry() {
     drop(connection);
     let before = fs::read(fixture.database_path()).unwrap();
     assert_eq!(
-        fixture.store.inspect(&fixture.scope).unwrap_err().code,
-        "notebook.storage_unavailable"
+        fixture.inspect_legacy().unwrap_err().code,
+        "notebook.store_corrupt"
     );
     assert_eq!(fs::read(fixture.database_path()).unwrap(), before);
     let connection = Connection::open(fixture.database_path()).unwrap();
@@ -559,7 +680,7 @@ fn failed_v1_migration_rolls_back_schema_and_version_and_can_retry() {
         .execute_batch("DROP TRIGGER fail_upgrade;")
         .unwrap();
     drop(connection);
-    fixture.store.inspect(&fixture.scope).unwrap();
+    fixture.inspect_legacy().unwrap();
     assert!(
         fixture
             .store
@@ -588,7 +709,7 @@ fn unknown_native_version_blocks_v1_upgrade_without_ddl_or_file_changes() {
     drop(connection);
     let before = fs::read(fixture.database_path()).unwrap();
     assert_eq!(
-        fixture.store.inspect(&fixture.scope).unwrap_err().code,
+        fixture.inspect_legacy().unwrap_err().code,
         "notebook.office_version_unsupported"
     );
     assert_eq!(fs::read(fixture.database_path()).unwrap(), before);
@@ -601,7 +722,7 @@ fn unknown_native_version_blocks_v1_upgrade_without_ddl_or_file_changes() {
 }
 
 #[test]
-fn future_v2_target_is_not_overwritten_or_removed_by_commit_checkpoint_or_clear() {
+fn future_office_target_is_not_overwritten_or_removed_by_commit_checkpoint_or_clear() {
     let fixture = Fixture::new();
     let mut save = fixture.office_request("workbook", "known-create", None);
     fixture
@@ -625,7 +746,7 @@ fn future_v2_target_is_not_overwritten_or_removed_by_commit_checkpoint_or_clear(
     let unknown = serde_json::to_string(&unknown).unwrap();
     let connection = Connection::open(fixture.database_path()).unwrap();
     connection
-        .execute("UPDATE documents SET payload=?1", [&unknown])
+        .execute("UPDATE documents_v3 SET payload=?1", [&unknown])
         .unwrap();
     drop(connection);
     save.operation_id = "must-not-overwrite".into();
@@ -678,21 +799,21 @@ fn future_v2_target_is_not_overwritten_or_removed_by_commit_checkpoint_or_clear(
     let connection = Connection::open(fixture.database_path()).unwrap();
     assert_eq!(
         connection
-            .query_row("SELECT payload FROM documents", [], |row| row
+            .query_row("SELECT payload FROM documents_v3", [], |row| row
                 .get::<_, String>(0))
             .unwrap(),
         unknown
     );
     assert_eq!(
         connection
-            .query_row("SELECT count(*) FROM checkpoints", [], |row| row
+            .query_row("SELECT count(*) FROM checkpoints_v3", [], |row| row
                 .get::<_, u32>(0))
             .unwrap(),
         1
     );
     assert_eq!(
         connection
-            .query_row("SELECT count(*) FROM operations", [], |row| row
+            .query_row("SELECT count(*) FROM operations_v3", [], |row| row
                 .get::<_, u32>(0))
             .unwrap(),
         1
@@ -970,7 +1091,7 @@ fn replay_rejects_future_receipt_body_and_inconsistent_receipt_identity() {
         let bytes = serde_json::to_string(&corrupted).unwrap();
         let connection = Connection::open(fixture.database_path()).unwrap();
         connection
-            .execute("UPDATE operations SET result=?1", [&bytes])
+            .execute("UPDATE operations_v3 SET result=?1", [&bytes])
             .unwrap();
         drop(connection);
         let expected = if future_body {
@@ -1005,7 +1126,7 @@ fn replay_rejects_future_receipt_body_and_inconsistent_receipt_identity() {
         let connection = Connection::open(fixture.database_path()).unwrap();
         assert_eq!(
             connection
-                .query_row("SELECT result FROM operations", [], |row| row
+                .query_row("SELECT result FROM operations_v3", [], |row| row
                     .get::<_, String>(0))
                 .unwrap(),
             bytes
@@ -1061,7 +1182,7 @@ fn automatic_cleanup_requires_the_original_request_and_preserves_unknown_recover
     let bytes = serde_json::to_string(&future_intent).unwrap();
     let connection = Connection::open(fixture.database_path()).unwrap();
     connection
-        .execute("UPDATE checkpoints SET recovery_intent=?1", [&bytes])
+        .execute("UPDATE checkpoints_v3 SET recovery_intent=?1", [&bytes])
         .unwrap();
     drop(connection);
     assert_eq!(
@@ -1096,16 +1217,15 @@ fn automatic_cleanup_requires_the_original_request_and_preserves_unknown_recover
     let connection = Connection::open(fixture.database_path()).unwrap();
     assert_eq!(
         connection
-            .query_row("SELECT recovery_intent FROM checkpoints", [], |row| row
-                .get::<_, String>(
-                0
-            ))
+            .query_row("SELECT recovery_intent FROM checkpoints_v3", [], |row| {
+                row.get::<_, String>(0)
+            })
             .unwrap(),
         bytes
     );
     assert_eq!(
         connection
-            .query_row("SELECT count(*) FROM operations", [], |row| row
+            .query_row("SELECT count(*) FROM operations_v3", [], |row| row
                 .get::<_, u32>(0))
             .unwrap(),
         1

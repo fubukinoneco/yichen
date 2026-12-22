@@ -565,8 +565,8 @@
   gap: 8px;
   flex: none;
   background: #f0f3ee;
-  color: #71806e;
-  font-size: 11px;
+  color: #536779;
+  font-size: var(--ui-label-size);
   border-bottom: 1px solid #e2e7df;
 }
 .notebook-view .flow-breadcrumb {
@@ -576,12 +576,27 @@
   min-width: 0;
 }
 .notebook-view .flow-breadcrumb > button {
+  flex: none;
   padding: 0;
-  color: #71806e;
+  color: #45596c;
   white-space: nowrap;
 }
+.notebook-view .flow-breadcrumb > button:not(.icon-button),
+.notebook-view .zoom-controls > button:not(.icon-button) {
+  min-height: var(--ui-tool-size);
+  padding-inline: 6px;
+  border-radius: var(--radius-control);
+}
+.notebook-view :is(.flow-breadcrumb, .zoom-controls) > button:enabled:hover {
+  background: #ebf1f6;
+}
+.notebook-view :is(.flow-breadcrumb, .zoom-controls) > button:focus-visible {
+  outline-offset: -2px;
+}
 .notebook-view .flow-breadcrumb > button.active {
-  color: #51674f;
+  background: #e5f0fc;
+  color: #235f96;
+  font-weight: 600;
 }
 .notebook-view .leaf-label {
   max-width: 250px;
@@ -590,7 +605,7 @@
   text-overflow: ellipsis;
 }
 .notebook-view .quiet-tag {
-  font-size: 9px;
+  font-size: var(--ui-meta-size);
   padding: 0 5px;
   border: 1px solid #cbd8c6;
   border-radius: 3px;
@@ -598,7 +613,7 @@
 }
 .notebook-view .page-total {
   white-space: nowrap;
-  font-size: 10px;
+  font-size: var(--ui-meta-size);
 }
 .notebook-view .document-stage {
   flex: 1;
@@ -631,27 +646,33 @@
   background: #f9fbf7;
   border-top: 1px solid #d9e1d5;
   flex: none;
-  font-size: 10px;
+  font-size: var(--ui-meta-size);
+  font-variant-numeric: tabular-nums;
   color: #75826f;
   white-space: nowrap;
 }
-.notebook-view .document-footer .revision {
-  opacity: .6;
+.notebook-view .document-footer > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .notebook-view .zoom-controls {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 3px;
   margin-left: auto;
+  padding-inline-start: 6px;
+  border-inline-start: 1px solid var(--line);
 }
 .notebook-view .zoom-controls .icon-button {
-  width: 25px;
-  height: 26px;
+  width: var(--ui-tool-size);
+  height: var(--ui-tool-size);
 }
 .notebook-view .zoom-controls > button:not(.icon-button) {
-  font-size: 10px;
-  min-width: 40px;
-  padding: 1px 3px;
+  font-size: var(--ui-meta-size);
+  font-variant-numeric: tabular-nums;
+  min-width: 50px;
 }
 .notebook-view .find-bar {
   display: flex;
@@ -2005,26 +2026,9 @@
   .notebook-view .leaf-label {
     max-width: 140px;
   }
-  .notebook-view .page-total {
-    font-size: 9px;
-  }
   .notebook-view .document-stage {
     padding: 16px 12px 32px;
     scrollbar-gutter: auto;
-  }
-  .notebook-view .document-footer {
-    padding: 0 8px;
-    gap: 9px;
-    font-size: 9px;
-  }
-  .notebook-view .document-footer .revision {
-    display: none;
-  }
-  .notebook-view .zoom-controls {
-    gap: 0;
-  }
-  .notebook-view .zoom-controls .icon-button {
-    width: 22px;
   }
   .notebook-view .reading-document {
     padding: 23px 20px;

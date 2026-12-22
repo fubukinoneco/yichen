@@ -22,7 +22,7 @@ function fixture() {
   const runtime: NotebookHostRuntime = {
     native: { async invoke<T>(command: string, payload: unknown) {
       const input = payload as Record<string, unknown>;
-      if (command === "notebook.inspect") return { scope_token: { owner_person_id: "a".repeat(64), workspace_id: "b".repeat(32), auth_epoch: "epoch" }, store_version: 2, max_document_bytes: 32 * 1024 * 1024 } as T;
+      if (command === "notebook.inspect") return { scope_token: { owner_person_id: "a".repeat(64), workspace_id: "b".repeat(32), auth_epoch: "epoch" }, store_version: 3, max_document_bytes: 32 * 1024 * 1024 } as T;
       if (command === "notebook.list") return { documents: [{ id: document.id, title: document.title, kind: document.kind ?? 'paged', updated_at: document.updatedAt, revision: document.revision }], next_after_id: null } as T;
       if (command === "notebook.get") return structuredClone(document) as T;
       if (command === "notebook.templates_list" || command === "notebook.checkpoint_get") return [] as T;

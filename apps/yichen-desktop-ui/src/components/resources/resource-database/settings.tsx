@@ -84,7 +84,7 @@ function SliceCategories({
       aria-labelledby={titleId}
     >
       <div className="resource-index-profile__list-header">
-        <h3 id={titleId}>切片分类</h3>
+        <h3 id={titleId}>内容片段分类</h3>
         <span className="resource-index-profile__muted">
           {list.total} 个分类
         </span>
@@ -188,7 +188,7 @@ function SliceCategories({
                     onChange={(label) => changeCurrent({ label })}
                   />
                   <ProfileNumber
-                    label="单片最多字符（本分类）"
+                    label="本分类每段最多字符数"
                     value={current.max_slice_chars}
                     min={1}
                     max={Number.MAX_SAFE_INTEGER}
@@ -214,7 +214,7 @@ function SliceCategories({
                   onChange={(description) => changeCurrent({ description })}
                 />
                 <ProfileText
-                  label="阅读与切片"
+                  label="阅读与分段"
                   value={current.reading}
                   limit={profileLimits.guidance}
                   rows={4}
@@ -245,7 +245,7 @@ function SliceCategories({
         <RemoveProfileItem
           title="移除分类"
           name={removing.label || "未命名分类"}
-          message="保存后此分类不可用于新的切片，已发布的切片保留。"
+          message="保存后，新片段不能再使用此分类，已发布的片段仍会保留。"
           onDismiss={() => setRemoving(null)}
           onRemove={() => {
             const remaining = methods.filter(({ id }) => id !== removing.id);
@@ -280,7 +280,7 @@ export function DatabaseSettingsPage({
             <h3>任务参数</h3>
             <div className="resource-index-profile__parameters">
               <ProfileNumber
-                label="单片最多字符（全局）"
+                label="全局每段最多字符数"
                 value={value.max_slice_chars}
                 min={1}
                 max={Number.MAX_SAFE_INTEGER}

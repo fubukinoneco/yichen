@@ -36,8 +36,8 @@ export function BeichenExtensionSettings({ personId, assistantName, onRequestLea
       switching.current = false;
     }
   }
-  return <section className="beichen-extension-settings" aria-label="北辰中枢扩展">
-    <div className="settings-subtabs" role="tablist" aria-label="北辰中枢扩展页面">
+  return <section className="beichen-extension-settings" aria-label="北辰中枢：形象与语音唤醒">
+    <div className="settings-subtabs" role="tablist" aria-label="形象与语音唤醒设置页面">
       {extensionTabs.map(([next, label]) => <button key={next} id={`${id}-${next}`} type="button" role="tab"
         aria-controls={`${id}-panel`} aria-selected={page === next} onClick={() => void select(next)}>{label}</button>)}
     </div>
@@ -131,7 +131,7 @@ export function AutomaticVoiceSettings({ personId, assistantName }: Readonly<{ p
           <input type="checkbox" checked={draft.enabled} onChange={(event) => change({ enabled: event.currentTarget.checked })} />
           <span>启用自动语音唤醒</span>
         </label>
-        <SettingsField label="结束前静音时长（秒）">
+        <SettingsField label="安静多久后结束录音（秒）">
           <input type="number" min={1} max={60} step={1} value={draft.silenceSeconds}
             onChange={(event) => change({ silenceSeconds: Number(event.currentTarget.value) })} />
         </SettingsField>
@@ -168,7 +168,7 @@ export function AutomaticVoiceSettings({ personId, assistantName }: Readonly<{ p
             : dirty ? "有未保存的修改" : saved ? "设置已保存" : "无未保存的修改"}
         {...(sourceChanged ? { tone: "error" } : saved ? { tone: "success" } : {})}>
         <button type="button" className="settings-button" disabled={busy || !dirty && !sourceChanged} onClick={discard}>
-          <RotateCcw size={16} aria-hidden="true" />放弃修改
+          <RotateCcw size={16} aria-hidden="true" />放弃本页修改
         </button>
         <button type="button" className="settings-button" disabled={busy || !dirty || sourceChanged} onClick={() => void save()}>
           <Save size={16} aria-hidden="true" />{operation === "save" ? "正在保存" : "保存设置"}
@@ -183,7 +183,7 @@ export function AutomaticVoiceSettings({ personId, assistantName }: Readonly<{ p
           onClick={() => retryAutomaticVoice(personId)}><RefreshCw size={16} aria-hidden="true" /></button> : null}
       </div>
       <p className="settings-status">单次录音上限 16 分钟，分片提交。</p>
-      {status.limitReached ? <p role="status">已达到录音上限，已保全本次录音。</p> : null}
+      {status.limitReached ? <p role="status">已达到单次录音上限，本次录音已保留。</p> : null}
       {status.recordingRetained && status.phase === "failed" ? <p role="status">录音已保留，等待重试发送。关闭语音唤醒将清除这次录音。</p> : null}
       {status.code === null ? null : <p className="settings-status" data-tone="error" role="alert">{voiceStatusText(status.code)}</p>}
     </SettingsGroup>

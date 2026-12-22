@@ -717,6 +717,46 @@ test("publication grouping retains each ordered source row for media authorizati
   assert.equal(presented[0]!.contentComplete, true);
 });
 
+test("personal reattachment and renewed reply are not drafts owned by an older receipt", () => {
+  const image = content.parts[1]!;
+  assert.ok(image.kind === "attachment");
+  const reply = { message_id: "d".repeat(32), author_display_name: "fixture", body_text: "old" };
+  for (const kind of ["file", "image", "reply"]) {
+    const authority = new ConversationThreadAuthority();
+    const add = () => {
+      if (kind === "file") authority.addFiles([file]);
+      else if (kind === "image") authority.addAttachment(image.attachment);
+      else authority.setReplyingTo(reply);
+    };
+    authority.setDraft("new");
+    add();
+    const rendered = authority.snapshot();
+    assert.ok(authority.beginSend(rendered));
+    const old = authority.keyForSubmittedDraft("same");
+    authority.finishDraftAttempt(undefined);
+    if (kind === "file") authority.removeFile(file.file_ref.file_id);
+    else if (kind === "image") authority.removeAttachment(image.attachment.media_ref.media_id);
+    else authority.setReplyingTo(null);
+    add();
+    assert.equal(authority.beginSend(rendered), null);
+    const restored = authority.snapshot();
+    authority.reconcileDraft(old);
+    assert.equal(authority.snapshot(), restored);
+    assert.ok(authority.beginSend(restored));
+    const next = authority.keyForSubmittedDraft("same");
+    assert.notEqual(next, old);
+    authority.reconcileDraft(old);
+    assert.ok(authority.snapshot().sending);
+    authority.finishDraftAttempt(undefined);
+    assert.ok(authority.beginSend());
+    assert.equal(authority.keyForSubmittedDraft("same"), next);
+    authority.finishDraftAttempt(next);
+    assert.equal(authority.snapshot().draft, "");
+    assert.equal(authority.snapshot().attachments.length + authority.snapshot().files.length, 0);
+    assert.equal(authority.snapshot().replyingTo, null);
+  }
+});
+
 test("ordinary attachment drafts clear only after their accepted publication", () => {
   const image = content.parts[1]!;
   if (image.kind !== "attachment") throw new Error("fixture");

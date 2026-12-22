@@ -8,10 +8,16 @@ import { presentReaderTaskSubmission } from "./task-submission.js";
 
 export function ReadingTaskForm({ draft, onDraft, availability, busy, onGenerate, sources }: Pick<ResearchReaderViewProps, "availability" | "busy" | "onGenerate"> & { draft: GenerateSpec; sources: readonly SourceSnapshot[]; onDraft(draft: GenerateSpec): void }) {
   const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const update = (patch: Partial<GenerateSpec>) => onDraft({ ...draft, ...patch });
   const modes: ReadingMode[] = ["academic", "textbook", "novel"];
   const problems = taskScopeProblems(draft, sources);
-  return <form className="rr-task-form" onSubmit={event => { event.preventDefault(); if (availability.generation && !busy && !problems.length) void presentReaderTaskSubmission(() => onGenerate(draft), setSubmissionError); }}>
+  return <form className="rr-task-form" onSubmit={event => {
+    event.preventDefault();
+    if (!availability.generation || busy || submitting || problems.length) return;
+    setSubmitting(true);
+    void presentReaderTaskSubmission(() => onGenerate(draft), setSubmissionError).finally(() => setSubmitting(false));
+  }}>
     <fieldset className="rr-form-section" disabled={busy}><legend>读者与目标</legend>
     <div className="rr-form-grid"><label>材料类型<select value={draft.mode} onChange={event => update({ mode: event.target.value as ReadingMode, adaptation: false })}>{modes.map(mode => <option key={mode} value={mode}>{MODE_LABELS.get(mode)}</option>)}</select></label><label>读者层次<input value={draft.level} maxLength={2000} onChange={event => update({ level: event.target.value })} /></label><label>数学基础<input value={draft.mathLevel} maxLength={2000} onChange={event => update({ mathLevel: event.target.value })} /></label><label>语言<input value={draft.language} maxLength={2000} onChange={event => update({ language: event.target.value })} /></label></div>
     <div className="rr-prior-knowledge"><div className="rr-section-heading"><h3>已有知识与先修</h3><button type="button" className="rr-icon-button" title="添加已有知识" aria-label="添加已有知识" disabled={draft.priorKnowledge.length >= 32} onClick={() => update({ priorKnowledge: [...draft.priorKnowledge, ""] })}><Plus size={16} aria-hidden="true" /></button></div>{draft.priorKnowledge.length ? <ol>{draft.priorKnowledge.map((value, index) => <li key={index}><label><span className="rr-visually-hidden">已有知识 {index + 1}</span><input value={value} maxLength={200} onChange={event => update({ priorKnowledge: draft.priorKnowledge.map((item, ordinal) => ordinal === index ? event.target.value : item) })} /></label><button type="button" className="rr-icon-button" title={`移除已有知识 ${index + 1}`} aria-label={`移除已有知识 ${index + 1}`} onClick={() => update({ priorKnowledge: draft.priorKnowledge.filter((_, ordinal) => ordinal !== index) })}><Trash2 size={15} aria-hidden="true" /></button></li>)}</ol> : <p className="rr-caption">未填写已有知识。</p>}</div>
@@ -22,7 +28,7 @@ export function ReadingTaskForm({ draft, onDraft, availability, busy, onGenerate
     <TaskScopeSelector draft={draft} onDraft={onDraft} sources={sources} disabled={busy} />
     {problems.length ? <ul className="rr-scope-problems" aria-label="范围待确认项">{problems.map(problem => <li key={problem}>{problem}</li>)}</ul> : <p className="rr-caption" role="status">范围已明确：总纲 {draft.scope.overviewBlockIds.length} 块、详细 {draft.scope.detailBlockIds.length} 块、允许缺口 {draft.scope.allowedGapBlockIds.length} 块。</p>}
     {submissionError ? <div className="rr-alert rr-error" role="alert"><AlertCircle size={17} aria-hidden="true" /><span>{submissionError}</span></div> : null}
-    <div className="rr-form-footer"><p className="rr-capability-note"><LockKeyhole size={16} aria-hidden="true" />{availability.reason}</p><button type="submit" className="rr-button rr-primary" disabled={!availability.generation || busy || problems.length > 0}><Sparkles size={16} aria-hidden="true" />提交研究任务</button></div>
+    <div className="rr-form-footer"><p className="rr-capability-note"><LockKeyhole size={16} aria-hidden="true" />{availability.reason}</p><button type="submit" className="rr-button rr-primary" disabled={!availability.generation || busy || submitting || problems.length > 0}><Sparkles size={16} aria-hidden="true" />{submitting ? "正在提交" : "提交研究任务"}</button></div>
   </form>;
 }
 

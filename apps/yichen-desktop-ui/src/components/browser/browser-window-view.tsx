@@ -41,6 +41,8 @@ export function BrowserWindowView({
   const nativeRuntime = hasNativeBrowserRuntime();
   const surfaceRef = useRef<HTMLDivElement>(null);
   const inputFocusedRef = useRef(false);
+  const addressRevision = useRef(0);
+  const pendingNavigation = useRef<{ edit: number } | null>(null);
   const onSnapshotChangeRef = useRef(onSnapshotChange);
   const onRequestFocusRef = useRef(onRequestFocus);
   const lastReportedProjectionRef = useRef<BrowserWindowProjection | null>(
@@ -98,53 +100,44 @@ export function BrowserWindowView({
     };
   }, [browserInstanceId, runtime]);
 
-  useEffect(() => {
-    let mounted = true;
-    let unsubscribe: (() => void) | null = null;
-    let established = false;
-
-    const acceptSnapshot = (snapshot: BrowserRuntimeSnapshot) => {
-      if (!mounted) return;
-      const next = snapshot.instances.find(
-        (candidate) => candidate.browser_instance_id === browserInstanceId,
-      );
-      setInstance(next ?? null);
-      setInstanceReady(next !== undefined);
-      if (
-        next?.current_url !== undefined &&
-        next.current_url !== null &&
-        !inputFocusedRef.current
-      ) {
-        setDraftUrl(next.current_url);
-      }
-      reportProjectionChange(snapshot, next);
-    };
-
-    const reportProjectionChange = (
-      snapshot: BrowserRuntimeSnapshot,
-      next: BrowserInstanceSnapshot | undefined,
-    ) => {
-      if (next === undefined) return;
+  const applySnapshot = useCallback((snapshot: BrowserRuntimeSnapshot) => {
+    const next = snapshot.instances.find(
+      (candidate) => candidate.browser_instance_id === browserInstanceId,
+    );
+    setInstance(next ?? null);
+    setInstanceReady(next !== undefined);
+    if (next !== undefined) {
       const projection = {
         browserInstanceId: next.browser_instance_id,
         currentUrl: next.current_url,
         title: next.title,
       };
-      if (
-        !browserWindowProjectionChanged(
-          lastReportedProjectionRef.current,
-          projection,
-        )
-      ) {
-        return;
+      if (browserWindowProjectionChanged(lastReportedProjectionRef.current, projection)) {
+        lastReportedProjectionRef.current = projection;
+        onSnapshotChangeRef.current?.(snapshot);
       }
-      lastReportedProjectionRef.current = projection;
-      onSnapshotChangeRef.current?.(snapshot);
+    }
+    return next;
+  }, [browserInstanceId]);
+
+  useEffect(() => {
+    let mounted = true;
+    let unsubscribe: (() => void) | null = null;
+    let established = false;
+    setBusyAction(null);
+
+    const acceptSnapshot = (snapshot: BrowserRuntimeSnapshot) => {
+      if (!mounted) return;
+      const next = applySnapshot(snapshot);
+      if (next?.current_url != null && !inputFocusedRef.current && !pendingNavigation.current) {
+        setDraftUrl(next.current_url);
+      }
     };
 
     void (async () => {
       try {
         let snapshot = await runtime.snapshot();
+        if (!mounted) return;
         let current = snapshot.instances.find(
           (candidate) => candidate.browser_instance_id === browserInstanceId,
         );
@@ -172,6 +165,7 @@ export function BrowserWindowView({
 
     return () => {
       mounted = false;
+      pendingNavigation.current = null;
       unsubscribe?.();
       if (nativeRuntime && established) {
         void runtime
@@ -179,7 +173,7 @@ export function BrowserWindowView({
           .catch(() => undefined);
       }
     };
-  }, [browserInstanceId, localDocument?.title, nativeRuntime, reportFailure, runtime, surfaceSessionId]);
+  }, [applySnapshot, browserInstanceId, localDocument?.title, nativeRuntime, reportFailure, runtime, surfaceSessionId]);
 
   useEffect(() => {
     if (!nativeRuntime || !instanceReady) return;
@@ -369,7 +363,7 @@ export function BrowserWindowView({
   ]);
 
   async function navigate() {
-    if (addressLocked) return;
+    if (addressLocked || !instanceReady || pendingNavigation.current) return;
     let normalized: string;
     try {
       normalized = normalizeBrowserAddress(draftUrl);
@@ -377,6 +371,8 @@ export function BrowserWindowView({
       reportFailure("请输入有效的 HTTP 或 HTTPS 网址");
       return;
     }
+    const request = { edit: addressRevision.current };
+    pendingNavigation.current = request;
     setBusyAction("navigate");
     setMessage(null);
     try {
@@ -384,35 +380,15 @@ export function BrowserWindowView({
         browserInstanceId,
         normalized,
       );
-      setDraftUrl(normalized);
-      applySnapshot(snapshot);
+      if (pendingNavigation.current !== request) return;
+      const next = applySnapshot(snapshot);
+      if (addressRevision.current === request.edit) setDraftUrl(next?.current_url ?? normalized);
     } catch {
-      reportFailure("网页无法打开，请检查网址和网络连接");
+      if (pendingNavigation.current === request) reportFailure("网页无法打开，请检查网址和网络连接");
     } finally {
-      setBusyAction(null);
-    }
-  }
-
-  function applySnapshot(snapshot: BrowserRuntimeSnapshot) {
-    const next = snapshot.instances.find(
-      (candidate) => candidate.browser_instance_id === browserInstanceId,
-    );
-    setInstance(next ?? null);
-    setInstanceReady(next !== undefined);
-    if (next !== undefined) {
-      const projection = {
-        browserInstanceId: next.browser_instance_id,
-        currentUrl: next.current_url,
-        title: next.title,
-      };
-      if (
-        browserWindowProjectionChanged(
-          lastReportedProjectionRef.current,
-          projection,
-        )
-      ) {
-        lastReportedProjectionRef.current = projection;
-        onSnapshotChangeRef.current?.(snapshot);
+      if (pendingNavigation.current === request) {
+        pendingNavigation.current = null;
+        setBusyAction(null);
       }
     }
   }
@@ -457,7 +433,10 @@ export function BrowserWindowView({
           onBlur={() => {
             inputFocusedRef.current = false;
           }}
-          onChange={(event) => setDraftUrl(event.target.value)}
+          onChange={(event) => {
+            addressRevision.current += 1;
+            setDraftUrl(event.target.value);
+          }}
         />
         <button
           type="submit"

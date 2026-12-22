@@ -10,11 +10,11 @@ async function loadExternalFrameworkV3() {
   if (!viewScope.isCurrent()) return;
   app.innerHTML = `<div class="pageShell">
     <header class="settings-page-actions">${refreshToolbarMarkup()}</header>
-    <section class="settings-group"><header class="settings-group-head"><h3>${escapeHtml(profile.display_name)}</h3></header>
+    <section class="settings-group"><header class="settings-group-head"><h3>易辰原生框架对话设置 · ${escapeHtml(profile.display_name)}</h3></header>
       <div class="settings-group-body">
-        <div class="toggleGrid"><label class="toggleOption"><input id="frameworkJoinServers" type="checkbox" ${settings.join_connected_servers ? "checked" : ""}>让本机北辰接收个人设备和已加入服务器的对话</label>
+        <div class="toggleGrid"><label class="toggleOption"><input id="frameworkJoinServers" type="checkbox" ${settings.join_connected_servers ? "checked" : ""}>让本机北辰中枢（AI）接收个人设备和已加入服务器的对话</label>
         <label class="toggleOption"><input id="frameworkMemeEnabled" type="checkbox" ${settings.meme_enabled !== false ? "checked" : ""}>可用表情包</label></div>
-        <div class="settings-field-grid"><label class="settings-field"><span>群聊触发正则</span><textarea id="frameworkRegex" rows="6" maxlength="4111">${escapeHtml(settings.group_regex_triggers.join("\n"))}</textarea></label>
+        <div class="settings-field-grid"><label class="settings-field"><span>群聊触发规则（正则表达式）</span><textarea id="frameworkRegex" rows="6" maxlength="4111">${escapeHtml(settings.group_regex_triggers.join("\n"))}</textarea></label>
         <label class="settings-field" for="frameworkTtsReplyPolicy"><span>语音回复方式</span>
           <select id="frameworkTtsReplyPolicy" aria-describedby="frameworkTtsReplyNote">
             <option value="voice_input_only" ${settings.tts_reply_policy === "voice_input_only" ? "selected" : ""}>语音输入时使用语音回复</option>
@@ -67,7 +67,7 @@ async function loadExternalFrameworkV3() {
       status.className = "status good";
     } catch (error) {
       if (!viewScope.isCurrent()) return;
-      status.textContent = (submitted ? "设置已提交，但回读未确认：" : "保存失败：") + (error.message || "响应不可用") + "；当前输入已保留。";
+      status.textContent = (submitted ? "设置已提交，但还不能确认保存结果。请先刷新核对：" : "保存失败：") + (error.message || "未能读取响应") + "；当前输入已保留。";
       status.className = "status bad";
     } finally {
       saving = false;

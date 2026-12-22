@@ -5,6 +5,8 @@ import type {
 import {requireStandardFilePickerTool} from '../tools/standard-tools/system-file-picker.js';
 import {requireStandardDocumentReaderTool} from '../tools/standard-tools/document-reader.js';
 import {isSourceTextFormat, sourceExtension} from '../tools/document-capabilities/document-capabilities.js';
+import {SourceSaveNotAppliedError} from '../tools/document-capabilities/source-save-outcome.js';
+import {suggestedExportTarget} from '../tools/document-io/suggested-export-name.js';
 import type {NotebookNativePort} from '../modules/notebook/repository.js';
 import {invokeDesktopCommand} from './ipc-client.js';
 import {createNotebookFileImportPort, type NotebookFileImportPort} from './notebook-import.js';
@@ -66,63 +68,116 @@ export interface NotebookSourceWriter {
   close(): Promise<boolean>;
 }
 
+type SourceSaveOperation = {
+  id: string; expected: string; digest: string; bytes: Uint8Array;
+  began: boolean; receipt: NotebookSourceSaveReceipt | null;
+};
+
+function sourceFailureCode(error: unknown): string | undefined {
+  const code = (error as {code?: unknown})?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+// These errors are returned before a fresh begin can journal the operation.
+const rejectedSourceBegins = new Set([
+  'notebook.source_changed', 'notebook.source_permission_denied', 'notebook.source_reference_expired',
+  'notebook.source_not_found', 'notebook.source_session_closed', 'notebook.source_limit_exceeded',
+  'notebook.source_invalid_request', 'notebook.source_write_protection_unavailable',
+]);
+
 export function createNotebookSourceWriter(port: NotebookSourcePort, opened: NotebookSourceOpenResult): NotebookSourceWriter {
   let baseline = opened.baseline.version_id;
-  let pending: {id: string; expected: string; digest: string; bytes: Uint8Array; receipt: NotebookSourceSaveReceipt | null} | null = null;
+  let pending: SourceSaveOperation | null = null;
   let saving: Promise<{baselineId: string}> | null = null;
+  let sourceChanged = false;
 
-  const validateReceipt = (receipt: NotebookSourceSaveReceipt, operation: NonNullable<typeof pending>) => {
-    if (receipt.session_id !== opened.session_id || receipt.operation_id !== operation.id || receipt.byte_length !== operation.bytes.byteLength ||
-      !Number.isSafeInteger(receipt.accepted_bytes) || receipt.accepted_bytes < 0 || receipt.accepted_bytes > operation.bytes.byteLength) throw new Error('notebook.source_invalid_receipt');
-    operation.receipt = receipt;
+  const validateReceipt = (receipt: NotebookSourceSaveReceipt, id: string, byteLength: number, digest: string) => {
+    if (receipt.session_id !== opened.session_id || receipt.operation_id !== id || receipt.byte_length !== byteLength ||
+      !Number.isSafeInteger(receipt.accepted_bytes) || receipt.accepted_bytes < 0 || receipt.accepted_bytes > byteLength ||
+      typeof receipt.recovery_required !== 'boolean') throw new Error('notebook.source_invalid_receipt');
+    if (receipt.state === 'saved' && (!receipt.baseline?.version_id || receipt.failure !== null || receipt.recovery_required ||
+      receipt.accepted_bytes !== byteLength || receipt.baseline.sha256 !== digest || receipt.baseline.byte_length !== byteLength))
+      throw new Error('notebook.source_invalid_receipt');
+    if ((receipt.state === 'failed' || receipt.state === 'cancelled') && !receipt.recovery_required &&
+      (receipt.baseline !== null || (receipt.state === 'failed' && typeof receipt.failure !== 'string') ||
+        (receipt.state === 'cancelled' && receipt.failure !== null))) throw new Error('notebook.source_invalid_receipt');
     return receipt;
   };
-  const finish = (receipt: NotebookSourceSaveReceipt, operation: NonNullable<typeof pending>): {baselineId: string} => {
-    if (receipt.state !== 'saved' || !receipt.baseline || receipt.recovery_required || receipt.accepted_bytes !== operation.bytes.byteLength || receipt.baseline.sha256 !== operation.digest || receipt.baseline.byte_length !== operation.bytes.byteLength) {
-      throw new Error(receipt.failure === 'source_changed' ? 'notebook.source_changed' : `notebook.source_${receipt.failure ?? receipt.state}`);
-    }
-    baseline = receipt.baseline.version_id;
+  const rememberRejection = (code: string) => {
+    if (code === 'notebook.source_changed') sourceChanged = true;
     pending = null;
-    return {baselineId: baseline};
+    return new SourceSaveNotAppliedError(code);
   };
-  const resume = async (operation: NonNullable<typeof pending>): Promise<{baselineId: string}> => {
-    let receipt = operation.receipt;
-    if (!receipt) {
-      receipt = validateReceipt(await port.invoke('notebook.source_save_begin', {
-        session_id: opened.session_id, operation_id: operation.id, expected_baseline_id: operation.expected,
-        byte_length: operation.bytes.byteLength, sha256: operation.digest,
-      }), operation);
-    } else {
-      receipt = validateReceipt(await port.invoke('notebook.source_save_status', {session_id: opened.session_id, operation_id: operation.id}), operation);
+  const terminalFailureCode = (receipt: NotebookSourceSaveReceipt) => receipt.failure === 'source_changed'
+    ? 'notebook.source_changed' : `notebook.source_${receipt.failure ?? receipt.state}`;
+  const settle = (receipt: NotebookSourceSaveReceipt, operation: SourceSaveOperation): {baselineId: string} | null => {
+    if (receipt.state === 'saved' && receipt.baseline) {
+      baseline = receipt.baseline.version_id;
+      pending = null;
+      return {baselineId: baseline};
     }
-    if (receipt.state === 'saved') return finish(receipt, operation);
-    if (receipt.state !== 'staging' || receipt.recovery_required || receipt.failure !== null) throw new Error(receipt.failure === 'source_changed' ? 'notebook.source_changed' : `notebook.source_${receipt.failure ?? receipt.state}`);
+    if ((receipt.state === 'failed' || receipt.state === 'cancelled') && !receipt.recovery_required)
+      throw rememberRejection(terminalFailureCode(receipt));
+    operation.receipt = receipt;
+    if (receipt.state !== 'staging' || receipt.recovery_required || receipt.failure !== null || receipt.baseline !== null)
+      throw new Error(`notebook.source_${receipt.state}_recovery_required`);
+    return null;
+  };
+  const resume = async (operation: SourceSaveOperation): Promise<{baselineId: string}> => {
+    const payload = {session_id: opened.session_id, operation_id: operation.id};
+    const validate = (next: NotebookSourceSaveReceipt) => validateReceipt(next, operation.id, operation.bytes.byteLength, operation.digest);
+    const readStatus = async () => validate(await port.invoke<NotebookSourceSaveReceipt>('notebook.source_save_status', payload));
+    let receipt: NotebookSourceSaveReceipt | undefined;
+    if (operation.began) {
+      try {receipt = await readStatus();}
+      catch (error) {
+        // Only a missing original begin may be sent again, with the same key and payload.
+        if (operation.receipt || sourceFailureCode(error) !== 'notebook.source_not_found') throw error;
+      }
+    }
+    if (!receipt) {
+      operation.began = true;
+      try {
+        receipt = validate(await port.invoke<NotebookSourceSaveReceipt>('notebook.source_save_begin', {
+          ...payload, expected_baseline_id: operation.expected, byte_length: operation.bytes.byteLength, sha256: operation.digest,
+        }));
+      } catch (error) {
+        const code = sourceFailureCode(error);
+        if (code && rejectedSourceBegins.has(code)) throw rememberRejection(code);
+        throw error;
+      }
+    }
+    const result = settle(receipt, operation);
+    if (result) return result;
     let offset = receipt.accepted_bytes;
     while (offset < operation.bytes.byteLength) {
       const bytes = operation.bytes.subarray(offset, Math.min(offset + CHUNK_BYTES, operation.bytes.byteLength));
-      receipt = validateReceipt(await port.invoke('notebook.source_save_chunk', {
-        session_id: opened.session_id, operation_id: operation.id, offset, bytes: Array.from(bytes),
-      }), operation);
-      if (receipt.state !== 'staging' || receipt.accepted_bytes !== offset + bytes.byteLength) throw new Error('notebook.source_invalid_staging_progress');
+      receipt = validate(await port.invoke<NotebookSourceSaveReceipt>('notebook.source_save_chunk', {...payload, offset, bytes: Array.from(bytes)}));
+      const completed = settle(receipt, operation);
+      if (completed) return completed;
+      if (receipt.accepted_bytes !== offset + bytes.byteLength) throw new Error('notebook.source_invalid_staging_progress');
       offset = receipt.accepted_bytes;
     }
-    try {receipt = validateReceipt(await port.invoke('notebook.source_save_commit', {session_id: opened.session_id, operation_id: operation.id}), operation);}
+    try {receipt = validate(await port.invoke<NotebookSourceSaveReceipt>('notebook.source_save_commit', payload));}
     catch (error) {
       // Never issue a second commit after a missing response; inspect this exact operation first.
-      try {receipt = validateReceipt(await port.invoke('notebook.source_save_status', {session_id: opened.session_id, operation_id: operation.id}), operation);}
+      try {receipt = await readStatus();}
       catch {throw error;}
     }
-    return finish(receipt, operation);
+    const completed = settle(receipt, operation);
+    if (!completed) throw new Error('notebook.source_staging_recovery_required');
+    return completed;
   };
 
   return {
     async write(bytes, expectedBaselineId, options = {}) {
-      if (!opened.save_supported) throw new Error(`notebook.source_${opened.save_unavailable_reason ?? 'readonly'}`);
-      if (bytes.byteLength > NOTEBOOK_SOURCE_LIMIT_BYTES) throw new Error('notebook.source_limit_exceeded');
+      if (!opened.save_supported) throw new SourceSaveNotAppliedError(`notebook.source_${opened.save_unavailable_reason ?? 'readonly'}`);
+      if (bytes.byteLength > NOTEBOOK_SOURCE_LIMIT_BYTES) throw new SourceSaveNotAppliedError('notebook.source_limit_exceeded');
       if (saving) throw new Error('notebook.source_save_in_progress');
       if (options.operationId !== undefined && !/^[A-Za-z0-9_.:-]{1,128}$/u.test(options.operationId)) throw new Error('notebook.source_operation_conflict');
       const task = (async () => {
-        const digest = await digestNotebookBytes(bytes);
+        const snapshot = bytes.slice();
+        const digest = await digestNotebookBytes(snapshot);
         if (pending) {
           const prior = pending;
           const same = prior.digest === digest && prior.expected === expectedBaselineId;
@@ -133,30 +188,33 @@ export function createNotebookSourceWriter(port: NotebookSourcePort, opened: Not
           // A recovered own commit is the only permitted movement from the caller's old baseline.
           expectedBaselineId = recovered.baselineId;
         }
-        if (expectedBaselineId !== baseline) throw new Error('notebook.source_baseline_mismatch');
-        pending = {id: options.operationId ?? `notebook-save-${crypto.randomUUID()}`, expected: baseline, digest, bytes: bytes.slice(), receipt: null};
+        if (sourceChanged) throw new SourceSaveNotAppliedError('notebook.source_changed');
+        if (expectedBaselineId !== baseline) throw new SourceSaveNotAppliedError('notebook.source_baseline_mismatch');
+        pending = {id: options.operationId ?? `notebook-save-${crypto.randomUUID()}`, expected: baseline, digest, bytes: snapshot, began: false, receipt: null};
         return resume(pending);
       })();
       saving = task;
       try {return await task;} finally {saving = null;}
     },
     async queryStatus(operationId, expected) {
+      if (saving) throw new Error('notebook.source_save_in_progress');
       if (!/^[A-Za-z0-9_.:-]{1,128}$/u.test(operationId) || expected.bytes.byteLength > NOTEBOOK_SOURCE_LIMIT_BYTES) throw new Error('notebook.source_operation_conflict');
       const digest = await digestNotebookBytes(expected.bytes);
-      if (pending && (pending.id !== operationId || pending.digest !== digest || pending.expected !== expected.baselineId)) throw new Error('notebook.source_operation_conflict');
-      const receipt = await port.invoke<NotebookSourceSaveReceipt>('notebook.source_save_status', {session_id: opened.session_id, operation_id: operationId});
-      if (receipt.session_id !== opened.session_id || receipt.operation_id !== operationId || receipt.byte_length !== expected.bytes.byteLength ||
-        !Number.isSafeInteger(receipt.accepted_bytes) || receipt.accepted_bytes < 0 || receipt.accepted_bytes > expected.bytes.byteLength) throw new Error('notebook.source_invalid_receipt');
-      if (receipt.state === 'staging' && (!pending || receipt.recovery_required || receipt.failure !== null)) throw new Error('notebook.source_staging_recovery_required');
-      if (receipt.state === 'saved') {
-        if (!receipt.baseline || receipt.recovery_required || receipt.accepted_bytes !== expected.bytes.byteLength ||
-          receipt.baseline.sha256 !== digest || receipt.baseline.byte_length !== expected.bytes.byteLength) throw new Error('notebook.source_invalid_receipt');
-        if (pending) finish(receipt, pending);
+      const operation = pending;
+      if (operation && (operation.id !== operationId || operation.digest !== digest || operation.expected !== expected.baselineId)) throw new Error('notebook.source_operation_conflict');
+      const receipt = validateReceipt(await port.invoke<NotebookSourceSaveReceipt>('notebook.source_save_status', {session_id: opened.session_id, operation_id: operationId}), operationId, expected.bytes.byteLength, digest);
+      if (receipt.state === 'staging' && (!operation || receipt.recovery_required || receipt.failure !== null || receipt.baseline !== null)) throw new Error('notebook.source_staging_recovery_required');
+      // A late query must never retire or move the baseline of a newer operation.
+      if (operation && pending === operation && !saving) {
+        if (receipt.state === 'saved') settle(receipt, operation);
+        else if ((receipt.state === 'failed' || receipt.state === 'cancelled') && !receipt.recovery_required) rememberRejection(terminalFailureCode(receipt));
       }
       return receipt;
     },
     async close() {
-      if (saving) await saving;
+      if (saving) {
+        try {await saving;} catch (error) {if (!(error instanceof SourceSaveNotAppliedError)) throw error;}
+      }
       if (pending) throw new Error('notebook.source_save_recovery_required');
       const result = await port.invoke<NotebookSourceCloseResult>('notebook.source_close', {session_id: opened.session_id});
       if (result.session_id !== opened.session_id) throw new Error('notebook.source_response_mismatch');
@@ -207,7 +265,7 @@ export function createNotebookHostRuntime(): NotebookHostRuntime {
     async exportBytes(bytes, name, mime, extension) {
       if (bytes.byteLength > NATIVE_IMPORT_LIMIT_BYTES) throw new Error('notebook.export_limit_exceeded');
       if (!isTauri()) throw new Error('notebook.desktop_export_required');
-      const result = await requireStandardFilePickerTool().saveFile({suggested_name: name, format: extension.replace(/^\./, ''), mime_type: mime, bytes: Array.from(bytes)});
+      const result = await requireStandardFilePickerTool().saveFile({...suggestedExportTarget(name, extension), mime_type: mime, bytes: Array.from(bytes)});
       if (result.status === 'failed') throw new Error(`notebook.export_${result.failure ?? 'failed'}`);
       return result.status;
     },

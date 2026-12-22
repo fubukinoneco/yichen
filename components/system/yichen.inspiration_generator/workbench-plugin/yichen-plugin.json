@@ -6,12 +6,12 @@
   "description": "在工作台打开原有的灵感生成组件实例。",
   "files": [],
   "extension_api_version": 1,
-  "compatible_host_versions": ["0.2.5"],
+  "compatible_host_versions": ["0.2.6"],
   "dependencies": [{
     "dependency_id": "inspiration_component",
     "kind": "component",
     "ref_id": "yichen.inspiration_generator",
-    "version": "0.2.5"
+    "version": "0.2.6"
   }],
   "pages": [{
     "page_id": "inspiration",

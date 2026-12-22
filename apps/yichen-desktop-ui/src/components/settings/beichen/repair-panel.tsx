@@ -61,7 +61,7 @@ export function BeichenRepairModeControl({
         {...effectAttributes("press_feedback")}
       >
         <ShieldAlert size={16} aria-hidden="true" />
-        恢复模式
+        北辰安全修复模式
       </button>
       {confirming ? (
         <dialog
@@ -75,15 +75,15 @@ export function BeichenRepairModeControl({
         >
           <header>
             <ShieldAlert size={20} aria-hidden="true" />
-            <h2 id="beichen-repair-confirmation-title">确认进入恢复模式</h2>
+            <h2 id="beichen-repair-confirmation-title">确认进入北辰安全修复模式</h2>
           </header>
           <p>
-            重要后果：北辰会停止当前工作并进入隔离修复环境。正常对话、附件和语音能力在恢复期间不可用。
+            北辰中枢会停止当前工作并进入临时修复环境。修复期间，正常对话、附件和语音功能不可用。
           </p>
-          <p>仅在正常热重载无法恢复北辰时使用此命令。</p>
+          <p>仅在重新加载配置（热重载）无法恢复北辰中枢时使用此操作。</p>
           {errorCode === null ? null : (
             <p className="confirmation-error" role="alert">
-              无法进入恢复模式（错误码：{errorCode}）
+              未能确认已进入北辰安全修复模式（错误码：{errorCode}）
             </p>
           )}
           <footer>
@@ -106,7 +106,7 @@ export function BeichenRepairModeControl({
               ) : (
                 <ShieldAlert size={16} aria-hidden="true" />
               )}
-              明确进入恢复模式
+              确认进入修复模式
             </button>
           </footer>
         </dialog>
@@ -247,14 +247,14 @@ export function BeichenRepairStatus({
     <section className="beichen-repair-panel" aria-label="北辰安全修复模式">
       <header>
         <div>
-          <strong>北辰中枢已进入安全修复模式</strong>
-          <span>原始数据保持隔离，修复安全壳不会覆盖原文件。</span>
+          <strong>已进入北辰安全修复模式</strong>
+          <span>原始数据已隔离。临时修复环境本身不会覆盖原文件。</span>
         </div>
         <button
           type="button"
-          aria-label="刷新北辰修复状态"
+          aria-label="刷新北辰安全修复状态"
           data-tooltip="刷新状态"
-          title="刷新北辰修复状态"
+          title="刷新北辰安全修复状态"
           onClick={() => {
             onRefresh();
             void loadCatalog();
@@ -271,15 +271,15 @@ export function BeichenRepairStatus({
         </div>
         <div>
           <dt>启动阶段</dt>
-          <dd>{status.bootstrap_stage ?? "未报告"}</dd>
+          <dd>{status.bootstrap_stage ?? "暂未收到状态"}</dd>
         </div>
         <div>
           <dt>启动组件</dt>
-          <dd>{status.bootstrap_component ?? "未报告"}</dd>
+          <dd>{status.bootstrap_component ?? "暂未收到状态"}</dd>
         </div>
         <div>
           <dt>进度序列</dt>
-          <dd>{status.bootstrap_progress_sequence ?? "未报告"}</dd>
+          <dd>{status.bootstrap_progress_sequence ?? "暂未收到状态"}</dd>
         </div>
         <div>
           <dt>错误码</dt>
@@ -300,12 +300,12 @@ export function BeichenRepairStatus({
       </dl>
       <section
         className="beichen-repair-normal-retry"
-        aria-label="退出安全修复模式"
+        aria-label="验证原始数据并尝试退出修复模式"
       >
         <div>
-          <strong>验证正常数据并退出安全修复</strong>
+          <strong>验证原始数据并尝试退出修复模式</strong>
           <span>
-            此操作会先停止当前安全修复壳，再重新加载并验证原始数据。只有正常启动成功后才会清理安全壳；验证失败时不会清理隔离数据。
+            系统会先停止临时修复环境，再加载并验证原始数据。只有正常启动成功后才清理临时环境；验证失败时保留隔离数据。
           </span>
         </div>
         <button
@@ -320,12 +320,12 @@ export function BeichenRepairStatus({
             <Power size={16} aria-hidden="true" />
           )}
           {restartState === "restarting"
-            ? "正在验证正常数据"
-            : "验证并重新启动"}
+            ? "正在验证原始数据"
+            : "验证并尝试退出"}
         </button>
         {restartState === "failed" ? (
           <span role="alert">
-            未确认正常模式已恢复（错误码：
+            还不能确认是否已恢复正常模式（错误码：
             {restartErrorCode ?? "beichen.restart_failed"}）。请查看当前运行状态与事件。
           </span>
         ) : restartState === "completed" ? (
@@ -333,19 +333,19 @@ export function BeichenRepairStatus({
         ) : null}
       </section>
       <BackupRepairControls scopeKey={`${status.person_id ?? ""}:${incident?.incident_id ?? ""}:${status.worker_generation ?? ""}`} disabled={disabled} />
-      <section className="beichen-repair-channel" aria-label="安全修复渠道">
+      <section className="beichen-repair-channel" aria-label="修复用服务连接">
         <header>
-          <strong>安全修复渠道</strong>
-          <span>配置仅写入当前隔离修复壳，密钥不会写入事件记录。</span>
+          <strong>修复用服务连接</strong>
+          <span>配置只保存到当前临时修复环境，密钥不会写入事件记录。</span>
         </header>
         {catalogLoading ? (
           <div className="beichen-repair-channel-status" role="status">
             <LoaderCircle size={16} className="spin" aria-hidden="true" />
-            正在读取修复渠道
+            正在读取修复用服务连接
           </div>
         ) : catalogErrorCode !== null ? (
           <div className="beichen-repair-channel-status" role="alert">
-            <strong>修复渠道配置入口当前不可用</strong>
+            <strong>当前无法配置修复用服务连接</strong>
             <span>错误码：{catalogErrorCode}</span>
             <button
               type="button"
@@ -358,7 +358,7 @@ export function BeichenRepairStatus({
           </div>
         ) : catalog === null || catalog.templates.length === 0 ? (
           <div className="beichen-repair-channel-status" role="alert">
-            <strong>没有可用的修复渠道模板</strong>
+            <strong>没有可用的修复用连接模板</strong>
             <span>
               错误码：
               {catalog?.diagnostic_code ??
@@ -374,7 +374,7 @@ export function BeichenRepairStatus({
             }}
           >
             <label>
-              <span>渠道</span>
+              <span>连接模板</span>
               <select
                 value={templateId}
                 disabled={saveState === "saving"}
@@ -403,7 +403,7 @@ export function BeichenRepairStatus({
               </select>
             </label>
             <label>
-              <span>服务地址</span>
+              <span>API 地址（Base URL）</span>
               <input
                 type="url"
                 value={baseUrl}
@@ -414,7 +414,7 @@ export function BeichenRepairStatus({
               />
             </label>
             <label>
-              <span>模型标识</span>
+              <span>模型 ID</span>
               <input
                 value={modelId}
                 required
@@ -464,19 +464,19 @@ export function BeichenRepairStatus({
                 ) : (
                   <Save size={16} aria-hidden="true" />
                 )}
-                保存修复渠道
+                保存修复用连接
               </button>
               {saveErrorCode !== null ? (
-                <span role="alert">保存失败（错误码：{saveErrorCode}）</span>
+                <span role="alert">还不能确认是否已保存。请先核对连接设置（错误码：{saveErrorCode}）。</span>
               ) : saveState === "saved" || catalog.conversation_available ? (
-                <span role="status">修复渠道已配置</span>
+                <span role="status">修复用服务连接已配置</span>
               ) : null}
             </div>
           </form>
         )}
       </section>
       <p>
-        修复渠道已配置后，北辰依据本机可用工具调查。具体修补沿原 owner 和本机确认执行；不可用的 owner 不影响参考原本读取。
+        配置连接后，北辰中枢（AI）可通过本机可用的工具调查。具体修补仍须在本机确认，并由负责原数据的模块执行。模块不可用时，仍可查看参考备份。
       </p>
     </section>
   );

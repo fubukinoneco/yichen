@@ -43,7 +43,7 @@ const canEnable = (plugin: InteractivePlugin) => plugin.extension_api_version ==
 
 function effectiveLabel(state: InteractivePlugin["effective_state"], reason: string | null | undefined) {
   const label = state === "available" ? "可用" : state === "disabled" ? "已停用" : state === "blocked" ? "已阻止" : state === "failed" ? "失败" : "状态未提供";
-  if (reason === "plugin_dependency_mcp_owner_unavailable") return `${label}（序轨 MCP 依赖不可用）`;
+  if (reason === "plugin_dependency_mcp_owner_unavailable") return `${label}（工具与技能（序轨协议）所需的 MCP 服务不可用）`;
   if (reason === "plugin_compatibility_incompatible") return `${label}（与当前易辰版本不兼容）`;
   return reason ? `${label}（${reason}）` : label;
 }
@@ -466,7 +466,7 @@ export function InteractivePluginPanel({ controller, scope, scopeIdentity, conve
             <div><strong>{plugin.display_name}</strong> <small>官方内置</small><p>{plugin.description}</p></div>
             <div className="interactive-plugins__actions">
               <button type="button" className={embedded ? "settings-icon-button" : "interactive-session__control"}
-                title="星核熔炉：外部cli介入" aria-label="打开星核熔炉外部cli介入设置"
+                title="模型设置（星核熔炉）：接入命令行助手（CLI）" aria-label="打开模型设置（星核熔炉）中的命令行助手（CLI）设置"
                 disabled={locked || onOpenExternalCliSettings === undefined} onClick={onOpenExternalCliSettings}>
                 <Settings2 size={16} aria-hidden="true" />
               </button>

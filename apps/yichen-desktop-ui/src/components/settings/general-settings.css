@@ -1,3 +1,41 @@
+.settings-standard [data-settings-page] .settings-nav-label {
+  font-size: var(--ui-meta-size);
+  line-height: 18px;
+}
+
+.settings-standard [data-settings-page] :is(.settings-directory-toggle, .settings-nav-item) {
+  font-size: var(--ui-body-size);
+}
+
+.settings-standard [data-settings-page] .settings-group-head h3 {
+  font-size: var(--ui-section-size);
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+
+.settings-standard [data-settings-page] .settings-savebar,
+.settings-standard [data-settings-page="network"] .settings-group-body > p {
+  max-inline-size: 860px;
+}
+
+.settings-standard [data-settings-page="network"] .settings-group-body > p {
+  margin-block-end: 6px;
+  font-size: var(--ui-body-size);
+  line-height: 1.55;
+}
+
+.settings-standard [data-settings-page] .settings-button--primary:not(:disabled) {
+  background: var(--settings-accent);
+  color: var(--color-text-on-accent);
+  border-color: var(--settings-accent);
+  font-weight: 600;
+}
+
+.settings-standard [data-settings-page] .settings-button--primary:hover:not(:disabled) {
+  background: var(--color-accent-strong);
+  border-color: var(--color-accent-strong);
+}
+
 .settings-standard .general-settings-fields {
   margin: 0;
   padding: 0;
@@ -5,17 +43,75 @@
   max-inline-size: 860px;
 }
 
-.settings-standard .general-settings-segments {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
+.settings-standard .update-network-fields {
+  margin-block-start: 12px;
+  min-inline-size: 0;
 }
 
-.settings-standard .general-settings-segments [aria-pressed="true"] {
+.settings-standard .update-network-fields > .settings-status {
+  grid-column: 1 / -1;
+}
+
+.settings-standard .upgrade-backups {
+  max-block-size: 300px;
+  overflow: auto;
+  border: 1px solid var(--settings-control-border);
+  border-radius: 6px;
+}
+
+.settings-standard .upgrade-backups table { min-inline-size: 500px; }
+.settings-standard .upgrade-backups th { overflow-wrap: anywhere; }
+.settings-standard .upgrade-backups thead th {
+  position: sticky;
+  inset-block-start: 0;
+  background: var(--settings-panel);
+}
+.settings-standard .upgrade-backups td { font-variant-numeric: tabular-nums; }
+.settings-standard .upgrade-backups tr[data-selected="true"] { background: var(--settings-panel); }
+.settings-standard .upgrade-backups input[type="radio"] { inline-size: 16px; block-size: 16px; margin: 0; }
+.settings-standard .settings-button.upgrade-backups-delete:not(:disabled) { color: var(--settings-danger); }
+
+.settings-standard .general-settings-segments {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  inline-size: min(100%, 312px);
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--settings-border);
+  border-radius: var(--ui-panel-radius);
+  background: var(--settings-panel);
+}
+
+.settings-standard .general-settings-segments .settings-button {
+  min-block-size: var(--ui-action-height);
+  padding-inline: 4px;
+  border-color: transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  overflow-wrap: anywhere;
+}
+
+@container settings-standard (max-width: 320px) {
+  .settings-standard .general-settings-segments {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.settings-standard .general-settings-segments [aria-pressed="false"]:hover:not(:disabled) {
+  border-color: var(--settings-control-border);
+  background: var(--settings-surface);
+}
+
+.settings-standard .general-settings-segments .settings-button[aria-pressed="true"] {
   border-color: var(--settings-accent);
   background: var(--settings-accent-soft);
   color: var(--settings-accent-text);
+  font-weight: 600;
+}
+
+.settings-standard .general-settings-segments .settings-button:focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: 0;
 }
 
 .settings-standard .general-settings-choice {
@@ -24,10 +120,13 @@
   min-block-size: 36px;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--ui-body-size);
+  overflow-wrap: anywhere;
 }
 
 .settings-standard .general-settings-choice input {
   margin: 0;
   flex: 0 0 auto;
+  inline-size: 16px;
+  block-size: 16px;
 }

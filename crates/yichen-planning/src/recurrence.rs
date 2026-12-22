@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use yichen_contracts::{
-    PlanningArchiveFilter, PlanningItem, PlanningItemKind, PlanningOccurrence, PlanningOccurrenceAction,
+    PlanningArchiveFilter, PlanningDateRange, PlanningItem, PlanningItemKind, PlanningOccurrence, PlanningOccurrenceAction,
     PlanningOccurrenceChangeRequest, PlanningOccurrenceStatus, PlanningRecurrenceListRequest,
     PlanningRecurrenceListResult, PlanningRecurrencePreviewRequest,
     PlanningRecurrencePreviewResult, PlanningRecurrenceRule, PlanningRecurrenceSeries,
@@ -27,6 +27,9 @@ use crate::{PlanningError, PlanningErrorKind, PlanningScope, PostgresPlanningSer
 const DAY_MS: i64 = 86_400_000;
 // Local midnight offsets are strictly within +/-24 hours. Use the same bound when selecting segments.
 const ALL_DAY_OFFSET_SPAN_MS: i64 = 2 * DAY_MS;
+const SERIES_PAGE_SIZE: usize = 256;
+const SERIES_SCAN_BUDGET: usize = 4096;
+const SEGMENT_SCAN_BUDGET: i64 = 16_384;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct RecurrenceDefinition {
@@ -596,13 +599,13 @@ impl PostgresPlanningService {
         let (series, occurrences, has_more) = occurrences_in_range(
             &mut tx,
             scope,
-            range.start_ms,
-            range.end_ms,
             request.limit as usize,
-            request.item_id.as_deref(),
-            request.archive != PlanningArchiveFilter::Active,
-            true,
-            request.archive,
+            OccurrenceQuery {
+                window: range.start_ms..range.end_ms,
+                dates: Some(&request.range),
+                item_id: request.item_id.as_deref(),
+                archive: request.archive,
+            },
         )?;
         tx.commit().map_err(storage)?;
         Ok(PlanningRecurrenceListResult {
@@ -633,7 +636,9 @@ impl PostgresPlanningService {
             let row = tx.query_opt("SELECT payload FROM yichen_planning.occurrences WHERE scope_id=$1 AND occurrence_id=$2", &[&scope.workspace_id(), &request.occurrence_id]).map_err(storage)?;
             let mut occurrence: PlanningOccurrence = if let Some(row) = row { decode(&row,"payload")? } else {
                 let (start,end) = schedule_bounds(&request.original_schedule,&series.time_zone)?;
-                let (_,values,_) = occurrences_in_range(tx,scope,start,end,1000,Some(&item.item_id),true,true,PlanningArchiveFilter::All)?;
+                let (_,values,_) = occurrences_in_range(tx,scope,1000,OccurrenceQuery {
+                    window:start..end, dates:None, item_id:Some(&item.item_id), archive:PlanningArchiveFilter::All,
+                })?;
                 values.into_iter().find(|value| value.occurrence_id == request.occurrence_id && value.original_schedule == request.original_schedule)
                     .ok_or_else(|| PlanningError::new(PlanningErrorKind::NotFound))?
             };
@@ -805,59 +810,115 @@ fn store_occurrence(
     Ok(())
 }
 
-pub(crate) fn occurrences_in_range(
+struct OccurrenceQuery<'a> {
+    window: Range<i64>,
+    dates: Option<&'a PlanningDateRange>,
+    item_id: Option<&'a str>,
+    archive: PlanningArchiveFilter,
+}
+
+fn occurrences_in_range(
     tx: &mut Transaction<'_>,
     scope: &PlanningScope,
-    lower: i64,
-    upper: i64,
     limit: usize,
-    item_id: Option<&str>,
-    include_archived: bool,
-    include_overlapping: bool,
-    archive_filter: PlanningArchiveFilter,
+    query: OccurrenceQuery<'_>,
 ) -> Result<(Vec<PlanningRecurrenceSeries>, Vec<PlanningOccurrence>, bool), PlanningError> {
-    let as_of=crate::archive::archive_as_of(tx,scope)?;
-    let rows = tx.query("SELECT s.payload,i.* FROM yichen_planning.recurrence_series s JOIN yichen_planning.items i ON i.scope_id=s.scope_id AND i.item_id=s.item_id WHERE s.scope_id=$1 AND ($2::text IS NULL OR s.item_id=$2) AND ($3::boolean OR i.archived_at_unix_ms IS NULL) ORDER BY s.series_id LIMIT 1001", &[&scope.workspace_id(),&item_id,&include_archived]).map_err(storage)?;
-    let mut has_more = rows.len() > 1000;
+    let lower = query.window.start;
+    let upper = query.window.end;
+    let archive_filter = query.archive;
+    let include_archived = archive_filter != PlanningArchiveFilter::Active;
+    let as_of = crate::archive::archive_as_of(tx, scope)?;
+    // A closed segment can still overlap through occurrences that started before its exclusive end.
+    let segment_overlap = format!(
+        "g.effective_from_ms<$4 AND (g.effective_until_ms IS NULL OR g.effective_until_ms>$3::bigint-CASE
+            WHEN g.payload->'anchor_schedule'->>'kind'='timed' THEN
+                (g.payload->'anchor_schedule'->>'end_unix_ms')::bigint
+                -(g.payload->'anchor_schedule'->>'start_unix_ms')::bigint
+            WHEN g.payload->'anchor_schedule'->>'kind'='all_day' THEN
+                ((g.payload->'anchor_schedule'->>'end_date')::date
+                -(g.payload->'anchor_schedule'->>'start_date')::date)::bigint*{DAY_MS}+{ALL_DAY_OFFSET_SPAN_MS}
+            ELSE 0 END)"
+    );
+    // Base items in the calendar must still be identified as templates, even
+    // if their rule yields nothing. Moved overrides need no overlapping segment.
+    let candidate_sql = format!(
+        "SELECT s.series_id,s.payload,i.*
+         FROM yichen_planning.recurrence_series s
+         JOIN yichen_planning.items i ON i.scope_id=s.scope_id AND i.item_id=s.item_id
+         WHERE s.scope_id=$1 AND ($2::text IS NULL OR s.item_id=$2)
+           AND ($5::boolean OR i.archived_at_unix_ms IS NULL)
+           AND ($6::text IS NULL OR s.series_id>$6)
+           AND ($2::text IS NOT NULL
+               OR (i.schedule_start_date<$8::text AND i.schedule_end_date>$7::text)
+               OR (i.schedule_start_ms<$4 AND i.schedule_end_ms>$3)
+               OR EXISTS (SELECT 1 FROM yichen_planning.recurrence_segments g
+                          WHERE g.scope_id=s.scope_id AND g.series_id=s.series_id AND ({segment_overlap}))
+               OR EXISTS (SELECT 1 FROM yichen_planning.occurrences o
+                          WHERE o.scope_id=s.scope_id AND o.series_id=s.series_id
+                            AND o.status<>'deleted' AND o.actual_start_ms<$4 AND o.actual_end_ms>$3))
+         ORDER BY s.series_id LIMIT $9"
+    );
+    let start_date = query.dates.map(|range| range.start_date.as_str());
+    let end_date = query.dates.map(|range| range.end_date.as_str());
+    let candidate_query = tx.prepare(&candidate_sql).map_err(storage)?;
     let mut series = Vec::new();
     let mut items = BTreeMap::new();
-    for row in rows.into_iter().take(1000) {
-        let current: PlanningRecurrenceSeries = decode(&row, "payload")?;
-        items.insert(current.series_id.clone(), row_item(&row)?);
-        series.push(current);
+    let mut after: Option<String> = None;
+    loop {
+        let remaining = SERIES_SCAN_BUDGET - series.len();
+        let page_size = remaining.min(SERIES_PAGE_SIZE);
+        let rows = tx.query(
+            &candidate_query,
+            &[&scope.workspace_id(), &query.item_id, &lower, &upper, &include_archived,
+                &after, &start_date, &end_date, &((page_size + 1) as i64)],
+        ).map_err(storage)?;
+        let has_next = rows.len() > page_size;
+        if has_next && page_size == remaining {
+            return Err(PlanningError::new(PlanningErrorKind::RecurrenceWindowIncomplete));
+        }
+        for row in rows.into_iter().take(page_size) {
+            let current: PlanningRecurrenceSeries = decode(&row, "payload")?;
+            let id: String = field(&row, "series_id")?;
+            let item = row_item(&row)?;
+            if id != current.series_id || item.item_id != current.item_id {
+                return Err(integrity());
+            }
+            items.insert(id.clone(), item);
+            series.push(current);
+            after = Some(id);
+        }
+        if !has_next {
+            break;
+        }
     }
     if series.is_empty() {
-        return Ok((series, Vec::new(), has_more));
+        return Ok((series, Vec::new(), false));
     }
     let series_ids: Vec<_> = series.iter().map(|value| value.series_id.clone()).collect();
-    let count=tx.query_one("SELECT COUNT(*)::bigint AS count FROM yichen_planning.occurrences WHERE scope_id=$1 AND series_id=ANY($2)",
+    let count=tx.query_one("SELECT COUNT(*)::bigint AS count FROM (
+        SELECT 1 FROM yichen_planning.occurrences WHERE scope_id=$1 AND series_id=ANY($2) LIMIT 10000
+        ) AS overrides",
         &[&scope.workspace_id(),&series_ids]).map_err(storage)?;
     let override_count=usize::try_from(field::<i64>(&count,"count")?).map_err(|_|integrity())?;
-    let expansion_limit=limit.saturating_add(override_count.min(10_000)).saturating_add(1);
+    let expansion_limit=limit.saturating_add(override_count).saturating_add(1);
     let mut segments: BTreeMap<String, Vec<Segment>> = BTreeMap::new();
-    // A closed segment can still overlap the window through starts before its exclusive end.
-    for row in tx.query(
-        "SELECT series_id,payload,effective_from_ms,effective_until_ms
-         FROM yichen_planning.recurrence_segments
-         WHERE scope_id=$1 AND series_id=ANY($2) AND effective_from_ms<$4
-           AND (effective_until_ms IS NULL OR effective_until_ms > $3::bigint - CASE
-               WHEN NOT $5::boolean THEN 0
-               WHEN payload->'anchor_schedule'->>'kind' = 'timed' THEN
-                   (payload->'anchor_schedule'->>'end_unix_ms')::bigint
-                   - (payload->'anchor_schedule'->>'start_unix_ms')::bigint
-               WHEN payload->'anchor_schedule'->>'kind' = 'all_day' THEN
-                   ((payload->'anchor_schedule'->>'end_date')::date
-                   - (payload->'anchor_schedule'->>'start_date')::date)::bigint * $6::bigint + $7::bigint
-               ELSE 0 END)
-         ORDER BY series_id,segment_id",
-        &[&scope.workspace_id(), &series_ids, &lower, &upper, &include_overlapping,
-          &DAY_MS, &ALL_DAY_OFFSET_SPAN_MS],
-    ).map_err(storage)? {
+    let source_segments = tx.query(
+        &format!("SELECT g.series_id,g.payload,g.effective_from_ms,g.effective_until_ms
+           FROM yichen_planning.recurrence_segments g
+           WHERE g.scope_id=$1 AND g.series_id=ANY($2) AND ({segment_overlap})
+           ORDER BY g.series_id,g.segment_id LIMIT $5"),
+        &[&scope.workspace_id(), &series_ids, &lower, &upper, &(SEGMENT_SCAN_BUDGET + 1)],
+    ).map_err(storage)?;
+    if source_segments.len() > SEGMENT_SCAN_BUDGET as usize {
+        return Err(PlanningError::new(PlanningErrorKind::RecurrenceWindowIncomplete));
+    }
+    for row in source_segments {
         segments.entry(field(&row,"series_id")?).or_default().push(Segment {
             definition:decode(&row,"payload")?,from:field(&row,"effective_from_ms")?,until:field(&row,"effective_until_ms")?,
         });
     }
     let mut values: BTreeMap<(i64, String), PlanningOccurrence> = BTreeMap::new();
+    let mut has_more = false;
     for current in &series {
         let item = items.get(&current.series_id).ok_or_else(integrity)?;
         for segment in segments.remove(&current.series_id).unwrap_or_default() {
@@ -872,7 +933,7 @@ pub(crate) fn occurrences_in_range(
                 window,
                 segment.from..segment.until.unwrap_or(i64::MAX),
                 expansion_limit,
-                include_overlapping,
+                true,
             )?;
             has_more |= expanded.has_more;
             for schedule in expanded.schedules {
@@ -914,13 +975,7 @@ pub(crate) fn occurrences_in_range(
             continue;
         }
         let start = field::<i64>(&row, "actual_start_ms")?;
-        if start < upper
-            && if include_overlapping {
-                field::<i64>(&row, "actual_end_ms")? > lower
-            } else {
-                start >= lower
-            }
-        {
+        if start < upper && field::<i64>(&row, "actual_end_ms")? > lower {
             occurrence.title.clone_from(
                 &items
                     .get(&occurrence.series_id)

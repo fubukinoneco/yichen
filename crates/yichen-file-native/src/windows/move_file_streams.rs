@@ -403,7 +403,7 @@ fn qualify_private_stage(private: &NativePrivateDirectory, name: &OsStr, stage: 
     Ok((name, metadata_file))
 }
 
-fn require_local_ntfs(directory: &NativeDirectory) -> Result<(), NativeError> {
+pub(super) fn require_local_ntfs(directory: &NativeDirectory) -> Result<(), NativeError> {
     let evidence = directory.continuity_evidence()?;
     if evidence.profile.scheme != WindowsIdentityScheme::WindowsFileId128
         || !matches!(evidence.profile.provider, WindowsSourceProvider::LocalKernelVolume)

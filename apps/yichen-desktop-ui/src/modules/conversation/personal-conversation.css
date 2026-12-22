@@ -17,6 +17,50 @@
   flex: 0 0 auto;
 }
 
+.personal-conversation
+  > .conversation-module__chat:has(> .conversation-module__composer > .conversation-module__composer-drafts)
+  > .conversation-module__message-window {
+  min-block-size: min(64px, 12%);
+}
+
+.personal-conversation
+  > .conversation-module__chat
+  > .conversation-module__composer:has(> .conversation-module__composer-drafts) {
+  flex: 0 1 auto;
+  min-block-size: 0;
+  /* Only the draft row yields space; the editor, tools and send row remain reachable. */
+  grid-template-rows: minmax(0, auto) repeat(3, max-content);
+  gap: 6px;
+  padding-block: 8px;
+}
+
+.personal-conversation
+  > .conversation-module__chat
+  > .conversation-module__composer
+  > .conversation-module__composer-drafts {
+  min-block-size: 0;
+  max-block-size: 144px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.personal-conversation
+  > .conversation-module__chat
+  > .conversation-module__composer
+  .conversation-module__file-drafts > div > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.personal-conversation
+  > .conversation-module__chat
+  > .conversation-module__composer
+  .conversation-module__file-drafts button:focus-visible {
+  outline-offset: -2px;
+}
+
 .personal-conversation__pending {
   display: flex;
   min-width: 0;

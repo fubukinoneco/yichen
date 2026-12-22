@@ -13,6 +13,18 @@ mod tests {
     #[test]
     fn build_identity_matches_workspace_metadata() {
         assert_eq!(KERNEL_CRATE_NAME, "yichen-kernel");
-        assert_eq!(KERNEL_VERSION, "0.2.1");
+        let version = concat!(
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            ".",
+            env!("CARGO_PKG_VERSION_MINOR"),
+            ".",
+            env!("CARGO_PKG_VERSION_PATCH")
+        );
+        let pre = env!("CARGO_PKG_VERSION_PRE");
+        if pre.is_empty() {
+            assert_eq!(KERNEL_VERSION, version);
+        } else {
+            assert_eq!(KERNEL_VERSION, format!("{version}-{pre}"));
+        }
     }
 }

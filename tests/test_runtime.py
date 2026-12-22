@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from core.automation.llm_maintenance import (
@@ -667,6 +668,130 @@ def test_stream_failure_resets_before_retry(config_dir) -> None:
         assert reset_index < final_delta_index
         assert fake.reconnects == 1
     finally:
+        runtime.stop()
+
+
+@pytest.mark.parametrize(("failure", "bound", "log_full"), [
+    ("provider", False, False), ("provider", True, False),
+    ("network", False, False), ("network", True, False),
+    ("network", True, True),
+])
+def test_reconnect_failure_settles_once_and_allows_next_request(config_dir, monkeypatch, failure, bound, log_full):
+    runtime = LLMCoreRuntime(config_dir)
+    runtime.manager.publish(runtime.channels_config)
+    request = chat_request("local_a", stream=True)
+    snapshot = runtime.manager.capture_routes()
+    adapter = runtime.manager.bound_channel(snapshot, request).adapter
+    execution = core_runtime_module.CoreExecution(snapshot) if bound else None
+    calls, reconnects = [], []
+
+    def stream(_request):
+        calls.append(_request.request_id)
+        yield ProviderEvent(kind="delta", data={"text": "partial"})
+        if len(calls) == 1:
+            if failure == "network":
+                raise httpx.ReadError("connection lost with sk-test-error")
+            raise ProviderError(ErrorInfo(code="REMOTE-005", module="REMOTE",
+                                          message="connection lost with sk-test-error", retryable=True))
+        yield ProviderEvent(kind="completed")
+
+    def reconnect():
+        reconnects.append(True)
+        raise RuntimeError("transport setup failed for sk-test-error")
+
+    log_attempts = []
+    if log_full:
+        emit = runtime.debug.emit
+
+        def full_disk(event):
+            if event.code == "REMOTE-005":
+                log_attempts.append(event.code)
+                raise OSError("simulated full diagnostics disk")
+            emit(event)
+
+        monkeypatch.setattr(runtime.debug, "emit", full_disk)
+
+    monkeypatch.setattr(adapter, "stream", stream)
+    monkeypatch.setattr(adapter, "reconnect", reconnect)
+    runtime.start()
+    try:
+        first = runtime.submit(request, execution=execution)
+        second = runtime.submit(chat_request("local_a", stream=True), execution=execution)
+        events = terminal_events(runtime, {first, second}, timeout=2)
+        terminal = [event for event in events if event.event_type in {EventType.TASK_COMPLETED, EventType.TASK_FAILED}]
+        assert [(event.task_id, event.event_type) for event in terminal] == [
+            (first, EventType.TASK_FAILED), (second, EventType.TASK_COMPLETED)
+        ]
+        assert terminal[0].attempt == 1 and terminal[0].error.code == "REMOTE-005"
+        assert not terminal[0].error.retryable
+        assert len(calls) == len(set(calls)) == 2 and len(reconnects) == 1
+        assert log_attempts == (["REMOTE-005"] if log_full else [])
+        assert sum(event.event_type == EventType.STREAM_RESET for event in events) == 1
+        assert "sk-test-error" not in repr(events)
+    finally:
+        runtime.stop()
+
+
+def test_reconnect_consuming_deadline_never_dispatches_or_waits_an_extra_attempt(config_dir, monkeypatch):
+    runtime = LLMCoreRuntime(config_dir)
+    runtime.runtime_config.retry.total_timeout_seconds = 10
+    runtime.runtime_config.retry.retry_interval_seconds = 5
+    now, waits = [100.0], []
+    fake = RetryStreamManager()
+
+    def reconnect(_channel):
+        now[0] += 11
+
+    monkeypatch.setattr(core_runtime_module, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(runtime, "_wait_for_retry_or_cancellation", lambda _, delay: waits.append(delay))
+    monkeypatch.setattr(fake, "reconnect", reconnect)
+    runtime.manager.close()
+    runtime.manager = fake
+    runtime.start()
+    try:
+        task_id = runtime.submit(chat_request("local_a", stream=True))
+        failure = terminal_events(runtime, {task_id})[-1]
+        assert failure.error.code == "QUEUE-003" and failure.attempt == 1
+        assert not any(waits) and fake.calls == 1
+    finally:
+        runtime.stop()
+
+
+def test_cancel_during_reconnect_owns_terminal_even_if_reconnect_fails(config_dir, monkeypatch):
+    runtime = LLMCoreRuntime(config_dir)
+    runtime.manager.publish(runtime.channels_config)
+    request = chat_request("local_a", stream=True)
+    snapshot = runtime.manager.capture_routes()
+    adapter = runtime.manager.bound_channel(snapshot, request).adapter
+    entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def stream(_request):
+        yield ProviderEvent(kind="delta", data={"text": "partial"})
+        raise httpx.ReadError("dropped")
+
+    def reconnect():
+        entered.set()
+        assert release.wait(3)
+        finished.set()
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(adapter, "stream", stream)
+    monkeypatch.setattr(adapter, "reconnect", reconnect)
+    runtime.start()
+    try:
+        first = runtime.submit(request, execution=core_runtime_module.CoreExecution(snapshot))
+        assert entered.wait(2)
+        assert runtime.cancel(first)
+        second = runtime.submit(chat_request("local_a"))
+        release.set()
+        assert finished.wait(2)
+        events = terminal_events(runtime, {first, second})
+        terminals = [event for event in events if event.task_id == first and
+                     event.event_type in {EventType.TASK_COMPLETED, EventType.TASK_FAILED}]
+        assert len(terminals) == 1 and terminals[0].error.code == "TASK-CANCELLED"
+        assert any(event.task_id == second and event.event_type == EventType.TASK_COMPLETED for event in events)
+    finally:
+        release.set()
         runtime.stop()
 
 

@@ -17,7 +17,12 @@ use yichen_contracts::{
 };
 use yichen_files::{ControlledFileRegistry, FileAccessScope, FileReferenceLifetime, FileService};
 #[cfg(windows)]
-use yichen_files::local_save::{LocalSaveOutcome, LocalSaveTarget, save_bytes};
+use yichen_files::local_save::{
+    LocalOverwriteError, LocalOverwriteGate, LocalOverwriteStep, LocalSaveOutcome, LocalSaveOwner,
+    LocalSaveReadbackState, LocalSaveTarget,
+};
+#[cfg(all(test, windows))]
+use yichen_files::local_save::save_bytes;
 
 use crate::ipc::random_hex;
 
@@ -49,9 +54,27 @@ struct SelectedPathRecord {
 pub struct DesktopFilePickerState {
     items: Mutex<HashMap<String, SelectedPathRecord>>,
     files: Arc<ControlledFileRegistry>,
+    #[cfg(windows)]
+    save_dialog_open: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(windows)]
+pub(crate) struct NativeSaveDialogPermit<'a>(&'a std::sync::atomic::AtomicBool);
+
+#[cfg(windows)]
+impl Drop for NativeSaveDialogPermit<'_> {
+    fn drop(&mut self) { self.0.store(false, std::sync::atomic::Ordering::Release); }
 }
 
 impl DesktopFilePickerState {
+    #[cfg(windows)]
+    pub(crate) fn begin_native_save_dialog(&self) -> Result<NativeSaveDialogPermit<'_>, &'static str> {
+        use std::sync::atomic::Ordering;
+        self.save_dialog_open.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| "file_picker.dialog_unavailable")?;
+        Ok(NativeSaveDialogPermit(&self.save_dialog_open))
+    }
+
     pub fn registry(&self) -> Arc<ControlledFileRegistry> {
         Arc::clone(&self.files)
     }
@@ -228,6 +251,7 @@ impl DesktopFilePickerState {
         }
     }
 
+    #[cfg(any(test, not(windows)))]
     pub fn handle_save_file<F>(
         &self,
         request: CommandEnvelope<SystemSaveFileCommandRequest>,
@@ -237,6 +261,50 @@ impl DesktopFilePickerState {
     where
         F: FnOnce(&SystemSaveFileRequest) -> Result<Option<PathBuf>, SystemSaveFileFailure>,
     {
+        self.save_file_operation(request, person_id, |payload, _| match select_target(payload) {
+            Ok(Some(target)) => save_file_to_target(payload, &target),
+            Ok(None) => Ok(cancelled_save_result()),
+            Err(failure) => Ok(failed_save_result(failure)),
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn handle_native_save_file(
+        &self,
+        request: CommandEnvelope<SystemSaveFileCommandRequest>,
+        window: &tauri::Window,
+        mut authority: Option<NativeLocalSaveAuthority<'_>>,
+        select_target: impl FnOnce(&SystemSaveFileRequest) -> Result<Option<PathBuf>, SystemSaveFileFailure>,
+    ) -> Result<CommandResponseEnvelope<SystemSaveFileResult>, &'static str> {
+        let scope = authority.as_ref().map(|value| value.scope);
+        let person = scope.map(|value| value.native.owner_person_id.as_str());
+        self.save_file_operation(request, person, |payload, command_id| {
+            let authority = authority.as_mut().ok_or("identity.authentication_required")?;
+            authority.check()?;
+            let dialog_permit = self.begin_native_save_dialog()?;
+            let target = match select_target(payload) {
+                Ok(Some(path)) => LocalSaveTarget::from_native_dialog(path, &payload.format),
+                Ok(None) => return Ok(cancelled_save_result()),
+                Err(failure) => Err(failure),
+            };
+            let target = match target {
+                Ok(target) => target,
+                Err(failure) => return Ok(failed_save_result(failure)),
+            };
+            let Some(selection) = NativeLocalSaveSelection::confirm(target, window, authority)? else {
+                return Ok(cancelled_save_result());
+            };
+            drop(dialog_permit);
+            selection.save_bytes(&payload.bytes, &authority.component_operation_key(command_id), authority)
+        })
+    }
+
+    fn save_file_operation(
+        &self,
+        request: CommandEnvelope<SystemSaveFileCommandRequest>,
+        person_id: Option<&str>,
+        operation: impl FnOnce(&SystemSaveFileRequest, &str) -> Result<SystemSaveFileResult, &'static str>,
+    ) -> Result<CommandResponseEnvelope<SystemSaveFileResult>, &'static str> {
         let trace = validate_save_request(&request)?;
         let command_id = request.command_id;
         let Some(_person_id) = person_id else {
@@ -253,17 +321,7 @@ impl DesktopFilePickerState {
             .validate()
             .map_err(|_| "file_picker.save_file_request_invalid")?;
 
-        let result = match select_target(&request.payload.file) {
-            Ok(Some(target)) => save_file_to_target(&request.payload.file, &target)?,
-            Ok(None) => SystemSaveFileResult {
-                status: SystemSaveFileStatus::Cancelled,
-                display_name: None,
-                size_bytes: None,
-                failure: None,
-                message_key: "system_file_picker.save_file.cancelled".to_owned(),
-            },
-            Err(failure) => failed_save_result(failure),
-        };
+        let result = operation(&request.payload.file, &command_id)?;
         result
             .validate()
             .map_err(|_| "file_picker.save_file_result_invalid")?;
@@ -1040,6 +1098,173 @@ pub(crate) fn suggested_save_name(request: &SystemSaveFileRequest) -> String {
 }
 
 #[cfg(windows)]
+pub(crate) struct NativeLocalSaveAuthority<'a> {
+    identity: &'a crate::auth::DesktopIdentityState,
+    scope: &'a crate::auth::AuthenticatedInterconnectScope,
+    caller: NativeLocalSaveCaller<'a>,
+    component_commit: Option<std::sync::RwLockReadGuard<'a, ()>>,
+}
+
+#[cfg(windows)]
+enum NativeLocalSaveCaller<'a> {
+    Personal,
+    Component(&'a crate::component_host::DesktopComponentState, &'a yichen_contracts::SystemFilePickerComponentScope),
+    Beichen(&'a crate::beichen::DesktopBeichenState),
+}
+
+#[cfg(windows)]
+impl<'a> NativeLocalSaveAuthority<'a> {
+    pub(crate) fn personal(
+        identity: &'a crate::auth::DesktopIdentityState,
+        scope: &'a crate::auth::AuthenticatedInterconnectScope,
+    ) -> Self { Self { identity, scope, caller: NativeLocalSaveCaller::Personal, component_commit: None } }
+
+    pub(crate) fn component(
+        identity: &'a crate::auth::DesktopIdentityState,
+        scope: &'a crate::auth::AuthenticatedInterconnectScope,
+        components: &'a crate::component_host::DesktopComponentState,
+        component: &'a yichen_contracts::SystemFilePickerComponentScope,
+    ) -> Self {
+        Self { identity, scope, caller: NativeLocalSaveCaller::Component(components, component), component_commit: None }
+    }
+
+    pub(crate) fn beichen(
+        identity: &'a crate::auth::DesktopIdentityState,
+        scope: &'a crate::auth::AuthenticatedInterconnectScope,
+        beichen: &'a crate::beichen::DesktopBeichenState,
+    ) -> Self { Self { identity, scope, caller: NativeLocalSaveCaller::Beichen(beichen), component_commit: None } }
+
+    fn admits<T>(&self, operation: impl FnOnce() -> T) -> Result<T, &'static str> {
+        let person = &self.scope.native.owner_person_id;
+        let commit = || {
+            let _identity = self.identity.enter_interconnect_commit(self.scope)?;
+            Ok(operation())
+        };
+        if self.component_commit.is_some() {
+            return commit();
+        }
+        match &self.caller {
+            NativeLocalSaveCaller::Personal => commit(),
+            NativeLocalSaveCaller::Component(host, component) => host.try_with_authorized_standard_tool_scope(
+                &component.component_id, &component.instance_id, person,
+                "yichen.system_file_picker", &["file_picker.save_destination"], commit,
+            ),
+            NativeLocalSaveCaller::Beichen(beichen) => {
+                let _profile = beichen.try_local_save_profile_read(person)?;
+                commit()
+            }
+        }
+    }
+
+    pub(crate) fn check(&self) -> Result<(), &'static str> { self.admits(|| ()) }
+
+    fn component_operation_key(&self, command_id: &str) -> String {
+        let NativeLocalSaveCaller::Component(_, component) = &self.caller else {
+            return format!("desktop-picker/{command_id}");
+        };
+        format!("desktop-component/{}:{}/{}:{}/{command_id}",
+            component.component_id.len(), component.component_id,
+            component.instance_id.len(), component.instance_id)
+    }
+}
+
+#[cfg(windows)]
+impl<'a> LocalOverwriteGate for NativeLocalSaveAuthority<'a> {
+    fn begin_target_commit(&mut self) -> Result<(), LocalOverwriteError> {
+        let NativeLocalSaveCaller::Component(host, component) = &self.caller else { return Ok(()); };
+        drop(self.identity.enter_interconnect_commit(self.scope).map_err(|_| LocalOverwriteError::AccessDenied)?);
+        let host: &'a crate::component_host::DesktopComponentState = *host;
+        // Fresh durable source admission before the target is held. Only the
+        // checked in-process instance scope and native identity fence survive
+        // into the file transaction; no durable store call runs while locked.
+        let guard = host.try_hold_standard_tool_scope(
+            &component.component_id, &component.instance_id, &self.scope.native.owner_person_id,
+            "yichen.system_file_picker", &["file_picker.save_destination"],
+        ).map_err(|_| LocalOverwriteError::AccessDenied)?;
+        self.component_commit = Some(guard);
+        Ok(())
+    }
+
+    fn end_target_commit(&mut self) { self.component_commit = None; }
+
+    fn run(
+        &mut self,
+        _: Option<LocalOverwriteStep>,
+        effect: &mut dyn FnMut() -> Result<(), LocalOverwriteError>,
+    ) -> Result<(), LocalOverwriteError> {
+        self.admits(effect).map_err(|_| LocalOverwriteError::AccessDenied)?
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct NativeLocalSaveSelection {
+    pub(crate) target: LocalSaveTarget,
+    pub(crate) owner: Option<LocalSaveOwner>,
+}
+
+#[cfg(windows)]
+impl NativeLocalSaveSelection {
+    pub(crate) fn confirm(
+        mut target: LocalSaveTarget,
+        window: &tauri::Window,
+        authority: &NativeLocalSaveAuthority<'_>,
+    ) -> Result<Option<Self>, &'static str> {
+        use yichen_webview_native::save_dialog::{OverwriteReadback as R, SaveDialog};
+
+        authority.check()?;
+        if !target.requires_overwrite_confirmation() {
+            return Ok(Some(Self { target, owner: None }));
+        }
+        let native = window.hwnd().map_err(|_| "file_picker.native_save_unsupported")?;
+        let dialog = SaveDialog::for_window(native.0 as isize).ok_or("file_picker.native_save_unsupported")?;
+        let profile = authority.scope.profile.paths().identity_directory();
+        let base = profile.parent()
+            .filter(|path| path.file_name().and_then(std::ffi::OsStr::to_str)
+                .is_some_and(|name| name.eq_ignore_ascii_case("identities")))
+            .and_then(Path::parent).ok_or("file_picker.save_target_invalid")?;
+        let owner = LocalSaveOwner::bind(base, profile, &authority.scope.native.owner_person_id)
+            .map_err(|_| "file_picker.save_target_invalid")?;
+
+        // Readback can be expensive and a native dialog waits for a person;
+        // neither is an identity/component commit guard.
+        let prior = target.observe_prior_overwrite(&owner).map_err(|_| "file_picker.effect_uncertain")?;
+        authority.check()?;
+        if let Some(prior) = prior {
+            let state = match prior.state() {
+                LocalSaveReadbackState::OriginalBytesPresent => R::Original,
+                LocalSaveReadbackState::SavedBytesPresent => R::Requested,
+                LocalSaveReadbackState::VerifiedOriginalCopy => R::BackupVerified,
+                LocalSaveReadbackState::Uncertain => R::Unknown,
+            };
+            dialog.show_readback(state, prior.verified_backup());
+            return Err("file_picker.effect_uncertain");
+        }
+        let confirmed = target.confirm_overwrite(&owner, |path| dialog.confirm_overwrite(path));
+        authority.check()?;
+        Ok(confirmed.then_some(Self { target, owner: Some(owner) }))
+    }
+
+    pub(crate) fn save_bytes(
+        &self,
+        bytes: &[u8],
+        operation: &str,
+        authority: &mut NativeLocalSaveAuthority<'_>,
+    ) -> Result<SystemSaveFileResult, &'static str> {
+        authority.check()?;
+        let outcome = if let Some(owner) = &self.owner {
+            self.target.overwrite_with(owner, operation, bytes.len() as u64, |stage| stage.write_all(bytes), authority)
+                .unwrap_or(LocalSaveOutcome::Failed(SystemSaveFileFailure::WriteFailed))
+        } else {
+            self.target.save_new_bytes(bytes, authority)
+        };
+        if matches!(outcome, LocalSaveOutcome::Saved { .. }) && authority.check().is_err() {
+            return Err("file_picker.effect_uncertain");
+        }
+        save_outcome(&self.target, bytes, outcome)
+    }
+}
+
+#[cfg(all(test, windows))]
 fn save_file_to_target(
     request: &SystemSaveFileRequest,
     target: &Path,
@@ -1048,22 +1273,15 @@ fn save_file_to_target(
         Ok(target) => target,
         Err(failure) => return Ok(failed_save_result(failure)),
     };
-    save_qualified_native_file(&target,&request.bytes)
-}
-
-#[cfg(windows)]
-pub(crate) fn save_native_file_bytes(path:&Path,bytes:&[u8])->Result<SystemSaveFileResult,&'static str>{
-    let target=match LocalSaveTarget::from_native_file_dialog(path.to_path_buf()){
-        Ok(target)=>target,Err(failure)=>return Ok(failed_save_result(failure)),
-    };
-    save_qualified_native_file(&target,bytes)
-}
-
-#[cfg(windows)]
-fn save_qualified_native_file(target:&LocalSaveTarget,bytes:&[u8])->Result<SystemSaveFileResult,&'static str>{
-    match save_bytes(target, bytes, |source, target| {
+    let outcome = save_bytes(&target, &request.bytes, |source, target| {
         yichen_webview_native::durable_move(source, target, false)
-    }) {
+    });
+    save_outcome(&target, &request.bytes, outcome)
+}
+
+#[cfg(windows)]
+fn save_outcome(target: &LocalSaveTarget, bytes: &[u8], outcome: LocalSaveOutcome) -> Result<SystemSaveFileResult, &'static str> {
+    match outcome {
         LocalSaveOutcome::Saved { .. } => {}
         LocalSaveOutcome::Failed(failure) => return Ok(failed_save_result(failure)),
         LocalSaveOutcome::EffectUncertain => return Err("file_picker.effect_uncertain"),
@@ -1090,6 +1308,16 @@ fn save_file_to_target(
 #[cfg(not(windows))]
 pub(crate) fn save_native_file_bytes(_path:&Path,_bytes:&[u8])->Result<SystemSaveFileResult,&'static str>{
     Err("file_picker.native_save_unsupported")
+}
+
+fn cancelled_save_result() -> SystemSaveFileResult {
+    SystemSaveFileResult {
+        status: SystemSaveFileStatus::Cancelled,
+        display_name: None,
+        size_bytes: None,
+        failure: None,
+        message_key: "system_file_picker.save_file.cancelled".to_owned(),
+    }
 }
 
 fn failed_save_result(failure: SystemSaveFileFailure) -> SystemSaveFileResult {

@@ -18,7 +18,8 @@ pub use adapter::{
 pub use index_v2::*;
 pub use model::*;
 pub use postgres_store::{
-    PostgresExternalCollectionStore, external_collection_migration_set, v2_content_fingerprint,
+    ExternalIndexV2KnowledgeSubjects, ExternalIndexV2RebuildError, PostgresExternalCollectionStore,
+    external_collection_migration_set, v2_content_fingerprint,
 };
 pub use registry::{ExternalModuleRegistry, builtin_external_module_registry};
 pub(crate) use service::validate_collect_entry_request;

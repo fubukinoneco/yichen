@@ -173,9 +173,9 @@ pub struct ExternalIndexV2Entry {
     #[cfg_attr(feature = "typescript", ts(type = "number"))]
     pub updated_at_unix_ms: u64,
     /// Read-only formal knowledge projection for the current source version.
-    /// It is populated at the list boundary and is not external-index state.
+    /// Null means completion was not observed. This is not external-index state.
     #[serde(default)]
-    pub knowledge_indexed: bool,
+    pub knowledge_indexed: Option<bool>,
 }
 
 impl ExternalIndexV2Entry {
@@ -474,6 +474,11 @@ pub struct ExternalIndexV2DeleteRequest {
     pub module_id: String,
     #[cfg_attr(feature = "typescript", ts(type = "number"))]
     pub module_resource_id: u64,
+    pub expected_remote_id: String,
+    #[cfg_attr(feature = "typescript", ts(type = "number"))]
+    pub expected_created_at_unix_ms: u64,
+    #[cfg_attr(feature = "typescript", ts(type = "number"))]
+    pub expected_row_revision: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -111,6 +111,8 @@ class MockGitHub:
         self.published_latest = None
         self.immutable = None
         self.stable_tag = "v0.1.2"
+        self.stable_id = 13
+        self.stable_commit = "2" * 40
 
     def request(self, method, suffix, *, body=None, upload=None, missing_ok=False):
         self.calls.append((method, suffix, deepcopy(body)))
@@ -133,6 +135,10 @@ class MockGitHub:
             if suffix == f"/git/ref/tags/{p['tag']}":
                 assert missing_ok
                 return {"ref": f"refs/tags/{p['tag']}"} if self.existing_tag else None
+            if suffix == f"/git/ref/tags/{self.stable_tag}":
+                return {"ref": f"refs/tags/{self.stable_tag}"}
+            if suffix == f"/commits/refs/tags/{self.stable_tag}":
+                return {"sha": self.stable_commit}
             if suffix == "/releases?per_page=30&page=1":
                 return [self.draft] if self.draft else [{"id": 50, "tag_name": p["tag"]}] if self.existing_release else []
             if suffix in {"/releases/42", f"/releases/tags/{p['tag']}"}:
@@ -143,7 +149,7 @@ class MockGitHub:
                         return deepcopy(self.published_latest)
                     if not self.draft["prerelease"]:
                         return deepcopy(self.draft)
-                return {"id": 13, "tag_name": self.stable_tag, "draft": False, "prerelease": False}
+                return {"id": self.stable_id, "tag_name": self.stable_tag, "draft": False, "prerelease": False}
         if method == "POST" and suffix == "/releases":
             self.draft = {**body, "id": 42, "url": t.REPOSITORY_API + "/releases/42", "assets": [],
                           "upload_url": t.UPLOAD_API + "/releases/42/assets{?name,label}"}

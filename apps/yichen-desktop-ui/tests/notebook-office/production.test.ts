@@ -43,7 +43,7 @@ function backend() {
   let loseCommit = false, hideReceipts = false, wrongReceipt = false, commits = 0;
   const native: NotebookNativePort = { async invoke<T>(command: string, payload: unknown): Promise<T> {
     const input = clone(payload) as Record<string, unknown>; requests.push({ command, input });
-    if (command === "notebook.inspect") return { scope_token: token, store_version: 2, max_document_bytes: 33_554_432 } as T;
+    if (command === "notebook.inspect") return { scope_token: token, store_version: 3, max_document_bytes: 33_554_432 } as T;
     assert.deepEqual(input.scope_token, token);
     if (command === "notebook.list") return { documents: [...documents.values()].map((row) => ({ id: row.id, kind: row.kind ?? "paged", title: row.title, revision: row.revision, updated_at: row.updatedAt })), next_after_id: null } as T;
     if (command === "notebook.get") return clone(documents.get(String(input.document_id)) ?? null) as T;
@@ -89,7 +89,7 @@ function backend() {
     reauth: () => { token = { ...token, auth_epoch: "epoch-b" }; } };
 }
 
-test("STORE2 and explicit kind routing keep Office outside the paged validator", async () => {
+test("STORE3 and explicit kind routing keep Office outside the paged validator", async () => {
   const host = backend(), native = deck(), legacy = { ...newDocument("Paged"), revision: 1 };
   host.documents.set(native.id, { ...officeRecordForWrite(native, null), revision: 1, updatedAt: date }); host.documents.set(legacy.id, legacy);
   const repository = await NotebookRepository.open(host.native);
@@ -99,6 +99,10 @@ test("STORE2 and explicit kind routing keep Office outside the paged validator",
   assert.equal((await repository.office.load(native.id))?.nativeDocument.id, native.id);
   const invalid: NotebookNativePort = { async invoke<T>() { return { scope_token: {}, store_version: 1, max_document_bytes: 33_554_432 } as T; } };
   await assert.rejects(NotebookRepository.open(invalid), /invalid_store_response/);
+  for (const store_version of [2, 4]) {
+    const mismatched: NotebookNativePort = { async invoke<T>() { return { scope_token: { owner_person_id: "a".repeat(64), workspace_id: "b".repeat(32), auth_epoch: "epoch-a" }, store_version, max_document_bytes: 33_554_432 } as T; } };
+    await assert.rejects(NotebookRepository.open(mismatched), /invalid_store_response/);
+  }
   assert.throws(() => readOfficeRecord({ ...officeRecordForWrite(native, null), unknownField: true }, false), /invalid_record/);
 });
 

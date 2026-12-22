@@ -52,7 +52,6 @@ import {
 } from "../../platform/personal-conversation-runtime.js";
 import { readConversationHistoryWindow, type ConversationDisplayCacheEntry } from "../../platform/conversation-history-window.js";
 import {
-  conversationFileLegacyBody,
   preparePastedConversationImage,
   selectConversationFiles,
   selectConversationImages,
@@ -521,36 +520,12 @@ export function PersonalConversationSurface({
         setFilePending(fileResult.unresolved);
         const published=[...result.published,...contentResult.published,...fileResult.published];
         for (const message of published) {
-          const onlyPart = message.content?.parts.length === 1 ? message.content.parts[0] : undefined;
-          if (onlyPart?.kind === "attachment" && onlyPart.attachment.metadata.sticker != null) continue;
-          const authority = conversationThreadAuthority(
+          if (message.mutation_id === undefined) continue;
+          conversationThreadAuthority(
             runtime,
             workspaceId,
             `personal:${message.conversation_id}`,
-          );
-          const snapshot = authority.snapshot();
-          const replyId = message.reply_to_message_id ?? null;
-          if (snapshot.sending || (snapshot.replyingTo?.message_id ?? null) !== replyId) continue;
-          if (message.files !== undefined && snapshot.files.length > 0 &&
-            conversationFileLegacyBody(snapshot.draft.trim(), snapshot.files) === message.body &&
-            canonicalConversationJson(snapshot.files) === canonicalConversationJson(message.files)) {
-            authority.beginSend();
-            authority.finishSend(true, snapshot.draft.trim(), replyId, undefined, snapshot.files);
-          } else if (message.files === undefined && message.content === undefined && snapshot.files.length === 0 &&
-            snapshot.attachments.length === 0 && snapshot.draft.trim() === message.body) {
-            authority.beginSend();
-            authority.finishSend(true, message.body, replyId);
-          } else if (message.content !== undefined && snapshot.attachments.length > 0) {
-            try {
-              const submitted=composeHumanConversationContent(snapshot.draft.trim(),snapshot.attachments);
-              if (canonicalConversationJson(submitted) === canonicalConversationJson(message.content)) {
-                authority.beginSend();
-                authority.finishSend(true,snapshot.draft.trim(),replyId,snapshot.attachments);
-              }
-            } catch {
-              // A newer draft does not belong to the acknowledged original intent.
-            }
-          }
+          ).reconcileDraft(message.mutation_id);
         }
         const conversationId = selectedRef.current;
         if (conversationId !== null && !browsingEarlierRef.current)
@@ -749,7 +724,7 @@ export function PersonalConversationSurface({
     const sentFiles = composer.files;
     const replyId = replyingTo?.message_id;
     if (sentFiles.length > 0 && selectedContact?.actor_kind === "ai") {
-      setError("当前北辰私聊暂不支持普通附件，内容已保留。");
+      setError("与北辰中枢（AI）私聊时暂不支持普通附件，内容已保留。");
       return;
     }
     if (
@@ -760,11 +735,10 @@ export function PersonalConversationSurface({
       self === null
     )
       return;
-    const lease = composer.authority.beginSend();
-    if (lease === null) return;
+    if (composer.authority.beginSend(composer.rendered) === null) return;
     const conversationId = selectedId;
     const ticket = generation.current;
-    let accepted = false;
+    let publishedKey: string | undefined;
     try {
       const content = sentAttachments.length === 0 ? null : composeHumanConversationContent(body,sentAttachments);
       if (sentFiles.length > 0 && (runtime.publishFiles === undefined || fileSupport !== "supported" || content !== null))
@@ -772,7 +746,7 @@ export function PersonalConversationSurface({
       if (content !== null && (mediaSupport !== "supported" || runtime.publishContent === undefined)) throw new Error("Conversation media is unavailable");
       const reply = replyId === undefined ? {} : { reply_to_message_id: replyId };
       const leaseTarget = replyId === undefined ? [workspaceId, conversationId] : [workspaceId, conversationId, replyId];
-      const mutationId = lease.keyFor(sentFiles.length > 0
+      const mutationId = composer.authority.keyForSubmittedDraft(sentFiles.length > 0
         ? canonicalConversationJson([...leaseTarget, body, sentFiles])
         : content === null
         ? JSON.stringify([...leaseTarget, body])
@@ -782,7 +756,7 @@ export function PersonalConversationSurface({
         : content === null
         ? await runtime.publish(workspaceId, {conversation_id:conversationId,mutation_id:mutationId,body,...reply})
         : await runtime.publishContent!(workspaceId,{conversation_id:conversationId,mutation_id:mutationId,content,...reply});
-      accepted = result.status === "published";
+      if (result.status === "published") publishedKey = result.mutation_id;
       if (
         mounted.current &&
         ticket === generation.current &&
@@ -806,7 +780,7 @@ export function PersonalConversationSurface({
       if (mounted.current && ticket === generation.current && selectedRef.current === conversationId)
         setError(personalSendError(cause, replyId !== undefined));
     } finally {
-      composer.authority.finishSend(accepted, body, replyId ?? null, sentAttachments, sentFiles);
+      composer.authority.finishDraftAttempt(publishedKey);
       if (mounted.current && ticket === generation.current)
         void reconcile().catch((cause) =>
           setError(personalConversationError(cause)),
@@ -885,11 +859,7 @@ export function PersonalConversationSurface({
       if (mounted.current && ticket === generation.current && selectedRef.current === intent.request.conversation_id)
         setError(personalSendError(cause, intent.request.reply_to_message_id !== undefined));
     } finally {
-      const snapshot = authority.snapshot();
-      const replyId = intent.request.reply_to_message_id ?? null;
-      if ((snapshot.replyingTo?.message_id ?? null) === replyId && snapshot.attachments.length === 0 && snapshot.files.length === 0)
-        authority.finishSend(accepted, intent.request.body, replyId);
-      else authority.finishMutation(accepted);
+      authority.finishDraftAttempt(accepted ? intent.request.mutation_id : undefined);
       if (mounted.current && ticket === generation.current)
         void reconcile().catch((cause) =>
           setError(personalConversationError(cause)),
@@ -914,7 +884,7 @@ export function PersonalConversationSurface({
       if (mounted.current && ticket === generation.current && selectedRef.current === original.conversation_id)
         setError(personalSendError(cause, original.reply_to_message_id !== undefined));
     } finally {
-      authority.finishMutation(accepted);
+      authority.finishDraftAttempt(accepted ? original.mutation_id : undefined);
       if (mounted.current && ticket === generation.current) void reconcile().catch((cause) => setError(personalConversationError(cause)));
     }
   };
@@ -979,7 +949,7 @@ export function PersonalConversationSurface({
     !directory?.contacts.some((contact) => contact.conversation_id === entry.conversation_id) &&
     !groups.some((group) => group.conversation_id === entry.conversation_id) &&
     entry.display_title.toLocaleLowerCase().includes(search));
-  const showLocalHistory = localRelated !== undefined && "本机北辰的工作区会话 历史".includes(search);
+  const showLocalHistory = localRelated !== undefined && "本机北辰中枢（AI）的工作区会话 历史".includes(search);
   const selectedPending = pending.filter(
     (intent) => intent.request.conversation_id === selectedId,
   );
@@ -1098,7 +1068,7 @@ export function PersonalConversationSurface({
               rosterRuntime={rosterRuntime} localHost={localHost} managedSession={summary}
               onVisibleMessages={onVisibleMessages} onProjectionTarget={onProjectionTarget} />,
           }) : <>
-            <ConversationSidebarHeader title="北辰会话" parent={sourceParent} />
+            <ConversationSidebarHeader title="北辰中枢（AI）会话" parent={sourceParent} />
             <p className="conversation-module__state" role="status">会话来源暂不可用</p>
           </>}
       </div> : <>
@@ -1262,7 +1232,7 @@ export function PersonalConversationSurface({
                 />
               ))}
               {(visibleCached.length > 0 || showLocalHistory) && <p className="conversation-module__group-label">历史</p>}
-              {showLocalHistory && localRelated && <PersonalContact label="本机北辰的工作区会话" meta="历史会话"
+              {showLocalHistory && localRelated && <PersonalContact label="本机北辰中枢（AI）的工作区会话" meta="历史会话"
                 active={view === "shared" && selectedId === localRelated.conversation_id}
                 icon={<History size={19} />} onClick={() => select(localRelated.conversation_id)} />}
               {visibleCached.map((entry) => <PersonalContact
@@ -1472,7 +1442,7 @@ export function PersonalConversationSurface({
                     runtime.publishContent === undefined || composer.attachments.length>=4 || composer.files.length>0} onClick={() => void pickImages()}>
                   {pickingImages ? <LoaderCircle className="spin" size={16}/> : <ImagePlus size={16}/>}</button>
                 <button type="button" className="conversation-module__composer-button" aria-label="添加附件"
-                  title={selectedContact?.actor_kind === "ai" ? "北辰私聊暂不支持普通附件" : fileSupport === "supported" ? "添加附件" : fileSupport === "unknown" ? "正在确认附件能力" : "对方尚不支持附件消息"}
+                  title={selectedContact?.actor_kind === "ai" ? "与北辰中枢（AI）私聊时暂不支持普通附件" : fileSupport === "supported" ? "添加附件" : fileSupport === "unknown" ? "正在确认附件能力" : "对方尚不支持附件消息"}
                   disabled={composer.sending || pickingFiles || pickingImages || !knownConversation || fileSupport !== "supported" ||
                     runtime.publishFiles === undefined || selectedContact?.actor_kind === "ai" || composer.files.length >= 4 || composer.attachments.length > 0}
                   onClick={() => void pickFiles()}>
@@ -1486,7 +1456,7 @@ export function PersonalConversationSurface({
                   onSelect={sendSticker}
                 />
                 <button type="button" className="conversation-module__composer-button" disabled
-                  aria-label="语音输入" title="语音仅支持本机北辰对话">
+                  aria-label="语音输入" title="语音输入仅限与本机的北辰中枢（AI）对话">
                   <Mic size={16} aria-hidden="true" />
                 </button>
               </div>

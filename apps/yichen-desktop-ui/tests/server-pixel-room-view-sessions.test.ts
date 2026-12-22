@@ -28,16 +28,27 @@ function fixture() {
     publication: { schema_version: 1, source_epoch: "source-epoch-1", published_workspace_id: workspace, member_id: member,
       published_source: { owner_person_id: person, personal_workspace_id: "2".repeat(32), owner_member_id: "3".repeat(32), framework_actor_id: null } } };
   const calls: Call[] = [], receipts = new Map<string, unknown>(), uploads = new Map<string, string[]>();
-  let supported = true, loseReply = false, conflict = false, hold: Promise<void> | null = null;
+  let supported = true, loseReply = false, conflict = false, failRead = false, hold: Promise<void> | null = null;
+  let nextRead: (() => Promise<void>) | null = null;
   const bundle = createAuthenticatedServerRuntimeBundle("synthetic-native-identity", async <TRequest, TResponse>(
     tauri: string, protocol: string, payload: TRequest): Promise<TResponse> => {
     calls.push({ tauri, protocol, payload: structuredClone(payload) });
     if (tauri === "workspace_pixel_room_map_binding_read") return (supported ? structuredClone(binding) : null) as TResponse;
+    if (tauri === "workspace_interconnect_reconnect") {
+      assert.equal(protocol, "workspace.interconnect.reconnect");
+      assert.deepEqual(payload, { workspace_id: workspace });
+      if (failRead) throw new DesktopRuntimeError("remote.connection_refused", "synthetic");
+      return {} as TResponse;
+    }
     if (tauri === "workspace_remote_capability_invoke") {
       const request = payload as WorkspaceRemoteCapabilityInvokeRequest;
       assert.equal(request.workspace_id, workspace);
       assert.equal(request.content_id, "server.pixel_room");
       assert.equal(request.action, "pixel_room.world_read", "map writes never fall back to generic/current-subject dispatch");
+      if (failRead) throw new DesktopRuntimeError("remote.connection_refused", "synthetic");
+      const delay = nextRead;
+      nextRead = null;
+      if (delay) await delay();
       const bytes = new TextEncoder().encode(JSON.stringify(world)), offset = request.arguments.byte_offset as number;
       let end = Math.min(offset + Math.min(request.arguments.max_bytes as number, 24 * 1024), bytes.length);
       while (end < bytes.length && (bytes[end]! & 0xc0) === 0x80) end -= 1;
@@ -78,6 +89,9 @@ function fixture() {
     writes: () => calls.filter((call) => call.tauri === "workspace_pixel_room_map_write_part").map((call) => call.payload as WorkspacePixelRoomMapWriteRequest),
     loseNextReply: () => { loseReply = true; }, supported: (next: boolean) => { supported = next; },
     conflictNext: () => { conflict = true; },
+    failRead: (next: boolean) => { failRead = next; },
+    reconnect: () => bundle.workspaceInterconnect.reconnect(workspace),
+    delayNextRead: (next: () => Promise<void>) => { nextRead = next; },
     hold: (pending: Promise<void> | null) => { hold = pending; } };
 }
 
@@ -108,6 +122,9 @@ test("Desktop Unknown close/reopen retains original draft, source binding and pa
   draft.maps.find((map) => map.id === "member-room")!.name = "Original uncertain intent";
   source.loseNextReply();
   await assert.rejects(first.persistence.save(draft, state.world.revision, signal()), /待确认/);
+  assert.equal(first.snapshot()!.status, "unknown");
+  assert.equal(typeof first.discardConflict, "function");
+  await assert.rejects(first.discardConflict(signal()));
   assert.equal(first.snapshot()!.status, "unknown");
   const request = source.writes()[0]!;
   const altered = structuredClone(draft); altered.maps[0]!.name = "Replacement is not the original save";
@@ -186,7 +203,8 @@ test("CAS prevents overwriting a newer publication, and unsupported guard source
   const state = view.composition.viewState!.restore()!, draft = draftWorld(state.world);
   draft.maps.find((map) => map.id === "member-room")!.name = "Stale attempt";
   source.world().revision += 1;
-  await assert.rejects(view.persistence.save(draft, state.world.revision, signal()), /待确认/);
+  await assert.rejects(view.persistence.save(draft, state.world.revision, signal()), /房间已有变更/);
+  assert.equal(view.snapshot()!.status, "conflict");
   assert.notEqual(source.world().maps.find((map) => map.id === "member-room")!.name, "Stale attempt");
   view.detach(); source.owner.dispose();
   const old = fixture(); old.supported(false);
@@ -199,6 +217,137 @@ test("CAS prevents overwriting a newer publication, and unsupported guard source
   readonly.detach(); old.owner.dispose();
 });
 
+test("confirmed conflict keeps the original draft; only explicit recovery from a fresh baseline resumes writes", async () => {
+  const source = fixture(), first = await source.owner.open(workspace, "window:draft", signal());
+  const original = draftWorld(first.composition.viewState!.restore()!.world);
+  const name = (world: World) => world.maps.find((map) => map.id === "member-room")!.name;
+  original.maps.find((map) => map.id === "member-room")!.name = "Original conflict draft";
+  source.conflictNext();
+  await assert.rejects(first.persistence.save(original, original.revision, signal()), /房间已有变更/);
+  const rejected = source.writes()[0]!;
+  first.detach();
+  source.world().maps.find((map) => map.id === "member-room")!.name = "New published baseline";
+  source.world().revision += 1;
+  const inspect = await source.owner.open(workspace, "window:draft", signal(), "inspect");
+  assert.equal(name(inspect.composition.viewState!.restore()!.world), "New published baseline");
+  assert.equal(inspect.persistence.saveShared, undefined);
+  await assert.rejects(inspect.persistence.save(original, source.world().revision, signal()));
+  await assert.rejects(inspect.discardConflict(signal()));
+  inspect.detach();
+  const reopened = await source.owner.open(workspace, "window:draft", signal());
+  assert.equal(name(reopened.composition.viewState!.restore()!.world), "Original conflict draft");
+  assert.equal(reopened.snapshot()!.status, "conflict");
+  assert.equal(source.writes().length, 1, "inspect, return and rejecting the discard never write");
+  assert.equal(typeof reopened.discardConflict, "function");
+  source.failRead(true);
+  await assert.rejects(reopened.discardConflict(signal()));
+  assert.equal(name(reopened.composition.viewState!.restore()!.world), "Original conflict draft");
+  assert.equal(reopened.snapshot()!.status, "conflict");
+  assert.equal(source.writes().length, 1);
+  source.failRead(false);
+  await assert.rejects(reopened.discardConflict(signal()), "room recovery cannot bypass the paused authenticated connection");
+  await source.reconnect();
+  await reopened.discardConflict(signal());
+  const fresh = reopened.composition.viewState!.restore()!;
+  assert.equal(name(fresh.world), "New published baseline");
+  assert.equal(fresh.publishedRevision, source.world().revision);
+  assert.equal(fresh.dirty, false);
+  assert.equal(reopened.snapshot()!.status, "ready");
+  assert.equal(source.writes().length, 1, "discard only reads and never replays");
+  const edited = draftWorld(fresh.world);
+  edited.maps.find((map) => map.id === "member-room")!.name = "New intentional edit";
+  await reopened.persistence.save(edited, fresh.committedWorld.revision, signal());
+  assert.equal(name(source.world()), "New intentional edit");
+  assert.equal(source.writes()[1]!.part.expected_revision, fresh.committedWorld.revision);
+  assert.notEqual(source.writes()[1]!.part.mutation_id, rejected.part.mutation_id);
+  assert.deepEqual(source.writes()[1]!.binding, rejected.binding);
+  reopened.detach(); source.owner.dispose();
+});
+
+test("a rejection after a lost receipt does not convert an earlier unknown part into a discardable conflict", async () => {
+  const source = fixture(), view = await source.owner.open(workspace, "window:draft", signal());
+  const draft = draftWorld(view.composition.viewState!.restore()!.world);
+  draft.maps.find((map) => map.id === "member-room")!.name = "Possibly already saved";
+  source.loseNextReply();
+  await assert.rejects(view.persistence.save(draft, draft.revision, signal()), /待确认/);
+  source.conflictNext();
+  await assert.rejects(view.retryOriginal(signal()), /待确认/);
+  assert.equal(view.snapshot()!.status, "unknown");
+  assert.deepEqual(source.writes()[1], source.writes()[0]);
+  await assert.rejects(view.discardConflict(signal()));
+  assert.deepEqual(view.composition.viewState!.restore()!.world, draft);
+  view.detach(); source.owner.dispose();
+});
+
+test("discard invalidates the old editor's final draft capture even when the published revision did not change", async () => {
+  const source = fixture(), view = await source.owner.open(workspace, "window:draft", signal());
+  const previousEditor = view.composition.viewState!;
+  const previousPersistence = view.persistence, previousGeneration = view.snapshot()!.editorGeneration;
+  const before = previousEditor.restore()!, draft = draftWorld(before.world);
+  draft.maps.find((map) => map.id === "member-room")!.name = "Must not reappear after discard";
+  source.conflictNext();
+  await assert.rejects(view.persistence.save(draft, before.committedWorld.revision, signal()), /房间已有变更/);
+  await view.discardConflict(signal());
+  assert.equal(view.composition.viewState!.restore()!.committedWorld.revision, before.committedWorld.revision);
+  previousEditor.store({ ...before, world: draft, dirty: true, editing: true });
+  await assert.rejects(previousPersistence.save(draft, before.committedWorld.revision, signal()));
+  assert.equal(view.composition.viewState!.restore()!.dirty, false);
+  assert.deepEqual(view.composition.viewState!.restore()!.world, before.world);
+  assert.notEqual(view.snapshot()!.editorGeneration, previousGeneration);
+  assert.equal(source.writes().length, 1);
+  view.detach(); source.owner.dispose();
+});
+
+test("closing or changing the exact publication epoch during conflict recovery leaves the original draft untouched", async () => {
+  const source = fixture(), first = await source.owner.open(workspace, "window:draft", signal());
+  const draft = draftWorld(first.composition.viewState!.restore()!.world);
+  draft.maps.find((map) => map.id === "member-room")!.name = "Retained drift draft";
+  source.world().revision += 1;
+  await assert.rejects(first.persistence.save(draft, draft.revision, signal()), /房间已有变更/);
+  let started = () => {}, release = () => {};
+  const enteringRead = new Promise<void>((done) => { started = done; });
+  const reading = new Promise<void>((done) => { release = done; });
+  source.delayNextRead(async () => { started(); await reading; });
+  const pending = assert.rejects(first.discardConflict(signal()));
+  await enteringRead;
+  assert.equal(first.snapshot()!.status, "reloading");
+  await assert.rejects(first.discardConflict(signal()));
+  first.detach(); release(); await pending;
+  const reopened = await source.owner.open(workspace, "window:draft", signal());
+  assert.equal(reopened.snapshot()!.status, "conflict");
+  source.delayNextRead(async () => { source.binding.publication.source_epoch = "source-epoch-2"; });
+  await assert.rejects(reopened.discardConflict(signal()));
+  assert.equal(reopened.snapshot()!.status, "conflict");
+  assert.deepEqual(reopened.composition.viewState!.restore()!.world, draft);
+  assert.equal(source.writes().length, 1);
+  const next = await source.owner.open(workspace, "window:draft", signal());
+  assert.equal(next.snapshot()!.status, "ready");
+  assert.equal(next.composition.viewState!.restore()!.dirty, false);
+  assert.equal(reopened.snapshot(), null);
+  next.detach(); source.owner.dispose();
+});
+
+test("discard after a second map conflict preserves the first confirmed map and does not replay the failed one", async () => {
+  const source = fixture(), view = await source.owner.open(workspace, "window:draft", signal());
+  const draft = draftWorld(view.composition.viewState!.restore()!.world);
+  const name = (id: string) => source.world().maps.find((map) => map.id === id)!.name;
+  draft.maps.find((map) => map.id === "member-room")!.name = "First confirmed map";
+  draft.maps.find((map) => map.id === "public-map")!.name = "Second stale map";
+  await assert.rejects(view.persistence.save(draft, draft.revision, signal(), (progress) => {
+    if (progress.savedMapIds.length !== 1) return;
+    source.world().maps.find((map) => map.id === "public-map")!.name = "Other publication update";
+    source.world().revision += 1;
+  }), /房间已有变更/);
+  assert.equal(name("member-room"), "First confirmed map");
+  assert.equal(name("public-map"), "Other publication update");
+  const before = source.writes().length;
+  await view.discardConflict(signal());
+  assert.deepEqual(view.composition.viewState!.restore()!.world, source.world());
+  assert.equal(source.writes().length, before);
+  assert.equal(view.snapshot()!.status, "ready");
+  view.detach(); source.owner.dispose();
+});
+
 test("normal Desktop Server routing uses the authenticated retained lease and not a permanent read-only override", async () => {
   const source = await readFile("apps/yichen-desktop-ui/src/modules/pixel-room/pixel-room-workspace-surface.tsx", "utf8");
   assert.match(source, /runtimePorts=\{props\.serverRuntimes\.remotePixelRoom\}/);
@@ -206,6 +355,8 @@ test("normal Desktop Server routing uses the authenticated retained lease and no
   assert.match(source, /persistence: connection\.lease\.persistence/);
   assert.match(source, /sessionComposition=\{connection\.lease\.composition\}/);
   assert.match(source, /readOnlyLayout: inspect \|\| view\?\.status !== "ready" \|\| connection\.lease\.persistence\.saveShared === undefined/);
+  assert.match(source, /controller\.signal, inspect \? "inspect" : "edit"/);
+  assert.match(source, /if \(!window\.confirm\([^\n]+\)\) return;\s*try \{\s*await connection\.lease\.discardConflict/);
   assert.doesNotMatch(source, /readOnlyLayout: true/);
 });
 

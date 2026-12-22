@@ -132,7 +132,7 @@ fn internal_modern_v2_backup_only_excludes_bound_webview_members_and_checks_opaq
     let fixture = Fixture::new();
     let source = fixture.0.join("source");
     let target = fixture.0.join("target");
-    fs::create_dir(&target).expect("empty target");
+    let private = tree::create_private_copy_target(&target).expect("empty private target");
     let default = format!("identities/{}/browser-profile/EBWebView/Default", "a".repeat(64));
     let sct = "SCT Auditing Pending Reports01234567-89ab-cdef-0123-456789abcdef.tmp";
     let ts = "TransportSecurity01234567-89ab-cdef-0123-456789abcdef.tmp";
@@ -147,11 +147,11 @@ fn internal_modern_v2_backup_only_excludes_bound_webview_members_and_checks_opaq
         OpenOptions::new().read(true).share_mode(0).open(source.join(name)).expect("retained file may not be opened")).collect();
     let owner = OpenOptions::new().read(true).share_mode(7).open(source.join(&kept[5])).expect("opaque live reader");
     let scope = BackupDataScope::IdentityWebviewLocalExceptionsV1;
-    let blocked = tree::copy_scoped_cold_data(&source, &target, scope).expect_err("included live reader must block copy");
+    let blocked = tree::copy_scoped_cold_data(&source, &target, &private, scope).expect_err("included live reader must block copy");
     assert!(blocked.starts_with("maintenance.file_in_use:scope=data:relative_path=") && blocked.contains("owner.sqlite"), "{blocked}");
     assert!(fs::read_dir(&target).unwrap().next().is_none(), "no partial copy on source admission failure");
     drop(owner);
-    tree::copy_scoped_cold_data(&source, &target, scope).expect("exact DAT/ACL snapshot under the new scope");
+    tree::copy_scoped_cold_data(&source, &target, &private, scope).expect("exact DAT/ACL snapshot under the new scope");
     drop(retained);
     for name in &omitted {
         assert!(!target.join(name).exists(), "unexpected retained path in backup: {name}");
@@ -165,7 +165,7 @@ fn internal_browser_module_v2_cold_and_copy_skip_only_exact_retired_entries_and_
     let fixture = Fixture::new();
     let source = fixture.0.join("source");
     let target = fixture.0.join("target");
-    fs::create_dir(&target).unwrap();
+    let private = tree::create_private_copy_target(&target).unwrap();
     let person = PathBuf::from("identities").join("a".repeat(64));
     let locked = ["browser-profile", "browser-service/operations-v2/opaque", ".browser-profile-retired-v1/still-busy",
         "browser-module-v2/profile/EBWebView/opaque"];
@@ -181,9 +181,9 @@ fn internal_browser_module_v2_cold_and_copy_skip_only_exact_retired_entries_and_
     result.unwrap();
     for member in locked { assert!(!trace.iter().any(|(_, path, _)| path.starts_with(person.join(member)))); }
     let active_lock = OpenOptions::new().read(true).share_mode(0).open(source.join(&protected)).unwrap();
-    assert!(tree::copy_scoped_cold_data(&source, &target, scope).unwrap_err().contains("site-ai-policy.json"));
+    assert!(tree::copy_scoped_cold_data(&source, &target, &private, scope).unwrap_err().contains("site-ai-policy.json"));
     drop(active_lock);
-    tree::copy_scoped_cold_data(&source, &target, scope).unwrap();
+    tree::copy_scoped_cold_data(&source, &target, &private, scope).unwrap();
     drop(held);
     for member in locked {
         assert!(!target.join(&person).join(member).exists());

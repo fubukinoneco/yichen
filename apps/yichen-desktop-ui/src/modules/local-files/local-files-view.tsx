@@ -167,7 +167,6 @@ function LocalFilesSource({ workspace, personId, runtime, onOpenTransfers, onOpe
   const sessionSnapshot = useCallback(() => windowSessions?.snapshot() ?? 0, [windowSessions]);
   useSyncExternalStore(shortcutSubscribe, sessionSnapshot, sessionSnapshot);
   const closeState = windowSession === undefined ? undefined : windowSessions?.closeState(windowSession.windowId);
-  const shortcutSaveKey = useRef(new RemoteMutationKeyLease());
   const cutSnapshot = useCallback(() => cutAccess.reference?.snapshot() ?? null, [cutAccess.reference]);
   const cutSubscribe = useCallback((listener: () => void) => cutAccess.reference?.subscribe(listener) ?? (() => {}), [cutAccess.reference]);
   const cut = useSyncExternalStore(cutSubscribe, cutSnapshot, cutSnapshot);
@@ -494,11 +493,8 @@ function LocalFilesSource({ workspace, personId, runtime, onOpenTransfers, onOpe
           title={pendingShortcut !== null ? "查询原快捷路径" : shortcuts.shortcuts.length >= 5 ? "快捷路径已达 5 条上限" : "保存当前目录为快捷路径"}
           aria-label={pendingShortcut !== null ? "查询原快捷路径" : "保存当前目录为快捷路径"} disabled={busy || shortcuts.loading || shortcuts.busy ||
             pendingShortcut === null && (error !== null || directory === null || shortcuts.shortcuts.length >= 5)}
-          onClick={() => {
-            if (pendingShortcut !== null) void windowSessions.saveShortcut(windowSession.windowId, pendingShortcut.operationId, pendingShortcut.displayName);
-            else if (directory !== null) void windowSessions.saveShortcut(windowSession.windowId,
-              shortcutSaveKey.current.keyFor(JSON.stringify([directory.entry_ref, directory.revision])), directory.display_name);
-          }}>{pendingShortcut === null ? <BookmarkPlus size={17} /> : <RefreshCw size={17} />}<span>{pendingShortcut === null ? "保存快捷路径" : "查询原快捷路径"}</span></button>}
+          onClick={() => void windowSessions.saveCurrentShortcut(windowSession.windowId)}>
+          {pendingShortcut === null ? <BookmarkPlus size={17} /> : <RefreshCw size={17} />}<span>{pendingShortcut === null ? "保存快捷路径" : "查询原快捷路径"}</span></button>}
         {onExpand === undefined ? null : <button type="button" title="放大为全窗口页面" aria-label="放大为全窗口页面"
           disabled={closeState?.closing === true || transferBusy || mediaLaunchBusy || unconfirmedOperation !== null} onClick={onExpand}><Maximize2 size={17} /><span>放大为全窗口页面</span></button>}
       </>} toolbarLocation={<div className="local-files__location" aria-label="当前位置"><WorkspaceItemIcon kind="folder" size={18} />

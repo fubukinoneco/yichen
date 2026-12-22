@@ -137,7 +137,16 @@ if ($useFurnaceLlvmOpenMp) {
     & python -B (Join-Path $PSScriptRoot 'stage-furnace-openmp.py') --check-source
     if ($LASTEXITCODE -ne 0) { throw 'The exact reviewed LLVM OpenMP DLL and notices are required for the bundled Furnace.' }
 }
-if ($ReleaseVersion -match '^0\.2\.0(?:$|[-+])' -and $PackageProfile -ne 'test') {
+if ($ReleaseVersion -match '^0\.2\.6(?:$|[-+])' -and $PackageProfile -ne 'test') {
+    $localPolicy = Get-Content -LiteralPath (Join-Path $projectRoot 'architecture/windows_local_setup_0_2_6.json') -Raw | ConvertFrom-Json
+    $localSources = @($localPolicy.predecessors | ForEach-Object { [string]$_.build_id })
+    if ($ReleaseVersion -cne '0.2.6' -or $PackageProfile -cne 'internal' -or $InternalReleaseRole -cne 'update' -or
+        -not $requiresMaintenanceGate -or -not $ForwardCodecReviewRoot -or $localPolicy.target_version -cne $ReleaseVersion -or
+        $localPolicy.target_support_sha256 -cnotmatch '^[0-9a-f]{64}$' -or $localSources.Count -ne 2 -or
+        $ValidatedFromBuildIds.Count -ne 2 -or @($localSources | Where-Object { $_ -cnotin $ValidatedFromBuildIds }).Count) {
+        throw '0.2.6 requires the complete local Setup gate, both pinned Q1/A25 predecessors and their independent owner reviews.'
+    }
+} elseif ($ReleaseVersion -match '^0\.2\.0(?:$|[-+])' -and $PackageProfile -ne 'test') {
     if ($ReleaseVersion -cne '0.2.0' -or $PackageProfile -cne 'internal' -or $InternalReleaseRole -cne 'update' -or
         -not $requiresMaintenanceGate -or $PSBoundParameters.ContainsKey('ValidatedFromBuildIds')) {
         throw 'The formal 0.2.0 candidate requires the reviewed internal v2 update, with no override of its predecessors.'

@@ -9,6 +9,7 @@ import type {
   NativeExportPlan,
 } from "../../tools/document-io/native-export-plan.js";
 import type { DocumentPdfPageInput } from "../../tools/document-io/pdf-page-export.js";
+import { suggestedExportTarget } from "../../tools/document-io/suggested-export-name.js";
 
 type ExportFormat = NativeExportFormat | "native" | "pdf";
 
@@ -29,9 +30,6 @@ const formats: ReadonlyArray<{
   { id: "markdown", label: "Markdown 文本副本 · .md" },
   { id: "html", label: "HTML 文本副本 · .html" },
 ];
-const safeName = (name: string) =>
-  name.replace(/[\\/:*?"<>|]/g, "_").slice(0, 100) || "未命名文档";
-
 export function NativeExportPanel({
   document,
   flowId,
@@ -114,7 +112,8 @@ export function NativeExportPanel({
           if (!readPdfPages) throw new Error(unavailablePdf);
           const pages = await readPdfPages(document, flowId);
           const result = await requireStandardDocumentIoTool().exportPdfPages(pages);
-          const saved = await onSaveBytes(result.bytes, `${safeName(title)}.pdf`, result.mimeType, result.fileExtension);
+          const target = suggestedExportTarget(title, result.fileExtension);
+          const saved = await onSaveBytes(result.bytes, target.suggested_name, result.mimeType, target.format);
           if (saved === "saved") onClose();
           else setError("已取消保存，当前文档未改变。");
           return;
@@ -122,7 +121,7 @@ export function NativeExportPanel({
         if (format === "native") {
           const saved = await onSaveBytes(
             new TextEncoder().encode(encodeNative(document)),
-            `${safeName(document.title)}.ycnote`,
+            suggestedExportTarget(document.title, "ycnote").suggested_name,
             "application/vnd.yichen.notebook+json",
             "ycnote",
           );
@@ -149,11 +148,12 @@ export function NativeExportPanel({
           setError("转换发现额外损失，请确认更新后的完整清单。尚未写入文件。");
           return;
         }
+        const target = suggestedExportTarget(title, result.fileExtension);
         const saved = await onSaveBytes(
           result.bytes,
-          `${safeName(title)}.${result.fileExtension}`,
+          target.suggested_name,
           result.mimeType,
-          result.fileExtension,
+          target.format,
         );
         if (saved === "saved") onClose();
         else setError("已取消保存，当前文档未改变。");

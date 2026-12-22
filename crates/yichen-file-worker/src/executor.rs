@@ -214,7 +214,7 @@ pub(crate) fn run() -> io::Result<()> {
             } if frame_generation == generation && frame.bytes.is_empty() => {
                 let status = ExecutionStatus {
                     active_reads: active[..READ_SLOTS].iter().flatten().count(),
-                    active_write: active[2].is_some(),
+                    active_write: active[READ_SLOTS].as_ref().map(|work| work.id),
                     queued_reads: reads.len(),
                     queued_writes: writes.len(),
                     retained_objects: store.used(),
@@ -818,6 +818,17 @@ fn execute(
                 }
                 Command::Sync { .. } => {
                     file(&record)?.sync()?;
+                    Value::Unit
+                }
+                #[cfg(feature = "worker-proof")]
+                Command::ProofSyncDelay { delay_ms, .. } => {
+                    if delay_ms > 8_000 {
+                        return Err(NativeError::LimitExceeded);
+                    }
+                    file(&record)?.sync()?;
+                    // The bytes may already be durable even when this lane
+                    // cannot produce a reply. The control loop still Pongs.
+                    thread::sleep(Duration::from_millis(delay_ms));
                     Value::Unit
                 }
                 Command::Rename { parent, name, .. } => {

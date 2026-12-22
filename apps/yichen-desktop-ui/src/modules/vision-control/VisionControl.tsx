@@ -148,9 +148,9 @@ function VisionComputerUsePermission({
   else if (pending && scope) description = "正在确认授权状态…";
   else if (statusUncertain) description = "未能确认当前授权状态。";
   else if (authorized && !inputReady) description = "此目标已批准，电脑操作尚未就绪。";
-  else if (authorized && session?.input_active) description = "北辰正在操作此目标。";
+  else if (authorized && session?.input_active) description = "北辰中枢（AI）正在操作此目标。";
   else if (authorized) description = session?.input_stop_reason
-    ? "操作已停止，授权尚未撤回。"
+    ? "北辰中枢（AI）已停止操作，但仍有操作权限。若要取消权限，请撤销授权。"
     : "已授权，尚未开始操作。";
   else if (grantSupported) description = inputReady ? "未授权。" : "未授权，电脑操作尚未就绪。";
 
@@ -168,7 +168,7 @@ function VisionComputerUsePermission({
   return (
     <label className="vision-control-permission">
       <span>
-        <span id={labelId}>允许北辰通过 Computer Use 操作此目标</span>
+        <span id={labelId}>允许北辰中枢（AI）操作所选窗口或屏幕（Computer Use）</span>
         <small id={descriptionId} role="status">{description}</small>
       </span>
       <input
@@ -626,7 +626,7 @@ export function VisionControlPage() {
           <label className="system-setting-row">
             <span>
               <strong>主动轮询</strong>
-              <small>按间隔向北辰发送独立视觉请求。</small>
+              <small>按设置的间隔向北辰中枢（AI）发送单独的视觉请求。</small>
             </span>
             <input
               type="checkbox"

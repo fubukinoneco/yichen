@@ -31,6 +31,8 @@ import {
   type ConversationWindowSurfaceProps,
 } from "../../src/ui/conversation-window-surface.js";
 import { useAuthenticatedDesktopStyleSheet } from "../../src/ui/authenticated-desktop-style.js";
+import { FullPageLayer } from "../../src/ui/full-page-layer.js";
+import type { WorkspaceRosterRuntime } from "../../src/platform/workspace-roster-runtime.js";
 
 // All transcript, directory, and attachment data here are synthetic.
 const workspaceId = "a".repeat(32);
@@ -40,6 +42,7 @@ const publicId = "d".repeat(32);
 const groupId = "e".repeat(32);
 const relatedId = "f".repeat(32);
 const nativeBrowser = new URLSearchParams(location.search).has("native_browser");
+const outerLayer = new URLSearchParams(location.search).has("outer_layer");
 const directoryStartup = new URLSearchParams(location.search).has("directory_startup");
 let nativeDirectoryStarted = !directoryStartup;
 const firstSession = nativeBrowser ? "202611130230-1" : "fixture-native-primary";
@@ -47,6 +50,7 @@ const secondSession = nativeBrowser ? "202611130235-2" : "fixture-native-seconda
 if (nativeBrowser) Object.defineProperty(globalThis, "isTauri", { configurable: true, value: true });
 const timestamp = Date.UTC(2026, 10, 8, 2);
 const fixture = {
+  outerCloses: 0,
   denied: [] as string[],
   ipcReads: [] as string[],
   browserCalls: [] as Array<{ action: string; session: string; viewKey?: string }>,
@@ -98,6 +102,7 @@ const sessions = [firstSession, secondSession].map<ConversationSessionSummary>(
   }),
 );
 const browserPages = new Map<string, string>();
+const textViews = new Set<string>();
 const manualTabs = new Set<string>();
 let browserPage = 0;
 
@@ -106,6 +111,17 @@ mockIPC(
   (command, args) => {
     if (command === "plugin:window|scale_factor") return 1;
     fixture.ipcReads.push(command);
+    if (command === "beichen_visible_text_subscribe" || command === "beichen_visible_text_unsubscribe") {
+      const view = args as { viewId: string; workspaceId?: string; sessionId?: string };
+      if (command === "beichen_visible_text_unsubscribe") {
+        if (!textViews.delete(view.viewId)) deny("unknown text view");
+      } else {
+        if (view.workspaceId !== workspaceId || (view.sessionId !== firstSession && view.sessionId !== secondSession)
+          || !view.viewId || textViews.has(view.viewId)) deny("wrong text view scope");
+        textViews.add(view.viewId);
+      }
+      return null;
+    }
     const request = (
       args as {
         request: {
@@ -118,6 +134,13 @@ mockIPC(
     ).request;
     let data: unknown;
     switch (command) {
+      case "computer_use_preview_list": {
+        const { scope } = request.payload as { scope?: { host: string; workspace_id: string; session_id: string } };
+        if (scope?.host !== "beichen" || scope.workspace_id !== workspaceId
+          || ![firstSession, secondSession].includes(scope.session_id)) return deny("wrong preview scope");
+        data = [];
+        break;
+      }
       case "beichen_conversation_session_list":
         if (!nativeDirectoryStarted) throw "beichen.conversation_session_source_unavailable";
         data = {
@@ -152,9 +175,9 @@ mockIPC(
           if (action.action === "close_page") {
             browserPages.delete(page_id);
             data = { kind: "closed" };
-          } else if (action.action === "document_offers") {
+          } else if (action.action === "document_offers" || action.action === "public_page_offers") {
             if (action.payload?.authority !== "native") return deny("wrong document scope");
-            data = { kind: "document_offers", offers: [] };
+            data = { kind: action.action, offers: [] };
           } else if (action.action === "snapshot" || action.action === "create" || action.action === "close_tab" || action.action === "navigate") {
             if (action.action === "create" && viewKey !== key) return deny("wrong create key");
             if (action.action === "create") manualTabs.add(session);
@@ -324,11 +347,19 @@ const personalConversation: PersonalConversationRuntimePort = {
     return [];
   },
 };
+const emptyRoster = { loading: false, rows: [], error: null, coverage: "known_history" } as const;
 const serverRuntimes = {
   ...createAuthenticatedServerRuntimeBundle(
     "normal-conversation-fixture",
     async (command) => deny(command),
   ),
+  roster: {
+    snapshot: () => emptyRoster,
+    subscribe: () => () => {},
+    async refresh(source) {
+      if (source.workspaceId !== workspaceId || source.kind !== "personal") deny("wrong roster scope");
+    },
+  } satisfies WorkspaceRosterRuntime,
   personalConversation: directoryStartup ? {
     ...personalConversation,
     sessionDirectory: () => ({
@@ -441,7 +472,7 @@ function Fixture() {
   useAuthenticatedDesktopStyleSheet();
   const style = useVisualPreferenceStyle(defaultVisualPreferences, "fixture-voice-owner");
   const [sessionId, setSessionId] = useState<string | null>(directoryStartup ? null : firstSession);
-  const [nativeDirectoryReadyWorkspaceId, setNativeDirectoryReadyWorkspaceId] = useState<string | null>(null);
+  const [nativeDirectoryReadyWorkspaceId, setNativeDirectoryReadyWorkspaceId] = useState<string | null>(directoryStartup ? null : workspaceId);
   if (directoryStartup) {
     window.publishNormalConversationReady = (workspace) => {
       nativeDirectoryStarted = workspace === "current";
@@ -456,9 +487,7 @@ function Fixture() {
     fixture.selections.push(id);
     setSessionId(id);
   }
-  return (
-    <main className="authenticated-shell ui-next desktop-ui-v2" data-color-theme="qionghua-white" data-color-scheme="light"
-      style={{ ...style, height: "100%", minWidth: 0 }}>
+  const surface = (
     <ConversationWindowSurface
       presentation={presentation}
       nativeBrowserAvailable={nativeBrowser}
@@ -514,6 +543,12 @@ function Fixture() {
         onSaveAttachment: async () => deny("saveAttachment"),
       }}
     />
+  );
+  return (
+    <main className="authenticated-shell ui-next desktop-ui-v2" data-color-theme="qionghua-white" data-color-scheme="light"
+      style={{ ...style, height: "100%", minWidth: 0 }}>
+      {outerLayer ? <FullPageLayer title="合成对话" showTerminal={false}
+        onClose={() => { fixture.outerCloses++; }}>{surface}</FullPageLayer> : surface}
     </main>
   );
 }

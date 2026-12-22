@@ -218,6 +218,11 @@ pub(crate) enum Command {
         name: String,
     },
     #[cfg(feature = "worker-proof")]
+    ProofSyncDelay {
+        cap: Cap,
+        delay_ms: u64,
+    },
+    #[cfg(feature = "worker-proof")]
     ProofArmCreateExit {
         root: Root,
         name: String,
@@ -287,7 +292,8 @@ impl Command {
             | Self::CreateMoveDirectoryStage { cap, .. } | Self::OpenMoveDirectory { cap, .. }
             | Self::PublishMoveDirectoryStage { cap, .. } => Some(cap),
             #[cfg(feature = "worker-proof")]
-            Self::ProofReadDelay { cap, .. } | Self::ProofCreateThenExit { cap, .. } => Some(cap),
+            Self::ProofReadDelay { cap, .. } | Self::ProofCreateThenExit { cap, .. }
+                | Self::ProofSyncDelay { cap, .. } => Some(cap),
             #[cfg(feature = "worker-proof")]
             Self::ProofArmCreateExit { .. } => None,
         }
@@ -344,7 +350,7 @@ impl Command {
         ) || {
             #[cfg(feature = "worker-proof")]
             {
-                matches!(self, Self::ProofCreateThenExit { .. })
+                matches!(self, Self::ProofCreateThenExit { .. } | Self::ProofSyncDelay { .. })
             }
             #[cfg(not(feature = "worker-proof"))]
             {
@@ -450,7 +456,8 @@ impl Value {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ExecutionStatus {
     pub active_reads: usize,
-    pub active_write: bool,
+    // None while no write is executing; queued writes never appear here.
+    pub active_write: Option<u64>,
     pub queued_reads: usize,
     pub queued_writes: usize,
     pub retained_objects: usize,

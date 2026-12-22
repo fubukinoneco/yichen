@@ -12,10 +12,10 @@ export function YichenPromptPreview({
   return (
     <section
       className="yichen-prompt-preview"
-      aria-label="易辰框架提示词展示"
+      aria-label="查看易辰提示词"
       aria-busy={loading}
     >
-      {loading ? <p role="status">正在读取框架提示词...</p> : null}
+      {loading ? <p role="status">正在读取易辰提示词…</p> : null}
 
       {error === null ? null : (
         <p className="surface-error" role="alert">
@@ -29,8 +29,8 @@ export function YichenPromptPreview({
       ) : (
         <>
           <div className="yichen-prompt-preview__meta" role="status">
-            <span>第 {preview.generation} 代能力</span>
-            <span>约 {preview.estimated_tokens.toLocaleString()} tokens</span>
+            <span>第 {preview.generation} 版清单</span>
+            <span>约 {preview.estimated_tokens.toLocaleString()} Token</span>
             {preview.refreshed_at_unix_ms === null ? null : (
               <span>
                 刷新于 {new Date(preview.refreshed_at_unix_ms).toLocaleString()}
@@ -39,7 +39,7 @@ export function YichenPromptPreview({
             {error !== null || loading ? <span>以下为上次读取结果</span> : null}
           </div>
           <textarea
-            aria-label="易辰框架实际发送的完整提示词"
+            aria-label="易辰框架通信提示词预览"
             readOnly
             spellCheck={false}
             value={preview.content}

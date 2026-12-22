@@ -4,7 +4,7 @@ import type {
   PrivateToolOwnerConsumptionReceipt, PrivateToolOwnerFinishReceipt, PrivateToolOwnerStatus,
 } from "../../../../apps/yichen-desktop-ui/src/components/component-standard-tools/llm-workbench.js";
 import type { ReaderDocumentHost, ReaderHostPorts } from "./host-ports.js";
-import type { ReaderOwnerCommit, ReaderOwnerCommitOptions, ReaderOwnerQueue, ResearchReaderController } from "./controller.js";
+import type { ReaderOwnerCommitOptions, ReaderOwnerQueue, ResearchReaderController } from "./controller.js";
 import { canonicalReadingJson } from "./domain/json.js";
 import { bindReaderExecution, cancelReaderTask, interruptReaderTasks, markReaderSubmissionUnknown, readerHandoffPointer, updateReaderTask, type ManagedReaderTaskEntry, type TaskTerminalBinding } from "./task-owner-state.js";
 import { markReaderAckUnknown, quarantineReaderTerminal, recordReaderBusinessDelivery, recordReaderDelivery, recordReaderHandoffTarget, recordReaderOwnerReceipt } from "./task-consumption.js";

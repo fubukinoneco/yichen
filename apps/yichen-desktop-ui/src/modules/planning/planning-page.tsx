@@ -11,9 +11,8 @@ import {
   type PlanningRuntimePort,
   planningPrecondition,
 } from "./api.js";
-import { PlanningCalendarView } from "./calendar/calendar-view.js";
+import { PlanningCalendarView, type PlanningCalendarMoveRequest } from "./calendar/calendar-view.js";
 import {
-  addPlanningDays,
   createPlanningDateFormatter,
   navigatePlanningDate,
   type PlanningCalendarView as PlanningCalendarMode,
@@ -28,6 +27,7 @@ import {
 import { shiftPlanningSchedule } from "./calendar/reschedule.js";
 import {
   executePlanningMutation,
+  isPlanningRevisionConflict,
   planningErrorMessage,
   planningInputError,
 } from "./errors.js";
@@ -321,7 +321,7 @@ function PlanningPageContent({
     () =>
       planningCalendarProjection(
         calendar.data?.items ?? [],
-        recurrences.data?.series ?? [],
+        recurrences.data?.series ?? null,
         recurrences.data?.occurrences ?? [],
         showCompleted,
         calendarKind,
@@ -477,21 +477,17 @@ function PlanningPageContent({
     if (queued !== null) applyTarget(queued.target);
     else setAuxiliary(null);
   };
-  const reschedule = async (
-    request: Readonly<{
-      itemId: string;
-      revision: number;
-      fromDate: string;
-      toDate: string;
-    }>,
-  ) => {
+  const reschedule = async (request: PlanningCalendarMoveRequest) => {
     if (movingRef.current) return;
     movingRef.current = true;
     setMoving(true);
     setMoveError(null);
     try {
-      const occurrence = occurrenceIndex.get(request.itemId);
-      if (occurrence !== undefined) {
+      if (request.isOccurrence) {
+        const occurrence = occurrenceIndex.get(request.itemId);
+        if (occurrence === undefined || occurrence.revision !== request.revision || occurrence.status !== "pending") {
+          throw planningInputError("planning.revision_conflict");
+        }
         const item = (await runtime.get({ item_id: occurrence.item_id })).item;
         const schedule = await shiftPlanningSchedule(
           runtime,
@@ -505,7 +501,7 @@ function PlanningPageContent({
           mutation_id: mutationId,
           series_id: occurrence.series_id,
           occurrence_id: occurrence.occurrence_id,
-          expected_revision: occurrence.revision,
+          expected_revision: request.revision,
           original_schedule: { ...occurrence.original_schedule },
           action: "reschedule" as const,
           schedule,
@@ -556,7 +552,13 @@ function PlanningPageContent({
         );
       }
     } catch (error) {
-      if (live.current) setMoveError(error);
+      if (live.current) {
+        if (isPlanningRevisionConflict(error)) {
+          if (request.isOccurrence) recurrences.refresh();
+          else calendar.refresh();
+          setMoveError(planningInputError("planning.drag_revision_conflict"));
+        } else setMoveError(error);
+      }
     } finally {
       movingRef.current = false;
       if (live.current) setMoving(false);
@@ -712,21 +714,23 @@ function PlanningPageContent({
                 />
                 无日期任务
               </label>
-              <span className="planning-time-zone">{timeZone}</span>
-              <button
-                type="button"
-                className="planning-icon-button"
-                title="刷新"
-                aria-label="刷新日历"
-                disabled={calendar.pending}
-                onClick={() => {
-                  calendar.refresh();
-                  recurrences.refresh();
-                  if (tab === "calendar") finances.refresh();
-                }}
-              >
-                <RefreshCw size={16} aria-hidden="true" />
-              </button>
+              <div className="planning-calendar-refresh">
+                <span className="planning-time-zone">{timeZone}</span>
+                <button
+                  type="button"
+                  className="planning-icon-button"
+                  title="刷新"
+                  aria-label="刷新日历"
+                  disabled={calendar.pending}
+                  onClick={() => {
+                    calendar.refresh();
+                    recurrences.refresh();
+                    if (tab === "calendar") finances.refresh();
+                  }}
+                >
+                  <RefreshCw size={16} aria-hidden="true" />
+                </button>
+              </div>
             </div>
             {calendar.error !== null ? (
               <p className="planning-error planning-page-error" role="alert">
@@ -751,7 +755,7 @@ function PlanningPageContent({
             >
               <div
                 className="planning-calendar-scroll"
-                aria-busy={calendar.pending}
+                aria-busy={calendar.pending || recurrences.pending}
               >
                 {tab === "plans" ? (
                   <PlanningAgendaView
@@ -824,7 +828,7 @@ function PlanningPageContent({
                     }}
                   />
                 )}
-                {calendar.data === null && calendar.pending ? (
+                {(calendar.data === null && calendar.pending) || (recurrences.data === null && recurrences.pending) ? (
                   <p className="planning-loading" role="status">
                     正在读取日历
                   </p>
@@ -855,7 +859,7 @@ function PlanningPageContent({
                     </button>
                   ) : (
                     <p className="planning-notice">
-                      当前范围重复记录较多，请缩小日期范围
+                      仅显示部分重复安排。缩小日期范围可查看其他日期的安排。
                     </p>
                   )
                 ) : null}

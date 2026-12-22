@@ -186,15 +186,31 @@ def test_public_names_and_release_version_are_consistent() -> None:
 
     public_readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert f"`{release_version}`" in public_readme
-    release_url = f"https://github.com/fubukinoneco/yichen/releases/tag/v{release_version}"
-    assert release_url in public_readme
     assert "docs/public/install.md" in public_readme
     install_guide = (ROOT / "docs/public/install.md").read_text(encoding="utf-8")
-    assert release_url in install_guide
-    assert f"YiChen-{release_version}-Windows-x64-Setup.zip.001" in install_guide
-    assert f"YiChen-{release_version}-Setup.exe" in install_guide
+    # The workspace version is not necessarily a downloadable GitHub Release.
+    if release_version not in {"0.2.5", "0.2.6"}:
+        release_url = f"https://github.com/fubukinoneco/yichen/releases/tag/v{release_version}"
+        assert release_url in public_readme and release_url in install_guide
+        assert f"YiChen-{release_version}-Setup.exe" in install_guide
+    assert "`program.zip`" in install_guide and "`.001`" in install_guide
     assert "`payload`" in install_guide
     assert "补全依赖" in install_guide and "update.bat" in install_guide
     assert re.search(r"正常[^\n]{0,40}身份", public_readme)
     assert re.search(r"发行包不(?:包)?含[^\n]{0,100}个人数据", public_readme)
     assert "Data" in public_readme
+
+
+def test_windows_local_transition_does_not_advertise_withdrawn_media() -> None:
+    policy = json.loads((ROOT / "architecture/windows_local_setup_0_2_6.json").read_text(encoding="utf-8"))
+    assert [row["version"] for row in policy["predecessors"]] == ["0.2.4", "0.2.5"]
+    version = policy["target_version"]
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    guide = (ROOT / "docs/public/install.md").read_text(encoding="utf-8")
+    for document in (readme, guide, (ROOT / "docs/public/build-from-source.md").read_text(encoding="utf-8")):
+        assert "0.2.5" in document and "撤下" in document
+        assert not re.search(r"/releases/(?:tag|download)/v0\.2\.[56](?:\b|/)", document)
+    assert "/tree/v0.2.5" in readme and "/releases/tag/v0.2.4" in guide
+    assert f"YiChen-{version}-Setup.exe" in guide and "完整本地包" in guide
+    for instruction in ("更新已有安装", "恢复中断更新", "修复此版本", "旧版无法读取新格式"):
+        assert instruction in guide

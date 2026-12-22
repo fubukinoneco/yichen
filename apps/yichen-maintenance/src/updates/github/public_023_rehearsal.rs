@@ -9,6 +9,8 @@ use serde_json::json;
 use sha2::Sha256;
 use std::{fs, io::Cursor, path::Path};
 
+mod delta_rolling;
+
 fn sha(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 
 // Generate authentic prehashed minisign envelopes for the exact bytes sealed in this run.

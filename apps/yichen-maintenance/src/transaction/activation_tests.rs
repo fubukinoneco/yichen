@@ -2,8 +2,11 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod component_webview;
+mod cold_copy_privacy;
 mod fresh_restore;
 mod local_023_to_024;
+mod manual_upgrade_backups;
+pub(crate) use local_023_to_024::{seal_rolling_program, with_protected_026_setup};
 
 #[test]
 fn local_021_to_022_requires_a_target_inert_inspection_not_owner_validation() {
@@ -165,7 +168,8 @@ impl Fixture {
         let journal = MaintenanceJournal { schema_version:2, request:request.clone(), phase:MaintenancePhase::Prepared,
             updated_at_ms:1, previous_version:preview.current_release.version, candidate_version:preview.candidate_release.version,
             inventory_sha256:None, read_only_inspection:None, owner_validation:None, error_code:None,
-            activation:None, program_only_validation:None, root_handoff:None, p17_bootstrap:None, recovery_point:None };
+            activation:None, program_only_validation:None, root_handoff:None, p17_bootstrap:None, recovery_point:None,
+            setup_archive_descriptor_sha256:None };
         fs::create_dir(request.journal_path().parent().expect("session")).expect("session");
         (request, journal)
     }
@@ -699,7 +703,7 @@ fn internal_p17_direct_upgrade_and_recovery_preserve_unreadable_webview_cache() 
         assert!(!request.data_root.join(PENDING_FILE).exists());
         assert_eq!(fs::read(&cookies).unwrap(), b"login before update");
         assert_eq!(fs::read(&ledger).unwrap(), b"schema 35 synthetic");
-        let selected = || activation::read_active_record(request.installation_root()).unwrap().unwrap();
+        let selected = || activation::read_active_record(request.installation_root(), None).unwrap().unwrap();
 
         if fail_before_commit {
             assert_eq!(journal.phase, MaintenancePhase::RolledBack);
@@ -784,7 +788,7 @@ fn internal_p17_direct_upgrade_rejects_unreadable_unknown_webview_members() {
         if is_directory { assert!(!old_data.exists()); }
         else if old_data.exists() { assert!(fs::read_dir(old_data).unwrap().next().is_none()); }
         assert!(!request.data_root.join(PENDING_FILE).exists());
-        assert_eq!(activation::read_active_record(request.installation_root()).unwrap().unwrap().1, original_pointer.unwrap());
+        assert_eq!(activation::read_active_record(request.installation_root(), None).unwrap().unwrap().1, original_pointer.unwrap());
         let slot = activation::slot_path(request.installation_root(), activation::SHORT_STARTUP_PROTOCOL, &request.expected_build_id).unwrap();
         assert!(!slot.exists());
         assert_eq!(members.map(|member| p17_webview_member_evidence(member, is_directory)), before);
@@ -867,7 +871,7 @@ fn assert_p17_historical_webview_recovery(scope: BackupDataScope, token: &str) {
     assert_eq!(fs::read(profile.join("History")).unwrap(), b"original history");
     assert_eq!(fs::read(profile.join("Cache/unknown-owner.bin")).unwrap(), b"original ordinary sibling");
     assert!(!profile.join(dictionary_db).exists(), "the historical recovery point must not retain the newer file exception");
-    assert_eq!(activation::read_active_record(request.installation_root()).unwrap().unwrap().1, original_pointer.unwrap());
+    assert_eq!(activation::read_active_record(request.installation_root(), None).unwrap().unwrap().1, original_pointer.unwrap());
 
     let recovery = session.join("p17-recovery");
     let failed_profile = profile_root(&recovery.join("failed-data"));
@@ -908,7 +912,7 @@ fn special_profile_inventory_recovery_keeps_the_live_opaque_root_and_restores_si
     assert_eq!(p17_webview_member_evidence(&profile, true), before);
     assert_eq!(fs::read(&ledger).unwrap(), b"schema 35 synthetic");
     assert!(!session.join("p17-recovery/failed-data").join(&relative).exists());
-    assert_eq!(activation::read_active_record(journal.request.installation_root()).unwrap().unwrap().1, original.unwrap());
+    assert_eq!(activation::read_active_record(journal.request.installation_root(), None).unwrap().unwrap().1, original.unwrap());
     drop(lock);
     assert_eq!(fs::read(cookie).unwrap(), b"post-upgrade retained browser bytes");
 }
@@ -924,14 +928,14 @@ fn p17_scoped_recovery_unproved_retained_ancestor_fails_before_guard_and_clear()
     let cache = profile_root(&request.data_root).join(CACHE_PATHS[0]);
     fs::create_dir_all(&cache).unwrap();
     fs::write(cache.join("body"), b"newly created cache subtree").unwrap();
-    let active = activation::read_active_record(request.installation_root()).unwrap();
+    let active = activation::read_active_record(request.installation_root(), None).unwrap();
     assert_eq!(p17_recovery::recover_with(&path, &digest, Duration::ZERO, admit_synthetic_p17_recovery, |_| Ok(())).unwrap_err(),
         "maintenance.p17_recovery_retained_webview_anchor_unproved");
     assert!(!request.data_root.join(PENDING_FILE).exists());
     assert!(!path.parent().unwrap().join("p17-recovery/failed-data").exists());
     assert_eq!(fs::read(cache.join("body")).unwrap(), b"newly created cache subtree");
     assert_eq!(fs::read(request.data_root.join("opaque.bin")).unwrap(), b"original owner bytes");
-    assert_eq!(activation::read_active_record(request.installation_root()).unwrap(), active);
+    assert_eq!(activation::read_active_record(request.installation_root(), None).unwrap(), active);
 }
 
 #[test]
@@ -952,7 +956,7 @@ fn p17_explicit_recovery_preserves_failed_data_and_raw_selection_even_after_inte
     let mut permissions = fs::metadata(&new_file).unwrap().permissions();
     permissions.set_readonly(true);
     fs::set_permissions(&new_file, permissions).unwrap();
-    let selected = activation::read_active_record(request.installation_root()).unwrap().unwrap();
+    let selected = activation::read_active_record(request.installation_root(), None).unwrap().unwrap();
     let failed_slot = activation::resource_for(request.installation_root(), Some(&selected.0)).unwrap();
     assert_eq!(activation::inspect_short_slot(request.installation_root(), &"d".repeat(64), Some(&selected.0)).unwrap_err(),
         "maintenance.release_retention_action_required");
@@ -978,7 +982,7 @@ fn p17_explicit_recovery_preserves_failed_data_and_raw_selection_even_after_inte
         Err("fixture.interrupted_pointer_publication".into())
     } else { Ok(()) }).unwrap_err(), "fixture.interrupted_pointer_publication");
     assert!(pointer_next.is_file());
-    assert_eq!(activation::read_active_record(request.installation_root()).unwrap().unwrap(), selected);
+    assert_eq!(activation::read_active_record(request.installation_root(), None).unwrap().unwrap(), selected);
     assert_eq!(restore(&mut |point| if point == Checkpoint::ReceiptPublished {
         Err("fixture.interrupted_pending_cleanup".into())
     } else { Ok(()) }).unwrap_err(), "fixture.interrupted_pending_cleanup");
@@ -998,7 +1002,7 @@ fn p17_explicit_recovery_preserves_failed_data_and_raw_selection_even_after_inte
     assert!(fs::read_dir(request.data_root.join("system")).unwrap().all(|item|
         !item.unwrap().file_name().to_string_lossy().starts_with("p17-recovery-stage-")));
     assert!(!request.data_root.join(PENDING_FILE).exists());
-    assert_eq!(activation::read_active_record(request.installation_root()).unwrap().unwrap().1, original_pointer);
+    assert_eq!(activation::read_active_record(request.installation_root(), None).unwrap().unwrap().1, original_pointer);
     assert_eq!(activation::resolve_startup(&launcher, None).unwrap().resource_root, request.program_root);
     assert!(failed_slot.join("yichen.exe").is_file());
     assert_eq!(fs::read(request.installation_root().join("resource-data/opaque.bin")).unwrap(), b"original external library");
@@ -1076,12 +1080,12 @@ fn p17_interrupted_preservation_leaves_live_data_and_both_programs_untouched() {
     let digest = sha256_file(&path).unwrap();
     let ledger = request.data_root.join("postgres/cluster/fixture-ledger");
     fs::write(&ledger, b"failed data after launch").unwrap();
-    let active = activation::read_active_record(request.installation_root()).unwrap().unwrap();
+    let active = activation::read_active_record(request.installation_root(), None).unwrap().unwrap();
     let restore = || p17_recovery::recover_with(&path, &digest, Duration::ZERO, admit_synthetic_p17_recovery, |_| Ok(()));
     assert!(crate::copy_security::with_security_failure(restore).unwrap_err().contains("injected_test_failure"));
     assert_eq!(restore().unwrap_err(), "maintenance.p17_recovery_exists_inspect_preserved_state");
     assert_eq!(fs::read(&ledger).unwrap(), b"failed data after launch");
-    assert_eq!(activation::read_active_record(request.installation_root()).unwrap().unwrap(), active);
+    assert_eq!(activation::read_active_record(request.installation_root(), None).unwrap().unwrap(), active);
     assert!(!request.data_root.join(PENDING_FILE).exists());
     assert!(!path.parent().unwrap().join("p17-recovery/restored.json").exists());
 }
@@ -1178,7 +1182,7 @@ fn rollback_rechecks_terminal_phase_after_cold_ownership() {
     let request = short_request(&fixture);
     let mut journal = activate_inert(&request).unwrap();
     let path = request.journal_path();
-    let original = activation::read_active_record(request.installation_root()).unwrap();
+    let original = activation::read_active_record(request.installation_root(), None).unwrap();
     save_journal(&path, &mut journal, MaintenancePhase::ReplacingProgram).unwrap();
     let pending = PendingUpdate { schema_version: 1, journal: path.clone(), session_id: request.session_id.clone(),
         build_id: request.expected_build_id.clone() };
@@ -1187,7 +1191,7 @@ fn rollback_rechecks_terminal_phase_after_cold_ownership() {
         save_journal(path, &mut journal, MaintenancePhase::ActivatedWithoutDataMigration)
     }).unwrap_err(), "maintenance.rollback_not_available");
     assert_eq!(read_journal(&path).unwrap().phase, MaintenancePhase::ActivatedWithoutDataMigration);
-    assert_eq!(activation::read_active_record(request.installation_root()).unwrap(), original);
+    assert_eq!(activation::read_active_record(request.installation_root(), None).unwrap(), original);
     assert!(request.data_root.join(PENDING_FILE).is_file());
 }
 
@@ -1371,12 +1375,12 @@ fn internal_upgrade_preserves_half_cleaned_v1_history_with_free_short_slot() {
     let retained = history_bytes();
     let history_locks = ["owner.json", JOURNAL_FILE, INVENTORY_FILE].map(|name|
         fs::OpenOptions::new().read(true).share_mode(0).open(history.join(name)).unwrap());
-    let active = activation::read_active_record(next.installation_root()).unwrap();
+    let active = activation::read_active_record(next.installation_root(), None).unwrap();
     let preview = inspect_request(&next).unwrap();
     assert_eq!(preview.backup_format, BackupFormat::DataOnlyV2);
     assert!(preview.retention_offer.is_none());
     assert!(!next.journal_path().exists());
-    assert_eq!(activation::read_active_record(next.installation_root()).unwrap(), active);
+    assert_eq!(activation::read_active_record(next.installation_root(), None).unwrap(), active);
 
     let pending = next.data_root.join(PENDING_FILE);
     fs::write(&pending, b"unresolved pending marker").unwrap();
@@ -1395,7 +1399,7 @@ fn internal_upgrade_preserves_half_cleaned_v1_history_with_free_short_slot() {
     assert_eq!(failed.phase, MaintenancePhase::Blocked);
     assert!(failed.recovery_point.is_none());
     assert!(!pending.exists());
-    assert_eq!(activation::read_active_record(next.installation_root()).unwrap(), active);
+    assert_eq!(activation::read_active_record(next.installation_root(), None).unwrap(), active);
 
     let updated = activate_inert(&next).unwrap();
     assert_eq!(updated.phase, MaintenancePhase::ActivatedWithoutDataMigration);
@@ -1406,7 +1410,7 @@ fn internal_upgrade_preserves_half_cleaned_v1_history_with_free_short_slot() {
     let session = path.parent().unwrap();
     assert_eq!(fs::read(session.join("old-data/opaque.bin")).unwrap(), b"new current owner bytes");
     assert_eq!(fs::read(live).unwrap(), b"new current owner bytes");
-    assert_ne!(activation::read_active_record(next.installation_root()).unwrap(), active);
+    assert_ne!(activation::read_active_record(next.installation_root(), None).unwrap(), active);
     drop(history_locks);
     assert_eq!(history_bytes(), retained);
 }
@@ -1548,7 +1552,10 @@ fn internal_upgrade_rotates_two_full_slots_after_committed_retention_warning() {
     let fourth_offer = inspect_request(&fourth_request).unwrap().retention_offer.unwrap();
     assert_eq!(fourth_offer.backup_session, new_session);
     assert_eq!(fourth_offer.inactive_slot.as_ref(), Some(&third_request.program_root));
-    let active = activation::read_active_record(fourth_request.installation_root()).unwrap();
+    assert!(fourth_offer.preserves_unresolved_cleanup && !fourth_offer.preserves_local_023_to_024_recovery);
+    let isolated = fourth_offer.preserved_program_path().unwrap();
+    assert!(isolated.starts_with(new_session.join("old-program/.r")));
+    let active = activation::read_active_record(fourth_request.installation_root(), None).unwrap();
     let pending = fourth_request.data_root.join(PENDING_FILE);
     let result_path = new_session.join("retention-result.json");
     let intent_path = new_session.join("retention-intent.json");
@@ -1570,7 +1577,7 @@ fn internal_upgrade_rotates_two_full_slots_after_committed_retention_warning() {
         let code = "maintenance.retention_reconciliation_required";
         assert_eq!(prior_backup_retirement(&third), (PriorBackupRetirement::RetainedWarning, Some(code.into())));
         assert_eq!(activate_retention_inert(&fourth_request, Some(fixture_approval(&fourth_offer, false)), inert_inspection).unwrap_err(), code);
-        assert_eq!(activation::read_active_record(fourth_request.installation_root()).unwrap(), active);
+        assert_eq!(activation::read_active_record(fourth_request.installation_root(), None).unwrap(), active);
         assert!(!fourth_request.journal_path().exists() && !pending.exists());
         assert!(third_request.program_root.join("yichen.exe").is_file());
     };
@@ -1587,7 +1594,7 @@ fn internal_upgrade_rotates_two_full_slots_after_committed_retention_warning() {
 
     let mut republished = result.clone();
     republished.push(b'\n');
-    fs::write(&result_path, republished).unwrap();
+    fs::write(&result_path, &republished).unwrap();
     assert_eq!(prior_backup_retirement(&third), warning);
     assert_eq!(activate_retention_inert(&fourth_request, Some(fixture_approval(&fourth_offer, false)), inert_inspection).unwrap_err(),
         "maintenance.retention_approval_changed");
@@ -1612,12 +1619,13 @@ fn internal_upgrade_rotates_two_full_slots_after_committed_retention_warning() {
     let fourth = activate_retention_inert(&fourth_request, Some(fixture_approval(&fourth_offer, false)), |slot, data, transition| {
         assert!(pending.is_file());
         assert_eq!(fs::read(fourth_session.join("old-data/opaque.bin")).unwrap(), b"current protected data");
-        assert_eq!(fs::read(fourth_session.join("retiring-slot/yichen.exe")).unwrap(), b"unreadable-index-second");
+        assert_eq!(fs::read(isolated.join("yichen.exe")).unwrap(), b"unreadable-index-second");
+        assert!(!fourth_session.join("retiring-slot").exists());
         assert!(!third_request.program_root.exists());
         inert_inspection(slot, data, transition)
     }).unwrap();
     assert_eq!(fourth.phase, MaintenancePhase::ActivatedWithoutDataMigration);
-    assert_eq!(prior_backup_retirement(&fourth), warning);
+    assert_eq!(prior_backup_retirement(&fourth), (PriorBackupRetirement::RetainedProtected, None));
     assert!(prior_backup_retirement_status(&fourth).2.is_none(), "retaining a predecessor is not a new OS failure");
     assert_eq!(retention::read_previous(fourth_session, &fourth).unwrap().build_id, Some(third_request.expected_build_id.clone()));
     assert!(!pending.exists());
@@ -1626,15 +1634,30 @@ fn internal_upgrade_rotates_two_full_slots_after_committed_retention_warning() {
     let fifth_offer = inspect_request(&fifth_request).unwrap().retention_offer.unwrap();
     assert_eq!(fifth_offer.backup_session, fourth_session);
     assert_eq!(fifth_offer.inactive_slot.as_ref(), Some(&fourth_request.program_root));
-    let fourth_history = contents(fourth_session);
+    assert!(!fifth_offer.preserves_unresolved_cleanup && fifth_offer.preserved_program_path().is_none());
+    assert_eq!(activate_inert(&fifth_request).unwrap_err(), "maintenance.retention_confirmation_required");
+    assert_eq!(activate_retention_inert(&fifth_request, Some(fixture_approval(&fourth_offer, false)), inert_inspection)
+        .unwrap_err(), "maintenance.retention_approval_changed");
+    fs::write(&result_path, &republished).unwrap();
+    assert_eq!(inspect_request(&fifth_request).unwrap_err(), "maintenance.retention_reconciliation_required");
+    assert!(!fifth_request.journal_path().exists());
+    fs::write(&result_path, &result).unwrap();
+    let sealed_history = [contents(prior), contents(new_session)];
+    assert_eq!(sealed_history[0], older_history[0]);
+    for entry in &older_history[1].1 { assert!(sealed_history[1].1.contains(entry)); }
+    assert!(fourth_session.join("old-data/opaque.bin").exists());
     let fifth = activate_retention_inert(&fifth_request, Some(fixture_approval(&fifth_offer, false)), inert_inspection).unwrap();
     assert_eq!(fifth.phase, MaintenancePhase::ActivatedWithoutDataMigration);
-    assert_eq!(prior_backup_retirement(&fifth), warning);
+    assert_eq!(prior_backup_retirement(&fifth), (PriorBackupRetirement::Retired, None));
     assert!(!pending.exists());
     assert_eq!(activation::read_active_release(fifth_request.installation_root()).unwrap().unwrap(), fifth.activation.unwrap().candidate);
     assert_eq!(fs::read_dir(fifth_request.installation_root().join(".r")).unwrap().count(), 2);
-    assert_eq!([contents(prior), contents(new_session)], older_history);
-    assert_eq!(contents(fourth_session), fourth_history);
+    assert_eq!([contents(prior), contents(new_session)], sealed_history);
+    assert!(!fourth_session.join("old-data").exists());
+    assert!(!fourth_request.program_root.exists());
+    assert_eq!(fs::read(isolated.join("yichen.exe")).unwrap(), b"unreadable-index-second");
+    assert_eq!(prior_backup_retirement(&third), warning);
+    assert_eq!(prior_backup_retirement(&fourth), (PriorBackupRetirement::RetainedProtected, None));
     assert_eq!(fs::read(live_data).unwrap(), b"current protected data");
 }
 
@@ -1794,14 +1817,14 @@ fn data_only_precommit_partial_candidate_is_quarantined_only_when_stamped() {
         let second = activate_inert(&second_request).unwrap();
         let third = next_short_request(&fixture, &second, "partial-third", '3');
         let offer = inspect_request(&third).unwrap().retention_offer.unwrap();
-        let old = activation::read_active_record(third.installation_root()).unwrap();
+        let old = activation::read_active_record(third.installation_root(), None).unwrap();
         let journal = third.journal_path(); let session = journal.parent().unwrap();
         let result = activate_retention_inert(&third, Some(fixture_approval(&offer, false)), |slot, _, _| {
             fs::remove_file(slot.join(crate::manifest::RELEASE_MANIFEST)).unwrap();
             if !keep_stamp { fs::remove_file(session.join("retention-candidate.json")).unwrap(); }
             Err("fixture.partial_candidate".into())
         });
-        assert_eq!(activation::read_active_record(third.installation_root()).unwrap(), old);
+        assert_eq!(activation::read_active_record(third.installation_root(), None).unwrap(), old);
         assert!(offer.backup_session.join("old-data").is_dir());
         if keep_stamp {
             assert_eq!(result.unwrap().phase, MaintenancePhase::RolledBack);
@@ -2333,7 +2356,8 @@ fn fresh_private_packages_with_atomically_rewritten_sealed_manifest_activate_wit
     let mut journal = MaintenanceJournal { schema_version:2, request:request.clone(), phase:MaintenancePhase::Prepared,
         updated_at_ms:1, previous_version:preview.current_release.version, candidate_version:preview.candidate_release.version,
         inventory_sha256:None, read_only_inspection:None, owner_validation:None, error_code:None,
-        activation:None, program_only_validation:None, root_handoff:None, p17_bootstrap:None, recovery_point:None };
+        activation:None, program_only_validation:None, root_handoff:None, p17_bootstrap:None, recovery_point:None,
+        setup_archive_descriptor_sha256:None };
     fs::create_dir(request.journal_path().parent().expect("session")).expect("exclusive session");
     apply_cold_with(&request.journal_path(), &mut journal, Duration::ZERO, inert_inspection, |_| Ok(()), |_| Ok(()))
         .expect("full real DAT plus exact S staging/backups/slot and pointer activation");

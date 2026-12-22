@@ -109,6 +109,78 @@ def test_immutable_target_raw_bytes_exact_asset_coverage_and_zero_rows(release, 
                      "zz-empty": ("delta-002.bin", index["assets"][1]["size_bytes"])}
 
 
+@pytest.mark.parametrize("version,role", [("0.2.6", "update"), ("0.2.7", "update"), ("0.2.7", "baseline")])
+def test_successor_delta_never_reaches_tools_without_original_readers(release, monkeypatch, version, role):
+    fx = release
+    fx.manifest.update(version=version, release_role=role, package_profile="internal")
+    fx.manifest["activation"]["validated_from_build_ids"] = [] if role == "baseline" else [
+        delta.archive.PUBLIC_024_BUILD, delta.archive.PUBLIC_025_BUILD]
+    raw = write_manifest(fx)
+    monkeypatch.setattr(delta.archive, "_sealed_layout", lambda *a, **kw: (fx.manifest, raw, []))
+    monkeypatch.setattr(delta.archive, "verify_candidate_receipt", lambda *a, **kw: {})
+    monkeypatch.setattr(delta.subprocess, "run", lambda *a, **kw: pytest.fail("launched tool without source evidence"))
+    for name in ("inert.exe", "inert.sec", "inert.pub"):
+        (fx.root / name).write_bytes(b"fixture")
+    code = "026_local_setup_only" if version == "0.2.6" else "public_source_readers_required_for_signing"
+    with pytest.raises(ValueError, match=code):
+        prepare(fx, signer=fx.root / "inert.exe", key=fx.root / "inert.sec", public_key=fx.root / "inert.pub")
+    assert not fx.output.exists()
+    assert not read_json(fx.evidence)["signature_created"]
+
+
+@pytest.mark.parametrize("fault", ["changed", "foreign", "no_delivery", "repacked", None])
+def test_delta_cli_reopens_reader_proof_for_its_exact_target_before_tools(release, monkeypatch, fault):
+    import release_upgrade_sources
+    from types import SimpleNamespace
+
+    fx = release
+    fx.manifest.update(version="0.2.7", release_role="update", package_profile="internal")
+    fx.manifest["activation"]["validated_from_build_ids"] = ["a" * 64, "d" * 64]
+    raw = write_manifest(fx)
+    monkeypatch.setattr(delta.archive, "_sealed_layout", lambda *a, **kw: (fx.manifest, raw, []))
+    monkeypatch.setattr(delta.archive, "verify_candidate_receipt", lambda *a, **kw: {})
+    receipt = (fx.root / ("foreign" if fault == "foreign" else ".") / ".validation/readers/receipt.json")
+    pin = {"path": str(receipt), "sha256": "e" * 64}
+    calls = []
+
+    def check(workspace, ref, target, digest):
+        assert (workspace, ref, target, digest) == (fx.root, pin, fx.manifest, hashlib.sha256(raw).hexdigest())
+        calls.append("reader")
+        if fault == "changed":
+            raise ValueError("release.upgrade_evidence_digest_changed")
+        shipped = {"build_id": "d" * 64, "manifest_sha256": "2" * 64, "version": "0.2.6"}
+        observed = {**shipped, "manifest_sha256": "0" * 64} if fault == "repacked" else shipped
+        rows = [({}, {"build_id": "a" * 64, "manifest_sha256": "1" * 64, "version": "0.2.6"}), ({}, observed)]
+        return rows, None, [], None if fault == "no_delivery" else SimpleNamespace(identity=shipped)
+
+    def invoke(command, **_):
+        calls.append(command[1])
+        if command[1] == "-S":
+            Path(command[7]).write_bytes(b"fixture only")
+
+    monkeypatch.setattr(release_upgrade_sources, "verify", check)
+    monkeypatch.setattr(delta.subprocess, "run", invoke)
+    for name in ("inert.exe", "inert.sec", "inert.pub"):
+        (fx.root / name).write_bytes(b"fixture")
+    real_prepare = delta.prepare
+    monkeypatch.setattr(delta, "prepare", lambda *a, **kw: real_prepare(*a, root=fx.root, **kw))
+    monkeypatch.setattr(sys, "argv", list(map(str, ["prepare-file-delta.py", "--candidate", fx.candidate, "--output", fx.output,
+        "--evidence", fx.evidence, "--verifier", fx.verifier, "--minisign", fx.root / "inert.exe", "--secret-key", fx.root / "inert.sec",
+        "--public-key", fx.root / "inert.pub", "--public-source-readers", receipt, "--public-source-readers-sha256", pin["sha256"]])))
+    if fault:
+        with pytest.raises(SystemExit) as exc:
+            delta.main()
+        assert exc.value.code == 2 and not fx.output.exists()
+        assert calls == ([] if fault == "foreign" else ["reader"])
+        assert read_json(fx.evidence)["failure"] == {"changed": "release.upgrade_evidence_digest_changed",
+            "foreign": "release.public_source_readers_workspace_mismatch"}.get(fault, "release.delivered_predecessor_unproved")
+    else:
+        delta.main()
+        assert calls == ["reader", "verify", "-S", "-V"]
+        assert read_json(fx.evidence)["source_readers"] == pin
+        assert "source_readers" not in read_json(fx.output / delta.INDEX)
+
+
 def test_future_repair_only_baseline_can_prepare_exact_build_delta(release, monkeypatch):
     release.manifest.update(version="0.4.0", release_role="baseline")
     release.manifest["activation"]["validated_from_build_ids"] = []

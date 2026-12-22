@@ -29,9 +29,13 @@ fn archived() -> MaintenanceSupport {
     support
 }
 
-fn current_target(old: &MaintenanceSupport) -> MaintenanceSupport {
-    let mut support = old.clone();
-    support.persistent_owner_catalog = Some(PersistentOwnerCatalog::bundled().unwrap().clone());
+fn archived_target() -> MaintenanceSupport {
+    use std::io::Read;
+    let compressed = include_bytes!("../../../tests/fixtures/reviewed-022-maintenance.json.gz");
+    let support = serde_json::from_reader(flate2::read::GzDecoder::new(compressed.as_slice())
+        .take(1024 * 1024)).unwrap();
+    assert_eq!(support_digest(&support).unwrap(),
+        "1420c59789874e98fed8d64d4d8068e1e5892e2a3983290eb622b18f368f84a2");
     support
 }
 
@@ -48,33 +52,30 @@ fn hypothetical_review(old: &MaintenanceSupport, new: &MaintenanceSupport) -> Re
 #[test]
 fn exact_source_and_target_are_reserved_to_verified_setup_only() {
     let old = archived();
-    let new = current_target(&old);
-    let review = hypothetical_review(&old, &new);
+    let new = archived_target();
+    let review = Review::bundled().unwrap();
     let mut current = package(SOURCE_VERSION, old.clone(), &[&"c".repeat(64)], true);
     current.build_id = Some(SOURCE_BUILD.into());
     current.manifest_sha256 = Some(SOURCE_MANIFEST.into());
     let target = package(TARGET_VERSION, new.clone(), &[SOURCE_BUILD], true);
-    target.validate_update_package().unwrap();
+    assert_eq!(target.validate_update_package(), Err("maintenance.package_support_declaration_invalid".into()));
     assert!(validate_archived_source(&current, &old).unwrap());
     assert_eq!(target.classify_program_only_transition(&current), Err(VERIFIED_SETUP_REQUIRED.into()));
-    assert!(require_reviewed_pair(&target, &current, &review).is_ok());
-    if env!("CARGO_PKG_VERSION") == TARGET_VERSION {
-        let bundled = Review::bundled().unwrap();
-        if bundled.target_support_sha256.is_some() {
-            assert!(bundled.admits(&old, &new), "a reviewed target changed after approval");
-        } else {
-            assert_eq!(super::super::classify_verified_setup_transition(&target, &current), Err(UNAPPROVED.into()));
-        }
-    }
-    // Synthetic manifests are not a substitute for exact archived package bytes.
-    assert_eq!(classify_review(&target, &current, &review), Err("maintenance.manifest_build_binding_changed".into()));
+    require_reviewed_pair(&target, &current, review).unwrap();
+    assert_eq!(super::super::classify_verified_setup_transition(&target, &current), Err(UNAPPROVED.into()));
+    assert_eq!(current.validate_previous_package(), Err("maintenance.manifest_build_binding_changed".into()));
+    let mut today = new.clone();
+    today.persistent_owner_catalog = Some(PersistentOwnerCatalog::bundled().unwrap().clone());
+    let control = package(TARGET_VERSION, today, &[SOURCE_BUILD], true);
+    control.validate_update_package().unwrap();
+    assert_eq!(require_reviewed_pair(&control, &current, review), Err(UNAPPROVED.into()));
 
     let mut altered = current.clone();
     altered.manifest_sha256 = Some("d".repeat(64));
-    assert!(require_reviewed_pair(&target, &altered, &review).is_err());
+    assert!(require_reviewed_pair(&target, &altered, review).is_err());
     altered = current.clone();
     altered.release_role = Some("baseline".into());
-    assert!(require_reviewed_pair(&target, &altered, &review).is_err());
+    assert!(require_reviewed_pair(&target, &altered, review).is_err());
     let mut changed_support = new.clone();
     changed_support.persistent_owner_catalog.as_mut().unwrap().source_bindings[0].sha256 = "a".repeat(64);
     let mut changed_schema = new.clone();
@@ -84,7 +85,7 @@ fn exact_source_and_target_are_reserved_to_verified_setup_only() {
         package(TARGET_VERSION, new.clone(), &[SOURCE_BUILD], false),
         package(TARGET_VERSION, changed_support, &[SOURCE_BUILD], true),
         package(TARGET_VERSION, changed_schema, &[SOURCE_BUILD], true)] {
-        assert!(require_reviewed_pair(&invalid, &current, &review).is_err());
+        assert!(require_reviewed_pair(&invalid, &current, review).is_err());
     }
     assert!(ProgramOnlyTransition::ReviewedLocal021To022.uses_browser_module_v2_scope());
     assert!(!ProgramOnlyTransition::ReviewedLocal021To022.is_browser_module_v2_first_switch());
@@ -93,8 +94,8 @@ fn exact_source_and_target_are_reserved_to_verified_setup_only() {
 #[test]
 fn every_changed_authority_and_dependent_requires_review() {
     let old = archived();
-    let new = current_target(&old);
-    let review = hypothetical_review(&old, &new);
+    let new = archived_target();
+    let review = Review::bundled().unwrap();
     let before = old.persistent_owner_catalog.as_ref().unwrap();
     let after = new.persistent_owner_catalog.as_ref().unwrap();
     let items = affected_items(before, after).unwrap();
@@ -129,10 +130,12 @@ fn exact_archived_setup_source_and_candidate_shape_validate() {
     let root = std::path::PathBuf::from(std::env::var_os("YICHEN_LOCAL_021_TEST_PROGRAM").expect("retained 0.2.1 program"));
     let current = PortableRelease::read(&root).unwrap();
     let old = current.maintenance.clone().unwrap();
-    let new = current_target(&old);
+    let new = archived_target();
     current.validate_previous_package().unwrap();
     let target = package(TARGET_VERSION, new.clone(), &[SOURCE_BUILD], true);
-    assert_eq!(classify_review(&target, &current, &hypothetical_review(&old, &new)), Ok(ProgramOnlyTransition::ReviewedLocal021To022));
+    let review = Review::bundled().unwrap();
+    require_reviewed_pair(&target, &current, review).unwrap();
+    assert_eq!(classify_review(&target, &current, review), Err(UNAPPROVED.into()));
     assert_eq!(target.classify_program_only_transition(&current), Err(VERIFIED_SETUP_REQUIRED.into()));
     // A review with no evidence cannot activate the exact source even here.
     let mut denied = hypothetical_review(&old, &new);

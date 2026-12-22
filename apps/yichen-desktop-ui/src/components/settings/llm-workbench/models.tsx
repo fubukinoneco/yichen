@@ -88,10 +88,10 @@ export function ModelsSection({ draft, options, snapshot, saving, onUpdate,
         : reviewOptions.some(reviewerOption) ? null : "当前目录没有可选的审批模型";
   const showReviewHelp = !reviewOptions.some(reviewerOption);
   return <>
-    <SettingsGroup title="默认模型" actions={<div className="llm-settings__model-catalog">
+    <SettingsGroup title="工作台默认模型" actions={<div className="llm-settings__model-catalog">
       <Database size={15} aria-hidden="true" />
       {snapshot.model_options === null ? <span>模型目录未确认</span> : <>
-        <span>星核熔炉目录 <strong>r{snapshot.model_options.catalog_revision}</strong></span>
+        <span>模型设置（星核熔炉） <strong title="模型目录版本">r{snapshot.model_options.catalog_revision}</strong></span>
         <span>{options.filter((option) => roleSupportsOption(option, chat)).length} 个可选对话模型</span>
       </>}
     </div>}>
@@ -109,12 +109,12 @@ export function ModelsSection({ draft, options, snapshot, saving, onUpdate,
           </small>}
           saving={!canEditRoutes} canClear emptyLabel="未配置（转人工）"
           onChange={(value) => onUpdate({ defaultApprovalModelRef: value })} />
-        <p className="llm-settings__muted llm-settings__review-note">用于「帮我审批」；必须本人批准的操作仍由本人确认。</p>
+        <p className="llm-settings__muted llm-settings__review-note">用于“按风险辅助审批”。必须本人批准的操作仍由本人确认。</p>
         {showReviewHelp ? <div className="llm-settings__review-note llm-settings__review-channel">
           <p id={reviewHelpId} className="llm-settings__muted">没有可用的对话模型时，审批由本人确认。</p>
           {onOpenApprovalChannels === undefined ? null : <button type="button" className="settings-button" disabled={blocked}
             onClick={onOpenApprovalChannels} {...effectAttributes("press_feedback")}>
-            <ArrowRight size={15} aria-hidden="true" />查看对话渠道
+            <ArrowRight size={15} aria-hidden="true" />查看对话服务
           </button>}
         </div> : null}
       </div>
@@ -132,7 +132,7 @@ export function ModelsSection({ draft, options, snapshot, saving, onUpdate,
           const stored = draft.roleDefaultModelRefs[key];
           const fallback = stored ?? voiceRoles.defaultModelRefs[key];
           const candidate = options.find((option) => option.model_option_ref === fallback);
-          const inheritedHint = `${stored ? "沿用工作台设置" : "星核熔炉默认"}：${
+          const inheritedHint = `${stored ? "沿用工作台设置" : "沿用模型设置（星核熔炉）"}：${
             !fallback ? "未配置" : !candidate || !roleSupportsOption(candidate, role) ? "当前不可用" : optionDisplayName(candidate)}`;
           const voiceBlocked = blocked || voiceRoles.saving || !voiceRoles.ready;
           return <div className="llm-settings__voice-model" key={key}>

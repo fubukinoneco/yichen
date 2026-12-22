@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use sha2::{Digest, Sha256};
-use yichen_file_native::{NativeCopySecurity, NativeDirectory};
+use yichen_file_native::{NativeCopySecurity, NativeDirectory, NativePrivateCopyDirectory};
 
 use crate::MaintenanceResult;
 use crate::tree::TreeInventory;
 
-struct Member { relative: PathBuf, security: NativeCopySecurity }
+struct Member { relative: PathBuf, directory: bool, security: NativeCopySecurity }
 
 pub(crate) struct CopySecurityPlan {
     members: Vec<Member>,
@@ -55,7 +55,7 @@ impl CopySecurityPlan {
             let security = parent.capture_child_copy_security(relative.file_name()
                 .ok_or("maintenance.copy_member_invalid")?, directory)
                 .map_err(|error| failure("dacl_capture", error))?;
-            members.push(Member { relative, security });
+            members.push(Member { relative, directory, security });
         }
         Ok(Self { members, source_root, target_root })
     }
@@ -71,15 +71,17 @@ impl CopySecurityPlan {
         format!("{:x}", digest.finalize())
     }
 
-    pub(crate) fn apply_and_verify(&self) -> MaintenanceResult<()> {
-        self.apply_and_verify_scoped(false)
+    pub(crate) fn bind_private_target(&mut self, target: &NativePrivateCopyDirectory) -> MaintenanceResult<()> {
+        let identity = |root: &NativeDirectory| root.snapshot().map(|value| value.identity)
+            .map_err(|error| failure("private_target_identity", error));
+        if identity(&self.target_root)? != identity(target.directory())? {
+            return Err("maintenance.copy_root_identity_changed".into());
+        }
+        self.target_root = target.directory().clone();
+        Ok(())
     }
 
-    pub(crate) fn apply_and_verify_durable(&self) -> MaintenanceResult<()> {
-        self.apply_and_verify_scoped(true)
-    }
-
-    fn apply_and_verify_scoped(&self, durable: bool) -> MaintenanceResult<()> {
+    pub(crate) fn apply_and_verify(&self, durable: bool, private_target: Option<&NativePrivateCopyDirectory>) -> MaintenanceResult<()> {
         // Bind every observed DAT/inventory-qualified member before the first
         // security effect. Release these temporary parents before MAX opens.
         let qualified = {
@@ -87,22 +89,31 @@ impl CopySecurityPlan {
             let mut identities = Vec::new();
             for member in &self.members {
                 let parent = parent_directory(&self.target_root, &mut target_parents, &member.relative)?;
-                let snapshot = parent.metadata(member.relative.file_name()
-                    .ok_or("maintenance.copy_member_invalid")?)
-                    .map_err(|error| failure("dacl_qualify_target", error))?;
+                let name = member.relative.file_name().ok_or("maintenance.copy_member_invalid")?;
+                let snapshot = if private_target.is_some() {
+                    parent.verify_private_copy_child(name, member.directory)
+                        .map_err(|error| failure("dacl_private_child", error))?
+                } else {
+                    parent.metadata(name).map_err(|error| failure("dacl_qualify_target", error))?
+                };
                 identities.push(snapshot.identity);
             }
             identities
         };
         #[cfg(test)]
-        if FAIL_NEXT_SECURITY_APPLICATION.with(|flag| flag.replace(false)) {
+        if SECURITY_APPLICATION_FAILURE.with(|counter| match counter.get() {
+            None => false,
+            Some(0) => { counter.set(None); true }
+            Some(remaining) => { counter.set(Some(remaining - 1)); false }
+        }) {
             return Err("maintenance.copy_failed:dacl_apply:injected_test_failure".into());
         }
         let mut target_parents = BTreeMap::new();
         let mut receipts = Vec::new();
         for (member, expected) in self.members.iter().zip(qualified) {
             let parent = parent_directory(&self.target_root, &mut target_parents, &member.relative)?;
-            let receipt = if durable { member.security.apply_to_durable(&parent, expected) }
+            let receipt = if let Some(private) = private_target { member.security.apply_private_copy(private, &parent, expected, durable) }
+                else if durable { member.security.apply_to_durable(&parent, expected) }
                 else { member.security.apply_to(&parent, expected) };
             receipts.push(receipt
                 .map_err(|error| failure("dacl_apply", format_args!("{error}:member={}", member.relative.display())))?);
@@ -116,15 +127,20 @@ impl CopySecurityPlan {
 }
 
 #[cfg(test)]
-std::thread_local! { static FAIL_NEXT_SECURITY_APPLICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+std::thread_local! { static SECURITY_APPLICATION_FAILURE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) }; }
 
 #[cfg(test)]
 pub(crate) fn with_security_failure<T>(run: impl FnOnce() -> T) -> T {
-    struct Reset(bool);
+    with_security_failure_after(0, run)
+}
+
+#[cfg(test)]
+pub(crate) fn with_security_failure_after<T>(completed_copies: usize, run: impl FnOnce() -> T) -> T {
+    struct Reset(Option<usize>);
     impl Drop for Reset {
-        fn drop(&mut self) { FAIL_NEXT_SECURITY_APPLICATION.with(|flag| flag.set(self.0)); }
+        fn drop(&mut self) { SECURITY_APPLICATION_FAILURE.with(|counter| counter.set(self.0)); }
     }
-    let previous = FAIL_NEXT_SECURITY_APPLICATION.with(|flag| flag.replace(true));
+    let previous = SECURITY_APPLICATION_FAILURE.with(|counter| counter.replace(Some(completed_copies)));
     let _reset = Reset(previous);
     run()
 }

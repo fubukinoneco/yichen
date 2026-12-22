@@ -27,6 +27,8 @@ pub(crate) fn canonical_backup(installation: &Path, selected: &Path) -> Maintena
 
 #[cfg(windows)]
 pub(crate) use windows::{create_session, validate_namespace, record_copy, persist_result, is_snapshot_target};
+#[cfg(windows)]
+pub(crate) use windows::manual;
 #[cfg(all(test, windows))]
 pub(crate) use windows::cleanup_payloads;
 #[cfg(windows)]
@@ -56,6 +58,8 @@ mod windows {
     use serde::{Deserialize, Serialize};
     use sha2::{Digest, Sha256};
     use yichen_file_native::{NativeDirectory, NativeError, NativeFile, ObjectSnapshot};
+
+    pub(crate) mod manual;
 
     const MARKER: &str = "owner.json";
     const LABELS: [&str; 3] = ["new-program", "old-program", "old-data"];
@@ -127,6 +131,9 @@ mod windows {
     }
     fn read_bytes_bounded(directory: &NativeDirectory, name: &str, maximum: u64) -> Result<(Vec<u8>, ObjectSnapshot), CleanupFailure> {
         let mut file = directory.open_file(OsStr::new(name), false).map_err(CleanupFailure::native)?;
+        read_open_bytes(&mut file, maximum)
+    }
+    fn read_open_bytes(file: &mut NativeFile, maximum: u64) -> Result<(Vec<u8>, ObjectSnapshot), CleanupFailure> {
         let snapshot = file.snapshot().map_err(CleanupFailure::native)?;
         if snapshot.length == 0 || snapshot.length > maximum { return Err("maintenance.automatic_backup_record_invalid".into()); }
         let mut bytes = Vec::new();

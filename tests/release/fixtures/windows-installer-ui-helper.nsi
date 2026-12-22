@@ -108,6 +108,9 @@ fixture_preview_ready:
   WriteINIStr "$Projection" "preview" "candidate_build_id" "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   WriteINIStr "$Projection" "preview" "retention_required" "0"
   WriteINIStr "$Projection" "preview" "retention_removes_p17_recovery" "0"
+  WriteINIStr "$Projection" "preview" "retention_preserves_local_023_to_024_recovery" "0"
+  WriteINIStr "$Projection" "preview" "retention_preserves_unresolved_cleanup" "0"
+  WriteINIStr "$Projection" "preview" "retention_preserved_program_path" ""
   SetErrorLevel 0
   Goto fixture_done
 fixture_update:

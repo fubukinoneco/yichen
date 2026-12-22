@@ -28,13 +28,13 @@ function bindModelConnectionTests(host, channel, saved = true) {
     bounded_local_test_unavailable: "本地模型缺少有界连接测试接口",
     operation_unsupported: "当前适配器尚无此类型的安全连接测试",
     credential_missing: "尚未配置密钥", model_not_found: "模型不存在，请重新载入",
-    channel_unavailable: "渠道配置尚不可用", response_invalid: "响应不完整，连接未通过",
+    channel_unavailable: "服务连接配置当前无法使用", response_invalid: "响应不完整，连接未通过",
     test_in_flight: "已有连接测试正在执行", test_timeout: "连接测试超时",
   };
   buttons.forEach(button => {
     button.dataset.testDirty = "false";
     button.disabled = !saved;
-    button.title = saved ? "测试已保存模型的连接（可能产生费用）" : "请先保存渠道配置";
+    button.title = saved ? "测试已保存模型的连接（可能产生费用）" : "请先保存服务连接";
     button.onclick = async () => {
       if (button.disabled) return;
       button.disabled = true;
@@ -47,9 +47,9 @@ function bindModelConnectionTests(host, channel, saved = true) {
         const result = await Promise.race([api("/api/llm/models/test", jsonBody({ channel_id: channel.channel_id, model_id: button.dataset.modelId })), timeout]);
         if (!state.isConnected || button.dataset.testDirty === "true") return;
         state.textContent = result.status === "success" ? `连接成功 · ${result.operation} · ${result.elapsed_ms} ms`
-          : labels[result.code] || "连接测试失败，请核对渠道配置";
+          : labels[result.code] || "连接测试失败，请核对服务连接";
       } catch {
-        if (state.isConnected && button.dataset.testDirty !== "true") state.textContent = "连接测试失败，请核对渠道配置";
+        if (state.isConnected && button.dataset.testDirty !== "true") state.textContent = "连接测试失败，请核对服务连接";
       } finally {
         clearTimeout(timer);
         if (button.isConnected) {
@@ -64,7 +64,7 @@ function bindModelConnectionTests(host, channel, saved = true) {
     buttons.forEach(button => {
       button.dataset.testDirty = "true";
       button.disabled = true;
-      button.title = "请先保存渠道配置";
+      button.title = "请先保存服务连接";
       const state = button.parentElement.querySelector(".modelConnectionTestState");
       if (state) state.textContent = "";
     });

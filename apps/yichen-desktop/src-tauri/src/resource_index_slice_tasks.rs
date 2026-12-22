@@ -44,6 +44,9 @@ const OCR_READ: &str = "db_ocr_read";
 const OCR_RECORD: &str = "db_ocr_record";
 const INVALID: &str = "resource_manager.database_slice_request_invalid";
 const SCOPE: &str = "resource_manager.database_slice_scope_unavailable";
+const INTERRUPTED: &str = "llm.workbench.module_task_interrupted_by_restart";
+const RUNTIME_CHANGED: &str = "resource_manager.database_slice_runtime_changed";
+const CAPACITY: &str = "resource_manager.database_slice_capacity";
 const PREPARE: &str = "resource_manager.database_slice_tool_prepare_unavailable";
 const ROUTE: &str = "resource_manager.database_slice_tool_route_unavailable";
 const UNKNOWN: &str = "resource_manager.database_slice_submit_unconfirmed";
@@ -119,6 +122,36 @@ struct OriginalTask {
     proof: Mutex<TaskProof>,
 }
 
+impl OriginalTask {
+    fn require_original(&self, owner: &AuthenticatedInterconnectScope) -> Result<(), &'static str> {
+        let session = self.scope.native_session();
+        if !session.matches_owner(owner) {
+            return Err(SCOPE);
+        }
+        if session.interruption_proof().is_some_and(|proof| {
+            proof.matches(
+                &owner.native.owner_person_id,
+                &owner.native.personal_workspace_id,
+                self.scope.runtime_instance_ref(),
+            )
+        }) {
+            return Err(INTERRUPTED);
+        }
+        session.require_current().map_err(|_| SCOPE)
+    }
+
+    fn require_submit_runtime(
+        &self,
+        owner: &AuthenticatedInterconnectScope,
+        expected: &str,
+    ) -> Result<(), &'static str> {
+        if self.scope.runtime_instance_ref() != expected || self.require_original(owner).is_err() {
+            return Err(RUNTIME_CHANGED);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct TaskProof {
     registration: Option<PrivateToolLoanRegistration>,
@@ -126,7 +159,8 @@ struct TaskProof {
     report: Option<String>,
     acknowledged: bool,
     released: Option<Value>,
-    released_at: Option<Instant>,
+    // Only a capacity tombstone. An interruption never proves ACK or loan return.
+    retired_at: Option<Instant>,
 }
 
 #[derive(Deserialize)]
@@ -135,6 +169,8 @@ struct TaskRequest {
     external_task_ref: String,
     #[serde(default)]
     material_ref: Option<String>,
+    #[serde(default)]
+    runtime_instance_ref: Option<String>,
     task: Value,
 }
 
@@ -146,6 +182,12 @@ struct ObserveRequest {
 
 impl SliceTaskAuthority {
     pub(super) fn require_submit(&self, worker: &DatabaseWorker) -> Result<Value, &'static str> {
+        let runtime = Self::current_submit_runtime(worker)?;
+        let interrupted = self.retire_interrupted(&worker.scope)?;
+        Ok(json!({"runtime_instance_ref":runtime, "interrupted_originals":interrupted}))
+    }
+
+    fn current_submit_runtime(worker: &DatabaseWorker) -> Result<String, &'static str> {
         worker.require_current()?;
         let workbench = worker.app.state::<DesktopLlmWorkbenchState>();
         let trace = crate::ipc::fresh_trace()?;
@@ -161,7 +203,7 @@ impl SliceTaskAuthority {
         }
         worker.require_current()?;
         session.require_current().map_err(|_| ROUTE)?;
-        Ok(json!({"runtime_instance_ref":session.runtime_instance_ref()}))
+        Ok(session.runtime_instance_ref().to_owned())
     }
 
     pub(super) fn request(
@@ -175,7 +217,7 @@ impl SliceTaskAuthority {
         if operation == TaskOperation::Submit {
             return self.submit(worker, request, kind);
         }
-        if request.material_ref.is_some() {
+        if request.material_ref.is_some() || request.runtime_instance_ref.is_some() {
             return Err(INVALID);
         }
         let r = self
@@ -187,10 +229,7 @@ impl SliceTaskAuthority {
             .ok_or(SCOPE)?;
         let mut proof = r.proof.lock().map_err(|_| SCOPE)?;
         worker.require_current()?;
-        r.scope
-            .native_session()
-            .require_current()
-            .map_err(|_| SCOPE)?;
+        r.require_original(&worker.scope)?;
         if proof.registration.is_none() || proof.released.is_some() {
             return Err(SCOPE);
         }
@@ -218,6 +257,7 @@ impl SliceTaskAuthority {
             )?
         };
         worker.require_current()?;
+        r.require_original(&worker.scope)?;
         validate_reply(&response, operation)?;
         match operation {
             TaskOperation::Get
@@ -253,10 +293,13 @@ impl SliceTaskAuthority {
     ) -> Result<Value, &'static str> {
         let profile = kind.profile();
         let external = &request.external_task_ref;
+        let expected = request.runtime_instance_ref.as_deref().ok_or(INVALID)?;
         validate_submit_task(profile, external, &request.task)?;
         let material =
             MaterialRoot::capture(&worker.root, request.material_ref.ok_or(INVALID)?, kind)?;
-        self.require_submit(worker)?;
+        if Self::current_submit_runtime(worker)? != expected {
+            return Err(RUNTIME_CHANGED);
+        }
         let declaration = worker
             .command(
                 profile.declaration_command,
@@ -295,41 +338,10 @@ impl SliceTaskAuthority {
         });
         // Reserve once before asking the original Workbench to adopt the loan.
         // Ambiguity is stored on this Task; it never permits a second submit.
-        {
-            let mut ledger = self.original.lock().map_err(|_| SCOPE)?;
-            if ledger.contains_key(external) {
-                return Err(UNKNOWN);
-            }
-            if ledger.len() >= MAX_ORIGINAL_TASKS {
-                let oldest = ledger
-                    .iter()
-                    .filter_map(|(key, entry)| {
-                        entry
-                            .proof
-                            .try_lock()
-                            .ok()?
-                            .released_at
-                            .map(|when| (when, key.clone()))
-                    })
-                    .min_by_key(|(when, _)| *when)
-                    .map(|(_, key)| key)
-                    .ok_or(SCOPE)?;
-                ledger.remove(&oldest);
-            }
-            let active = ledger
-                .values()
-                .filter(|entry| {
-                    entry
-                        .proof
-                        .try_lock()
-                        .map_or(true, |proof| proof.released_at.is_none())
-                })
-                .count();
-            if active >= MAX_TASKS_WITH_UNCONFIRMED_STATE {
-                return Err(SCOPE);
-            }
-            ledger.insert(external.clone(), Arc::clone(&task));
-        }
+        let prepare_trace = crate::ipc::fresh_trace().map_err(|_| PREPARE)?;
+        let submit_trace = crate::ipc::fresh_trace().map_err(|_| PREPARE)?;
+        task.require_submit_runtime(&worker.scope, expected)?;
+        self.reserve_original(external, &task)?;
         let tools = worker.app.state::<DesktopPrivateToolState>();
         let worker_assets = worker.app.state::<DesktopPrivateToolWorkerAssets>();
         let registration = match task.scope.prepare_private_tools(
@@ -339,7 +351,7 @@ impl SliceTaskAuthority {
             &worker_assets,
             profile.command_id,
             external,
-            crate::ipc::fresh_trace()?,
+            prepare_trace,
             Some(profile.task_type),
         ) {
             Ok(registration) => registration,
@@ -371,7 +383,7 @@ impl SliceTaskAuthority {
             &workbench,
             &tools,
             &registration.loan_id,
-            crate::ipc::fresh_trace()?,
+            submit_trace,
             request.task,
         );
         let response = match attempt {
@@ -391,6 +403,7 @@ impl SliceTaskAuthority {
             Ok(attempt) => attempt.result.map_err(|_| UNKNOWN)?,
         };
         worker.require_current().map_err(|_| UNKNOWN)?;
+        task.require_original(&worker.scope)?;
         validate_reply(&response, TaskOperation::Submit).map_err(|_| UNKNOWN)?;
         if response["task_port_ref"] != MODULE_TASK_PORT_REF
             || response["caller_idempotency_key"].as_str() != Some(external.as_str())
@@ -419,6 +432,71 @@ impl SliceTaskAuthority {
             _ => return Err(UNKNOWN),
         }
         Ok(response)
+    }
+
+    fn retire_interrupted(
+        &self,
+        owner: &AuthenticatedInterconnectScope,
+    ) -> Result<HashMap<String, String>, &'static str> {
+        let ledger = self.original.lock().map_err(|_| SCOPE)?;
+        let mut interrupted = HashMap::new();
+        for (external, entry) in ledger.iter() {
+            // Every in-flight submit or observation holds a separate Arc. Do
+            // not wait under the ledger lock or discard its last result.
+            if Arc::strong_count(entry) != 1 || entry.require_original(owner) != Err(INTERRUPTED) {
+                continue;
+            }
+            if let Ok(mut proof) = entry.proof.try_lock() {
+                proof.retired_at.get_or_insert_with(Instant::now);
+                interrupted.insert(
+                    external.clone(),
+                    entry.scope.runtime_instance_ref().to_owned(),
+                );
+            }
+        }
+        Ok(interrupted)
+    }
+
+    fn reserve_original(
+        &self,
+        external: &str,
+        task: &Arc<OriginalTask>,
+    ) -> Result<(), &'static str> {
+        let mut ledger = self.original.lock().map_err(|_| SCOPE)?;
+        if ledger.contains_key(external) {
+            return Err(UNKNOWN);
+        }
+        let active = ledger
+            .values()
+            .filter(|entry| {
+                entry
+                    .proof
+                    .try_lock()
+                    .map_or(true, |proof| proof.retired_at.is_none())
+            })
+            .count();
+        if active >= MAX_TASKS_WITH_UNCONFIRMED_STATE {
+            return Err(CAPACITY);
+        }
+        if ledger.len() >= MAX_ORIGINAL_TASKS {
+            let oldest = ledger
+                .iter()
+                .filter(|(_, entry)| Arc::strong_count(entry) == 1)
+                .filter_map(|(key, entry)| {
+                    entry
+                        .proof
+                        .try_lock()
+                        .ok()?
+                        .retired_at
+                        .map(|when| (when, key.clone()))
+                })
+                .min_by_key(|(when, _)| *when)
+                .map(|(_, key)| key)
+                .ok_or(CAPACITY)?;
+            ledger.remove(&oldest);
+        }
+        ledger.insert(external.to_owned(), Arc::clone(task));
+        Ok(())
     }
 
     fn remove_original(
@@ -451,11 +529,7 @@ impl SliceTaskAuthority {
             .cloned()
             .ok_or(SCOPE)?;
         let mut proof = entry.proof.lock().map_err(|_| SCOPE)?;
-        entry
-            .scope
-            .native_session()
-            .require_current()
-            .map_err(|_| SCOPE)?;
+        entry.require_original(&worker.scope)?;
         if let Some(cached) = &proof.released {
             return Ok(cached.clone());
         }
@@ -472,6 +546,8 @@ impl SliceTaskAuthority {
             execution,
             &request.external_task_ref,
         )?;
+        worker.require_current()?;
+        entry.require_original(&worker.scope)?;
         let released = loan.phase == PrivateToolLoanPhase::Released
             && loan.root_observed
             && proof.acknowledged;
@@ -480,7 +556,7 @@ impl SliceTaskAuthority {
             "released":released, "delivered_attachments":loan.delivered_attachments});
         if released {
             proof.released = Some(projection.clone());
-            proof.released_at = Some(Instant::now());
+            proof.retired_at = Some(Instant::now());
             drop(proof);
             let _ = entry
                 .scope
@@ -1145,6 +1221,114 @@ fn valid_ref(value: &str, prefix: &str, len: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn retired_generation_cannot_saturate_or_replay_database_tasks() {
+        use crate::component_user_data::loan::tests::NativeFixture;
+        use crate::llm_workbench::NativeSessionFixture;
+
+        struct TestOwner;
+        impl ModuleWorkbenchOwnerPort for TestOwner {
+            fn authorize(
+                &self,
+                _: &AuthenticatedInterconnectScope,
+                _: &ModuleWorkbenchDeclaration,
+                _: &str,
+                _: Option<&str>,
+                _: Option<&str>,
+            ) -> Result<(), &'static str> {
+                Ok(())
+            }
+
+            fn capture_private_resources(
+                &self,
+                _: &AuthenticatedInterconnectScope,
+                _: &str,
+            ) -> Result<RuntimeResourceHoldings, &'static str> {
+                Err(SCOPE)
+            }
+        }
+
+        let actor = NativeFixture::new();
+        let mut process = NativeSessionFixture::start(&actor.scope);
+        let make_task = |process: &NativeSessionFixture, index: usize| {
+            Arc::new(OriginalTask {
+                scope: AuthorizedModuleWorkbenchScope::capture_readonly_input_test_scope(
+                    &actor.identity,
+                    process.session(),
+                    MODULE_ID,
+                    &format!("module-scope:database-{index}"),
+                    Arc::new(TestOwner),
+                ),
+                proof: Mutex::default(),
+            })
+        };
+        let ledger = SliceTaskAuthority::default();
+        let id = |i: usize| format!("database_slice_{i:032x}");
+        let limit = MAX_TASKS_WITH_UNCONFIRMED_STATE;
+        for i in 0..limit {
+            ledger
+                .reserve_original(&id(i), &make_task(&process, i))
+                .unwrap();
+        }
+        assert!(ledger.retire_interrupted(&actor.scope).unwrap().is_empty());
+        assert_eq!(
+            ledger.reserve_original(&id(limit), &make_task(&process, limit)),
+            Err(CAPACITY)
+        );
+        let inflight = ledger.original.lock().unwrap()[&id(0)].clone();
+        let old_runtime = inflight.scope.runtime_instance_ref().to_owned();
+        process.restart();
+        let next = make_task(&process, limit);
+        let mut different = actor.scope.clone();
+        different.epoch.push('0');
+        assert_eq!(inflight.require_original(&different), Err(SCOPE));
+        assert!(ledger.retire_interrupted(&different).unwrap().is_empty());
+        assert_eq!(inflight.require_original(&actor.scope), Err(INTERRUPTED));
+        assert_eq!(
+            next.require_submit_runtime(&actor.scope, &old_runtime),
+            Err(RUNTIME_CHANGED)
+        );
+        let saved = ledger.retire_interrupted(&actor.scope).unwrap();
+        assert_eq!(saved.len(), limit - 1);
+        assert!(!saved.contains_key(&id(0)));
+        assert!(saved.values().all(|runtime| *runtime == old_runtime));
+        assert!(inflight.proof.lock().unwrap().retired_at.is_none());
+        drop(inflight);
+        assert_eq!(
+            ledger.retire_interrupted(&actor.scope).unwrap().len(),
+            limit
+        );
+        assert_eq!(ledger.reserve_original(&id(0), &next), Err(UNKNOWN));
+        ledger
+            .reserve_original(&id(limit), &next)
+            .expect("original manager retired");
+        for i in 0..limit {
+            let original = ledger.original.lock().unwrap()[&id(i)].clone();
+            let proof = original.proof.lock().unwrap();
+            assert!(!proof.acknowledged && proof.released.is_none());
+        }
+        for i in limit + 1..limit * 2 {
+            ledger
+                .reserve_original(&id(i), &make_task(&process, i))
+                .unwrap();
+        }
+        assert_eq!(
+            ledger.reserve_original(&id(limit * 2), &make_task(&process, limit * 2)),
+            Err(CAPACITY)
+        );
+        process.restart();
+        ledger.retire_interrupted(&actor.scope).unwrap();
+        // A reply still held by the previous caller cannot be reclaimed.
+        ledger
+            .reserve_original(&id(limit * 2), &make_task(&process, limit * 2))
+            .unwrap();
+        let current = ledger.original.lock().unwrap();
+        assert_eq!(current.len(), MAX_ORIGINAL_TASKS);
+        assert!(Arc::ptr_eq(&current[&id(limit)], &next));
+        assert!(next.proof.lock().unwrap().retired_at.is_none());
+    }
 
     #[test]
     fn only_original_terminal_report_can_be_bound_and_acknowledged() {

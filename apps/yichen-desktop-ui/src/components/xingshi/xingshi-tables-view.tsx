@@ -165,7 +165,7 @@ export function XingshiTablesView({
         if (!append) setSelected([]);
       } catch {
         if (sequence !== null && requestSequence.current === sequence) {
-          setError("无法读取星识数据表");
+          setError("无法读取星识的待审核知识和知识库");
         }
       }
     },
@@ -231,7 +231,7 @@ export function XingshiTablesView({
       <header className="xingshi-tables__header">
         <div>
           <Database size={20} aria-hidden="true" />
-          <h1 id="xingshi-tables-title">星识数据表</h1>
+          <h1 id="xingshi-tables-title">知识审核与知识库（星识）</h1>
         </div>
         <div className="xingshi-tables__actions">
           {target === "pending" ? (
@@ -270,7 +270,7 @@ export function XingshiTablesView({
           </button>
         </div>
       </header>
-      <nav className="xingshi-tables__tabs" aria-label="星识数据表">
+      <nav className="xingshi-tables__tabs" aria-label="知识审核与知识库（星识）">
         {tabs.map((tab) => (
           <button
             key={tab.target}

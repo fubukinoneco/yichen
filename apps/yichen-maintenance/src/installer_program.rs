@@ -223,8 +223,13 @@ fn archive_part_paths(assets: &Path, program: &ProgramArchive) -> MaintenanceRes
 fn open_archive(staging: &Path, assets: &Path, digest: &str) -> MaintenanceResult<VerifiedProgramArchive> {
     require_disjoint_archive_paths(staging, assets)?;
     let descriptor = read_descriptor(&staging.join(DESCRIPTOR), digest)?;
+    let parts = archive_part_paths(assets, &descriptor.program)?;
+    open_archive_parts(staging, &descriptor, parts, true)
+}
+
+fn open_archive_parts(staging: &Path, descriptor: &InstallerProgram, mut parts: Vec<std::path::PathBuf>,
+    allow_assembled: bool) -> MaintenanceResult<VerifiedProgramArchive> {
     let program = &descriptor.program;
-    let mut parts = archive_part_paths(assets, program)?;
     let split = program.format == "7zip_split_zip";
     let archive_path = if split {
         let assembled = staging.join("assembled-program.zip");
@@ -237,7 +242,8 @@ fn open_archive(staging: &Path, assets: &Path, digest: &str) -> MaintenanceResul
             Err(_) => return Err("installer.program_staging_conflict".into()),
             // Preview may have assembled the volumes. Reopen and authenticate
             // the complete archive, not a marker or the preview's payload.
-            Ok(_) => (),
+            Ok(_) if allow_assembled => (),
+            Ok(_) => return Err("installer.program_staging_conflict".into()),
         }
         assembled
     } else {
@@ -245,8 +251,44 @@ fn open_archive(staging: &Path, assets: &Path, digest: &str) -> MaintenanceResul
     };
     let verified = VerifiedProgramArchive::open_installer(&archive_path, program.size_bytes, program.expanded_size_bytes,
         &program.sha256, &descriptor.manifest_sha256, &descriptor.dependency_lock_sha256)?;
-    require_descriptor_release(&descriptor, verified.release())?;
+    require_descriptor_release(descriptor, verified.release())?;
     Ok(verified)
+}
+
+#[cfg(windows)]
+pub(crate) struct InstallerRecoveryMedia {
+    pub(crate) archive: VerifiedProgramArchive,
+    _inputs: Vec<fs::File>,
+}
+
+#[cfg(windows)]
+pub(crate) fn open_recovery_media(staging: &Path, asset_container: &Path, digest: &str, executable: &Path)
+    -> MaintenanceResult<InstallerRecoveryMedia> {
+    let assets = find_asset_root(asset_container)?;
+    require_disjoint_archive_paths(staging, &assets)?;
+    let image = staging.join("yichen-updater.exe");
+    if executable.canonicalize().ok().as_ref() != Some(&image) {
+        return Err("installer.candidate_helper_required".into());
+    }
+    let helper = fast_program::open_bound_file(&image)?;
+    let descriptor_path = staging.join(DESCRIPTOR);
+    let mut inputs = vec![fast_program::open_bound_file(&descriptor_path)?];
+    let descriptor = read_descriptor(&descriptor_path, digest)?;
+    let parts = archive_part_paths(&assets, &descriptor.program)?;
+    // A resume is bound to the volumes actually present next to Setup, not a
+    // cached assembled ZIP. Keep the inputs locked through human confirmation.
+    for part in &parts {
+        inputs.push(fast_program::open_bound_file(part)?);
+    }
+    let archive = open_archive_parts(staging, &descriptor, parts, false)?;
+    let member = archive.release().program_files.iter().find(|member| member.path == HELPER_PATH)
+        .ok_or("installer.candidate_helper_required")?;
+    if helper.metadata().map_err(|_| "installer.candidate_helper_required")?.len() != member.size_bytes
+        || crate::manifest::sha256_file(&image)? != member.sha256 {
+        return Err("installer.candidate_helper_required".into());
+    }
+    inputs.push(helper);
+    Ok(InstallerRecoveryMedia { archive, _inputs: inputs })
 }
 
 fn prepare(staging: &Path, assets: &Path, digest: &str, preview_only: bool) -> MaintenanceResult<ProgramPrepared> {

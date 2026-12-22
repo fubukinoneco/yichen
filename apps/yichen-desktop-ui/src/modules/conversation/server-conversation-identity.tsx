@@ -27,7 +27,7 @@ export function ServerConversationIdentity({
       >
         <Copy size={16} aria-hidden="true" />
       </button>
-      <p>请将此 ID 告知你的 AI，由北辰判断并登记身份。</p>
+      <p>请将此 ID 告诉你的北辰中枢（AI），由它判断并登记身份。</p>
       {copyResult === null ? null : <p role="status">{copyResult}</p>}
     </div>
   );

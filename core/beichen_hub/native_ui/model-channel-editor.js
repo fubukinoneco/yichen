@@ -78,7 +78,7 @@ function modelCapabilityTags(text, toggles) {
 function chatChannelStreaming(adapter, providerId, baseUrl, options) {
   if (!CHAT_STREAM_ADAPTERS.includes(adapter))
     return { reason: "此适配器未登记交互流式传输" };
-  if (options === null) return { reason: "渠道高级选项待修正" };
+  if (options === null) return { reason: "请检查连接高级参数（JSON）" };
 
   const url = normalizeModelChannelUrl(baseUrl);
   const configured = options.api_variant;
@@ -95,7 +95,7 @@ function chatChannelStreaming(adapter, providerId, baseUrl, options) {
   );
   if (!selectsProtocol && !automatic && configured === "responses")
     return { nativeConfigured: true,
-      reason: "实际使用 Chat Completions API，但工作台目录读取 Responses 的流式开关，请核对高级选项" };
+      reason: "实际使用 Chat Completions API，但对话工作台读取的是 Responses 的流式开关，请核对高级参数" };
   const responses = selectsProtocol &&
     (adapter === "openai" ? effectiveOpenAIApiVariant(url, configured) : configured) === "responses";
   const key = responses ? "workbench_interactive_responses_sse" : "workbench_interactive_chat_sse";
@@ -132,7 +132,7 @@ function applyModelWindows(options, models, previousModels, drafts) {
   const chatModels = models.filter(model => model.operations.includes("chat"));
   if (entries === null) {
     if (chatModels.some(model => drafts.get(model)?.text !== undefined))
-      throw new Error("Options JSON 中的模型上下文窗口配置不是对象。");
+      throw new Error("连接高级参数（JSON）中的模型上下文窗口配置不是对象。");
     return;
   }
   const windows = new Map(Object.entries(entries));
@@ -177,7 +177,7 @@ function createForgeChannelEditor(forge) {
     viewScope, rolePages, roleOperationMap, roleChannels, generationOnly, render,
     readsRoleSettings, settingsEndpoint,
   } = forge;
-  const channelNoun = "模型渠道";
+  const channelNoun = "服务连接";
   const channelIdentifierPattern = /^[!-~]{1,128}$/;
   const clone = (value) => JSON.parse(JSON.stringify(value));
   let selectedRoleChannel = null;
@@ -186,7 +186,7 @@ function createForgeChannelEditor(forge) {
   const mayChangeChannel = () => {
     const guard = editorLeaveGuard();
     if (forge.saving || guard?.kind === "block") return false;
-    return !(editorDirty || guard?.kind === "confirm") || confirm(guard?.message || "切换渠道将放弃当前未保存的设置，是否继续？");
+    return !(editorDirty || guard?.kind === "confirm") || confirm(guard?.message || "切换服务连接会放弃当前未保存的设置，是否继续？");
   };
   const channelPage = { page: 1, pageSize: DEFAULT_PAGE_SIZE };
   const modelPage = { page: 1, pageSize: DEFAULT_PAGE_SIZE };
@@ -195,11 +195,11 @@ function createForgeChannelEditor(forge) {
   const opLabel = (operation) =>
     ({
       chat: "对话模型",
-      image_understanding: "视觉模型",
-      text_to_speech: "TTS 模型",
-      speech_to_text: "STT 模型",
-      embedding: "Embedding 模型",
-      rerank: "Rerank 模型",
+      image_understanding: "图像理解模型",
+      text_to_speech: "语音合成模型（TTS）",
+      speech_to_text: "语音识别模型（STT）",
+      embedding: "向量模型（Embedding）",
+      rerank: "重排模型（Rerank）",
       image_generation: "图像生成模型",
       video_generation: "视频生成模型",
     })[operation] || operation;
@@ -256,7 +256,7 @@ function createForgeChannelEditor(forge) {
       · ${channel.models.length ? "已配置" : "未配置模型"} · ${channel.models.length} 个模型</span></button>`,
           )
           .join("")
-      : '<div class="settings-empty">本页还没有渠道。</div>';
+      : '<div class="settings-empty">本页还没有服务连接。</div>';
     document.querySelectorAll("#roleChannelList .selectChannel").forEach(
       (button) =>
         (button.onclick = () => {
@@ -280,7 +280,7 @@ function createForgeChannelEditor(forge) {
         Object.assign(channelPage, next);
         renderRoleChannelList();
       },
-      { label: "渠道", hideSingleItem: true },
+      { label: "服务连接", hideSingleItem: true },
     );
   };
   const { renderVitsEditor, renderSovitsEditor } = createLocalSpeechEditors({
@@ -304,7 +304,7 @@ function createForgeChannelEditor(forge) {
       if (event?.target?.type === "file" || event?.target?.closest?.("#sovitsPreparePanel, #roleModelPager")) return;
       editorDirty = true;
       box.querySelectorAll(".testModelConnection").forEach(button => {
-        button.dataset.testDirty = "true"; button.disabled = true; button.title = "请先保存渠道配置";
+        button.dataset.testDirty = "true"; button.disabled = true; button.title = "请先保存服务连接";
         const state = button.parentElement.querySelector(".modelConnectionTestState");
         if (state) state.textContent = "";
       });
@@ -313,7 +313,7 @@ function createForgeChannelEditor(forge) {
     box.onchange = markEditorDirty;
     if (!channel) {
       box.innerHTML =
-        '<div class="settings-empty">未选择渠道。</div>';
+        '<div class="settings-empty">未选择服务连接。</div>';
       return;
     }
     if (channel.adapter === "gpt_sovits_minimal") {
@@ -328,36 +328,36 @@ function createForgeChannelEditor(forge) {
     const locked = channel.system_managed === true;
     const savedBeforeEdit = forge.catalog.channels.find(item => item.channel_id === channel.channel_id);
     const hasOpenAIProtocol = channel.adapter === "openai" && ["chat", "vision"].includes(forge.activeTab);
-    const advancedFields = `<details class="advancedFields"><summary>${forge.activeTab === "chat" ? "请求头与渠道高级选项" : "请求头与供应商选项"}</summary><div class="settings-field-grid">
-          <label class="settings-field"><span>Headers JSON</span><textarea id="headersJson">${escapeHtml(JSON.stringify(channel.headers || {}, null, 2))}</textarea></label>
-          <label class="settings-field"><span>Options JSON</span><textarea id="optionsJson">${escapeHtml(JSON.stringify(channel.options || {}, null, 2))}</textarea></label>
+    const advancedFields = `<details class="advancedFields"><summary>${forge.activeTab === "chat" ? "请求头与连接高级参数" : "请求头与服务商选项"}</summary><div class="settings-field-grid">
+          <label class="settings-field"><span>请求头（JSON）</span><textarea id="headersJson">${escapeHtml(JSON.stringify(channel.headers || {}, null, 2))}</textarea><small>不能在这里覆盖认证信息、请求目标主机、消息长度或传输方式。</small></label>
+          <label class="settings-field"><span>连接高级参数（JSON）</span><textarea id="optionsJson">${escapeHtml(JSON.stringify(channel.options || {}, null, 2))}</textarea></label>
         </div></details>`;
-    box.innerHTML = `<fieldset class="managedEditor" ${locked ? "disabled" : ""}><header class="settings-group-head"><div><h2>${escapeHtml(channel.channel_id || "新渠道")}</h2>
-      <p>${channel.channel_id ? "渠道 ID 保存后不可更改。" : "完成配置并保存后，渠道才会加入运行时。"}</p></div>
+    box.innerHTML = `<fieldset class="managedEditor" ${locked ? "disabled" : ""}><header class="settings-group-head"><div><h2>${escapeHtml(channel.channel_id || "新服务连接")}</h2>
+      <p>${channel.channel_id ? "连接 ID 保存后不可更改。" : "服务连接需完成配置并保存，才能加入运行配置。"}</p></div>
       </header>
       <div class="settings-group-body"><div class="settings-field-grid">
-        <label class="settings-field"><span>渠道 ID</span><input id="chId" value="${escapeHtml(channel.channel_id || "")}" readonly></label>
+        <label class="settings-field"><span>连接 ID</span><input id="chId" value="${escapeHtml(channel.channel_id || "")}" readonly></label>
         <label class="settings-field"><span>类型</span><input value="${escapeHtml(opLabel(roleOp))}" readonly></label>
-        <label class="settings-field"><span>供应商 ID</span><input id="providerId" value="${escapeHtml(channel.provider_id || "")}"></label>
+        <label class="settings-field"><span>服务商 ID</span><input id="providerId" value="${escapeHtml(channel.provider_id || "")}"></label>
         <label class="settings-field"><span>适配器</span><input id="adapter" value="${escapeHtml(channel.adapter || "")}" readonly></label>
         <label class="settings-field"><span>最大并发</span><input id="maxConcurrent" type="number" min="1" value="${escapeHtml(channel.max_concurrent ?? 1)}"></label>
         <label class="settings-field"><span>Base URL</span><input id="baseUrl" value="${escapeHtml(channel.base_url || "")}"></label>
         ${hasOpenAIProtocol ? `<label class="settings-field"><span>API 类型</span><select id="openaiApiVariant">
-          <option value="">自动（按渠道地址）</option>
+          <option value="">自动（按连接地址）</option>
           <option value="responses">Responses API</option>
           <option value="openai_chat_completions">Chat Completions API</option>
         </select><small>OpenAI 官方默认使用 Responses；兼容服务按其支持的接口选择。</small></label>` : ""}
         <label class="settings-field"><span>API Key</span>
           <input id="apiKey" type="password" autocomplete="new-password" spellcheck="false"
             ${channel.auth_kind === "none" ? "disabled" : ""}
-            placeholder="${channel.api_key_present ? "已保存直填 Key，留空保持不变" : channel.credential_ref_present ? "检测到旧版环境变量引用，请直接粘贴 API Key" : "直接粘贴供应商 API Key"}"></label>
+            placeholder="${channel.api_key_present ? "API Key 已保存，留空保持不变" : channel.credential_ref_present ? "检测到旧版环境变量引用，请直接粘贴 API Key" : "直接粘贴服务商 API Key"}"></label>
         ${
           forge.activeTab === "tts"
             ? `
-        <label class="settings-field"><span>默认音色（由本渠道控制）</span><input id="channelVoice" maxlength="128"
+        <label class="settings-field"><span>默认音色（仅此连接）</span><input id="channelVoice" maxlength="128"
           value="${escapeHtml((channel.options || {}).voice || "")}"
           placeholder="火山：zh_female_gaolengyujie_uranus_bigtts；Qwen：Cherry；本地：speaker-66"></label>
-        <p class="muted" style="grid-column:1/-1">音色由渠道控制：请填写本渠道官方文档中的音色名；speaker-0~173 只适用于本地渠道。</p>`
+        <p class="muted" style="grid-column:1/-1">请填写对应服务的官方音色名；speaker-0~173 只适用于本地语音合成服务。</p>`
             : ""
         }</div>
         ${advancedFields}
@@ -365,10 +365,10 @@ function createForgeChannelEditor(forge) {
           <p>新增模型登记为 ${escapeHtml(opLabel(roleOp))}。</p></div><button id="addRoleChannelModel" class="secondary" type="button">新增模型</button></div>
         ${forge.activeTab === "chat" ? `<label class="modelCapabilityToggle chatChannelStreaming">
           <input id="channelInteractiveSse" type="checkbox" aria-describedby="channelInteractiveSseState">
-          <span><strong>对话工作台渠道流式输出</strong><small id="channelInteractiveSseState"></small></span></label>` : ""}
+          <span><strong>允许对话工作台对此连接使用流式输出</strong><small id="channelInteractiveSseState"></small></span></label>` : ""}
         <div id="roleChannelModels" class="modelList"></div><div id="roleModelPager"></div>
-        <div class="settings-actions" style="margin-top:16px"><button id="saveRoleChannel">保存并热重载</button>
-          ${savedBeforeEdit ? '<button id="deleteRoleChannel" class="danger">删除渠道</button>' : ""}
+        <div class="settings-actions" style="margin-top:16px"><button id="saveRoleChannel">保存并重新加载配置（热重载）</button>
+          ${savedBeforeEdit ? '<button id="deleteRoleChannel" class="danger">删除服务连接</button>' : ""}
           <div id="roleChannelActionState" class="status"></div></div></div></fieldset>`;
     if (hasOpenAIProtocol) {
       const protocol = byId("openaiApiVariant"), options = byId("optionsJson");
@@ -385,7 +385,7 @@ function createForgeChannelEditor(forge) {
             preserved.dataset.preservedVariant = "true"; protocol.append(preserved);
           }
           protocol.value = String(variant); protocol.disabled = locked || fixed;
-          protocol.title = fixed ? "当前渠道地址固定使用 Chat Completions。" : "";
+          protocol.title = fixed ? "当前连接地址固定使用 Chat Completions。" : "";
         } catch {
           protocol.disabled = true; protocol.title = "请先修正高级选项中的 JSON";
         }
@@ -453,12 +453,12 @@ function createForgeChannelEditor(forge) {
         const providerId = byId("providerId").value.trim();
         const adapter = byId("adapter").value.trim();
         if (!channelId || !providerId || !adapter)
-          throw new Error("渠道 ID、供应商 ID 和适配器不能为空");
+          throw new Error("连接 ID、服务商 ID 和适配器不能为空");
         commitVisibleModels();
         const models = (selectedRoleChannel.models || []).map(
           (model, index) => {
             if (!model.model_id || !model.provider_model)
-              throw new Error(`模型 ${index + 1} 的 ID 和供应商模型名不能为空`);
+              throw new Error(`模型 ${index + 1} 的 ID 和服务商模型名不能为空`);
             if (needsExplicitModelCapabilities(model))
               throw new Error(`模型 ${index + 1}（${model.model_id}）：${EMPTY_CHAT_CAPABILITIES}`);
             if (!model.default_parameters || typeof model.default_parameters !== "object" || Array.isArray(model.default_parameters))
@@ -469,12 +469,12 @@ function createForgeChannelEditor(forge) {
         if (!models.length)
           throw new Error("至少需要一个" + opLabel(roleOp) + "模型");
         if (new Set(models.map(model => model.model_id)).size !== models.length)
-          throw new Error("同一渠道内的模型 ID 不能重复");
-        const mergedOptions = parseObject("optionsJson", "Options");
+          throw new Error("同一服务连接内的模型 ID 不能重复");
+        const mergedOptions = parseObject("optionsJson", "连接高级参数（JSON）");
         if (forge.activeTab === "chat") applyModelWindows(mergedOptions, models, savedBeforeEdit?.models || [], modelWindowDrafts);
-        const headers = parseObject("headersJson", "Headers");
+        const headers = parseObject("headersJson", "请求头（JSON）");
         if (Object.values(headers).some(value => typeof value !== "string"))
-          throw new Error("Headers 的值必须是字符串");
+          throw new Error("请求头（JSON）的值必须是字符串");
         const maxConcurrent = Number(byId("maxConcurrent").value || 1);
         if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 32)
           throw new Error("最大并发必须是 1–32 的整数");
@@ -510,7 +510,7 @@ function createForgeChannelEditor(forge) {
         fields.disabled = true;
         forge.saving = true;
         actionState.className = "status";
-        actionState.textContent = "正在保存并热重载...";
+        actionState.textContent = "正在保存并重新加载配置…";
         const saved = await api("/api/llm/channels", jsonBody(requestPayload));
         submitted = true;
         if (!viewScope.isCurrent()) return;
@@ -527,7 +527,7 @@ function createForgeChannelEditor(forge) {
           modelChannelReadbackKey(savedChannel) !== expected ||
           modelChannelReadbackKey(confirmedChannel) !== expected
         )
-          throw new Error("保存校验失败：渠道未按提交内容回读");
+          throw new Error("重新读取的服务连接与提交的配置不一致");
         const nextSettings = readsRoleSettings ? await api(settingsEndpoint) : forge.settings;
         if (!viewScope.isCurrent()) return;
         forge.catalog = confirmed;
@@ -535,12 +535,12 @@ function createForgeChannelEditor(forge) {
         selectedRoleChannel = clone(confirmedChannel);
         editorDirty = false;
         render();
-        byId("roleChannelState").textContent = "渠道已保存、热重载并回读确认";
+        byId("roleChannelState").textContent = "服务连接已保存，配置已重新加载并读取确认";
       } catch (error) {
         if (!viewScope.isCurrent()) return;
         const current = byId("roleChannelActionState") || actionState;
         current.textContent =
-          (submitted ? "设置已提交，但未能确认最新状态：" : "保存失败：") +
+          (submitted ? "设置已提交，但还不能确认结果。请先刷新核对：" : "保存失败：") +
           (error.message || String(error));
         current.className = "status bad";
       } finally {
@@ -552,7 +552,7 @@ function createForgeChannelEditor(forge) {
     if (del)
       del.onclick = async () => {
         if (forge.saving || !viewScope.isCurrent()) return;
-        if (!confirm("确认删除这个 " + channelNoun + "？")) return;
+        if (!confirm("确认删除这个" + channelNoun + "？")) return;
         let submitted = false;
         try {
           del.disabled = true;
@@ -568,19 +568,19 @@ function createForgeChannelEditor(forge) {
               (item) => item.channel_id === channel.channel_id,
             )
           )
-            throw new Error("删除校验失败：服务端回读仍存在该渠道");
+            throw new Error("重新读取设置后，此服务连接仍存在");
           if (readsRoleSettings) forge.settings = await api(settingsEndpoint);
           if (!viewScope.isCurrent()) return;
           selectedRoleChannel = null;
           editorDirty = false;
           render();
-          byId("roleChannelState").textContent = "渠道已删除并回读确认";
+          byId("roleChannelState").textContent = "服务连接已删除，并已重新读取确认";
         } catch (error) {
           if (!viewScope.isCurrent()) return;
           const state = byId("roleChannelActionState");
           if (state)
             state.textContent =
-              (submitted ? "删除已提交，但未能确认最新状态：" : "删除失败：") +
+              (submitted ? "已提交删除，但还不能确认结果。请先刷新核对：" : "删除失败：") +
               (error.message || String(error));
           if (del.isConnected) del.disabled = false;
         } finally {
@@ -601,7 +601,7 @@ function createForgeChannelEditor(forge) {
     checkbox.checked = state.enabled === true;
     checkbox.disabled = !state.key || state.automatic || selectedRoleChannel.system_managed === true;
     byId("channelInteractiveSseState").textContent = state.reason ||
-      `${state.protocolLabel} · ${state.automatic ? "官方默认开启" : "作用于本渠道已勾选流式输出的模型"}`;
+      `${state.protocolLabel} · ${state.automatic ? "官方默认开启" : "只作用于此连接中已勾选流式输出的模型"}`;
     byId("roleChannelModels").querySelectorAll(".modelRow").forEach(row => syncModelStreaming(row, state));
   };
   const modelCapabilityOrigin = model => modelCapabilityOrigins.has(model) ? modelCapabilityOrigins.get(model) : (model.capabilities || []);
@@ -639,8 +639,8 @@ function createForgeChannelEditor(forge) {
     const problem = draft.problem || (needsExplicitModelCapabilities(model, draft.capabilities) ? EMPTY_CHAT_CAPABILITIES : "");
     checkbox.setAttribute("aria-invalid", String(Boolean(problem)));
     row.querySelector(".modelStreamingState").textContent = problem ||
-      (!draft.streaming ? "北辰本机和工作台：未开启" : !state.nativeConfigured ? state.reason :
-        `北辰本机：已配置 · 工作台：${state.enabled ? "已配置" : state.reason || "渠道未开启"}`);
+      (!draft.streaming ? "本机北辰中枢（AI）和对话工作台：未开启" : !state.nativeConfigured ? state.reason :
+        `本机北辰中枢（AI）：已配置 · 对话工作台：${state.enabled ? "已配置" : state.reason || "连接未开启流式输出"}`);
   };
   const readModelWindowOptions = () => {
     try { return modelWindowOptions(parseObject("optionsJson", "Options")); }
@@ -661,13 +661,13 @@ function createForgeChannelEditor(forge) {
     input.disabled = entries === null;
     const invalid = Boolean(input.value.trim()) && modelWindowInputTokens(input.value) === null;
     input.setAttribute("aria-invalid", String(invalid));
-    input.placeholder = inherited === null ? "未设置" : "继承渠道配置";
+    input.placeholder = inherited === null ? "未设置" : "沿用连接配置";
     const inheritedText = inherited === null ? "" : `${inherited.toLocaleString("zh-CN")} token`;
-    row.querySelector(".modelWindowHint").textContent = entries === null ? "请先核对 Options JSON 中的模型窗口配置。"
+    row.querySelector(".modelWindowHint").textContent = entries === null ? "请先核对连接高级参数（JSON）中的模型窗口配置。"
       : invalid ? `请输入 ${MODEL_WINDOW_MIN} 至 ${MODEL_WINDOW_MAX.toLocaleString("zh-CN")} 的整数。`
-        : input.value.trim() ? `只限制此模型渠道，不更改对话窗口。${inheritedText ? `留空继承 ${inheritedText}。` : ""}`
-          : inheritedText ? `继承渠道配置：${inheritedText}。`
-            : "选填。已确认的渠道上限仍有效；没有渠道上限时按对话窗口规划。";
+        : input.value.trim() ? `只限制此连接中的此模型，不更改对话窗口。${inheritedText ? `留空沿用 ${inheritedText}。` : ""}`
+          : inheritedText ? `沿用连接配置：${inheritedText}。`
+            : "选填。已有的连接上限仍有效；没有连接上限时按对话窗口规划。";
   };
   const roleChannelModelHtml = (model, index) => {
     const chatControls = chatModelControls(model);
@@ -678,9 +678,9 @@ function createForgeChannelEditor(forge) {
       <button class="danger removeRoleChannelModel" type="button">删除</button></header>
     <div class="modelRowBody"><div class="settings-field-grid">
       <label class="settings-field"><span>模型 ID</span><input class="modelId" value="${escapeHtml(model.model_id || "")}"
-        placeholder="本机路由使用的唯一 ID"></label>
-      <label class="settings-field"><span>供应商模型名</span><input class="providerModel" value="${escapeHtml(model.provider_model || "")}"
-        placeholder="供应商 API 接收的模型名"></label>
+        placeholder="易辰用来区分模型的唯一 ID"></label>
+      <label class="settings-field"><span>服务商模型名</span><input class="providerModel" value="${escapeHtml(model.provider_model || "")}"
+        placeholder="调用服务时使用的模型名称"></label>
       ${chatControls ? `
       <label class="settings-field"><span id="model-window-label-${index}">上下文窗口（token）</span>
         <input class="modelWindow" type="text" inputmode="numeric" aria-labelledby="model-window-label-${index}" aria-describedby="model-window-hint-${index}">
@@ -692,8 +692,8 @@ function createForgeChannelEditor(forge) {
         <span><strong>流式输出</strong><small id="model-stream-state-${index}" class="modelStreamingState"></small></span></label>
       ` : ""}
       ${selectedRoleChannel?.adapter === "openai" && ["chat", "vision"].includes(forge.activeTab) ? `
-      <label class="openaiReasoningToggle"><input class="reasoningEnabled" type="checkbox"><span><strong>指定推理档位</strong>
-        <small>不接受推理档位的模型可关闭；关闭后不发送此参数。</small></span></label>
+      <label class="openaiReasoningToggle"><input class="reasoningEnabled" type="checkbox"><span><strong>自定义推理强度</strong>
+        <small>如果模型不支持此选项，请关闭。关闭后不会发送推理强度参数。</small></span></label>
       <label class="settings-field"><span>推理强度</span><select class="reasoningEffort" disabled></select>
         <small class="reasoningState" role="status"></small></label>
       ` : ""}
@@ -716,7 +716,7 @@ function createForgeChannelEditor(forge) {
         .slice(start, start + normalized.pageSize)
         .map((model, index) => roleChannelModelHtml(model, start + index))
         .join("") ||
-      '<div class="settings-empty">该渠道还没有模型，点“新增模型”添加。</div>';
+      '<div class="settings-empty">此服务连接还没有模型。</div>';
     const windowOptions = forge.activeTab === "chat" ? readModelWindowOptions() : null;
     const channelStreaming = forge.activeTab === "chat" ? readChannelStreaming() : null;
     host.querySelectorAll(".modelRow").forEach(row => {
@@ -831,20 +831,20 @@ function createForgeChannelEditor(forge) {
     );
     const host = byId("channelModalHost");
     if (!templates.length) {
-      byId("roleChannelState").textContent = "没有可用的渠道默认方案。";
+      byId("roleChannelState").textContent = "没有可用的服务连接默认方案。";
       return;
     }
     const previousFocus = document.activeElement;
     host.innerHTML = `<dialog class="xModal small settings-dialog" aria-labelledby="newChannelTitle">
-      <h2 id="newChannelTitle">新增${escapeHtml(rolePages[forge.activeTab].label)}</h2>
-      <p class="muted">先选择供应商默认方案，再设置本机唯一的渠道标识。渠道会自动归类为 ${escapeHtml(opLabel(roleOperationMap[forge.activeTab]))}。</p>
+      <h2 id="newChannelTitle">新增服务连接 · ${escapeHtml(rolePages[forge.activeTab].label)}</h2>
+      <p class="muted">选择服务商的默认方案，并设置本机唯一的连接 ID。此连接登记为${escapeHtml(opLabel(roleOperationMap[forge.activeTab]))}服务。</p>
       <label for="newChannelTemplate">默认方案</label><select id="newChannelTemplate">${templates
         .map(
           (template) => `
         <option value="${escapeHtml(template.provider_id)}">${escapeHtml(template.provider_id)} · ${escapeHtml(template.adapter)}</option>`,
         )
         .join("")}</select>
-      <label for="newChannelName">渠道标识（ASCII）</label><input id="newChannelName" maxlength="128" pattern="[!-~]{1,128}"
+      <label for="newChannelName">连接 ID（ASCII）</label><input id="newChannelName" maxlength="128" pattern="[!-~]{1,128}"
         spellcheck="false" autocapitalize="off" placeholder="例如 volcengine_tts_1">
       <div class="settings-actions"><button id="confirmNewChannel">继续配置</button><button id="cancelNewChannel" class="secondary">取消</button></div>
       <p id="newChannelError" class="dangerText" role="alert"></p></dialog>`;
@@ -852,7 +852,7 @@ function createForgeChannelEditor(forge) {
     const initialTemplate = byId("newChannelTemplate").value;
     const unregisterLeave = viewScope.onBeforeHostLeave?.(() => dialog.open
       && (byId("newChannelName").value || byId("newChannelTemplate").value !== initialTemplate)
-      ? { kind: "confirm", message: "新渠道仍有未保存的配置。" } : null);
+      ? { kind: "confirm", message: "新服务连接仍有未保存的配置。" } : null);
     const closeDialog = () => {
       unregisterLeave?.();
       if (dialog.open) dialog.close();
@@ -866,12 +866,12 @@ function createForgeChannelEditor(forge) {
       const channelId = byId("newChannelName").value;
       if (!channelIdentifierPattern.test(channelId)) {
         byId("newChannelError").textContent =
-          "渠道标识只能使用 1-128 个 ASCII 可见字符，不能包含空格、中文或控制字符。";
+          "连接 ID 只能使用 1-128 个 ASCII 可见字符，不能包含空格、中文或控制字符。";
         return;
       }
       if (forge.catalog.channels.some((channel) => channel.channel_id === channelId)) {
         byId("newChannelError").textContent =
-          "渠道标识已经存在，请换一个标识。";
+          "连接 ID 已存在，请使用其他 ID。";
         return;
       }
       const template = templates.find(

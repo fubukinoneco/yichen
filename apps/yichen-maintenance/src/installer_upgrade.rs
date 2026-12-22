@@ -13,6 +13,8 @@ use crate::{
 
 mod cli;
 pub(crate) mod progress;
+#[cfg(windows)]
+mod recovery;
 pub use cli::{is_installer_command, report_installer_rejection, run_installer_command};
 
 pub const INSTALLER_UPGRADE_SCOPE: &str = "whole_release_program_only";
@@ -200,13 +202,13 @@ pub struct PreparedInstallerUpgrade {
 #[derive(Clone, Debug)]
 pub(crate) struct VerifiedCandidateHelper {
     candidate_manifest_sha256: String,
-    archive_manifest_bound: bool,
+    archive_descriptor_sha256: Option<String>,
 }
 
 impl VerifiedCandidateHelper {
     pub(crate) fn classify(&self, candidate: &PortableRelease, current: &PortableRelease) -> MaintenanceResult<ProgramOnlyTransition> {
         self.require_manifest(candidate)?;
-        if self.archive_manifest_bound {
+        if self.archive_descriptor_sha256.is_some() {
             crate::manifest::classify_verified_setup_transition(candidate, current)
         } else {
             candidate.classify_program_only_transition(current)
@@ -218,6 +220,10 @@ impl VerifiedCandidateHelper {
             return Err("installer.upgrade_plan_changed".into());
         }
         Ok(())
+    }
+
+    pub(crate) fn archive_descriptor_sha256(&self) -> Option<&str> {
+        self.archive_descriptor_sha256.as_deref()
     }
 }
 
@@ -271,11 +277,15 @@ fn preview_with_executable(
     selection: &InstallerUpgradeSelection,
     helper: &Path,
 ) -> MaintenanceResult<InstallerUpgradePlan> {
-    preview_with_archive(selection, helper, None, false).map(|(plan, _, _)| plan)
+    preview_with_archive(selection, helper, None, false, None).map(|(plan, _, _)| plan)
 }
 
 fn preview_with_archive(selection: &InstallerUpgradeSelection, helper: &Path, archive_source: Option<ArchiveSelection>,
-    embedded_helper: bool) -> MaintenanceResult<(InstallerUpgradePlan, ProgramOnlyTransition, VerifiedCandidateHelper)> {
+    embedded_helper: bool, bound_installation: Option<&Path>)
+    -> MaintenanceResult<(InstallerUpgradePlan, ProgramOnlyTransition, VerifiedCandidateHelper)> {
+    if bound_installation.is_some_and(|bound| selection.installation_root != bound || !selection.backup_root.as_os_str().is_empty()) {
+        return Err("installer.bound_installation_changed".into());
+    }
     for root in [&selection.installation_root, &selection.candidate_root] {
         crate::install::local_windows_absolute_path(root)?;
     }
@@ -300,7 +310,9 @@ fn preview_with_archive(selection: &InstallerUpgradeSelection, helper: &Path, ar
         if crate::automatic_backup::is_root(&installation_root, &root) { return Err("installer.explicit_backup_root_overlap".into()); }
         root
     };
-    let activation = activation::read_active_release(&installation_root)?;
+    let required_data = bound_installation.map(|_| installation_root.join("data"));
+    let activation = activation::read_active_record_in_scope(&installation_root, required_data.as_deref())?
+        .map(|(descriptor, _)| descriptor);
     let (installation_layout, resource_root, data_root) = match activation.as_ref() {
         Some(value) => {
             crate::install::local_windows_absolute_path(&value.data_root)?;
@@ -351,7 +363,7 @@ fn preview_with_archive(selection: &InstallerUpgradeSelection, helper: &Path, ar
     }
     let helper_proof = VerifiedCandidateHelper {
         candidate_manifest_sha256: candidate.manifest_sha256().ok_or("installer.sealed_candidate_required")?.into(),
-        archive_manifest_bound: archive_source.is_some(),
+        archive_descriptor_sha256: archive_source.as_ref().map(|source| source.descriptor_sha256.clone()),
     };
     let mut plan = InstallerUpgradePlan {
         schema_version: 1,
@@ -421,8 +433,30 @@ fn prepare_with_executable(
     confirmed: &InstallerUpgradePlan,
     helper: &Path,
 ) -> MaintenanceResult<PreparedInstallerUpgrade> {
-    let (plan, _, helper_proof) = preview_with_archive(selection, helper, None, false)?;
+    let (plan, _, helper_proof) = preview_with_archive(selection, helper, None, false, None)?;
     prepare_plan_with_confirmation(plan, confirmed, helper_proof, None)
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn verified_archive_fixture(selection: &InstallerUpgradeSelection, staging: &Path, assets: &Path, descriptor: &str)
+    -> MaintenanceResult<VerifiedCandidateHelper> {
+    let source = ArchiveSelection { staging_root: staging.to_owned(), asset_root: assets.to_owned(), descriptor_sha256: descriptor.into() };
+    preview_with_archive(selection, &staging.join("yichen-updater.exe"), Some(source), true, None).map(|(_, _, proof)| proof)
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn run_ordinary_archive_fixture(
+    selection: &InstallerUpgradeSelection, staging: &Path, assets: &Path, descriptor: &str,
+    apply: impl FnOnce(&MaintenanceRequest) -> MaintenanceJournal,
+) -> MaintenanceJournal {
+    // Exercise the real result classifier and persisted receipt, not a synthesized success.
+    let source = ArchiveSelection { staging_root: staging.into(), asset_root: assets.into(), descriptor_sha256: descriptor.into() };
+    let (plan, _, proof) = preview_with_archive(selection, &staging.join("yichen-updater.exe"), Some(source), true, None).unwrap();
+    let prepared = prepare_plan_with_confirmation(plan.clone(), &plan, proof, None).unwrap();
+    let result = execute_with(prepared, Duration::ZERO, |request, _, _, _| Ok(apply(request)));
+    assert_eq!(result.outcome, InstallerUpgradeOutcome::Committed, "{result:?}");
+    assert!(result.retained_result_path.unwrap().is_file());
+    read_journal(&result.journal_path.unwrap()).unwrap()
 }
 
 fn prepare_plan_with_confirmation(plan: InstallerUpgradePlan, confirmed: &InstallerUpgradePlan,
@@ -468,6 +502,25 @@ fn execute_installer_upgrade_with_archive(prepared: PreparedInstallerUpgrade, ti
     })
 }
 
+#[cfg(windows)]
+fn confirmed_flat_rollback(prepared: &PreparedInstallerUpgrade, journal: &MaintenanceJournal,
+    completed: &MaintenanceJournal) -> bool {
+    let plan = &prepared.plan;
+    plan.installation_layout == InstallerInstallationLayout::FlatDefaultData
+        && plan.activation.is_none()
+        && plan.backup_mode == InstallerBackupMode::InstallationTemporary
+        && plan.backup_format == BackupFormat::DataOnlyV2
+        && completed.request == prepared.request
+        && journal.request == prepared.request
+        && journal.previous_version == plan.current_version
+        && journal.candidate_version == plan.candidate_version
+        && journal.recovery_point.as_ref().is_some_and(|point|
+            point.candidate_manifest_sha256 == prepared.helper_proof.candidate_manifest_sha256)
+        && crate::transaction::retention::verify_flat_rollback_origin(journal, completed)
+            .is_ok_and(|release| release.build_id.as_deref() == Some(plan.current_build_id.as_str())
+                && release.version == plan.current_version)
+}
+
 fn execute_with(
     prepared: PreparedInstallerUpgrade,
     timeout: Duration,
@@ -486,7 +539,7 @@ fn execute_with(
         timeout,
     );
     let journal = read_journal(&prepared.request.journal_path());
-    let error = applied.err();
+    let error = applied.as_ref().err().cloned();
     let Ok(journal) = journal else {
         if let Some(error) = error.as_ref().filter(|error| is_retention_rejection(error)) {
             return InstallerUpgradeResult::rejected_selection(error.clone(), &prepared.plan);
@@ -499,7 +552,7 @@ fn execute_with(
     result.phase = Some(journal.phase.clone());
     result.error = error.or_else(|| journal.error_code.clone());
     result.error_code = result.error.as_deref().map(stable_error_code);
-    let actual = activation::read_active_release(&prepared.plan.installation_root);
+    let actual = activation::read_active_release_for_data(&prepared.plan.installation_root, &prepared.plan.data_root);
     result.active_build_id = actual
         .as_ref()
         .ok()
@@ -532,10 +585,15 @@ fn execute_with(
         MaintenancePhase::RolledBack => {
             let previous_absent = journal.root_handoff.as_ref().is_some_and(|proof| proof.previously_absent());
             let previous = journal.activation.as_ref().filter(|_| !previous_absent).map(|receipt| &receipt.previous);
-            if actual.as_ref().ok().and_then(|value| value.as_ref()) == previous
-                && actual.is_ok() && (previous.is_some() || previous_absent) && pending_absent(&prepared.request.data_root)
+            #[cfg(windows)]
+            let flat_restored = matches!(actual.as_ref(), Ok(None))
+                && applied.as_ref().is_ok_and(|completed| confirmed_flat_rollback(&prepared, &journal, completed));
+            #[cfg(not(windows))]
+            let flat_restored = false;
+            if flat_restored || (actual.as_ref().ok().and_then(|value| value.as_ref()) == previous
+                && actual.is_ok() && (previous.is_some() || previous_absent) && pending_absent(&prepared.request.data_root))
             {
-                if previous_absent { result.active_build_id = Some(prepared.plan.current_build_id.clone()); }
+                if previous_absent || flat_restored { result.active_build_id = Some(prepared.plan.current_build_id.clone()); }
                 InstallerUpgradeOutcome::RolledBack
             } else {
                 result.error_code = Some("installer.activation_result_uncertain".into());

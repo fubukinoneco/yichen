@@ -1,5 +1,4 @@
 import { XMLParser } from "fast-xml-parser";
-import mammoth from "mammoth";
 import type { DocumentIoWarning } from "../compat/document-io.js";
 import type {
   OfficeConversionLoss,
@@ -135,6 +134,8 @@ export async function importDocxRawCore(
     }
   ).Buffer;
   // These options match the incumbent document-io importOoxml adapter.
+  const { default: mammoth } = await import("mammoth");
+  assertNotAborted(options.signal);
   const converted = await mammoth.convertToHtml(
     (nodeBuffer
       ? { buffer: nodeBuffer.from(buffer) }

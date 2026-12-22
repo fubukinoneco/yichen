@@ -132,7 +132,7 @@ fn check_complete(actual: &BTreeMap<OsString, ObjectSnapshot>) {
 #[test]
 #[ignore = "fresh nonce child under exact approved I: owned-drive and matching normal worker; native-only, no Y alias/PG/A1/domain/GUI"]
 fn native_only_twenty_thousand_display_rows_keep_scoped_cursors_and_owned_worker_exit() {
-    assert_eq!(FILE_WORKER_PROTOCOL_VERSION, 15);
+    assert_eq!(FILE_WORKER_PROTOCOL_VERSION, 16);
     assert_eq!((DISPLAY_LIST_PAGE_LIMIT, PAGES), (64, 313));
     let executable = PathBuf::from(std::env::var_os("YICHEN_FILE_WORKER_EXE").expect("exact fresh matching normal worker executable"));
     assert!(executable.is_absolute() && executable.is_file());

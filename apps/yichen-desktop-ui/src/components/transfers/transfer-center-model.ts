@@ -2,6 +2,7 @@ import type { TransferTaskStatus, UnifiedTransferState, WorkspaceTransferCancelD
   WorkspaceTransferTaskView, WorkspaceListResult, WorkspacePageDeclaration, JobRecord } from "../../../../../.tmp/yichen-contracts/index.js";
 import { DesktopRuntimeError } from "../../platform/ipc-client.js";
 import { sameTransferIdentity, type WorkspaceTransferRuntimePort } from "../../platform/workspace-transfer-runtime.js";
+import { mergeTransferRow, transferProjectionKey } from "../../platform/transfer-projection.js";
 
 export type TransferCenterSourceChoice = Readonly<{
   key: string;
@@ -37,8 +38,7 @@ export function legacyTransferJobs(jobs: ReadonlyArray<JobRecord>): ReadonlyArra
 }
 
 export function transferIdentityKey(task: TransferTaskStatus): string {
-  const { protocol_version, source_id, transfer_id, idempotency_key } = task.identity;
-  return JSON.stringify([protocol_version, source_id, transfer_id, idempotency_key]);
+  return transferProjectionKey(task.identity);
 }
 
 export const transferStateLabels: Readonly<Record<UnifiedTransferState, string>> = {
@@ -77,7 +77,7 @@ export function replaceTask(
   rows: ReadonlyArray<TransferTaskStatus>,
   actual: TransferTaskStatus,
 ): ReadonlyArray<TransferTaskStatus> {
-  return rows.map((row) => sameTransferIdentity(row.identity, actual.identity) && actual.revision >= row.revision ? actual : row);
+  return rows.map((row) => sameTransferIdentity(row.identity, actual.identity) ? mergeTransferRow(row, actual) : row);
 }
 
 export async function cancelDownloadAndReadOriginal(

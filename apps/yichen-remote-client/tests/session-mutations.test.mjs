@@ -116,12 +116,39 @@ test("a native key conflict cannot loop retry or rewrite its key, while later me
   await flush(); assert.equal(owner.snapshot(scope).items[0].status, "unknown");
 });
 
+test("an unknown forum send stays bound to the original key after a later offline retry and cannot be restored or dismissed", async () => {
+  const owner = new SessionMutationIntents(), scope = selectionKey(A);
+  owner.select([A]);
+  const target = { kind: "thread", boardId: "3".repeat(32), threadId: "4".repeat(32) };
+  const replyToPostId = "5".repeat(32), keys = [];
+  owner.setForumDraft(scope, { target, title: "", body: "Original reply", replyToPostId });
+  const draft = owner.forumDraft(scope, target);
+  const id = owner.submitForum(scope, draft, "original reply", async (lease) => {
+    keys.push(lease.keyFor(JSON.stringify(draft)));
+    if (keys.length === 1) throw "remote.mutation_outcome_unknown";
+    if (keys.length === 2) throw "client.offline";
+  });
+  assert.throws(() => owner.submitForum(scope, draft, "double click", async () => assert.fail()), error => error === "remote.request_context_changed");
+  await flush();
+  owner.setForumDraft(scope, { target, title: "", body: "Independent draft", replyToPostId: null });
+  owner.retry(scope, id); await flush();
+  assert.equal(owner.snapshot(scope).items[0].status, "unknown");
+  assert.throws(() => owner.restoreForumDraft(scope, id), error => error === "remote.control_busy");
+  owner.dismiss(scope, id);
+  assert.equal(owner.snapshot(scope).items[0].id, id);
+  owner.retry(scope, id); await flush();
+  assert.deepEqual(keys, [keys[0], keys[0], keys[0]]);
+  assert.equal(owner.snapshot(scope).items.length, 0);
+  assert.equal(owner.forumDraft(scope, target).body, "Independent draft");
+});
+
 test("production bundled thin UI excludes the default Desktop IPC and host/core runtime modules", async () => {
   const build_ = await build({ entryPoints: [fileURLToPath(new URL("../frontend/src/main.tsx", import.meta.url))], bundle: true,
     write: false, outfile: "thin-ui.js", format: "esm", platform: "browser", jsx: "automatic", metafile: true,
     define: { "process.env.NODE_ENV": '"production"' } });
   const inputs = Object.keys(build_.metafile.inputs).join("\n");
-  for (const excluded of ["server-conversation-runtime.ts", "remote-capability-runtime.ts", "ipc-client.ts", "authenticated-server-runtime"]) assert.equal(inputs.includes(excluded), false);
+  for (const excluded of ["server-conversation-runtime.ts", "remote-capability-runtime.ts", "ipc-client.ts", "authenticated-server-runtime",
+    "standard-guidance-runtime.ts", "pixel-ai-avatar-runtime.ts"]) assert.equal(inputs.includes(excluded), false, excluded);
   const js = build_.outputFiles.find((file) => file.path.endsWith(".js")).text;
   assert.equal(js.includes("workspace_remote_capability_invoke"), false);
   assert.equal(js.includes("framework_respond"), false);

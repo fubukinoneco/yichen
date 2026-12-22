@@ -13,7 +13,8 @@ pub use executor::{
 };
 pub use queue::{
     JobObservationError, JobQueueError, JobQueueErrorKind, PostgresJobQueue,
-    StoppedJobCancellationDisposition, cancel_job_record_after_worker_stop, job_migration_set,
+    StoppedJobCancellationDisposition, can_resume_interrupted_pause, cancel_job_record_after_worker_stop,
+    effect_checkpoint_binding, effect_checkpoint_revision, has_pending_effect_dispatch, job_migration_set,
 };
 pub use standard_provider::{
     LocalTaskOwnerScope, StandardTaskOwnerAdapter, StandardTaskProviderError,
@@ -28,6 +29,8 @@ pub enum JobRecoveryDisposition {
     FailAndRequireNewRequest,
 }
 
+/// Classifies the generic replay policy, not authority to reissue an effect.
+/// A job with unresolved effect dispatch must remain on its hold regardless.
 pub fn classify_recovery(job: &JobRecord) -> JobRecoveryDisposition {
     if job.state != JobState::Interrupted {
         return JobRecoveryDisposition::NotInterrupted;

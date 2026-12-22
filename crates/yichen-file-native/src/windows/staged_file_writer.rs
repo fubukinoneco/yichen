@@ -1,6 +1,7 @@
 use std::{io::Write, os::windows::io::IntoRawHandle};
 
-use super::{CloseHandle, NativeDirectory, NativeFile, NativePrivateDirectory, io_error};
+use super::{CloseHandle, FILE_DISPOSITION_INFO, FileDispositionInfo, NativeDirectory, NativeFile,
+    NativePrivateDirectory, SetFileInformationByHandle, io_error};
 use crate::{NativeError, ObjectSnapshot};
 
 const MAX_CHUNK_BYTES: usize = 1_048_576;
@@ -13,6 +14,7 @@ pub struct NativeStagedFileWriter {
     original: ObjectSnapshot,
     expected_bytes: u64,
     written: Option<u64>,
+    adjacent_ready: Option<ObjectSnapshot>,
 }
 
 impl NativeDirectory {
@@ -62,11 +64,13 @@ impl NativeStagedFileWriter {
             original,
             expected_bytes,
             written: Some(0),
+            adjacent_ready: None,
         })
     }
     /// Append one bounded chunk without a durability barrier. Any error
     /// invalidates the writer so a partially written chunk cannot be retried.
     pub fn write_chunk(&mut self, bytes: &[u8]) -> Result<(), NativeError> {
+        self.adjacent_ready = None;
         let written = self.written.take().ok_or(NativeError::EffectUncertain)?;
         self.file._parent.require_strict()?;
         let next = written
@@ -90,7 +94,7 @@ impl NativeStagedFileWriter {
         self.finish_with_sync(false)
     }
 
-    fn finish_with_sync(self, durable: bool) -> Result<(), NativeError> {
+    fn verified_snapshot(&self, durable: bool) -> Result<ObjectSnapshot, NativeError> {
         if self.written.ok_or(NativeError::EffectUncertain)? != self.expected_bytes {
             return Err(NativeError::LimitExceeded);
         }
@@ -103,6 +107,62 @@ impl NativeStagedFileWriter {
         {
             return Err(NativeError::VersionConflict);
         }
+        Ok(actual)
+    }
+
+    /// Prepare an ordinary stage without releasing its file or parent handle.
+    pub fn sync_for_adjacent_publication(&mut self) -> Result<(), NativeError> {
+        self.require_adjacent_stage()?;
+        self.adjacent_ready = None;
+        self.adjacent_ready = Some(self.verified_snapshot(true)?);
+        Ok(())
+    }
+
+    /// Publish under a vacant name in the same parent; keep the result live
+    /// so the caller can register the published entity.
+    pub fn publish_adjacent(self, name: &str) -> Result<NativeFile, NativeError> {
+        self.require_adjacent_stage()?;
+        if self.adjacent_ready.is_none() || self.file.snapshot().ok() != self.adjacent_ready {
+            let _ = self.discard_adjacent();
+            return Err(NativeError::VersionConflict);
+        }
+        match self.file.rename_to(&self.file._parent, name) {
+            Ok(_) => Ok(self.file),
+            Err(error @ (NativeError::Conflict | NativeError::InvalidName)) => {
+                let _ = self.discard_adjacent();
+                Err(error)
+            }
+            Err(_) => Err(NativeError::EffectUncertain),
+        }
+    }
+
+    /// Dispose of only the exact, undispatched entity this writer created.
+    pub fn discard_adjacent(self) -> Result<(), NativeError> {
+        self.require_adjacent_stage()?;
+        let current = self.file.snapshot()?;
+        if current.identity != self.original.identity || current.creation_time != self.original.creation_time {
+            return Err(NativeError::VersionConflict);
+        }
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: the original create-new DELETE handle and exact buffer stay live.
+        let result = unsafe { SetFileInformationByHandle(self.file.file.as_raw_handle(), FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(), std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32) };
+        if result == 0 {
+            return Err(io_error(std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+
+    fn require_adjacent_stage(&self) -> Result<(), NativeError> {
+        if self.file.private_stage.is_some() {
+            return Err(NativeError::AccessDenied);
+        }
+        self.file._parent.require_strict()
+    }
+
+    fn finish_with_sync(self, durable: bool) -> Result<(), NativeError> {
+        self.verified_snapshot(durable)?;
         let NativeFile { file, _parent, .. } = self.file;
         // SAFETY: ownership transfers once from File. The parent is still held.
         if unsafe { CloseHandle(file.into_raw_handle()) } == 0 {

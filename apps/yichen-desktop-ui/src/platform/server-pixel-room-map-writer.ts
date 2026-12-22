@@ -5,7 +5,6 @@ import {
   validateWorld,
   type FurnitureDefinition,
   type RoomMap,
-  type TileDefinition,
   type World,
   type WorldMember,
 } from "../modules/pixel-room/world-model.js";
@@ -22,6 +21,7 @@ type Upload = {
   parts: ReadonlyArray<ServerPixelRoomMapWritePart>;
   next: number;
   committedRevision: number | null;
+  uncertainPart: number | null;
 };
 type Pending = {
   original: World;
@@ -37,10 +37,15 @@ export class ServerMapSaveError extends Error {
   constructor(readonly code: string) { super(code); this.name = "ServerMapSaveError"; }
 }
 
+export function isConfirmedMapSaveConflict(code: unknown): code is "remote.idempotency_conflict" | "pixel_room.revision_conflict" {
+  return code === "remote.idempotency_conflict" || code === "pixel_room.revision_conflict";
+}
+
 /** A bounded sequence of original single-map intents, never a whole-world mutation. */
 export class ServerPixelRoomMapWriter {
   #pending: Pending | null = null;
   #working = false;
+  #conflict: ServerMapSaveError | null = null;
 
   constructor(
     readonly port: ServerPixelRoomMapWritePort,
@@ -50,17 +55,27 @@ export class ServerPixelRoomMapWriter {
     readonly split: (bytes: Uint8Array) => ReadonlyArray<string>,
   ) {}
 
+  retireConflictedIntent(): void {
+    if (this.#working || this.#conflict === null) throw new ServerMapSaveError("pixel_room.save_busy");
+    this.#pending = null;
+    this.#conflict = null;
+  }
+
   async save(world: World, baseline: World, expectedRevision: number, signal: AbortSignal,
     onCommitted?: (progress: WorldMapSaveProgress) => void): Promise<World> {
     this.assertCurrent(signal);
     if (this.#working) throw new ServerMapSaveError("pixel_room.save_busy");
+    if (this.#conflict !== null) throw this.#conflict;
     const candidate = clone(world);
     let pending = this.#pending;
     if (pending !== null) {
       if (!sameIntent(candidate, pending.original) && !sameIntent(candidate, pending.draft))
         throw new ServerMapSaveError("pixel_room.original_save_pending");
     } else {
-      if (baseline.revision !== expectedRevision) throw new ServerMapSaveError("pixel_room.revision_conflict");
+      if (baseline.revision !== expectedRevision) {
+        this.#conflict = new ServerMapSaveError("pixel_room.revision_conflict");
+        throw this.#conflict;
+      }
       const member = this.member();
       if (member === null || member.roomScope === undefined || member.nativeCore === true)
         throw new ServerMapSaveError("pixel_room.member_scope_unavailable");
@@ -87,14 +102,19 @@ export class ServerPixelRoomMapWriter {
           this.assertCurrent(signal);
           const part = upload.parts[upload.next]!;
           let response: ServerPixelRoomMapWriteProgress;
-          try { response = await this.port.writePart(part, signal); }
+          try {
+            response = await this.port.writePart(part, signal);
+            validateProgress(part, response);
+          }
           catch (cause) {
             const code = typeof cause === "object" && cause !== null && "code" in cause ? cause.code : cause;
-            throw new ServerMapSaveError(code === "remote.idempotency_conflict"
-              ? "remote.idempotency_conflict" : "remote.mutation_outcome_unknown");
+            // A later rejection cannot prove a prior uncertain delivery never committed (receipts expire).
+            if (upload.uncertainPart !== upload.next && isConfirmedMapSaveConflict(code)) throw new ServerMapSaveError(code);
+            upload.uncertainPart = upload.next;
+            throw new ServerMapSaveError("remote.mutation_outcome_unknown");
           }
           // Keep the receipt even when the view is cancelled after the physical request settles.
-          validateProgress(part, response);
+          upload.uncertainPart = null;
           upload.next += 1;
           if (response.committed) upload.committedRevision = response.revision;
         }
@@ -119,6 +139,9 @@ export class ServerPixelRoomMapWriter {
       }
       this.#pending = null;
       return pending.actual;
+    } catch (error) {
+      if (error instanceof ServerMapSaveError && isConfirmedMapSaveConflict(error.code)) this.#conflict = error;
+      throw error;
     } finally {
       this.#working = false;
     }
@@ -203,7 +226,7 @@ function createUpload(mapId: string, revision: number, patch: unknown, split: (b
   const fragments = split(bytes);
   if (fragments.length > 128) throw new ServerMapSaveError("pixel_room.world_too_large");
   const upload = new RemoteMutationKeyLease().keyFor("map-upload");
-  return { next: 0, committedRevision: null, parts: fragments.map((fragment, index) => ({
+  return { next: 0, committedRevision: null, uncertainPart: null, parts: fragments.map((fragment, index) => ({
     mutation_id: new RemoteMutationKeyLease().keyFor("map-part"), upload_id: upload, map_id: mapId,
     expected_revision: revision, part_index: index, part_count: fragments.length, total_byte_length: bytes.length, fragment,
   })) };

@@ -14,8 +14,8 @@ use crate::managed::archive::VerifiedProgramArchive;
 use crate::{MaintenanceResult, PENDING_FILE, tree};
 use crate::activation::{self, ActiveRelease};
 
-const JOURNAL_FILE: &str = "maintenance-journal.json";
-const INVENTORY_FILE: &str = "backup-inventory.json";
+pub(crate) const JOURNAL_FILE: &str = "maintenance-journal.json";
+pub(crate) const INVENTORY_FILE: &str = "backup-inventory.json";
 const PROGRAM_ONLY_SCOPE: &str = "whole_release_program_only_no_data_migration";
 const DEFERRED_EMPTY_MEME_PROGRAM_SCOPE: &str = "whole_release_program_only_deferred_empty_meme_initialization";
 const REVIEWED_A08_PROGRAM_SCOPE: &str = "whole_release_program_only_reviewed_a08_catalog_declaration";
@@ -25,8 +25,9 @@ const BROWSER_MODULE_V2_PROGRAM_SCOPE: &str = "whole_release_program_only_review
 const LOCAL_021_PROGRAM_SCOPE: &str = "whole_release_program_only_reviewed_local_020_to_021";
 const LOCAL_022_PROGRAM_SCOPE: &str = "whole_release_program_only_reviewed_local_021_to_022";
 const LOCAL_024_PROGRAM_SCOPE: &str = "whole_release_program_only_reviewed_local_023_to_024";
+const LOCAL_026_PROGRAM_SCOPE: &str = "whole_release_program_only_reviewed_local_026";
 const P17_BOOTSTRAP_SCOPE: &str = "whole_release_program_only_deferred_p17_server_schema_35_to_36";
-const SHORT_JOURNAL: u32 = 3;
+pub(crate) const SHORT_JOURNAL: u32 = 3;
 
 mod deferred_memes;
 pub(crate) mod handoff;
@@ -36,6 +37,8 @@ pub use retention::{BackupFormat, BackupRetentionApproval, BackupRetentionOffer,
     PriorBackupRetirementDiagnostic, PriorBackupRetirementPhase};
 #[cfg(windows)]
 mod p17_recovery;
+#[cfg(windows)]
+pub(crate) mod setup_recovery;
 #[cfg(windows)]
 pub use p17_recovery::{P17RecoveryReceipt, recover_p17_bootstrap};
 #[cfg(windows)]
@@ -83,6 +86,8 @@ pub struct MaintenanceJournal {
     pub(crate) p17_bootstrap: Option<P17BootstrapBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recovery_point: Option<retention::RecoveryPointV2>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) setup_archive_descriptor_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +125,16 @@ impl MaintenanceJournal {
         self.p17_bootstrap.is_some() || self.program_only_validation.as_ref()
             .is_some_and(|validation| matches!(validation.scope.as_str(), P17_BOOTSTRAP_SCOPE | LOCAL_024_PROGRAM_SCOPE))
             || self.recovery_point.as_ref().is_some_and(|point| point.local_023_to_024.is_some())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn ordinary_data_backup(&self) -> bool {
+        self.schema_version == SHORT_JOURNAL && !self.retains_deferred_owner_backup()
+            && self.recovery_point.as_ref().is_some_and(|point| point.builtin_model_move.is_none())
+            && self.owner_validation.is_none() && self.root_handoff.is_none()
+            && self.program_only_validation.as_ref().is_some_and(|validation|
+                validation.scope == PROGRAM_ONLY_SCOPE && validation.owner_contracts_unchanged
+                    && validation.data_snapshot_unchanged && validation.legacy_browser_cleanup.is_none())
     }
 }
 
@@ -294,6 +309,9 @@ fn classify_new_transaction(candidate: &PortableRelease, current: &PortableRelea
     if transition == ProgramOnlyTransition::ReviewedLocal023To024 && !matches!(entry, UpdateEntry::Installer(_)) {
         return Err("maintenance.local_023_to_024_verified_setup_required".into());
     }
+    if transition == ProgramOnlyTransition::ReviewedLocal026 && !matches!(entry, UpdateEntry::Installer(_)) {
+        return Err("maintenance.local_026_verified_setup_required".into());
+    }
     let formal_desktop = formal_upgrade::targets(&candidate.version)
         && transition == ProgramOnlyTransition::SameBrowserModuleV2Contract;
     match entry {
@@ -338,6 +356,9 @@ fn inspect_start(request: &MaintenanceRequest, entry: UpdateEntry<'_>) -> Mainte
 
 fn require_local_024_backup_plan(transition: ProgramOnlyTransition, format: BackupFormat,
     current: &PortableRelease, candidate: &PortableRelease) -> MaintenanceResult<()> {
+    if transition == ProgramOnlyTransition::ReviewedLocal026 && format != BackupFormat::DataOnlyV2 {
+        return Err("maintenance.local_026_native_cold_backup_required".into());
+    }
     if transition == ProgramOnlyTransition::ReviewedLocal023To024 {
         if format != BackupFormat::DataOnlyV2 {
             return Err("maintenance.local_023_to_024_native_cold_backup_required".into());
@@ -460,8 +481,16 @@ pub fn read_journal(path: &Path) -> MaintenanceResult<MaintenanceJournal> {
     validate_journal_location(journal, &parent)
 }
 
-fn validate_journal_location(mut journal: MaintenanceJournal, parent: &Path) -> MaintenanceResult<MaintenanceJournal> {
+pub(crate) fn validate_journal_location(mut journal: MaintenanceJournal, parent: &Path) -> MaintenanceResult<MaintenanceJournal> {
     journal.request = journal.request.normalize_scopes(false)?;
+    validate_journal_binding(&journal, parent)?;
+    Ok(journal)
+}
+
+// History can retain this exact activation evidence even after a known program
+// slot has been retired. Effectful transaction readers still normalize the live
+// scope above; history consumers must independently bind installation and Data.
+pub(crate) fn validate_journal_binding(journal: &MaintenanceJournal, parent: &Path) -> MaintenanceResult<()> {
     if !matches!(journal.schema_version, 1 | 2 | SHORT_JOURNAL) || journal.request.journal_path() != parent.join(JOURNAL_FILE)
         || journal.schema_version != SHORT_JOURNAL && journal.root_handoff.is_some() {
         return Err("maintenance.journal_path_invalid".into());
@@ -502,8 +531,7 @@ fn validate_journal_location(mut journal: MaintenanceJournal, parent: &Path) -> 
             return Err("maintenance.activation_receipt_scope_mismatch".into());
         }
     }
-    retention::validate_layout(&journal)?;
-    Ok(journal)
+    retention::validate_layout(journal)
 }
 
 pub fn read_pending(program: &Path, data: &Path) -> MaintenanceResult<Option<MaintenanceJournal>> {
@@ -581,6 +609,33 @@ fn verify_snapshot(session: &Path, journal: &MaintenanceJournal) -> MaintenanceR
     let inventory = read_verified_inventory(session, journal)?;
     verify_snapshot_inventory(session, journal, &inventory)?;
     Ok(inventory)
+}
+
+#[cfg(windows)]
+pub(crate) fn inspect_catalog_inventory(bytes: &[u8], journal: &MaintenanceJournal) -> MaintenanceResult<u64> {
+    if journal.inventory_sha256.as_deref() != Some(format!("{:x}", Sha256::digest(bytes)).as_str()) {
+        return Err("maintenance.backup_inventory_changed".into());
+    }
+    let context = if journal.schema_version != SHORT_JOURNAL { InventoryContext::Legacy }
+        else if journal.recovery_point.is_some() { InventoryContext::DataOnly }
+        else { InventoryContext::ShortFullProgram };
+    let inventory = decode_backup_inventory(bytes, context)?;
+    inventory.data.iter().try_fold(0u64, |total, file| total.checked_add(file.size_bytes)
+        .ok_or_else(|| "maintenance.backup_invalid".into()))
+}
+
+#[cfg(windows)]
+pub(crate) fn verify_catalog_recovery(session: &Path, journal: &MaintenanceJournal,
+    verify_survivor_for: Option<&PortableRelease>) -> MaintenanceResult<()> {
+    let previous = retention::read_previous(session, journal)?;
+    if let Some(selected) = verify_survivor_for {
+        // A fast Setup may have checked only startup members before recording
+        // NTFS stamps. A stamp cannot rule out older same-length corruption.
+        previous.verify_installed_program_for_update(&journal.request.program_root,
+            journal.request.installation_root(), selected.has_detached_builtin_models())?;
+        verify_snapshot(session, journal)?;
+    }
+    Ok(())
 }
 
 fn verify_snapshot_inventory(session: &Path, journal: &MaintenanceJournal, inventory: &BackupInventory) -> MaintenanceResult<()> {
@@ -712,13 +767,18 @@ fn apply_with_runtime_checks(request: &MaintenanceRequest, confirmation: Option<
 }
 
 #[cfg(all(test, windows))]
-pub(crate) fn apply_signed_fixture(request: &MaintenanceRequest, archive: &mut VerifiedProgramArchive,
-    authorization: &crate::updates::package::DesktopUpgradeAuthorization) -> MaintenanceResult<MaintenanceJournal> {
+pub(crate) fn apply_signed_fixture(request: &MaintenanceRequest, confirmation: Option<BackupRetentionApproval<'_>>,
+    archive: &mut VerifiedProgramArchive, authorization: &crate::updates::package::DesktopUpgradeAuthorization,
+    before_commit: impl FnOnce(&MaintenanceRequest) -> MaintenanceResult<()>) -> MaintenanceResult<MaintenanceJournal> {
     // Fixture program members cannot run the external inspector or launch a desktop.
-    apply_with_runtime_checks(request, None, Duration::ZERO, Some(archive), UpdateEntry::SignedDesktop(authorization),
-        || Ok(()), |_, _, _| Ok(serde_json::json!({"schema_version":1,"read_only":true,"supported":true,
-            "block_reasons":[],"supported_design_layout":5,"database_validation":"authenticated_owner_startup",
-            "custom_sql_schema_matching_required":false})), |_| Ok(()), |_| Ok(()))
+    let entry = UpdateEntry::SignedDesktop(authorization);
+    apply_update_with_approval(request, confirmation, Duration::ZERO, entry, |path, journal, timeout, format| {
+        apply_cold_with_precommit_approval(path, journal, timeout, Some(format), confirmation, None, Some(archive),
+            |candidate, current| classify_new_transaction(candidate, current, entry), |_, _, _| Ok(serde_json::json!({
+                "schema_version":1,"read_only":true,"supported":true,"fixture_only":true,
+                "block_reasons":[],"supported_design_layout":5,"database_validation":"authenticated_owner_startup",
+                "custom_sql_schema_matching_required":false})), |_| Ok(()), before_commit, remove_pending_update, |_| Ok(()))
+    })
 }
 
 pub fn prior_backup_retirement(journal: &MaintenanceJournal) -> (PriorBackupRetirement, Option<String>) {
@@ -757,7 +817,11 @@ fn apply_update_with_approval(request: &MaintenanceRequest, confirmation: Option
     let mut journal = MaintenanceJournal { schema_version: journal_schema, request: request.clone(), phase: MaintenancePhase::Prepared,
         updated_at_ms: now_ms(), previous_version: preview.current_release.version, candidate_version: preview.candidate_release.version,
         inventory_sha256: None, read_only_inspection: None, owner_validation: None, error_code: None,
-        activation: None, program_only_validation: None, root_handoff: None, p17_bootstrap: None, recovery_point: None };
+        activation: None, program_only_validation: None, root_handoff: None, p17_bootstrap: None, recovery_point: None,
+        setup_archive_descriptor_sha256: match entry {
+            UpdateEntry::Installer(proof) => proof.archive_descriptor_sha256().map(str::to_owned),
+            _ => None,
+        } };
     save_journal(&path, &mut journal, MaintenancePhase::WaitingForColdStop)?;
     if let Err(error) = apply(&path, &mut journal, timeout, UpdateBackupPlan { format: preview.backup_format, scope: preview.data_scope }) {
         journal.error_code = Some(error.clone());
@@ -818,6 +882,9 @@ fn apply_installer_update_with_approval(request: &MaintenanceRequest, expected: 
     inspect: impl FnOnce(&Path, &Path, ProgramOnlyTransition) -> MaintenanceResult<serde_json::Value>,
     dependencies: impl FnOnce(&Path) -> MaintenanceResult<()>,
     launch: impl FnOnce(&MaintenanceRequest) -> MaintenanceResult<()>) -> MaintenanceResult<MaintenanceJournal> {
+    if archive.is_some() != helper.and_then(VerifiedCandidateHelper::archive_descriptor_sha256).is_some() {
+        return Err("maintenance.update.archive_apply_scope_invalid".into());
+    }
     let entry = helper.map_or(UpdateEntry::Generic, UpdateEntry::Installer);
     apply_update_with_approval(request, confirmation, timeout, entry, |path, journal, timeout, format| {
         apply_cold_with_precommit_approval(path, journal, timeout, Some(format), confirmation, Some((expected, expected_current_build)), archive,
@@ -989,10 +1056,12 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
     let release = candidate_manifest;
     save_journal(path, journal, MaintenancePhase::BackingUp)?;
     #[cfg(windows)]
+    let pending_storage = data_only.then(|| retention::prepare_pending_storage(&request)).transpose()?;
+    #[cfg(windows)]
     let mut recovery_dacl_sha256 = None;
     for (name, source, data) in [("old-program", &request.program_root, false), ("old-data", &request.data_root, true)] {
         if !data && data_only { continue; }
-        let target = session.join(name); fs::create_dir(&target).map_err(|_| "maintenance.backup_directory_unavailable")?;
+        let target = session.join(name);
         if data {
             progress::range(70, 76);
             progress::stage("backing_up_data");
@@ -1002,15 +1071,23 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
         }
         if data {
             #[cfg(windows)]
-            if p17 || !data_scope.is_full() {
-                let digest = if !data_scope.is_full() { tree::copy_scoped_cold_data(source, &target, data_scope)? }
-                    else { tree::copy_cold_data_for_p17(source, &target)? };
-                if p17 || local_024 { recovery_dacl_sha256 = Some(digest); }
-                continue;
+            {
+                let private = tree::create_private_copy_target(&target)?;
+                if p17 || !data_scope.is_full() {
+                    let digest = if !data_scope.is_full() { tree::copy_scoped_cold_data(source, &target, &private, data_scope)? }
+                        else { tree::copy_cold_data_for_p17(source, &target, &private)? };
+                    if p17 || local_024 { recovery_dacl_sha256 = Some(digest); }
+                } else { tree::copy_cold_data(source, &target, &private)?; }
             }
-            tree::copy_tree(source, &target, true)?;
+            #[cfg(not(windows))]
+            {
+                fs::create_dir(&target).map_err(|_| "maintenance.backup_directory_unavailable")?;
+                tree::copy_tree(source, &target, true)?;
+            }
+        } else {
+            fs::create_dir(&target).map_err(|_| "maintenance.backup_directory_unavailable")?;
+            tree::copy_payload_tree(source, &target)?;
         }
-        else { tree::copy_payload_tree(source, &target)?; }
     }
     let (program_backup, program_directories) = if data_only { (Vec::new(), Vec::new()) } else {
         progress::range(76, 82);
@@ -1035,7 +1112,7 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
         })?;
     } else { tree::write_json(&session.join(INVENTORY_FILE), &inventory)?; }
     journal.inventory_sha256 = Some(sha256_file(&session.join(INVENTORY_FILE))?);
-    let active_record = activation::read_active_record(installation)?;
+    let active_record = activation::read_active_record_for_data(installation, &request.data_root)?;
     if active_record.as_ref().map(|(descriptor, _)| descriptor) != active.as_ref() {
         return Err("maintenance.activation_scope_mismatch".into());
     }
@@ -1080,21 +1157,25 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
     let pending = PendingUpdate { schema_version: 1, journal: path.to_path_buf(),
         session_id: request.session_id.clone(), build_id: request.expected_build_id.clone() };
     #[cfg(windows)]
-    let prior_slot = if let Some(point) = &journal.recovery_point {
+    let (prior_slot, reservation) = if let Some(point) = &journal.recovery_point {
         verify_unchanged_data_against(&request.data_root, &inventory, true)?;
-        let qualified = retirement.as_ref().map(retention::qualify_inactive).transpose()?;
+        let qualified = retirement.as_ref().map(|plan| retention::qualify_inactive(plan, &current)).transpose()?;
         retention::require_original_selection(&request, point)?;
         if let Some(plan) = &retirement { retention::begin(session, &request, plan)?; }
+        let reservation = retention::reserve_candidate(session, journal, archive.is_none(), &pending,
+            pending_storage.ok_or("maintenance.pending_storage_unavailable")?)?;
         save_journal(path, journal, MaintenancePhase::ReplacingProgram)?;
-        p17_recovery::create_control_json(&pending_path, &pending)?;
+        reservation.publish_pending(session, journal, &pending)?;
+        #[cfg(test)]
+        setup_recovery::fixture_stop_after_pending();
         if let Some(plan) = &retirement { retention::park_inactive(session, plan)?; }
-        qualified
-    } else { None };
+        (qualified, Some(reservation))
+    } else { (None, None) };
     if active.is_none() && old_base.is_none() {
-        activation::write_active_release(installation, &journal.activation.as_ref().ok_or("maintenance.activation_receipt_missing")?.previous)?;
+        retention::write_selection(session, journal, &journal.activation.as_ref().ok_or("maintenance.activation_receipt_missing")?.previous)?;
     }
     #[cfg(windows)]
-    let prepared_slot = if data_only { Some(retention::prepare_candidate(session, journal, archive.is_none())?) } else { None };
+    let prepared_slot = reservation.map(|value| retention::prepare_candidate(session, journal, value)).transpose()?;
     let slot = {
         #[cfg(windows)]
         if let Some((path, _identity_handle)) = &prepared_slot { path.clone() }
@@ -1146,7 +1227,7 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
     }
     #[cfg(windows)]
     if let (Some(base), Some(proof)) = (&old_base, &journal.root_handoff) {
-        if activation::read_active_record(installation)? != active_record {
+        if activation::read_active_record_for_data(installation, &request.data_root)? != active_record {
             return Err("maintenance.activation_scope_mismatch".into());
         }
         handoff::publish(installation, &slot, base, &release, proof)?;
@@ -1163,10 +1244,12 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
             movement.move_to_stable(installation, &request.program_root)?;
         }
     }
-    activation::write_active_release(installation, &journal.activation.as_ref().ok_or("maintenance.activation_receipt_missing")?.candidate)?;
+    #[cfg(all(test, windows))]
+    setup_recovery::fixture_stop_before_selection();
+    retention::write_selection(session, journal, &journal.activation.as_ref().ok_or("maintenance.activation_receipt_missing")?.candidate)?;
     if journal.schema_version == SHORT_JOURNAL {
         let selected = journal.activation.as_ref().ok_or("maintenance.activation_receipt_missing")?;
-        if activation::read_active_release(installation)?.as_ref() != Some(&selected.candidate)
+        if activation::read_active_release_for_data(installation, &request.data_root)?.as_ref() != Some(&selected.candidate)
             || activation::resource_for(installation, Some(&selected.candidate))? != slot
         {
             return Err("maintenance.activation_scope_mismatch".into());
@@ -1184,6 +1267,7 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
             ProgramOnlyTransition::ReviewedLocal020To021 => LOCAL_021_PROGRAM_SCOPE,
             ProgramOnlyTransition::ReviewedLocal021To022 => LOCAL_022_PROGRAM_SCOPE,
             ProgramOnlyTransition::ReviewedLocal023To024 => LOCAL_024_PROGRAM_SCOPE,
+            ProgramOnlyTransition::ReviewedLocal026 => LOCAL_026_PROGRAM_SCOPE,
             ProgramOnlyTransition::ReviewedP17DeferredServerMigration => P17_BOOTSTRAP_SCOPE,
         }.into(), data_snapshot_unchanged: true,
         owner_contracts_unchanged: matches!(transition, ProgramOnlyTransition::SameContract | ProgramOnlyTransition::SameBrowserModuleV2Contract),
@@ -1191,22 +1275,31 @@ fn apply_cold_with_precommit_approval(path: &Path, journal: &mut MaintenanceJour
         legacy_browser_cleanup: transition.is_browser_module_v2_first_switch()
             .then(|| legacy_browser_cleanup::retained_receipt(data_scope, &retained, &cold)).flatten(),
     });
-    if p17 || local_024 || matches!(transition, ProgramOnlyTransition::ReviewedBrowserModuleV2OwnerForward
+    if p17 || local_024 || matches!(transition, ProgramOnlyTransition::ReviewedLocal026 | ProgramOnlyTransition::ReviewedBrowserModuleV2OwnerForward
         | ProgramOnlyTransition::ReviewedLocal020To021 | ProgramOnlyTransition::ReviewedLocal021To022) {
         validate_program_only_receipt(journal, transition)?;
     }
     before_commit(&request)?;
+    #[cfg(windows)]
+    let checkpoint = if let (Some(plan), Some(proof)) = (&retirement, &prior_slot) {
+        retention::publish_retention_checkpoint(session, journal, plan, proof)?
+    } else { None };
     save_journal(path, journal, MaintenancePhase::ActivatedWithoutDataMigration)?;
     cleanup_pending(&request).map_err(|error| format!("maintenance.committed_pending_cleanup_failed:{error}"))?;
     #[cfg(windows)]
-    if let (Some(plan), Some(qualified)) = (&retirement, prior_slot) { retention::finish(session, journal, plan, qualified); }
+    if let (Some(plan), Some(qualified), Some(checkpoint)) = (&retirement, prior_slot, checkpoint) {
+        retention::finish(session, journal, plan, qualified, checkpoint);
+    }
     drop(cold);
     launch(&request).map_err(|error| format!("maintenance.committed_launch_failed:{error}"))
 }
 
 fn recheck_installer_selection(request: &MaintenanceRequest, expected: Option<&ActiveRelease>, build: &str) -> MaintenanceResult<()> {
     let installation = request.installation_root();
-    if activation::read_active_release(installation)?.as_ref() != expected
+    let active = activation::read_active_release_for_data(installation, &request.data_root).map_err(|error| {
+        if error == "maintenance.activation_scope_mismatch" { "installer.upgrade_plan_changed".into() } else { error }
+    })?;
+    if active.as_ref() != expected
         || PortableRelease::read(&request.program_root)?.build_id.as_deref() != Some(build) {
         return Err("installer.upgrade_plan_changed".into());
     }
@@ -1246,6 +1339,7 @@ fn validate_inspection(journal: &MaintenanceJournal, transition: ProgramOnlyTran
     if transition == ProgramOnlyTransition::ReviewedLocal020To021 { validate_local_021_inspection(report)?; }
     if transition == ProgramOnlyTransition::ReviewedLocal021To022 { validate_local_022_inspection(report)?; }
     if transition == ProgramOnlyTransition::ReviewedLocal023To024 { validate_local_024_inspection(report)?; }
+    if transition == ProgramOnlyTransition::ReviewedLocal026 { validate_local_026_inspection(report)?; }
     deferred_memes::inspect_evidence(report, transition)
 }
 
@@ -1403,11 +1497,25 @@ fn rollback_update_with(path: &Path, timeout: Duration,
     // Explicit recovery preserves the failed scene; directory rollback cannot undo external effects.
     if journal.phase != MaintenancePhase::Restoring {
         let continuing_preservation = journal.phase == MaintenancePhase::PreservingFailedState;
+        #[cfg(windows)]
+        match fs::symlink_metadata(session.join("failed-data")) {
+            // A previous attempt may already have written data or restored
+            // some original DACLs. Preserve that tree; do not replay DAT.
+            Ok(_) => return Err("maintenance.failed_scene_already_exists_inspect_journal".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(_) => return Err("maintenance.backup_directory_unavailable".into()),
+        }
         save_journal(&path, &mut journal, MaintenancePhase::PreservingFailedState)?;
         for (name, source, data) in [("failed-program", &request.program_root, false), ("failed-data", &request.data_root, true)] {
             let target = session.join(name);
             if target.exists() && !continuing_preservation {
                 return Err("maintenance.failed_scene_already_exists_inspect_journal".into());
+            }
+            #[cfg(windows)]
+            if data {
+                let private = tree::create_private_copy_target(&target)?;
+                tree::copy_cold_data(source, &target, &private)?;
+                continue;
             }
             if !target.exists() { fs::create_dir(&target).map_err(|_| "maintenance.backup_directory_unavailable")?; }
             tree::copy_tree(source, &target, data)?;
@@ -1424,12 +1532,8 @@ fn rollback_update_with(path: &Path, timeout: Duration,
 }
 
 pub fn complete_program_only_update(path: &Path, timeout: Duration) -> MaintenanceResult<MaintenanceJournal> {
-    let mut journal = read_journal(path)?;
-    if !matches!(journal.schema_version, 2 | SHORT_JOURNAL) || journal.phase != MaintenancePhase::ActivatedWithoutDataMigration
-        || journal.program_only_validation.as_ref().is_none_or(|validation|
-            !validation.data_snapshot_unchanged || validation.authenticated_owner_readback_performed) {
-        return Err("maintenance.program_only_commit_not_available".into());
-    }
+    let journal = read_journal(path)?;
+    require_program_only_commit_available(&journal)?;
     let request = &journal.request;
     #[cfg(windows)]
     crate::repair::require_resolved(request.installation_root())?;
@@ -1443,11 +1547,29 @@ pub fn complete_program_only_update(path: &Path, timeout: Duration) -> Maintenan
         ColdLease::wait_for_whole_program(request.installation_root(), &request.data_root, timeout,
             admitted_inventory.as_ref().map_or(BackupDataScope::Full, |inventory| inventory.data_scope))?
     };
+    complete_program_only_update_cold(journal, admitted_inventory, remove_pending_update)
+}
+
+fn require_program_only_commit_available(journal: &MaintenanceJournal) -> MaintenanceResult<()> {
+    if !matches!(journal.schema_version, 2 | SHORT_JOURNAL) || journal.phase != MaintenancePhase::ActivatedWithoutDataMigration
+        || journal.program_only_validation.as_ref().is_none_or(|validation|
+            !validation.data_snapshot_unchanged || validation.authenticated_owner_readback_performed) {
+        return Err("maintenance.program_only_commit_not_available".into());
+    }
+    Ok(())
+}
+
+fn complete_program_only_update_cold(mut journal: MaintenanceJournal, admitted_inventory: Option<BackupInventory>,
+    cleanup_pending: impl FnOnce(&MaintenanceRequest) -> MaintenanceResult<()>) -> MaintenanceResult<MaintenanceJournal> {
+    require_program_only_commit_available(&journal)?;
+    let request = &journal.request;
+    let journal_path = request.journal_path();
+    let session = journal_path.parent().ok_or("maintenance.session_invalid")?;
     #[cfg(windows)]
     crate::repair::require_resolved(request.installation_root())?;
     require_owned_pending(&journal)?;
     let receipt = journal.activation.as_ref().ok_or("maintenance.activation_receipt_missing")?;
-    if activation::read_active_release(request.installation_root())?.as_ref() != Some(&receipt.candidate) {
+    if activation::read_active_release_for_data(request.installation_root(), &request.data_root)?.as_ref() != Some(&receipt.candidate) {
         return Err("maintenance.activation_scope_mismatch".into());
     }
     let resource = activation::resource_for(request.installation_root(), Some(&receipt.candidate))?;
@@ -1501,7 +1623,7 @@ pub fn complete_program_only_update(path: &Path, timeout: Duration) -> Maintenan
         evidence.verify_backup(&session.join("old-data"), &inventory)?;
     }
     // Terminal activation is never downgraded. Cleanup only reopens this same committed version.
-    remove_pending_update(request)?;
+    cleanup_pending(request)?;
     if journal.error_code.as_deref().is_some_and(|error| error.starts_with("maintenance.committed_pending_cleanup_failed:")) {
         journal.error_code = None;
         save_journal(&journal_path, &mut journal, MaintenancePhase::ActivatedWithoutDataMigration)
@@ -1523,6 +1645,7 @@ fn validate_program_only_receipt(journal: &MaintenanceJournal, transition: Progr
         ProgramOnlyTransition::ReviewedLocal020To021 => (LOCAL_021_PROGRAM_SCOPE, false),
         ProgramOnlyTransition::ReviewedLocal021To022 => (LOCAL_022_PROGRAM_SCOPE, false),
         ProgramOnlyTransition::ReviewedLocal023To024 => (LOCAL_024_PROGRAM_SCOPE, false),
+        ProgramOnlyTransition::ReviewedLocal026 => (LOCAL_026_PROGRAM_SCOPE, false),
         ProgramOnlyTransition::ReviewedP17DeferredServerMigration => (P17_BOOTSTRAP_SCOPE, false),
     };
     if receipt.scope != scope || receipt.owner_contracts_unchanged != unchanged || !receipt.data_snapshot_unchanged
@@ -1558,6 +1681,14 @@ fn validate_program_only_receipt(journal: &MaintenanceJournal, transition: Progr
             return Err("maintenance.local_023_to_024_recovery_evidence_missing".into());
         }
         validate_local_024_inspection(journal.read_only_inspection.as_ref().ok_or("maintenance.data_inspection_invalid")?)?;
+    }
+    if transition == ProgramOnlyTransition::ReviewedLocal026 {
+        if journal.schema_version != SHORT_JOURNAL || journal.owner_validation.is_some() || journal.p17_bootstrap.is_some()
+            || journal.recovery_point.as_ref().is_none_or(|point| point.local_023_to_024.is_some())
+            || journal.setup_archive_descriptor_sha256.as_deref().is_none_or(|id| !crate::manifest::lower_hex(id, 64)) {
+            return Err("maintenance.local_026_setup_binding_missing".into());
+        }
+        validate_local_026_inspection(journal.read_only_inspection.as_ref().ok_or("maintenance.data_inspection_invalid")?)?;
     }
     if reviewed_declaration(transition) {
         validate_reviewed_a08_inspection(journal.read_only_inspection.as_ref().ok_or("maintenance.data_inspection_invalid")?)?;
@@ -1623,6 +1754,11 @@ fn validate_local_024_inspection(inspection: &serde_json::Value) -> MaintenanceR
     Ok(())
 }
 
+fn validate_local_026_inspection(inspection: &serde_json::Value) -> MaintenanceResult<()> {
+    validate_local_024_inspection(inspection)
+        .map_err(|_| "maintenance.local_026_read_only_inspection_unproved".into())
+}
+
 fn reviewed_declaration(transition: ProgramOnlyTransition) -> bool {
     matches!(transition, ProgramOnlyTransition::ReviewedA08CatalogDeclaration
         | ProgramOnlyTransition::ReviewedManagedStateDeclaration | ProgramOnlyTransition::ReviewedA09ShortSlots
@@ -1639,6 +1775,8 @@ fn validate_reviewed_a08_inspection(inspection: &serde_json::Value) -> Maintenan
 
 #[cfg(all(test, windows))]
 mod activation_tests;
+#[cfg(all(test, windows))]
+pub(crate) use activation_tests::{seal_rolling_program, with_protected_026_setup};
 
 #[cfg(all(test, windows))]
 mod retained_018_tests;
@@ -1679,7 +1817,8 @@ fn rollback_short_update(path: &Path, journal: &mut MaintenanceJournal, inventor
     let receipt = journal.activation.clone().ok_or("maintenance.activation_receipt_missing")?;
     verify_unchanged_data_against(&request.data_root, inventory, journal.recovery_point.is_some())?;
     #[cfg(windows)]
-    if let Some(restored) = retention::rollback(path, journal, inventory.data_scope)? { return Ok(restored); }
+    if let Some(restored) = retention::rollback(path, journal, inventory.data_scope, retention::RollbackSelectorStage::ExistingContract,
+        remove_pending_update)? { return Ok(restored); }
     let previous = PortableRelease::read(&session.join("old-program"))?;
     let candidate = PortableRelease::read(&session.join("new-program"))?;
     let slot = activation::resource_for(installation, Some(&receipt.candidate))?;
@@ -1693,7 +1832,7 @@ fn rollback_short_update(path: &Path, journal: &mut MaintenanceJournal, inventor
         Some(proof) => proof.original_descriptor(session, &receipt.previous)?,
         None => Some(serde_json::to_vec_pretty(&receipt.previous).map_err(|_| "maintenance.activation_invalid")?),
     };
-    let active = activation::read_active_record(installation)?;
+    let active = activation::read_active_record_for_data(installation, &request.data_root)?;
     let is_previous = match (&active, &previous_bytes) {
         (None, None) => true,
         (Some((descriptor, bytes)), Some(expected)) => *descriptor == receipt.previous
@@ -1743,7 +1882,7 @@ fn rollback_short_update(path: &Path, journal: &mut MaintenanceJournal, inventor
         (None, None) => restore_pointer()?,
         _ => return Err("maintenance.activation_receipt_scope_mismatch".into()),
     }
-    let restored = activation::read_active_record(installation)?;
+    let restored = activation::read_active_record_for_data(installation, &request.data_root)?;
     if previous_bytes.is_none() != restored.is_none()
         || restored.as_ref().is_some_and(|(descriptor, bytes)| *descriptor != receipt.previous
             || journal.root_handoff.is_some() && previous_bytes.as_ref() != Some(bytes))
@@ -1784,7 +1923,7 @@ fn rollback_program_only(path: &Path, journal: &mut MaintenanceJournal, inventor
             fs::copy(&active, session.join("failed-active-release.json"))
                 .map_err(|_| "maintenance.failed_activation_preservation_failed")?;
         }
-        tree::write_json(&failed, &serde_json::json!({ "active_release": activation::read_active_release(request.installation_root()).ok(),
+        tree::write_json(&failed, &serde_json::json!({ "active_release": activation::read_active_release_for_data(request.installation_root(), &request.data_root).ok(),
             "expected_candidate": receipt.candidate, "program_and_data_retained_in_place": true }))?;
     }
     save_journal(path, journal, MaintenancePhase::Restoring)?;
@@ -2047,7 +2186,7 @@ mod tests {
             updated_at_ms: 1, previous_version: "0.1.0".into(), candidate_version: "0.1.0".into(),
             inventory_sha256: Some(sha256_file(&session.join(INVENTORY_FILE)).expect("backup digest")),
             read_only_inspection: None, owner_validation: None, error_code: None, activation: None, program_only_validation: None,
-            root_handoff: None, p17_bootstrap: None, recovery_point: None };
+            root_handoff: None, p17_bootstrap: None, recovery_point: None, setup_archive_descriptor_sha256: None };
         save_journal(&path, &mut journal, MaintenancePhase::ReplacingProgram).expect("journal");
         let error = crate::copy_security::with_security_failure(|| rollback_update(&path, Duration::ZERO))
             .expect_err("mandatory S failure must stop rollback before clear");
@@ -2117,7 +2256,7 @@ mod tests {
             updated_at_ms: 1, previous_version: "0.1.0".into(), candidate_version: "0.1.0".into(),
             inventory_sha256: Some(sha256_file(&session.join(INVENTORY_FILE)).expect("inventory digest")),
             read_only_inspection: None, owner_validation: None, error_code: None, activation: None, program_only_validation: None,
-            root_handoff: None, p17_bootstrap: None, recovery_point: None };
+            root_handoff: None, p17_bootstrap: None, recovery_point: None, setup_archive_descriptor_sha256: None };
         save_journal(&path, &mut journal, MaintenancePhase::ReplacingProgram).expect("journal");
         // Original selected package need not survive: rollback uses the retained cold snapshot.
         fs::remove_dir(&request.candidate_root).expect("candidate removed");

@@ -4,9 +4,9 @@
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
   color: var(--color-text-secondary);
-  font-size: 14px;
+  font-size: var(--ui-body-size, 14px);
   line-height: 1.5;
 }
 
@@ -86,7 +86,7 @@
 
 .server-management-pages button {
   display: grid;
-  min-height: 64px;
+  min-height: 58px;
   grid-template-columns: 22px minmax(0, 1fr);
   align-items: center;
   gap: 10px;
@@ -99,10 +99,6 @@
   text-align: left;
 }
 
-.server-management-pages button:last-child {
-  border-bottom: 3px solid transparent;
-}
-
 .server-management-link-copy {
   display: grid;
   min-width: 0;
@@ -111,13 +107,21 @@
 
 .server-management-link-title {
   color: var(--color-text-primary);
-  font-size: 14px;
+  font-size: var(--ui-body-size, 14px);
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .server-management-link-description {
   color: var(--color-text-muted);
-  font-size: 12px;
+  font-size: var(--ui-meta-size, 12px);
   line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.server-management-pages button:not([aria-current="page"]):hover,
+.server-control-tabs button:not([aria-pressed="true"]):hover {
+  background: var(--color-surface-control-hover);
 }
 
 .server-management-pages button[aria-current="page"] {
@@ -129,37 +133,32 @@
 .server-management-page {
   display: grid;
   min-width: 0;
-  gap: 18px;
+  gap: 14px;
 }
 
 .server-management-page-heading {
   display: flex;
-  min-height: 48px;
-  align-items: center;
+  min-width: 0;
+  min-height: var(--ui-action-height, 34px);
+  align-items: baseline;
   justify-content: space-between;
   gap: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--color-border-default);
-}
-
-.server-management-page-heading h2,
-.server-management-page-heading p {
-  margin: 0;
+  padding-bottom: 4px;
 }
 
 .server-management-page-heading h2 {
+  margin: 0;
   color: var(--color-text-strong);
-  font-size: 16px;
+  font-size: var(--ui-section-size, 16px);
+  font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
-.server-management-page-heading p,
+.server-management-page-heading > div { min-width: 0; }
+
 .server-management-page-heading > span {
   color: var(--color-text-muted);
-  font-size: 11px;
-}
-
-.server-management-page-heading p {
-  margin-top: 4px;
+  font-size: var(--ui-meta-size, 12px);
 }
 
 .server-management-page > * + * {
@@ -196,7 +195,9 @@
 
 .server-control-heading h1 {
   color: var(--color-text-strong);
-  font-size: 20px;
+  font-size: var(--ui-title-size, 20px);
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 .server-control-heading p {
@@ -214,15 +215,17 @@
 
 .server-control-tabs {
   display: flex;
-  min-height: 38px;
-  align-items: end;
+  min-width: 0;
+  flex-wrap: wrap;
   gap: 2px;
   border-bottom: 1px solid var(--color-border-default);
 }
 
 .server-control-tabs button {
-  height: 37px;
-  padding: 0 14px;
+  min-height: var(--ui-action-height, 34px);
+  min-width: 48px;
+  max-width: 100%;
+  padding: 4px 12px;
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
@@ -233,6 +236,17 @@
 .server-control-tabs button[aria-pressed="true"] {
   border-bottom-color: var(--color-accent-fill);
   color: var(--color-text-strong);
+}
+
+.server-control :is(button, input, select, textarea, summary):focus-visible,
+.server-control-sidebar button:focus-visible,
+.server-member-public-card-layer :is(button, input, textarea):focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: 2px;
+}
+
+.server-control :is(.server-management-pages button, .server-control-tabs button, .server-member-row summary):focus-visible {
+  outline-offset: -2px;
 }
 
 .server-control-panel {
@@ -414,9 +428,28 @@
 
 .server-health-actions button {
   display: inline-flex;
-  min-height: 30px;
+  min-height: var(--ui-action-height, 34px);
   align-items: center;
   gap: 6px;
+}
+
+.server-health-actions button,
+.server-listener-recovery-actions button {
+  padding: 4px 10px;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control, 4px);
+  background: var(--color-surface-control);
+  color: var(--color-text-primary);
+}
+
+.server-health-actions button:hover:not(:disabled),
+.server-listener-recovery-actions button:hover:not(:disabled) {
+  background: var(--color-surface-control-hover);
+}
+
+.server-health-actions button:disabled,
+.server-listener-recovery-actions button:disabled {
+  opacity: 0.55;
 }
 
 .server-listener-row {
@@ -497,7 +530,7 @@
 
 .server-listener-recovery-actions button {
   display: inline-flex;
-  min-height: 30px;
+  min-height: var(--ui-action-height, 34px);
   align-items: center;
   gap: 6px;
 }
@@ -940,7 +973,7 @@
 
 .server-entry-secret-form button {
   min-width: 76px;
-  height: 34px;
+  min-height: var(--ui-action-height, 34px);
 }
 
 .server-entry-secret-form label > small {
@@ -1227,7 +1260,7 @@
 
 .server-creation-readiness > button {
   display: inline-flex;
-  min-height: 30px;
+  min-height: var(--ui-action-height, 34px);
   align-items: center;
   gap: 6px;
   padding: 0 10px;
@@ -1273,7 +1306,7 @@
 
 .server-port-load-state button {
   display: inline-flex;
-  height: 26px;
+  min-height: var(--ui-tool-size, 28px);
   align-items: center;
   gap: 5px;
   padding: 0 8px;
@@ -1463,14 +1496,6 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .server-management-pages button {
-    min-height: 64px;
-  }
-
-  .server-management-page-heading {
-    align-items: flex-start;
-  }
-
   .server-creation-readiness {
     grid-template-columns: 24px minmax(0, 1fr);
   }
@@ -1493,15 +1518,6 @@
 
   .server-health-heading small {
     text-align: left;
-  }
-
-  .server-control-tabs {
-    align-items: stretch;
-    flex-wrap: wrap;
-  }
-
-  .server-control-tabs button {
-    flex: 0 0 auto;
   }
 
   .server-registration-field,
@@ -1540,7 +1556,7 @@
 .server-control code,
 .server-control .server-management-page-heading > span,
 .server-control .server-content-role-access legend {
-  font-size: 12px;
+  font-size: var(--ui-meta-size, 12px);
   line-height: 1.5;
 }
 
@@ -1550,18 +1566,19 @@
 .server-control select,
 .server-control textarea,
 .server-control button {
-  font-size: 13px;
+  font-size: var(--ui-label-size, 13px);
   line-height: 1.5;
 }
 
 .server-control h2 {
-  font-size: 16px;
+  font-size: var(--ui-section-size, 16px);
+  font-weight: 600;
 }
 
 .server-control input:not([type="checkbox"]),
 .server-control select,
 .server-control textarea {
-  min-height: 38px;
+  min-height: var(--ui-field-height, 32px);
   padding-inline: 10px;
   box-sizing: border-box;
 }
@@ -1582,16 +1599,6 @@
   flex: 0 0 18px;
   width: 18px;
   height: 18px;
-}
-
-.server-control-tabs {
-  flex-wrap: wrap;
-  align-items: stretch;
-}
-
-.server-control-tabs button {
-  flex: 0 0 auto;
-  height: 40px;
 }
 
 .server-control .server-addresses,
@@ -1685,8 +1692,15 @@
 .server-health-facts > div,
 .server-overview-facts > div {
   min-width: 0;
-  border-bottom: 1px solid var(--color-border-subtle);
+  overflow-wrap: anywhere;
 }
+
+.server-overview-facts {
+  gap: 8px 16px;
+  padding: 10px 0;
+}
+
+.server-overview-facts > div { min-height: 58px; padding: 0; border: 0; }
 
 .server-member-row summary {
   grid-template-columns: 28px minmax(0, 1fr) 36px;

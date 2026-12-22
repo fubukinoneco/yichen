@@ -73,6 +73,7 @@
   grid-row: 1;
 }
 .notebook-view .document-canvas-area {
+  container: notebook-sheet / inline-size;
   grid-column: 2;
   grid-row: 1;
   min-height: 0;
@@ -141,6 +142,7 @@
 }
 .notebook-view .flow-actions {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 8px;
 }
@@ -148,7 +150,7 @@
   min-width: 0;
   max-width: 260px;
   color: #354c43;
-  font-size: 12px;
+  font-size: var(--ui-label-size);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -166,6 +168,31 @@
 .notebook-view .office-workspace .document-footer .save-indicator {
   display: inline-flex;
   gap: 6px;
+  font-size: var(--ui-meta-size);
+}
+
+@container notebook-sheet (max-width: 550px) {
+  .notebook-view .document-footer {
+    padding: 0 8px;
+    gap: 9px;
+  }
+  .notebook-view .zoom-controls {
+    gap: 0;
+  }
+  .notebook-view .office-workspace .document-footer .save-indicator,
+  .notebook-view .flow-breadcrumb .quiet-tag {
+    display: none;
+  }
+}
+
+@container notebook-sheet (max-width: 330px) {
+  .notebook-view .document-footer > span:nth-child(2) {
+    display: none;
+  }
+  .notebook-view .flow-actions .page-total {
+    white-space: normal;
+    max-width: 7em;
+  }
 }
 .notebook-view .library-current-document {
   display: flex;
@@ -448,14 +475,8 @@
   .notebook-view .flow-document-title {
     max-width: 100px;
   }
-  .notebook-view .flow-breadcrumb .quiet-tag {
-    display: none;
-  }
   .notebook-view .flow-breadcrumb .leaf-label {
     max-width: 90px;
-  }
-  .notebook-view .office-workspace .document-footer .save-indicator {
-    display: none;
   }
   .notebook-view .ribbon-tabs-actions .ribbon-command-text span {
     display: none;

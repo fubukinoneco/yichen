@@ -78,11 +78,16 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     if yichen_maintenance::managed::cli::recognizes(&args) {
         return yichen_maintenance::managed::cli::run(&args);
     }
-    if args.first().is_some_and(|arg| arg == "check-forward-edge") {
+    if args.first().is_some_and(|arg| arg == "check-forward-edge" || arg == "check-local-setup-edge") {
         if args.len() != 3 {
-            return Err("Usage: yichen-updater check-forward-edge <sealed-source-program> <sealed-target-program>".into());
+            return Err("Usage: yichen-updater <check-forward-edge|check-local-setup-edge> <sealed-source-program> <sealed-target-program>".into());
         }
-        let receipt = yichen_maintenance::updates::check_forward_edge(&PathBuf::from(&args[1]), &PathBuf::from(&args[2]))?;
+        let check = if args[0] == "check-local-setup-edge" {
+            yichen_maintenance::updates::check_local_setup_edge
+        } else {
+            yichen_maintenance::updates::check_forward_edge
+        };
+        let receipt = check(&PathBuf::from(&args[1]), &PathBuf::from(&args[2]))?;
         println!("{}", serde_json::to_string_pretty(&receipt).map_err(|_| "maintenance.output_failed")?);
         return Ok(());
     }
@@ -244,7 +249,7 @@ mod tests {
     fn windows_11_admission_rejects_mutating_and_unknown_entries_before_dispatch() {
         for command in [
             "install-fresh", "prepare-installer-cpu-data", "prepare-installer-program",
-            "installer-preview", "installer-update", "update-online-desktop", "update-online",
+            "installer-preview", "installer-update", "installer-recover", "update-online-desktop", "update-online",
             "update-offline", "repair-online", "repair-installer", "check-deps", "update-deps",
             "github-login", "apply", "seal", "complete", "rollback", "recover-p17-bootstrap", "recover-local-023-to-024",
             "dependencies", "check-dependencies", "future-command",

@@ -1213,7 +1213,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
     const sentAttachments=selectedAttachments;
     const sentFiles = selectedFiles;
     if (sentFiles.length > 0 && fileTargetUnsupported) {
-      setError("当前北辰私聊暂不支持普通附件，内容已保留。");
+      setError("与北辰中枢（AI）私聊时暂不支持普通附件，内容已保留。");
       return;
     }
     if (
@@ -1270,9 +1270,9 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
         selectedContactRef.current === contact
       ) {
         setError(cause instanceof DesktopRuntimeError && cause.code === "conversation.target_offline"
-          ? "对方北辰当前未在线，消息未发送；内容已保留。"
+          ? "对方的北辰中枢（AI）当前不在线，消息未发送；内容已保留。"
           : cause instanceof DesktopRuntimeError && cause.code === "conversation.files_target_unsupported"
-            ? "当前北辰私聊暂不支持普通附件，内容已保留。"
+            ? "与北辰中枢（AI）私聊时暂不支持普通附件，内容已保留。"
           : cause instanceof DesktopRuntimeError && cause.safeParams?.send_dispatched === false
             ? "本次未派发消息，原内容已保留。" : "消息发送结果待确认，请刷新原会话。");
       }
@@ -1316,7 +1316,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
     } catch (cause) {
       if (mountedRef.current && serverRuntimeRef.current === serverRuntime && selectedContactRef.current === contact)
         setError(cause instanceof DesktopRuntimeError && cause.code === "conversation.target_offline"
-          ? "对方北辰当前未在线，消息未发送；内容已保留。"
+          ? "对方的北辰中枢（AI）当前不在线，消息未发送；内容已保留。"
           : cause instanceof DesktopRuntimeError && cause.safeParams?.send_dispatched === false
           ? "本次未派发表情消息，文字草稿已保留。" : "表情消息发送结果待确认，请刷新原会话。");
       throw cause;
@@ -1510,7 +1510,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
             renderSession: (summary, detailActive) => <ConversationSurfaceSession {...props} key={summary.session.conversation_id}
               active={detailActive} presentation="split" managedSession={summary} hideAiContacts renderBeichenSessions={undefined} />,
           }) : <>
-            <ConversationSidebarHeader title="北辰会话" parent={sessionParent} />
+            <ConversationSidebarHeader title="北辰中枢（AI）会话" parent={sessionParent} />
             <p className="conversation-module__state" role="status">会话来源暂不可用</p>
           </>}
       </div> : <>
@@ -1736,7 +1736,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
                 <div className="conversation-module__unavailable" role="status">
                   <Users size={22} aria-hidden="true" />
                   <p>当前工作区没有可用联系人。</p>
-                  <small>北辰开关不会影响已开放的服务器成员对话。</small>
+                  <small>开关北辰中枢（AI）不会影响已开放的服务器成员对话。</small>
                 </div>
               ) : null}
             </>
@@ -1942,7 +1942,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
                     serverRuntime.sendContentMessage === undefined || selectedAttachments.length>=4 || selectedFiles.length>0} onClick={() => void pickImages()}>
                   {pickingImages ? <LoaderCircle className="spin" size={16}/> : <ImagePlus size={16}/>}</button>
                 <button type="button" className="conversation-module__composer-button" aria-label="添加附件"
-                  title={fileTargetUnsupported ? "北辰私聊暂不支持普通附件" : fileSupport === "supported" ? "添加附件" : fileSupport === "unknown" ? "正在确认附件能力" : "对方尚不支持附件消息"}
+                  title={fileTargetUnsupported ? "与北辰中枢（AI）私聊时暂不支持普通附件" : fileSupport === "supported" ? "添加附件" : fileSupport === "unknown" ? "正在确认附件能力" : "对方尚不支持附件消息"}
                   disabled={sending || pickingFiles || pickingImages || !sourceReady || selectedCached !== undefined || fileSupport !== "supported" ||
                     serverRuntime.sendFileMessage === undefined || fileTargetUnsupported || selectedFiles.length >= 4 || selectedAttachments.length > 0}
                   onClick={() => void pickFiles()}>
@@ -1956,7 +1956,7 @@ function ConversationSurfaceSession(props: ConversationSurfaceProps &
                   onSelect={sendSticker}
                 />
                 <button type="button" className="conversation-module__composer-button" disabled
-                  aria-label="语音输入" title="语音仅支持本机北辰对话">
+                  aria-label="语音输入" title="语音输入仅限与本机的北辰中枢（AI）对话">
                   <Mic size={16} aria-hidden="true" />
                 </button>
               </div>
@@ -2092,15 +2092,15 @@ function ConversationUnavailable({
         {availability === "hidden"
           ? "当前没有可用联系人"
           : availability === "owner_disabled"
-            ? "服务器北辰对话已关闭"
-            : "服务器北辰暂不可用"}
+            ? "服务器已关闭与北辰中枢（AI）的对话"
+            : "服务器中的北辰中枢（AI）暂时无法使用"}
       </h2>
       <p>
         {availability === "hidden"
-          ? "启用本机北辰，或开放/加入提供对话能力的服务器。"
+          ? "请启用本机的北辰中枢（AI），或开放、加入支持对话的服务器。"
           : availability === "identity_mapping_unavailable"
-            ? "安全身份映射尚未启用，因此不会把服务器成员问题发送给本机北辰。"
-            : "这只影响北辰联系人，不会关闭服务器公共聊天室或成员留言。"}
+            ? "尚未开启安全身份映射，服务器成员的问题不会发给本机的北辰中枢（AI）。"
+            : "这只影响北辰中枢（AI）联系人，不会关闭服务器公共聊天室或成员留言。"}
       </p>
       {serverProjection ? <small>服务器成员聊天保持独立可用。</small> : null}
     </div>

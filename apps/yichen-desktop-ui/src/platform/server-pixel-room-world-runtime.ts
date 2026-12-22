@@ -5,6 +5,8 @@ import { ServerPixelAiAppearance } from "./server-pixel-ai-appearance.js";
 import { PersonalPixelAiAppearance } from "./personal-pixel-ai-appearance.js";
 import { openServerPixelRoomAsset, invokeServerPixelRoomResourceWithRateLimit } from "./server-pixel-room-assets.js";
 import { ServerWorldRuntimeCore } from "./server-pixel-room-core.js";
+import { createServerConversationRuntime } from "./server-conversation-runtime.js";
+import type { PixelViewAccess } from "./session-pixel-room-views.js";
 import {
   remoteServerPixelRoomRuntimePorts,
   type ServerPixelRoomRuntimePorts,
@@ -20,19 +22,21 @@ export class ServerWorldRuntime extends ServerWorldRuntimeCore {
     workspaceId: string,
     ports: ServerPixelRoomRuntimePorts = remoteServerPixelRoomRuntimePorts,
     binding: WorkspacePixelRoomMapBinding | null = null,
+    access: PixelViewAccess = "edit",
   ) {
     const captured = binding === null ? null : structuredClone(binding);
     const boundMaps = ports.boundMaps;
-    super(workspaceId, ports, (workspace, invoke) => ({
+    const conversation = createServerConversationRuntime(ports.capability);
+    super(workspaceId, { ...ports, conversationThreads: conversation.threads.bind(conversation) }, (workspace, invoke) => ({
       appearances: new ServerPixelAiAppearance(workspace, invoke),
       personalAppearances: new PersonalPixelAiAppearance((operation, arguments_, signal) =>
         invokeServerPixelRoomResourceWithRateLimit(invoke, { operation, capability: "read", arguments: arguments_ }, signal)),
       openImage: (assetRef, signal) => openServerPixelRoomAsset(invoke, assetRef, "image", signal),
-    }), captured === null || boundMaps === undefined ? undefined : {
+    }), captured === null || boundMaps === undefined || access === "inspect" ? undefined : {
       writePart: (part, signal) => boundMaps.writePart(captured, part, signal),
     });
     this.#binding = captured;
-    this.mapWriteAvailable = captured !== null && boundMaps !== undefined;
+    this.mapWriteAvailable = captured !== null && boundMaps !== undefined && access === "edit";
   }
 
   override async loadSnapshot(signal: AbortSignal) {
@@ -62,8 +66,9 @@ export function createServerWorldRuntime(
   workspaceId: string,
   ports: ServerPixelRoomRuntimePorts = remoteServerPixelRoomRuntimePorts,
   binding: WorkspacePixelRoomMapBinding | null = null,
+  access: PixelViewAccess = "edit",
 ): ServerWorldRuntime {
-  return new ServerWorldRuntime(workspaceId, ports, binding);
+  return new ServerWorldRuntime(workspaceId, ports, binding, access);
 }
 
 export function createServerWorldPersistence(

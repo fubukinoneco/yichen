@@ -9,7 +9,7 @@ use reqwest::blocking::Client;
 use yichen_identity::{ProtectedSecretRef, ProtectedSecretStore, SecretBytes};
 use yichen_platform_credentials::SystemProtectedSecretStore;
 use crate::{MaintenanceResult, managed::{ManagedContext, Lease, now_ms, download::{self, GitHubAsset}}, tree};
-use super::{UpdateConfig, delta_acquire, delta_plan::{self, DeltaIndex}, package::{self, PreparedUpdate}};
+use super::{UpdateConfig, delta_acquire, delta_plan::{self, DeltaIndex}, network, package::{self, PreparedUpdate}};
 
 mod preparation;
 #[cfg(all(test, windows))]
@@ -21,6 +21,7 @@ const MAX_RELEASE_PAGES: usize = 100;
 const HISTORY_BUDGET: Duration = Duration::from_secs(45);
 const HISTORY_TIMEOUT: &str = "maintenance.update.release_history_timeout";
 const DELTA_NOT_PUBLISHED: &str = "maintenance.update.delta_not_published";
+pub(crate) const NO_SIGNED_SUCCESSOR: &str = "maintenance.update.no_signed_successor";
 
 // Never derive Debug or return this type through a public command response.
 #[derive(Serialize, Deserialize)]
@@ -61,9 +62,14 @@ fn store_tokens(context: &ManagedContext, config: &UpdateConfig, tokens: &Tokens
     Ok(())
 }
 
+fn release_client(context: &ManagedContext) -> MaintenanceResult<Client> {
+    network::configure(download::client_builder(), context)?.build().map_err(|_| "maintenance.download.client_failed".into())
+}
+
 fn post(client: &Client, endpoint: &str, parameters: &[(&str, &str)]) -> MaintenanceResult<Value> {
     let response = client.post(format!("https://github.com/login/{endpoint}")).header("Accept", "application/json")
-        .form(parameters).timeout(Duration::from_secs(30)).send().map_err(|_| "maintenance.github.authorization_network_failed")?;
+        .form(parameters).timeout(API_TIMEOUT).send()
+        .map_err(|error| download::request_error(&error, "maintenance.github.authorization_network_failed", download::REQUEST_TIMEOUT))?;
     let body = download::bounded_body(download::success(response)?, 16 * 1024)?;
     serde_json::from_slice(&body).map_err(|_| "maintenance.github.authorization_response_invalid".into())
 }
@@ -77,7 +83,8 @@ fn api_with_timeout(client: &Client, token: Option<&str>, path: &str, timeout: D
     let request = if let Some(token) = token { request.bearer_auth(token) } else { request };
     let response = request.header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", download::GITHUB_API_VERSION)
-        .timeout(timeout).send().map_err(|_| "maintenance.github.api_network_failed")?;
+        .timeout(timeout).send()
+        .map_err(|error| download::request_error(&error, "maintenance.github.api_network_failed", download::REQUEST_TIMEOUT))?;
     let response = download::success(response).map_err(|code| {
         if token.is_none() && code == download::GITHUB_ACCESS_DENIED { download::GITHUB_AUTH_REQUIRED.into() } else { code }
     })?;
@@ -135,40 +142,83 @@ pub fn authorize(context: &ManagedContext) -> MaintenanceResult<()> {
     })
 }
 
-pub fn authorize_with_code(context: &ManagedContext, show_code: impl FnOnce(&str)) -> MaintenanceResult<()> {
-    let config = UpdateConfig::read(context)?;
-    config.require_configured()?;
-    let _lease = Lease::acquire(context, "github-auth.lock")?;
-    let client = download::client()?;
-    let client_id = config.client_id.as_deref().ok_or("maintenance.update.release_not_configured")?;
-    let device = post(&client, "device/code", &[("client_id", client_id), ("scope", "offline_access")])?;
-    let code = device["device_code"].as_str().filter(|s| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .ok_or("maintenance.github.device_response_invalid")?;
-    let user_code = device["user_code"].as_str().filter(|s| s.len() == 9 && s.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-'))
-        .ok_or("maintenance.github.device_response_invalid")?;
-    if device["verification_uri"] != "https://github.com/login/device" { return Err("maintenance.github.device_response_invalid".into()); }
-    let expiry = device["expires_in"].as_u64().filter(|n| *n > 0 && *n <= 1800).ok_or("maintenance.github.device_response_invalid")?;
-    let mut interval = device["interval"].as_u64().filter(|n| *n > 0 && *n <= 60).ok_or("maintenance.github.device_response_invalid")?;
-    show_code(user_code);
-    let deadline = Instant::now() + Duration::from_secs(expiry);
-    loop {
-        let delay = Duration::from_secs(interval);
-        if Instant::now() + delay >= deadline { return Err("maintenance.github.authorization_expired".into()); }
-        std::thread::sleep(delay);
-        let repo_id = config.repository_id.ok_or("maintenance.update.release_not_configured")?.to_string();
-        let result = post(&client, "oauth/access_token", &[("client_id", client_id), ("device_code", code),
-            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), ("repository_id", &repo_id)])?;
-        if let Some(error) = result["error"].as_str() {
-            poll_action(error, &mut interval, result["interval"].as_u64())?;
-            continue;
-        }
-        let tokens = token_response(result)?;
-        verify_scope(&client, &config, &tokens.access_token)?;
-        store_tokens(context, &config, &tokens)?;
-        let marker = context.state_root.join("auth-refresh.json");
-        if marker.exists() { tree::safe_file(&marker)?; std::fs::remove_file(marker).map_err(|_| "maintenance.github.authorization_state_failed")?; }
-        return Ok(());
+pub use device_authorization::authorize_with_infallible_display as authorize_with_code;
+
+pub fn authorize_in_session(context: &ManagedContext, show_code: impl FnOnce(&str) -> MaintenanceResult<()>,
+    ensure_current: impl Fn() -> MaintenanceResult<()>) -> MaintenanceResult<()> {
+    device_authorization::authorize_with_code(context, show_code, ensure_current)
+}
+
+mod device_authorization {
+    use super::{Duration, Instant, Lease, MaintenanceResult, ManagedContext, UpdateConfig, finish_device_authorization,
+        poll_action, post, release_client, store_tokens, token_response, tree, verify_scope, wait_for_poll};
+
+    pub fn authorize_with_infallible_display(context: &ManagedContext, show_code: impl FnOnce(&str)) -> MaintenanceResult<()> {
+        authorize_with_code(context, |code| { show_code(code); Ok(()) }, || Ok(()))
     }
+
+    // The forward owner review binds this item to the actual authorization writer.
+    pub(super) fn authorize_with_code(context: &ManagedContext, show_code: impl FnOnce(&str) -> MaintenanceResult<()>,
+        ensure_current: impl Fn() -> MaintenanceResult<()>) -> MaintenanceResult<()> {
+        let config = UpdateConfig::read(context)?;
+        config.require_configured()?;
+        let _lease = Lease::acquire(context, "github-auth.lock")?;
+        let client = release_client(context)?;
+        let client_id = config.client_id.as_deref().ok_or("maintenance.update.release_not_configured")?;
+        ensure_current()?;
+        let device = post(&client, "device/code", &[("client_id", client_id), ("scope", "offline_access")])?;
+        let code = device["device_code"].as_str().filter(|s| s.len() == 40 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            .ok_or("maintenance.github.device_response_invalid")?;
+        let user_code = device["user_code"].as_str().filter(|s| s.len() == 9 && s.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-'))
+            .ok_or("maintenance.github.device_response_invalid")?;
+        if device["verification_uri"] != "https://github.com/login/device" { return Err("maintenance.github.device_response_invalid".into()); }
+        let expiry = device["expires_in"].as_u64().filter(|n| *n > 0 && *n <= 1800).ok_or("maintenance.github.device_response_invalid")?;
+        let mut interval = device["interval"].as_u64().filter(|n| *n > 0 && *n <= 60).ok_or("maintenance.github.device_response_invalid")?;
+        let deadline = Instant::now() + Duration::from_secs(expiry);
+        ensure_current()?;
+        show_code(user_code)?;
+        loop {
+            wait_for_poll(deadline, interval, &ensure_current)?;
+            let repo_id = config.repository_id.ok_or("maintenance.update.release_not_configured")?.to_string();
+            let result = post(&client, "oauth/access_token", &[("client_id", client_id), ("device_code", code),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"), ("repository_id", &repo_id)])?;
+            if let Some(error) = result["error"].as_str() {
+                poll_action(error, &mut interval, result["interval"].as_u64())?;
+                continue;
+            }
+            let tokens = token_response(result)?;
+            return finish_device_authorization(&ensure_current,
+                || verify_scope(&client, &config, &tokens.access_token),
+                || {
+                    store_tokens(context, &config, &tokens)?;
+                    let marker = context.state_root.join("auth-refresh.json");
+                    if marker.exists() { tree::safe_file(&marker)?; std::fs::remove_file(marker).map_err(|_| "maintenance.github.authorization_state_failed")?; }
+                    Ok(())
+                });
+        }
+    }
+}
+
+fn wait_for_poll(deadline: Instant, interval: u64, ensure_current: &impl Fn() -> MaintenanceResult<()>) -> MaintenanceResult<()> {
+    let wake = Instant::now().checked_add(Duration::from_secs(interval))
+        .filter(|wake| *wake < deadline).ok_or("maintenance.github.authorization_expired")?;
+    loop {
+        ensure_current()?;
+        let now = Instant::now();
+        if now >= deadline { return Err("maintenance.github.authorization_expired".into()); }
+        if now >= wake { return Ok(()); }
+        std::thread::sleep((wake - now).min(Duration::from_secs(1)));
+    }
+}
+
+fn finish_device_authorization(ensure_current: &impl Fn() -> MaintenanceResult<()>,
+    verify: impl FnOnce() -> MaintenanceResult<()>, save: impl FnOnce() -> MaintenanceResult<()>) -> MaintenanceResult<()> {
+    ensure_current()?;
+    verify()?;
+    // Scope verification does remote I/O. Admit local effects only after checking
+    // the initiating desktop session again; never hold its lock over I/O.
+    ensure_current()?;
+    save()
 }
 
 fn access_token(context: &ManagedContext, config: &UpdateConfig, client: &Client) -> MaintenanceResult<String> {
@@ -228,10 +278,7 @@ fn stable_version(version: &Version) -> bool {
 #[derive(Deserialize)]
 struct Asset { id: u64, name: String, size: u64, state: String, digest: Option<String> }
 
-fn read_signed_release(config: &UpdateConfig, release: Value, stable_only: bool,
-    mut read_asset: impl FnMut(&str, &Asset) -> MaintenanceResult<Vec<u8>>,
-) -> MaintenanceResult<SignedRelease> {
-    use sha2::{Digest, Sha256};
+fn release_index(release: Value, stable_only: bool) -> MaintenanceResult<(String, BTreeMap<String, Asset>)> {
     if !release.is_object() { return Err("maintenance.update.release_invalid".into()); }
     let release: Release = serde_json::from_value(release).map_err(|_| "maintenance.update.release_invalid")?;
     let tag_version = release.listing.version(stable_only).ok_or("maintenance.update.release_invalid")?.to_string();
@@ -246,6 +293,41 @@ fn read_signed_release(config: &UpdateConfig, release: Value, stable_only: bool,
             return Err("maintenance.update.release_invalid".into());
         }
     }
+    Ok((tag_version, assets))
+}
+
+fn read_signed_release(config: &UpdateConfig, release: Value, stable_only: bool,
+    read_asset: impl FnMut(&str, &Asset) -> MaintenanceResult<Vec<u8>>,
+) -> MaintenanceResult<SignedRelease> {
+    let (version, assets) = release_index(release, stable_only)?;
+    read_signed_controls(config, version, assets, read_asset)
+}
+
+const LOCAL_SETUP_VERSION: &str = "0.2.6";
+const PREVIOUS_SETUP_ASSETS: [&str; 5] = [
+    "YiChen-0.2.4-Internal-Test-Setup.exe", "program.zip.001", "program.zip.002", "program.zip.003",
+    "YiChen-0.2.4-Notices-and-Sources.zip",
+];
+
+fn latest_for_check(config: &UpdateConfig, access: &ReleaseAccess, installed: &str, release: Value,
+    read_asset: impl FnMut(&str, &Asset) -> MaintenanceResult<Vec<u8>>,
+) -> MaintenanceResult<Option<SignedRelease>> {
+    // This one retained public listing predates signed controls. It can explain
+    // an unavailable offer, never prove currency, authorize repair or supply bytes.
+    let retained = matches!(access, ReleaseAccess::Public) && installed == LOCAL_SETUP_VERSION
+        && release.get("id").and_then(Value::as_u64) == Some(486_164_798);
+    let (version, assets) = release_index(release, true)?;
+    if retained && version == "0.2.4" && assets.len() == PREVIOUS_SETUP_ASSETS.len()
+        && PREVIOUS_SETUP_ASSETS.iter().all(|name| assets.get(*name).is_some_and(|a| a.size > 0)) {
+        return Ok(None);
+    }
+    read_signed_controls(config, version, assets, read_asset).map(Some)
+}
+
+fn read_signed_controls(config: &UpdateConfig, tag_version: String, assets: BTreeMap<String, Asset>,
+    mut read_asset: impl FnMut(&str, &Asset) -> MaintenanceResult<Vec<u8>>,
+) -> MaintenanceResult<SignedRelease> {
+    use sha2::{Digest, Sha256};
     let mut read = |name: &str, missing: &str, limit| {
         let asset = assets.get(name).ok_or(missing)?;
         if asset.size == 0 || asset.size > limit { return Err("maintenance.update.signed_note_invalid".into()); }
@@ -371,7 +453,7 @@ struct ReleaseRepository {
 impl ReleaseRepository {
     fn open(context: &ManagedContext) -> MaintenanceResult<Self> {
         let config = UpdateConfig::read(context)?;
-        let client = download::client()?;
+        let client = release_client(context)?;
         let access = release_access(&config,
             || api_with_timeout(&client, None, &format!("/repos/{}", config.repository), API_TIMEOUT),
             || access_token(context, &config, &client))?;
@@ -451,16 +533,27 @@ fn release_history(installed: &Version, latest: &Version, mut read_page: impl Fn
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum UpdateCheck {
     Current { version: String },
+    NoSignedSuccessor { version: String },
+    LocalRepairOnly { version: String },
     Available { version: String, build_id: String, offer_id: String, notice: String, known_risks: Vec<String>, download_bytes: Option<u64> },
 }
 
 pub fn check_latest(context: &ManagedContext) -> MaintenanceResult<UpdateCheck> {
     let repository = ReleaseRepository::open(context)?;
-    let Some((release, delta)) = discover_upgrade(context, &repository)? else {
-        return Ok(UpdateCheck::Current { version: context.version.clone() });
-    };
-    let bytes = delta_acquire::projected_download(context, &delta.index)?;
-    Ok(delta.available(release.note, Some(bytes)))
+    checked_upgrade(context, discover_upgrade(context, &repository))
+}
+
+fn checked_upgrade(context: &ManagedContext, discovery: MaintenanceResult<Option<(SignedRelease, SignedDelta)>>)
+    -> MaintenanceResult<UpdateCheck> {
+    match discovery {
+        Ok(Some((release, delta))) => {
+            let bytes = delta_acquire::projected_download(context, &delta.index)?;
+            Ok(delta.available(release.note, Some(bytes)))
+        }
+        Ok(None) => Ok(UpdateCheck::Current { version: context.version.clone() }),
+        Err(error) if error == NO_SIGNED_SUCCESSOR => Ok(UpdateCheck::NoSignedSuccessor { version: context.version.clone() }),
+        Err(error) => Err(error),
+    }
 }
 
 fn read_version(value: &str) -> MaintenanceResult<Version> {
@@ -508,7 +601,8 @@ fn immediate_hop(context: &ManagedContext, note: &package::ReleaseNote, has_delt
 
 fn discover_upgrade(context: &ManagedContext, repository: &ReleaseRepository)
     -> MaintenanceResult<Option<(SignedRelease, SignedDelta)>> {
-    let latest = repository.signed("/latest", true)?;
+    let latest = latest_for_check(&repository.config, &repository.access, &context.version,
+        repository.api("/latest")?, |version, asset| repository.asset(version, asset))?.ok_or(NO_SIGNED_SUCCESSOR)?;
     let selection = select_upgrade(context, latest, |installed, latest| repository.history(installed, latest),
         |version| repository.signed_version(version, true), |release| {
             let delta = SignedDelta::read(repository, release)?;
@@ -539,7 +633,7 @@ fn select_upgrade<T>(context: &ManagedContext, latest: SignedRelease,
     let installed = read_version(&context.version)?;
     let newest = read_version(&latest.note.version)?;
     match newest.cmp_precedence(&installed) {
-        std::cmp::Ordering::Less => return Ok(None),
+        std::cmp::Ordering::Less => return Err(NO_SIGNED_SUCCESSOR.into()),
         std::cmp::Ordering::Equal => return Err("maintenance.update.higher_version_required".into()),
         std::cmp::Ordering::Greater => {}
     }
@@ -718,6 +812,9 @@ fn signed_repair(context: &ManagedContext, repository: &ReleaseRepository) -> Ma
 }
 
 pub fn check_exact_repair(context: &ManagedContext) -> MaintenanceResult<UpdateCheck> {
+    if context.version == LOCAL_SETUP_VERSION {
+        return Ok(UpdateCheck::LocalRepairOnly { version: context.version.clone() });
+    }
     let repository = ReleaseRepository::open(context)?;
     let release = signed_repair(context, &repository)?;
     Ok(SignedDelta::read(&repository, &release)?.available(release.note, None))
@@ -726,6 +823,7 @@ pub fn check_exact_repair(context: &ManagedContext) -> MaintenanceResult<UpdateC
 #[cfg(windows)]
 pub(crate) fn run_online_repair(context: &ManagedContext, offer_id: Option<&str>,
     ask: impl FnMut(crate::repair::RepairPrompt<'_>) -> MaintenanceResult<bool>) -> MaintenanceResult<bool> {
+    if context.version == LOCAL_SETUP_VERSION { return Err("maintenance.repair.local_setup_only".into()); }
     let repository = ReleaseRepository::open(context)?;
     let release = signed_repair(context, &repository)?;
     let delta = SignedDelta::read(&repository, &release)?;
@@ -849,6 +947,61 @@ mod tests {
     }
 
     #[test]
+    fn public_latest_without_a_signed_note_does_not_request_authorization_or_payload() {
+        let (mut config, _) = release_fixture();
+        config.repository_id = Some(12);
+        let repo = serde_json::json!({"id":12,"full_name":download::GITHUB_REPOSITORY,"private":false});
+        assert!(matches!(release_access(&config, || Ok(repo), || panic!("public access must not touch credentials")),
+            Ok(ReleaseAccess::Public)));
+        let latest = serde_json::json!({"tag_name":"v0.2.4","draft":false,"prerelease":false,"assets":[
+            {"id":1,"name":"YiChen-Setup.exe","size":1024,"state":"uploaded"}
+        ]});
+        assert_eq!(read_signed_release(&config, latest, true, |_, _| panic!("no payload before a signed offer"))
+            .err().as_deref(), Some("maintenance.update.signed_note_missing"));
+    }
+
+    #[test]
+    fn setup_026_retained_public_listing_is_neither_a_signed_offer_nor_current() {
+        let (config, signed) = release_fixture();
+        let listing = serde_json::json!({"id":486164798,"tag_name":"v0.2.4","draft":false,"prerelease":false,
+            "assets":PREVIOUS_SETUP_ASSETS.iter().enumerate().map(|(i,name)|
+                serde_json::json!({"id":i+1,"name":name,"size":1024,"state":"uploaded"})).collect::<Vec<_>>()});
+        let check = |access: &ReleaseAccess, version: &str, raw| {
+            latest_for_check(&config, access, version, raw, |_, _| panic!("unexpected offer or payload read"))
+        };
+        assert!(check(&ReleaseAccess::Public, "0.2.6", listing.clone()).unwrap().is_none());
+        for (access, version) in [(ReleaseAccess::Scoped("fixture".into()), "0.2.6"), (ReleaseAccess::Public, "0.2.7")] {
+            assert_eq!(check(&access, version, listing.clone()).err().as_deref(), Some("maintenance.update.signed_note_missing"));
+        }
+        for case in ["newer", "unknown", "draft", "prerelease", "duplicate", "incomplete", "signature", "delta", "absent"] {
+            let mut changed = listing.clone();
+            match case {
+                "newer" => changed["tag_name"] = "v0.2.7".into(),
+                "unknown" => changed["id"] = 10.into(),
+                "draft" => changed["draft"] = true.into(),
+                "prerelease" => changed["prerelease"] = true.into(),
+                "duplicate" => changed["assets"][2]["id"] = 1.into(),
+                "incomplete" => changed["assets"][0]["size"] = 0.into(),
+                "signature" => changed["assets"][0]["name"] = "update.json.minisig".into(),
+                "delta" => changed["assets"][0]["name"] = delta_plan::INDEX_NAME.into(),
+                _ => { changed["assets"].as_array_mut().unwrap().pop(); }
+            }
+            assert!(check(&ReleaseAccess::Public, "0.2.6", changed).is_err(), "{case}");
+        }
+        assert!(latest_for_check(&config, &ReleaseAccess::Public, "0.2.6", signed, fixture_metadata).unwrap().is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_026_repair_has_no_remote_lookup_or_offer() {
+        let mut fixture = InstalledFixture::new();
+        fixture.context.version = "0.2.6".into();
+        assert!(matches!(check_exact_repair(&fixture.context), Ok(UpdateCheck::LocalRepairOnly { .. })));
+        let result = run_online_repair(&fixture.context, Some("stale"), |_| panic!("stale repair request"));
+        assert_eq!(result.unwrap_err(), "maintenance.repair.local_setup_only");
+    }
+
+    #[test]
     fn signed_note_version_must_match_the_release_tag() {
         let (config, mut response) = release_fixture();
         response["tag_name"] = "v0.2.1".into();
@@ -938,16 +1091,36 @@ mod tests {
         let fixture = InstalledFixture::new();
         assert_eq!(package::admit_source(&fixture.context, &fixture.note).unwrap_err(), "maintenance.update.higher_version_required");
         assert!(is_current_release(&fixture.context, &fixture.note).unwrap());
-        let result = select_upgrade::<()>(&fixture.context, signed_note(fixture.note.clone()),
+        let discovery = select_upgrade::<SignedDelta>(&fixture.context, signed_note(fixture.note.clone()),
             |_, _| panic!("current release needs no history"), |_| panic!("no target lookup"),
-            |_| panic!("current release needs no payload metadata")).unwrap();
-        assert!(result.is_none());
+            |_| panic!("current release needs no payload metadata"));
+        let status = checked_upgrade(&fixture.context, discovery).unwrap();
+        assert_eq!(serde_json::to_value(status).unwrap(), serde_json::json!({"status":"current","version":"0.1.4"}));
         assert!(!fixture.context.state_root.exists());
         assert!(!fixture.context.data_root.exists());
         let mut other = fixture.note.clone();
         other.build_id = "b".repeat(64);
         assert!(!is_current_release(&fixture.context, &other).unwrap());
-        assert!(package::admit_source(&fixture.context, &other).is_err());
+        let discovery = select_upgrade::<SignedDelta>(&fixture.context, signed_note(other),
+            |_, _| panic!("do not search for another build at the same version"), |_| panic!("no target lookup"),
+            |_| panic!("same version cannot be an upgrade"));
+        assert_eq!(checked_upgrade(&fixture.context, discovery).err().as_deref(), Some("maintenance.update.higher_version_required"));
+    }
+
+    #[test]
+    fn signed_older_latest_is_no_signed_successor_not_current() {
+        let fixture = InstalledFixture::at(LOCAL_SETUP_VERSION);
+        let (config, response) = release_fixture();
+        let latest = latest_for_check(&config, &ReleaseAccess::Public, &fixture.context.version, response, fixture_metadata)
+            .unwrap().unwrap();
+        let discovery = select_upgrade::<SignedDelta>(&fixture.context, latest,
+            |_, _| panic!("do not search behind an older latest release"), |_| panic!("no target lookup"),
+            |_| panic!("older release cannot request delta metadata"));
+        assert_eq!(discovery.as_ref().err().map(String::as_str), Some(NO_SIGNED_SUCCESSOR));
+        let status = checked_upgrade(&fixture.context, discovery).unwrap();
+        assert_eq!(serde_json::to_value(status).unwrap(), serde_json::json!({"status":"no_signed_successor","version":LOCAL_SETUP_VERSION}));
+        assert!(!fixture.context.state_root.exists());
+        assert!(!fixture.context.data_root.exists());
     }
 
     #[test]
@@ -1298,6 +1471,39 @@ mod tests {
     }
 
     #[test]
+    fn authorization_entries_share_the_sealed_config_gate() {
+        let fixture = InstalledFixture::new();
+        let shown = Cell::new(false);
+        let legacy = authorize_with_code(&fixture.context, |code| {
+            shown.set(true);
+            assert!(!code.is_empty());
+        });
+        let session = authorize_in_session(&fixture.context,
+            |_| panic!("no device code without a sealed config"),
+            || panic!("no device flow without a sealed config"));
+        for result in [legacy, session] {
+            assert_eq!(result.unwrap_err(), "maintenance.managed.control_not_sealed");
+        }
+        assert!(!shown.get());
+    }
+
+    #[test]
+    fn device_authorization_stops_at_logout_before_poll_or_after_scope_lookup() {
+        let stale = || Err("identity.authentication_required".to_owned());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        assert_eq!(wait_for_poll(deadline, 5, &stale), stale());
+        assert_eq!(wait_for_poll(deadline, u64::MAX, &|| Ok(())).unwrap_err(), "maintenance.github.authorization_expired");
+        assert_eq!(finish_device_authorization(&stale, || panic!("stale lookup"), || panic!("stale save")), stale());
+        let current = std::cell::Cell::new(true);
+        let check = || if current.get() { Ok(()) } else { stale() };
+        assert_eq!(finish_device_authorization(&check, || { current.set(false); Ok(()) }, || panic!("late save")), stale());
+        current.set(true);
+        assert!(finish_device_authorization(&check, || Err("scope denied".into()), || panic!("unverified save")).is_err());
+        finish_device_authorization(&check, || Ok(()), || { current.set(false); Ok(()) }).unwrap();
+        assert!(!current.get());
+    }
+
+    #[test]
     fn device_flow_waits_and_slowdown_accumulates() {
         let mut interval = 5;
         poll_action("authorization_pending", &mut interval, None).unwrap();
@@ -1350,7 +1556,8 @@ mod tests {
             download::GITHUB_AUTH_REQUIRED);
         assert_eq!(release_access(&config, denied, || Err(download::GITHUB_AUTH_REQUIRED.into())).err().unwrap(),
             download::GITHUB_AUTH_REQUIRED);
-        for failure in ["maintenance.download.rate_limited_retry_manually", "maintenance.github.api_network_failed"] {
+        for failure in ["maintenance.download.rate_limited_retry_manually", "maintenance.github.api_network_failed", download::REQUEST_TIMEOUT,
+            download::RESPONSE_TIMEOUT, "maintenance.download.read_failed", "maintenance.network.proxy_invalid"] {
             assert_eq!(release_access(&config, || Err(failure.into()), || panic!("no auth fallback on transient failures"))
                 .err().unwrap(), failure);
         }

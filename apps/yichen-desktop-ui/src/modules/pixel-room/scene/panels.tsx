@@ -39,7 +39,6 @@ import {
 } from "lucide-react";
 import type { ChangeEvent, CSSProperties, ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { StandardGuidanceHelpButton } from "../../../components/guidance/standard-guidance-help-button.js";
 import { clipFrames } from "./animation.js";
 import { useClipFrame } from "./animation-hooks.js";
 import { useSceneAssets } from "./asset-provider.js";
@@ -1904,12 +1903,7 @@ function AvatarEditor({
       <div className="pixel-tools-subsection-heading">
         <h4>{selected?.name ?? "当前形象"}</h4>
         <div className="pixel-tools-icon-pair">
-          <StandardGuidanceHelpButton
-            className="pixel-tools-icon-button"
-            guideId="yichen.framework.operating_guide"
-            purpose="pixel_character"
-            title="角色制作指南"
-          />
+          {props.characterGuide}
           <IconButton
             icon={Upload}
             label="导入角色"

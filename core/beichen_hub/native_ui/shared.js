@@ -317,7 +317,7 @@ function initFloatingChat() {
     send = byId("floatChatSend"),
     label = byId("floatPageLabel");
   if (!panel || !head || !resize || !log || !input || !send) return;
-  label.textContent = pageLabels[path] || path;
+  label.textContent = settingsDisplayPageLabel();
   try {
     const saved = JSON.parse(
       localStorage.getItem("beichen_float_chat") || "{}",
@@ -412,6 +412,7 @@ function initFloatingChat() {
     send.disabled = true;
     addLine("我", text);
     const pageContext = currentPageContext();
+    const pageLabel = settingsDisplayPageLabel();
     try {
       const submitted = await shellApi(
         "/api/chat",
@@ -427,7 +428,7 @@ function initFloatingChat() {
         "已提交 run " +
           submitted.run_id +
           "。当前页面：" +
-          pageContext.page_name,
+        pageLabel,
       );
       await waitFloatingResponse(submitted.run_id, addLine);
     } catch (error) {

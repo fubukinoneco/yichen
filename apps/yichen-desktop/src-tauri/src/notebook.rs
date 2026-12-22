@@ -15,6 +15,9 @@ use yichen_notebook::{NotebookError, NotebookScope, NotebookStore, STORE_VERSION
 
 use crate::auth::{AuthenticatedInterconnectScope, DesktopIdentityState};
 
+#[cfg(windows)]
+mod backup;
+
 pub(crate) struct DesktopNotebookState {
     store: NotebookStore,
 }
@@ -124,13 +127,15 @@ fn execute(
             .map_err(NotebookError::new)
     };
     let result = match operation {
-        "notebook.inspect" => state.store.inspect(&owner).and_then(|()| {
-            serialize(NotebookInspectResult {
-                scope_token: token,
-                store_version: STORE_VERSION,
-                max_document_bytes: NOTEBOOK_MAX_DOCUMENT_BYTES as u32,
+        "notebook.inspect" => {
+            inspect_local(&state.store, &owner, &identity, captured).and_then(|()| {
+                serialize(NotebookInspectResult {
+                    scope_token: token,
+                    store_version: STORE_VERSION,
+                    max_document_bytes: NOTEBOOK_MAX_DOCUMENT_BYTES as u32,
+                })
             })
-        }),
+        }
         "notebook.list" => {
             let request: NotebookListRequest = decode(payload, trace)?;
             state
@@ -208,6 +213,35 @@ fn execute(
     result.map_err(|error| domain_error(trace, error))
 }
 
+fn inspect_local(
+    store: &NotebookStore,
+    owner: &NotebookScope,
+    identity: &DesktopIdentityState,
+    captured: &AuthenticatedInterconnectScope,
+) -> Result<(), NotebookError> {
+    #[cfg(windows)]
+    return store.inspect_guarded(
+        owner,
+        &backup::DesktopNotebookBackupFiles,
+        || {
+            identity
+                .check_interconnect_scope(captured)
+                .map_err(NotebookError::new)
+        },
+        || {
+            identity
+                .enter_interconnect_commit(captured)
+                .map_err(NotebookError::new)
+        },
+    );
+
+    #[cfg(not(windows))]
+    {
+        let _ = (identity, captured);
+        store.inspect(owner)
+    }
+}
+
 fn decode<T: DeserializeOwned>(value: Value, trace: &str) -> Result<T, ErrorEnvelope> {
     serde_json::from_value(value).map_err(|_| host_error(trace, "notebook.invalid_input"))
 }
@@ -241,6 +275,7 @@ fn host_error(trace: &str, code: &str) -> ErrorEnvelope {
         | "notebook.office_version_unsupported"
         | "notebook.office_engine_unsupported"
         | "notebook.recovery_version_unsupported"
+        | "notebook.migration_backup_conflict"
         | "notebook.path_unsafe" => (ErrorCategory::Integrity, Retryability::Never),
         _ => (ErrorCategory::DependencyUnavailable, Retryability::Manual),
     };

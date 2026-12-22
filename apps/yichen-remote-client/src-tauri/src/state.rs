@@ -24,6 +24,9 @@ pub(crate) struct Scope {
     pub source_revision: String,
 }
 
+/// Optional local display cleanup while the exact old native authority is still valid.
+pub(crate) type BeforeScopeChange<'a> = &'a dyn Fn(&str, Option<&Scope>);
+
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConnectionStatus { Disconnected, Connecting, Connected, Offline, LoginRequired, Rejected, EffectUnknown }

@@ -13,7 +13,7 @@ const NODE_HEIGHT = 72;
 export const RESOURCE_STAGE2_OVERVIEW_NODES: readonly Stage2OverviewNode[] = [
   { node_id: "read_stage1", label: "读取第一阶段正式索引" },
   { node_id: "freeze_route", label: "冻结分类与管道" },
-  { node_id: "classification_pipeline", label: "分类管道" },
+  { node_id: "classification_pipeline", label: "分类处理流程" },
   { node_id: "mechanical_check", label: "机械终检" },
   { node_id: "pending_review", label: "待人工审查" },
   { node_id: "publish", label: "索引文件与统一索引表发布" },

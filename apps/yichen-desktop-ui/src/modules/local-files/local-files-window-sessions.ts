@@ -164,6 +164,15 @@ export class LocalFilesWindowSessions {
     }
   }
 
+  async saveCurrentShortcut(windowId: string): Promise<void> {
+    const session = this.sessions.get(windowId);
+    if (!session || this.shortcutState.busy) return;
+    const pending = session.controller.pendingShortcut();
+    if (pending) return this.saveShortcut(windowId, pending.operationId, pending.displayName);
+    const directory = session.controller.snapshot().directory;
+    if (directory) return this.saveShortcut(windowId, crypto.randomUUID().replaceAll("-", ""), directory.display_name);
+  }
+
   async saveShortcut(windowId: string, operationId: string, displayName: string): Promise<void> {
     if (this.shortcutState.busy) return;
     const session = this.sessions.get(windowId);

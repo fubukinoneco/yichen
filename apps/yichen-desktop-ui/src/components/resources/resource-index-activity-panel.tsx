@@ -338,7 +338,7 @@ export function ResourceIndexActivityPanel({
         : { item_id: item.item_id, pipeline };
     });
     if (selections.some((selection) => selection === null)) {
-      setControlError("请为每个待确认资源项选择分类管道。");
+      setControlError("请为每个待确认资源项选择分类处理流程。");
       return;
     }
     try {
@@ -627,7 +627,7 @@ export function ResourceIndexActivityPanel({
                             item.progress?.current_stage_label ||
                             (item.confirmationItem === null
                               ? "等待执行"
-                              : "等待确认分类管道");
+                              : "等待确认分类处理流程");
                           const itemDescription =
                             resourceIndexPackageItemDescription(item);
                           const selectionKey = confirmationItemKey(
@@ -669,14 +669,14 @@ export function ResourceIndexActivityPanel({
                               confirmation === null ? null : (
                                 <label>
                                   <span>
-                                    分类管道 · 置信度{" "}
+                                    分类处理流程 · 置信度{" "}
                                     {formatPercent(
                                       item.confirmationItem
                                         .confidence_basis_points,
                                     )}
                                   </span>
                                   <select
-                                    aria-label={`${item.displayName} 分类管道`}
+                                    aria-label={`${item.displayName} 分类处理流程`}
                                     value={
                                       classificationSelections[selectionKey] ??
                                       ""
@@ -693,7 +693,7 @@ export function ResourceIndexActivityPanel({
                                     }
                                   >
                                     <option value="" disabled>
-                                      请选择分类管道
+                                      请选择分类处理流程
                                     </option>
                                     {confirmation.pipeline_options.map(
                                       (option) => (
@@ -799,8 +799,8 @@ export function ResourceIndexActivityPanel({
                 </>
               ) : stage1DirectRun ? (
                 <>
-                  <span>当前执行：由 LLM 工作台智能体执行</span>
-                  <span>执行详情：请在 LLM 工作台智能体中查看</span>
+                  <span>执行方：对话工作台智能体</span>
+                  <span>执行详情：请在对话工作台的智能体列表中查看</span>
                 </>
               ) : currentRun !== undefined && runHasNotStarted(currentRun) ? (
                 <>
@@ -1030,7 +1030,7 @@ export function resourceIndexFeedbackLabel(
     "resource.index_waiting_for_worker": "等待资源索引执行器继续任务",
     "resource.index_waiting_for_default_model": "等待配置默认模型",
     "resource.index_waiting_for_bound_model": "等待指定模型恢复可用",
-    "resource.index_waiting_for_route_catalog": "等待 LLM 工作台模型目录",
+    "resource.index_waiting_for_route_catalog": "正在等待对话工作台返回模型列表",
     "resource.index_attempt_running": "索引节点正在运行",
     "resource.index_invocation_resuming": "正在从最近确定检查点继续",
     "resource.index_execution_interrupted": "上次运行中断，等待从检查点恢复",
@@ -1452,7 +1452,7 @@ function currentActionLabel(
     llm: "正在准备模型步骤",
     web_search: "正在搜索事实证据",
     commit: "正在保存事实索引",
-    dispatch: "正在启动分类管道",
+    dispatch: "正在启动分类处理流程",
   } as const;
   return labels[checkpoint.current_action_kind];
 }

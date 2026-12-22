@@ -592,6 +592,14 @@ impl RemoteFile {
             None,
         )?)
     }
+    #[cfg(feature = "worker-proof")]
+    pub fn proof_sync_delay(&self, delay_ms: u64) -> Result<(), NativeError> {
+        unit(self.held.worker.call(
+            Command::ProofSyncDelay { cap: self.held.cap.clone(), delay_ms },
+            Vec::new(),
+            None,
+        )?)
+    }
     pub fn rename_to(
         &self,
         parent: &RemoteDirectory,

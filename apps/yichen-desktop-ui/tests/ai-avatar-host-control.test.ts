@@ -11,6 +11,7 @@ import {
   readAiAvatarHostControlSettings,
 } from "../src/modules/ai-avatar/host-control.js";
 import type { AiAvatarLive2dStorage } from "../src/modules/ai-avatar/live2d-compatibility.js";
+import { managedAvatarModelId } from "../src/modules/ai-avatar/model-library.js";
 import {
   aiAvatarRuntimeControlRevision,
   type AiAvatarRuntimeActivationSnapshot,
@@ -39,7 +40,7 @@ function settings(mode: AiAvatarSettings["selectedMode"] = "desktopPet"): AiAvat
   return { ...structuredClone(defaultAiAvatarSettings), selectedMode: mode,
     alwaysOnTop: false, bubbles: { ...defaultAiAvatarSettings.bubbles, fontSize: 22 },
     modeSettings: { ...defaultAiAvatarSettings.modeSettings,
-      live2d: { ...defaultAiAvatarSettings.modeSettings.live2d, scale: 1.75 },
+      live2d: { ...defaultAiAvatarSettings.modeSettings.live2d, modelId: managedAvatarModelId("fixture-live2d"), scale: 1.75 },
       vrm3d: { ...defaultAiAvatarSettings.modeSettings.vrm3d, scale: 1.25 },
       desktopPet: { ...defaultAiAvatarSettings.modeSettings.desktopPet, scale: 1.5, roamDesktop: false } } };
 }
@@ -212,6 +213,23 @@ test("enable and disable commit only enabled and ACK configuration, not renderer
       assert.equal(commands(f, "ai_avatar_control_ack").length, 2);
     } finally { f.host.dispose(); }
   }
+});
+
+test("authorized host enable cannot commit Live2D without a selected managed model", async () => {
+  const saved = settings("live2d");
+  const initial = { ...saved, modeSettings: { ...saved.modeSettings,
+    live2d: { ...saved.modeSettings.live2d, modelId: defaultAiAvatarSettings.modeSettings.live2d.modelId } } };
+  const f = await fixture(initial);
+  try {
+    await f.send(f.request());
+    assert.equal(commands(f, "ai_avatar_control_authorize").length, 1);
+    const acknowledgements = commands(f, "ai_avatar_control_ack");
+    assert.equal(acknowledgements.length, 1);
+    assert.equal(acknowledgements[0]!.request.ok, false);
+    assert.equal(acknowledgements[0]!.request.snapshot, null);
+    assert.equal(f.writes, 0);
+    assert.deepEqual(readAiAvatarHostControlSettings(PERSON_ID, f.storage), initial);
+  } finally { f.host.dispose(); }
 });
 
 test("current core authorization failure never writes either localStorage contract", async () => {

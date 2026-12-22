@@ -1,4 +1,5 @@
 import type { NotebookSourceOpenResult } from "../../../../../.tmp/yichen-contracts/index.js";
+import { sameModuleInstanceBinding } from "../fixed-module-window-registry.js";
 import {
   detectDocumentFormat,
   resolveDocumentCapabilities,
@@ -16,7 +17,7 @@ import {
   type NotebookHostRuntime,
   type NotebookSourceWriter,
 } from "../../platform/notebook-runtime.js";
-import { NotebookController, type NotebookPresentation } from "./controller.js";
+import { canRetryNotebookOpen, NotebookController, type NotebookPresentation } from "./controller.js";
 import { NotebookRepository } from "./repository.js";
 import {
   decodeNativeSnapshot,
@@ -76,6 +77,15 @@ interface SourceEntry {
   references: readonly string[];
   sourceSessionId: string;
 }
+interface RepositoryOpenAttempt {
+  promise: Promise<NotebookRepository>;
+  canRetry: boolean;
+}
+interface InstanceRestoreAttempt {
+  promise: Promise<NotebookController>;
+  explicit: boolean;
+  binding: NotebookInstanceBinding;
+}
 
 let ports: NotebookRuntimePorts = createNotebookHostRuntime();
 let scopeKey = "unbound";
@@ -85,16 +95,13 @@ let sources = new Map<string, SourceEntry>();
 const opening = new Map<string, Promise<NotebookSourceOpenOutcome>>();
 const scopeListeners = new Set<() => void>();
 const retiredControllers: NotebookController[] = [];
-let repository: Promise<NotebookRepository> | null = null;
+let repository: RepositoryOpenAttempt | null = null;
 let projectionHost: { callback: ProjectionHost } | null = null;
 let referenceReleaser: { callback: ReferenceReleaser } | null = null;
 let runtimeFlush: Promise<void> | null = null;
 const referenceReleasers = new Set<ReferenceReleaser>();
 const hydrated = new WeakSet<NotebookController>();
-const restoring = new WeakMap<
-  NotebookController,
-  Promise<NotebookController>
->();
+const restoring = new WeakMap<NotebookController, InstanceRestoreAttempt>();
 
 export function subscribeNotebookRuntimeScope(
   listener: () => void,
@@ -144,14 +151,32 @@ export function getNotebookController(
   const acceptedScope = scopeVersion;
   const controller = new NotebookController({
     instanceId,
-    repository: async () => {
-      if (acceptedScope !== scopeVersion)
-        throw new Error("notebook.scope_changed");
-      repository ??= NotebookRepository.open(acceptedPorts.native);
-      const value = await repository;
-      if (acceptedScope !== scopeVersion)
-        throw new Error("notebook.scope_changed");
-      return value;
+    repository: async (retryOpen) => {
+      const assertCurrentScope = () => {
+        if (acceptedScope !== scopeVersion) throw new Error("notebook.scope_changed");
+      };
+      assertCurrentScope();
+      let attempt = repository;
+      // A rejected inspect is shared too, until an explicit open may try that exact condition again.
+      if (!attempt || (retryOpen && attempt.canRetry)) {
+        const opening: RepositoryOpenAttempt = {
+          promise: Promise.resolve().then(() => {
+            assertCurrentScope();
+            return NotebookRepository.open(acceptedPorts.native);
+          }),
+          canRetry: false,
+        };
+        repository = attempt = opening;
+        void opening.promise.catch(error => {
+          if (repository === opening && acceptedScope === scopeVersion)
+            opening.canRetry = canRetryNotebookOpen(error);
+        });
+      }
+      try {
+        return await attempt.promise;
+      } finally {
+        assertCurrentScope();
+      }
     },
     exportBytes: (...args) => acceptedPorts.exportBytes(...args),
   });
@@ -159,15 +184,17 @@ export function getNotebookController(
   return controller;
 }
 
-export async function restoreNotebookInstance(input: {
-  instanceId: string;
-  binding: NotebookInstanceBinding;
-}): Promise<NotebookController> {
+export async function restoreNotebookInstance(
+  input: { instanceId: string; binding: NotebookInstanceBinding },
+  options?: { retryOpen?: true },
+): Promise<NotebookController> {
+  const acceptedScope = scopeVersion;
   const controller = getNotebookController(input.instanceId);
   const inFlight = restoring.get(controller);
-  if (inFlight) return inFlight;
+  if (inFlight) return inFlight.promise;
   const task = (async () => {
-    await controller.ready();
+    await controller.ready(options);
+    if (acceptedScope !== scopeVersion) throw new Error("notebook.scope_changed");
     // Persisted layout is only a cold-start hint. A mounted session is the current authority.
     if (
       hydrated.has(controller) ||
@@ -179,15 +206,55 @@ export async function restoreNotebookInstance(input: {
         throw new Error("notebook.source_authorization_required");
     } else if (input.binding.kind === "document")
       await controller.select(input.binding.documentId);
+    if (acceptedScope !== scopeVersion) throw new Error("notebook.scope_changed");
     hydrated.add(controller);
     return controller;
   })();
-  restoring.set(controller, task);
+  const attempt = { promise: task, explicit: options?.retryOpen === true, binding: input.binding };
+  restoring.set(controller, attempt);
   try {
     return await task;
   } finally {
-    if (restoring.get(controller) === task) restoring.delete(controller);
+    if (restoring.get(controller) === attempt) restoring.delete(controller);
   }
+}
+
+/** A failed, still-mounted view can follow an explicit reopen, but cannot start one. */
+export function subscribeNotebookInstanceReopen(
+  input: { instanceId: string; binding: NotebookInstanceBinding },
+  listener: { ready: (controller: NotebookController) => void; failed: (error: unknown) => void },
+): () => void {
+  const controller = controllers.get(input.instanceId);
+  if (!controller) return () => {};
+  const acceptedScope = scopeVersion;
+  let observed: InstanceRestoreAttempt | undefined;
+  let restored = false;
+  let active = true;
+  const stop = () => { active = false; unsubscribe(); };
+  const isCurrent = () => active && acceptedScope === scopeVersion && !controller.getSnapshot().retired;
+  const observe = () => {
+    if (!isCurrent()) { stop(); return; }
+    if (restored) {
+      // A library launch can switch away from a document selected during startup.
+      if (!sameModuleInstanceBinding(controller.currentBinding, input.binding)) return;
+      stop();
+      listener.ready(controller);
+      return;
+    }
+    const attempt = restoring.get(controller);
+    if (controller.getSnapshot().saveState !== "loading" || !attempt?.explicit || attempt === observed ||
+        !sameModuleInstanceBinding(attempt.binding, input.binding)) return;
+    observed = attempt;
+    void attempt.promise.then(() => {
+      restored = true;
+      observe();
+    }, error => {
+      if (isCurrent()) listener.failed(error);
+    });
+  };
+  const unsubscribe = controller.subscribe(observe);
+  observe();
+  return stop;
 }
 
 export async function prepareNotebookProjectionHandoff(
@@ -387,7 +454,7 @@ export async function openNotebookSource(
     let writer: NotebookSourceWriter | null = null;
     let committed = false;
     try {
-      await controller.ready();
+      await controller.ready({ retryOpen: true });
       if (initialScope !== scopeVersion)
         throw new Error("notebook.scope_changed");
       if (input.kind === "original_file") {
@@ -456,7 +523,7 @@ export async function openNotebookSource(
                 });
               }
             },
-            save: async (document, expectedRevision) => {
+            save: async (document, expectedRevision, operationId) => {
               if (!capabilities.actions.save.enabled)
                 throw new Error("notebook.source_readonly");
               if (expectedRevision !== envelope.document.revision)
@@ -468,6 +535,7 @@ export async function openNotebookSource(
               const receipt = await targetWriter.write(
                 new TextEncoder().encode(encodeNativeSnapshot(next)),
                 baselineId,
+                { operationId },
               );
               envelope = next;
               baselineId = receipt.baselineId;
@@ -614,6 +682,8 @@ export async function closeNotebookSource(instanceId: string): Promise<void> {
     await entry.controller.prepareHandoff();
     await entry.controller.activateSource(entry.key);
     await entry.controller.flush();
+    // Reconciling an earlier commit does not also save edits made while it was pending.
+    if (entry.session?.getSnapshot().dirty) throw new Error("notebook.unsaved_original_source");
     if (entry.writer && !(await entry.writer.close()))
       throw new Error("notebook.source_close_pending");
     if (entry.session) await entry.session.dispose();

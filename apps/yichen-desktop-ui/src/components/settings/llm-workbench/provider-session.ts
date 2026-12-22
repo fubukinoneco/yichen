@@ -123,7 +123,7 @@ export class ProviderChannelEditSession {
       if (epoch !== this.readEpoch) return;
       if (committed === undefined) this.fail(error);
       else if (committed === this.state)
-        this.update({ notice: "渠道已保存，暂未读取到最新渠道目录。" });
+        this.update({ notice: "服务连接已保存，暂时未能读取最新的连接列表。" });
     }
   }
   refresh(catalog: LlmWorkbenchProviderCatalogSnapshot, committed?: typeof this.state) {
@@ -177,7 +177,7 @@ export class ProviderChannelEditSession {
     return {
       ...this.selection(role, projection, catalog),
       // Replay can confirm the old write against a newer catalog without this channel.
-      notice: projection ? "渠道已保存" : "原保存已确认，当前目录已无该渠道",
+      notice: projection ? "服务连接已保存" : "已确认上次保存成功，但当前列表已没有此连接",
     };
   }
   select(role: ProviderChannelRole, channelId?: string) {
@@ -259,7 +259,7 @@ export class ProviderChannelEditSession {
         catalog.catalog_revision < (this.state.catalog?.catalog_revision ?? 0)
       )
         throw new ProviderDraftValidationError(
-          "读取到旧目录，草稿已保留，请稍后重试。",
+          "读取到较旧的连接列表，草稿已保留，请稍后重试。",
         );
       this.update({ busy: false });
       this.reload(catalog);
@@ -282,7 +282,7 @@ export class ProviderChannelEditSession {
         const channel = providerChannelPayload(this.state.draft, this.profile, this.state.projection?.channel.models);
         if (this.profile === "workbench") validateProviderChannelInput(channel);
         else if (this.state.editingNew && this.state.catalog?.channels.some((item) => item.channel.channel_id === channel.channel_id)) {
-          throw new ProviderDraftValidationError("此渠道 ID 已存在，请选择现有渠道或更换 ID。");
+          throw new ProviderDraftValidationError("此连接 ID 已存在，请选择现有连接或更换 ID。");
         }
         const action = this.state.clearCredential
           ? "clear"
@@ -297,7 +297,7 @@ export class ProviderChannelEditSession {
               !this.state.projection?.credential?.credential_present))
         ) {
           throw new ProviderDraftValidationError(
-            "当前渠道的模型需要 API 密钥；请填写密钥，或先移除模型后仅保存渠道信息。",
+            "此连接的模型需要 API 密钥。请填写密钥，或先移除模型，再只保存连接信息。",
           );
         }
         if (
@@ -382,7 +382,7 @@ export class ProviderChannelEditSession {
         ? this.committedSelection(catalog, mutation.channel.channel_id)
         : {
             ...this.selection(role, this.projectionFor(role, undefined, catalog), catalog),
-            notice: "渠道已删除",
+            notice: "服务连接已删除",
           };
       this.pending = null;
       this.update({
@@ -422,11 +422,11 @@ export class ProviderChannelEditSession {
         error: replayConflict
           ? "保存请求与已提交记录或密钥版本冲突。输入已保留，请核对最新状态后重新载入。"
           : reconciliationRequired
-            ? "保存可能已部分写入，尚未确认完整成功。输入已保留；请核对渠道与密钥状态，不要重复创建。"
+            ? "可能已保存部分内容，但还不能确认是否全部保存。输入已保留。请核对服务连接和密钥的状态，不要重复创建。"
             : rejected
               ? providerErrorText(error)
               : code === "llm.workbench.providers.rebuild_failed"
-                ? llmWorkbenchErrorText(code, "渠道运行时发布失败")
+                ? llmWorkbenchErrorText(code, "服务连接配置未能启用")
                 : code === "llm.workbench.providers.active_tasks"
                   ? "工作台仍有活动任务，保存结果尚未确认，输入已保留。任务结束后再次保存只会重试同一请求，请勿重复创建。"
                   : "保存结果尚未确认，输入已保留。再次保存只会重试同一请求，不会重复更新密钥。",

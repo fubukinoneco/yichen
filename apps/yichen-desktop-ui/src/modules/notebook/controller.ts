@@ -19,6 +19,7 @@ import type {
   DocumentCapabilities,
   OriginalDocumentSession,
 } from "../../tools/document-capabilities/index.js";
+import { SourceSaveNotAppliedError } from "../../tools/document-capabilities/source-save-outcome.js";
 import type { NotebookCheckpoint } from "../../../../../.tmp/yichen-contracts/index.js";
 import {
   notebookOperationId,
@@ -104,6 +105,7 @@ interface NativeSession {
     save(
       document: NotebookDocument,
       expectedRevision: number | null,
+      operationId: string,
     ): Promise<NotebookDocument>;
     readCurrent?(): Promise<NotebookDocument | null>;
   };
@@ -114,7 +116,7 @@ interface RetainedResource {
 }
 export interface NotebookControllerOptions {
   instanceId: string;
-  repository: () => Promise<NotebookRepositoryPort>;
+  repository: (retryOpen: boolean) => Promise<NotebookRepositoryPort>;
   autosaveMs?: number;
   exportBytes?: (
     bytes: Uint8Array,
@@ -122,6 +124,33 @@ export interface NotebookControllerOptions {
     mime: string,
     extension: string,
   ) => Promise<"saved" | "cancelled">;
+}
+
+type NotebookOpenError = { code?: unknown; category?: unknown; retryability?: unknown };
+
+export function canRetryNotebookOpen(error: unknown): boolean {
+  const failure = error as NotebookOpenError | undefined;
+  return (failure?.code === "notebook.migration_space_insufficient" || failure?.code === "notebook.migration_busy") &&
+    (failure.category == null || failure.category === "dependency_unavailable") &&
+    (failure.retryability == null || failure.retryability === "manual");
+}
+
+export function notebookOpenFailureMessage(error: unknown): string {
+  const code = (error as NotebookOpenError | undefined)?.code;
+  if (canRetryNotebookOpen(error)) {
+    return code === "notebook.migration_space_insufficient"
+      ? "笔记本升级需要更多磁盘空间。释放空间后重新打开笔记本，原有内容已保留。"
+      : "笔记本存储正在使用。等待当前操作结束后重新打开笔记本，原有内容已保留。";
+  }
+  if (code === "notebook.migration_backup_conflict")
+    return "笔记本升级备份无法核验，升级已停止。请保留原库和备份，不要手动移动或删除。";
+  if (code === "identity.authentication_required" || code === "remote.request_context_changed" || code === "notebook.scope_mismatch" ||
+      code === "notebook.scope_changed" || (error instanceof Error && error.message === "notebook.scope_changed"))
+    return "笔记本的登录状态或工作区已变更，请在本人工作区重新打开。";
+  if (code === "notebook.source_authorization_required" ||
+      (error instanceof Error && error.message === "notebook.source_authorization_required"))
+    return "笔记本来源未获授权，请重新选择文件。";
+  return "笔记本未能打开。";
 }
 
 const initialSnapshot = (): NotebookControllerSnapshot => ({
@@ -167,6 +196,7 @@ export class NotebookController {
     { mode: NotebookPresentation; task: Promise<void> }
   >();
   private start: Promise<void> | null = null;
+  private openCanRetry = false;
   private repository: NotebookRepositoryPort | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private projectionGeneration = 0;
@@ -204,13 +234,24 @@ export class NotebookController {
     for (const listener of this.listeners) listener();
   }
 
-  ready(): Promise<void> {
+  ready(options?: { retryOpen?: true }): Promise<void> {
     if (this.retired)
       return Promise.reject(new Error("notebook.scope_changed"));
-    if (this.start) return this.start;
-    this.start = (async () => {
+    const previous = this.start;
+    const retryOpen = options?.retryOpen === true;
+    if (previous && !(retryOpen && this.openCanRetry)) return previous;
+    this.openCanRetry = false;
+    this.start = Promise.resolve().then(async () => {
       try {
-        const repository = await this.options.repository();
+        if (this.retired) throw new Error("notebook.scope_changed");
+        if (previous) this.publish({ saveState: "loading", error: "", templatesLoading: true });
+        let repository: NotebookRepositoryPort;
+        try {
+          repository = await this.options.repository(retryOpen);
+        } catch (error) {
+          this.openCanRetry = !this.retired && canRetryNotebookOpen(error);
+          throw error;
+        }
         if (this.retired) throw new Error("notebook.scope_changed");
         this.repository = repository;
         const [documents, checkpoints, officeDocs, officeDrafts] = await Promise.all([
@@ -244,12 +285,12 @@ export class NotebookController {
         if (!this.retired)
           this.publish({
             saveState: "error",
-            error: this.message(error),
+            error: notebookOpenFailureMessage(error),
             templatesLoading: false,
           });
         throw error;
       }
-    })();
+    });
     return this.start;
   }
 
@@ -569,7 +610,8 @@ export class NotebookController {
     if (this.snapshot.office) return this.officeSessions!.saveActive();
     if (this.snapshot.sourceSession) {
       const source = this.snapshot.sourceSession;
-      if (source.getSnapshot().dirty || source.getSnapshot().saving)
+      const state = source.getSnapshot();
+      if (state.dirty || state.saving || state.saveResultPending)
         await source.save();
       return;
     }
@@ -591,6 +633,7 @@ export class NotebookController {
     if (!this.repository || session.generation === session.savedGeneration)
       return;
     const task = (async () => {
+      let lastAttempt: SaveAttempt | null = null;
       try {
         while (session.savedGeneration < session.generation) {
           if (this.retired) throw new Error("notebook.scope_changed");
@@ -603,17 +646,20 @@ export class NotebookController {
             generation: session.generation,
             expectedRevision: session.baseRevision,
           };
-          session.attempt = attempt;
+          lastAttempt = attempt;
           if (!session.target)
             await this.checkpoint(
               session,
               attempt.document,
               attempt.generation,
             );
+          // A checkpoint is not a document commit. Freeze the operation only once sent to its owner.
+          session.attempt = attempt;
           const saved = session.target
             ? await session.target.save(
                 attempt.document,
                 attempt.expectedRevision,
+                attempt.operationId,
               )
             : await this.repository!.save(
                 attempt.document,
@@ -644,6 +690,9 @@ export class NotebookController {
           this.publish({ saveState: "saved", error: "" });
       } catch (error) {
         const code = this.message(error);
+        if (error instanceof SourceSaveNotAppliedError ||
+            (!session.target && code === "notebook.document_too_large"))
+          session.attempt = null;
         session.error = code;
         session.blocked =
           (error as { code?: string })?.code === "REVISION_CONFLICT" ||
@@ -677,8 +726,8 @@ export class NotebookController {
         // New edits accepted while save was in flight are a newer recoverable draft.
         if (
           !session.target &&
-          session.attempt &&
-          session.generation > session.attempt.generation &&
+          lastAttempt &&
+          session.generation > lastAttempt.generation &&
           !this.retired
         ) {
           try {
@@ -1073,6 +1122,7 @@ export class NotebookController {
     save(
       document: NotebookDocument,
       expectedRevision: number | null,
+      operationId: string,
     ): Promise<NotebookDocument>;
     readCurrent?(): Promise<NotebookDocument | null>;
   }): Promise<void> {

@@ -1,9 +1,12 @@
 use std::net::TcpListener;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tokio_postgres::{Config, NoTls, config::SslMode, error::SqlState};
 use yichen_contracts::{PostgresRuntimeStatusSummary, RuntimeServiceState, RuntimeSuggestedAction};
 use yichen_postgres_win_spawn::Child;
 use yichen_runtime::{
@@ -17,15 +20,12 @@ use crate::cluster::{
     PostgresRuntimeErrorKind,
 };
 use crate::database::PostgresDatabaseCatalog;
-use crate::process_command::{
-    CommandRunError, command_output_with_timeout, command_status_with_timeout, hidden_command,
-    path_for_process,
-};
+use crate::process_command::{command_status_with_timeout, hidden_command, path_for_process};
 use crate::resource::PostgresResourceSampler;
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const HEALTH_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_TIMEOUT_SECONDS: &str = "15";
 const SHUTDOWN_COMMAND_TIMEOUT: Duration = Duration::from_secs(17);
 const STABLE_BUDGET_RESET: Duration = Duration::from_secs(30);
@@ -63,9 +63,59 @@ pub enum PostgresMaintenanceOutcome {
     RestartExhausted,
 }
 
+/// Process-local identity of one managed postmaster, not its reused port or data path.
+#[derive(Clone, Debug)]
+pub struct PostgresInstanceGeneration {
+    id: u64,
+    current: Arc<AtomicBool>,
+}
+
+impl PostgresInstanceGeneration {
+    fn new() -> Self {
+        static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            current: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    #[must_use]
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.current.load(Ordering::Acquire)
+    }
+
+    fn retire(&self) {
+        self.current.store(false, Ordering::Release);
+    }
+}
+
 struct RunningPostgres {
     child: Option<Child>,
     port: u16,
+    adopted_identity: Option<PostmasterIdentity>,
+    generation: PostgresInstanceGeneration,
+}
+
+impl RunningPostgres {
+    fn owned(child: Child, port: u16) -> Self {
+        Self {
+            child: Some(child),
+            port,
+            adopted_identity: None,
+            generation: PostgresInstanceGeneration::new(),
+        }
+    }
+}
+
+impl Drop for RunningPostgres {
+    fn drop(&mut self) {
+        self.generation.retire();
+    }
 }
 
 pub struct PostgresProcessManager {
@@ -129,21 +179,10 @@ impl PostgresProcessManager {
         {
             self.clear_restart_budget();
         }
-        if let Some(running) = self.running.as_mut() {
-            let child_alive = match running.child.as_mut() {
-                Some(child) => child
-                    .try_wait()
-                    .map_err(|error| {
-                        PostgresRuntimeError::io(PostgresRuntimeErrorKind::HealthCheckFailed, error)
-                    })?
-                    .is_none(),
-                // Adopted postmaster: the manager does not own the child handle
-                // and relies on the live health probe below.
-                None => true,
-            };
-            if child_alive {
-                let port = running.port;
-                return match probe_health(&self.runtime_root, port, &self.credential)? {
+        if let Some(port) = self.running.as_ref().map(|running| running.port) {
+            let health = self.health()?;
+            if self.running.is_some() {
+                return match health {
                     PostgresHealth::Healthy => {
                         self.snapshot.phase = ProcessPhase::Running;
                         self.snapshot.health = ProcessHealth::Healthy;
@@ -155,7 +194,6 @@ impl PostgresProcessManager {
                     ),
                 };
             }
-            self.record_unexpected_exit();
             if !explicit_request {
                 return Err(PostgresRuntimeError::new(
                     PostgresRuntimeErrorKind::StartupFailed,
@@ -169,16 +207,23 @@ impl PostgresProcessManager {
         // Adopt it instead of spawning a second postmaster that would fail on
         // the locked data directory.
         if self.running.is_none() {
-            if let Some((pid, port)) = read_postmaster_pid(&self.cluster_root) {
+            if let Some(identity) = read_postmaster_identity(&self.cluster_root) {
+                let port = identity.port;
                 if matches!(
-                    probe_health(&self.runtime_root, port, &self.credential),
+                    probe_health(port, &self.credential),
                     Ok(PostgresHealth::Healthy)
-                ) {
+                ) && read_postmaster_identity(&self.cluster_root) == Some(identity)
+                {
                     self.snapshot.desired = DesiredProcessState::Running;
                     self.snapshot.phase = ProcessPhase::Running;
                     self.snapshot.health = ProcessHealth::Healthy;
-                    self.snapshot.operating_system_pid = Some(pid);
-                    self.running = Some(RunningPostgres { child: None, port });
+                    self.snapshot.operating_system_pid = Some(identity.pid);
+                    self.running = Some(RunningPostgres {
+                        child: None,
+                        port,
+                        adopted_identity: Some(identity),
+                        generation: PostgresInstanceGeneration::new(),
+                    });
                     self.healthy_since.get_or_insert_with(Instant::now);
                     return Ok(PostgresStartOutcome::AlreadyRunning { port });
                 }
@@ -230,23 +275,18 @@ impl PostgresProcessManager {
             }
         };
         self.snapshot.operating_system_pid = Some(child.id());
-        self.running = Some(RunningPostgres {
-            child: Some(child),
-            port,
-        });
+        self.running = Some(RunningPostgres::owned(child, port));
 
-        self.wait_for_startup(port, Instant::now() + STARTUP_TIMEOUT, probe_health)
+        self.wait_for_startup(port, Instant::now() + STARTUP_TIMEOUT, |manager, port| {
+            probe_health(port, &manager.credential)
+        })
     }
 
     fn wait_for_startup(
         &mut self,
         port: u16,
         deadline: Instant,
-        mut health_probe: impl FnMut(
-            &Path,
-            u16,
-            &BootstrapCredential,
-        ) -> Result<PostgresHealth, PostgresRuntimeError>,
+        mut health_probe: impl FnMut(&mut Self, u16) -> Result<PostgresHealth, PostgresRuntimeError>,
     ) -> Result<PostgresStartOutcome, PostgresRuntimeError> {
         loop {
             if self.process_exited()? {
@@ -255,7 +295,16 @@ impl PostgresProcessManager {
                     PostgresRuntimeErrorKind::StartupFailed,
                 ));
             }
-            let health = match health_probe(&self.runtime_root, port, &self.credential) {
+            let health = health_probe(self, port);
+            // Do not apply any response (including success or authentication
+            // failure) to a managed process that exited during the probe.
+            if self.process_exited()? {
+                self.record_unexpected_exit();
+                return Err(PostgresRuntimeError::new(
+                    PostgresRuntimeErrorKind::StartupFailed,
+                ));
+            }
+            let health = match health {
                 Ok(health) => health,
                 // A bounded frontend probe can time out while the same server is
                 // still starting. Only the overall startup deadline may stop it.
@@ -322,7 +371,12 @@ impl PostgresProcessManager {
         let Some(port) = self.running.as_ref().map(|running| running.port) else {
             return Ok(PostgresHealth::Unavailable);
         };
-        let health = probe_health(&self.runtime_root, port, &self.credential)?;
+        let health = probe_health(port, &self.credential);
+        if self.process_exited()? {
+            self.record_unexpected_exit();
+            return Ok(PostgresHealth::Unavailable);
+        }
+        let health = health?;
         self.snapshot.health = match health {
             PostgresHealth::Healthy => {
                 self.healthy_since.get_or_insert_with(Instant::now);
@@ -341,19 +395,10 @@ impl PostgresProcessManager {
             let health = match self.health() {
                 Ok(health) => health,
                 Err(error) if error.kind() == PostgresRuntimeErrorKind::HealthCheckTimedOut => {
-                    // The process can exit after health() checks its child handle but before a
-                    // bounded pg_isready/psql probe completes. Recheck the handle so that race
-                    // enters the normal restart budget instead of escaping maintenance as an
-                    // unrecoverable probe error. A still-live process remains degraded and is
-                    // probed again on the next bounded maintenance pass.
-                    if self.process_exited()? {
-                        self.record_unexpected_exit();
-                        PostgresHealth::Unavailable
-                    } else {
-                        self.healthy_since = None;
-                        self.snapshot.health = ProcessHealth::Unhealthy;
-                        return Ok(PostgresMaintenanceOutcome::NoAction);
-                    }
+                    // health() already checked for an owned process exit after the probe.
+                    self.healthy_since = None;
+                    self.snapshot.health = ProcessHealth::Unhealthy;
+                    return Ok(PostgresMaintenanceOutcome::NoAction);
                 }
                 Err(error) => return Err(error),
             };
@@ -400,7 +445,9 @@ impl PostgresProcessManager {
                         | PostgresStartOutcome::AlreadyRunning { port },
                     ) => Ok(PostgresMaintenanceOutcome::Restarted { port }),
                     Err(_error) => {
-                        if self.restart_budget.attempts_in_window() == attempts_before {
+                        if self.snapshot.phase != ProcessPhase::RestartExhausted
+                            && self.restart_budget.attempts_in_window() == attempts_before
+                        {
                             self.record_start_failure(
                                 ExitCause::SpawnFailed,
                                 "postgres.restart_failed",
@@ -435,6 +482,9 @@ impl PostgresProcessManager {
         self.snapshot.phase = ProcessPhase::Stopping;
         self.snapshot.health = ProcessHealth::NotApplicable;
         self.snapshot.stop_reason = Some(reason);
+        if let Some(running) = self.running.as_ref() {
+            running.generation.retire();
+        }
 
         let mut command =
             hidden_command(path_for_process(&self.runtime_root.join("bin/pg_ctl.exe")));
@@ -502,6 +552,7 @@ impl PostgresProcessManager {
         let Some(mut running) = self.running.take() else {
             return;
         };
+        running.generation.retire();
         if let Some(mut child) = running.child.take() {
             terminate_and_reap(&mut child);
         }
@@ -525,6 +576,12 @@ impl PostgresProcessManager {
     #[must_use]
     pub fn port(&self) -> Option<u16> {
         self.running.as_ref().map(|running| running.port)
+    }
+
+    #[must_use]
+    pub fn instance_generation(&self) -> Option<PostgresInstanceGeneration> {
+        self.running.as_ref().filter(|running| running.generation.is_current())
+            .map(|running| running.generation.clone())
     }
 
     /// Observes only the child owned by this manager. It deliberately does not run the
@@ -615,7 +672,7 @@ impl PostgresProcessManager {
                 .map_err(|error| {
                     PostgresRuntimeError::io(PostgresRuntimeErrorKind::HealthCheckFailed, error)
                 }),
-            None => Ok(false),
+            None => Ok(read_postmaster_identity(&self.cluster_root) != running.adopted_identity),
         }
     }
 
@@ -776,77 +833,88 @@ fn reserve_loopback_port() -> Result<u16, PostgresRuntimeError> {
 }
 
 fn probe_health(
-    runtime_root: &Path,
     port: u16,
     credential: &BootstrapCredential,
 ) -> Result<PostgresHealth, PostgresRuntimeError> {
-    let mut ready = hidden_command(path_for_process(&runtime_root.join("bin/pg_isready.exe")));
-    ready
-        .arg("--quiet")
-        .arg("--timeout=1")
-        .arg("--host=127.0.0.1")
-        .arg(format!("--port={port}"))
-        .arg("--dbname=postgres");
-    let ready_started = Instant::now();
-    let ready_status = command_status_with_timeout(ready, HEALTH_COMMAND_TIMEOUT)
-        .map_err(|error| map_health_command_error(error, "pg_isready", ready_started))?;
-    if !ready_status.success() {
-        return Ok(PostgresHealth::Unavailable);
-    }
-
-    let mut query = hidden_command(path_for_process(&runtime_root.join("bin/psql.exe")));
-    query
-        .arg("--no-password")
-        .arg("--host=127.0.0.1")
-        .arg(format!("--port={port}"))
-        .arg(format!("--username={}", credential.username()))
-        .arg("--dbname=postgres")
-        .arg("--tuples-only")
-        .arg("--no-align")
-        .arg("--command=SELECT 1")
-        .env("PGPASSWORD", credential.expose_secret())
-        .env_remove("PGPASSFILE")
-        .stdin(Stdio::null());
-    let query_started = Instant::now();
-    let output = command_output_with_timeout(query, HEALTH_COMMAND_TIMEOUT)
-        .map_err(|error| map_health_command_error(error, "psql_select_1", query_started))?;
-    if output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "1" {
-        Ok(PostgresHealth::Healthy)
-    } else {
-        Ok(PostgresHealth::AuthenticationFailed)
-    }
+    // Synchronous callers may already be inside a host runtime. Use a scoped
+    // runtime so expiry drops the connection and no detached probe lingers.
+    thread::scope(|scope| {
+        thread::Builder::new()
+            .name("yichen-postgres-health".to_owned())
+            .spawn_scoped(scope, || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| {
+                        PostgresRuntimeError::io(PostgresRuntimeErrorKind::HealthCheckFailed, error)
+                    })?;
+                runtime.block_on(async {
+                    tokio::time::timeout(
+                        HEALTH_PROBE_TIMEOUT,
+                        probe_health_connection(port, credential),
+                    )
+                    .await
+                    .map_err(|_| {
+                        PostgresRuntimeError::new(PostgresRuntimeErrorKind::HealthCheckTimedOut)
+                    })
+                })
+            })
+            .map_err(|error| {
+                PostgresRuntimeError::io(PostgresRuntimeErrorKind::HealthCheckFailed, error)
+            })?
+            .join()
+            .map_err(|_| PostgresRuntimeError::new(PostgresRuntimeErrorKind::HealthCheckFailed))?
+    })
 }
 
-fn map_health_command_error(
-    error: CommandRunError,
-    step: &'static str,
-    started: Instant,
-) -> PostgresRuntimeError {
-    let error = match error {
-        CommandRunError::TimedOut => {
-            PostgresRuntimeError::new(PostgresRuntimeErrorKind::HealthCheckTimedOut)
-        }
-        CommandRunError::Io(error) => {
-            PostgresRuntimeError::io(PostgresRuntimeErrorKind::HealthCheckFailed, error)
+async fn probe_health_connection(port: u16, credential: &BootstrapCredential) -> PostgresHealth {
+    let mut config = Config::new();
+    config
+        .host("127.0.0.1")
+        .port(port)
+        .user(credential.username())
+        .password(credential.expose_secret())
+        .dbname("postgres")
+        .ssl_mode(SslMode::Disable);
+    let (client, connection) = match config.connect(NoTls).await {
+        Ok(connection) => connection,
+        Err(error) => {
+            return match error.code() {
+                Some(code)
+                    if *code == SqlState::INVALID_PASSWORD
+                        || *code == SqlState::INVALID_AUTHORIZATION_SPECIFICATION =>
+                {
+                    PostgresHealth::AuthenticationFailed
+                }
+                _ => PostgresHealth::Unavailable,
+            };
         }
     };
-    eprintln!(
-        "postgres_health_probe_failed step={step} elapsed_ms={} error_kind={:?} io_kind={:?}",
-        started.elapsed().as_millis(),
-        error.kind(),
-        error.io_kind()
-    );
-    error
+    let connection = tokio::spawn(connection);
+    let query = client.query_one("SELECT 1", &[]).await;
+    connection.abort();
+    match query {
+        Ok(row) if matches!(row.try_get::<_, i32>(0), Ok(1)) => PostgresHealth::Healthy,
+        _ => PostgresHealth::Unavailable,
+    }
 }
 
-fn read_postmaster_pid(cluster_root: &Path) -> Option<(u32, u16)> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PostmasterIdentity {
+    pid: u32,
+    start_time: u64,
+    port: u16,
+}
+
+fn read_postmaster_identity(cluster_root: &Path) -> Option<PostmasterIdentity> {
     let path = cluster_root.join("postmaster.pid");
     let content = std::fs::read_to_string(path).ok()?;
     let mut lines = content.lines();
     let pid = lines.next()?.trim().parse::<u32>().ok()?;
     // postmaster.pid layout: pid, data directory, start time, port, socket dir...
-    let port = lines.nth(2)?.trim().parse::<u16>().ok()?;
-    Some((pid, port))
+    let start_time = lines.nth(1)?.trim().parse::<u64>().ok()?;
+    let port = lines.next()?.trim().parse::<u16>().ok()?;
+    Some(PostmasterIdentity { pid, start_time, port })
 }
 
 fn terminate_and_reap(child: &mut Child) {
@@ -912,10 +980,7 @@ mod tests {
         let mut manager =
             PostgresProcessManager::new(&root, root.join("cluster"), credential).expect("manager");
         let child = long_running_test_child();
-        manager.running = Some(RunningPostgres {
-            child: Some(child),
-            port: 1,
-        });
+        manager.running = Some(RunningPostgres::owned(child, 1));
 
         let error = manager
             .stop(StopReason::ApplicationShutdown)
@@ -943,10 +1008,7 @@ mod tests {
         manager.record_start_failure(ExitCause::SpawnFailed, "postgres.test_failure");
         let attempts_before = manager.restart_budget.attempts_in_window();
         let child = long_running_test_child();
-        manager.running = Some(RunningPostgres {
-            child: Some(child),
-            port: 1,
-        });
+        manager.running = Some(RunningPostgres::owned(child, 1));
 
         let error = manager
             .stop(StopReason::DependencyUnavailable)
@@ -986,10 +1048,7 @@ mod tests {
         manager.snapshot.phase = ProcessPhase::Starting;
         manager.snapshot.health = ProcessHealth::Pending;
         manager.snapshot.operating_system_pid = Some(child.id());
-        manager.running = Some(RunningPostgres {
-            child: Some(child),
-            port: 1,
-        });
+        manager.running = Some(RunningPostgres::owned(child, 1));
         manager
     }
 
@@ -1001,7 +1060,7 @@ mod tests {
         let process_id = manager.snapshot.operating_system_pid;
         let mut probes = 0;
         let result =
-            manager.wait_for_startup(1, Instant::now() + Duration::from_secs(5), |_, _, _| {
+            manager.wait_for_startup(1, Instant::now() + Duration::from_secs(5), |_, _| {
                 probes += 1;
                 if probes == 1 {
                     Err(PostgresRuntimeError::new(
@@ -1148,7 +1207,7 @@ mod tests {
     fn startup_probe_timeout_exhausts_the_total_window_and_reaps_owned_child() {
         let mut manager = starting_test_manager("deadline");
         let error = manager
-            .wait_for_startup(1, Instant::now(), |_, _, _| {
+            .wait_for_startup(1, Instant::now(), |_, _| {
                 Err(PostgresRuntimeError::new(
                     PostgresRuntimeErrorKind::HealthCheckTimedOut,
                 ))
@@ -1167,7 +1226,7 @@ mod tests {
         let mut manager = starting_test_manager("authentication");
         let mut probes = 0;
         let error = manager
-            .wait_for_startup(1, Instant::now() + Duration::from_secs(5), |_, _, _| {
+            .wait_for_startup(1, Instant::now() + Duration::from_secs(5), |_, _| {
                 probes += 1;
                 Ok(PostgresHealth::AuthenticationFailed)
             })
@@ -1181,11 +1240,51 @@ mod tests {
     }
 
     #[test]
+    fn startup_probe_process_exit_after_readiness_enters_restart_budget() {
+        let wait_fixture = OwnedWaitFixture::new();
+        let child = wait_fixture.start_ready_child();
+        let mut manager = starting_test_manager_with_child("exits-during-probe", child);
+        let generation = manager.instance_generation().unwrap();
+        let error = manager
+            .wait_for_startup(1, Instant::now() + Duration::from_secs(5), |manager, _| {
+                let child = manager.running.as_mut().unwrap().child.as_mut().unwrap();
+                child.kill().expect("terminate exact owned fixture child");
+                child.wait().expect("observe fixture exit before SQL returns");
+                // On the old two-command probe a failed SQL command after readiness
+                // was interpreted as authentication failure regardless of its cause.
+                Ok(PostgresHealth::AuthenticationFailed)
+            })
+            .expect_err("exited child is not a healthy startup");
+        assert_eq!(error.kind(), PostgresRuntimeErrorKind::StartupFailed);
+        assert!(manager.running.is_none());
+        assert!(!generation.is_current());
+        assert_eq!(manager.snapshot.phase, ProcessPhase::RestartBackoff);
+        assert_eq!(manager.snapshot.restart_attempts_in_window, 1);
+        assert_eq!(
+            manager.snapshot.last_exit.as_ref().unwrap().diagnostic_code.as_deref(),
+            Some("postgres.process_exited")
+        );
+    }
+
+    #[test]
+    fn health_probe_bounds_the_postgres_handshake_not_only_tcp_connect() {
+        // A reachable endpoint that does not answer the startup packet must
+        // not be considered authenticated or allowed to hold the probe open.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind fixture");
+        let port = listener.local_addr().unwrap().port();
+        let credential = BootstrapCredential::from_secret("a".repeat(64)).expect("credential");
+        let started = Instant::now();
+        let error = probe_health(port, &credential).expect_err("handshake does not complete");
+        assert_eq!(error.kind(), PostgresRuntimeErrorKind::HealthCheckTimedOut);
+        assert!(started.elapsed() < HEALTH_PROBE_TIMEOUT + Duration::from_secs(3));
+    }
+
+    #[test]
     fn startup_probe_io_failure_remains_terminal_for_the_attempt() {
         let mut manager = starting_test_manager("io");
         let mut probes = 0;
         let error = manager
-            .wait_for_startup(1, Instant::now() + Duration::from_secs(5), |_, _, _| {
+            .wait_for_startup(1, Instant::now() + Duration::from_secs(5), |_, _| {
                 probes += 1;
                 Err(PostgresRuntimeError::io(
                     PostgresRuntimeErrorKind::HealthCheckFailed,

@@ -364,7 +364,8 @@ def test_revoked_registered_occurrence_settles_without_submitting_and_leaves_ord
 
 
 @pytest.mark.parametrize("has_claim", [False, True])
-def test_native_service_startup_neither_loses_nor_replays_the_registered_occurrence(state, has_claim):
+@pytest.mark.parametrize("batch_size", [1, 100])
+def test_native_service_startup_neither_loses_nor_replays_the_registered_occurrence(state, has_claim, batch_size):
     ready = [False]
     service = _service(state)
     registered = _create_registered(state, service)
@@ -373,7 +374,7 @@ def test_native_service_startup_neither_loses_nor_replays_the_registered_occurre
     ordinary = state.schedules.create(task(kind=ScheduleKind.ONCE, next_fire_at=utc_now()))
     sink = RecordingSubmitter()
     scheduler = ScheduleEventSource(
-        state.schedules, config=SchedulerConfig(), registered_wakeup_ready=lambda: ready[0],
+        state.schedules, config=SchedulerConfig(due_batch_size=batch_size), registered_wakeup_ready=lambda: ready[0],
         registered_wakeup_is_current=service.registered_wakeup_is_current,
     )
     scheduler._submit, scheduler._get_run, scheduler._startup_reconciled = sink.submit, sink.get_run, True

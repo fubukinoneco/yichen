@@ -1,5 +1,6 @@
 .resource-work-filter {
   display: inline-flex;
+  box-sizing: border-box;
   align-items: center;
   gap: 7px;
   inline-size: min(100%, 16rem);
@@ -21,7 +22,9 @@
 .resource-work-filter > input {
   inline-size: 100%;
   min-inline-size: 0;
-  min-block-size: 30px;
+  min-block-size: calc(var(--ui-field-height) - 2px);
+  font: inherit;
+  font-size: var(--ui-label-size);
   padding: 0;
   border: 0;
   background: transparent;
@@ -38,12 +41,13 @@
   gap: 5px 10px;
   min-block-size: 43px;
   padding-block: 5px;
+  font-size: var(--ui-label-size);
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
 .resource-work-pager__range {
-  flex: 1 1 9.5rem;
+  flex: 1 1 8rem;
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
@@ -54,7 +58,8 @@
   gap: 5px;
 }
 .resource-work-pager :is(button, select) {
-  min-block-size: 31px;
+  min-block-size: var(--ui-field-height);
+  font: inherit;
   padding: 3px 7px;
   border: 1px solid var(--color-border-control);
   border-radius: var(--radius-control);
@@ -64,7 +69,7 @@
 .resource-work-pager button {
   display: inline-grid;
   place-items: center;
-  inline-size: 32px;
+  inline-size: var(--ui-field-height);
   padding: 0;
 }
 .resource-work-pager :is(button, select):focus-visible {

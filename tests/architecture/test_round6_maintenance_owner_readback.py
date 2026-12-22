@@ -17,6 +17,7 @@ AUTH_PATH = "apps/yichen-maintenance/src/updates/github.rs"
 AUTH_ORIGINAL_SELECTOR = "rust:items:fn.access_token,fn.authorize,fn.reference,fn.refresh_once,fn.store_tokens,fn.token_response,struct.Tokens"
 AUTH_REVIEWED_SELECTOR = "rust:items:fn.access_token,fn.authorize,fn.authorize_with_code,fn.reference,fn.refresh_once,fn.store_tokens,fn.token_response,struct.Tokens"
 AUTH_ORIGINAL_SHA256 = "56eb762faad2dcb7aa27cbd0de6d15b28eaada112782e131238e460f3b0bb202"
+AUTH_Q1_A25_SHA256 = "3306369480f87207aa1150be22d2a8a1f1473333f6c4f754bc79cf0bf20a6a16"
 
 def catalog_sources():
     document = json.loads(CHECKER.PERSISTENT_CATALOG_PATH.read_text(encoding="utf-8"))
@@ -39,6 +40,29 @@ def only_sequence(tokens, sequence):
     return matches[0]
 
 
+def reverse_session_fences(body):
+    # Reverse only the reviewed network selection, session fences and
+    # interruptible wait. Preserve the actual writer and token/marker order.
+    def replace(current, previous):
+        sequence = CHECKER._rust_tokens(current)
+        index = only_sequence(body, sequence)
+        body[index:index + len(sequence)] = CHECKER._rust_tokens(previous)
+
+    replace("let client = release_client(context)?;", "let client = download::client()?;")
+    replace("ensure_current()?; let device = post", "let device = post")
+    replace("""let deadline = Instant::now() + Duration::from_secs(expiry);
+            ensure_current()?; show_code(user_code)?;""",
+            "show_code(user_code); let deadline = Instant::now() + Duration::from_secs(expiry);")
+    replace("wait_for_poll(deadline, interval, &ensure_current)?;", """
+            let delay = Duration::from_secs(interval);
+            if Instant::now() + delay >= deadline { return Err("maintenance.github.authorization_expired".into()); }
+            std::thread::sleep(delay);""")
+    replace("""return finish_device_authorization(&ensure_current,
+            || verify_scope(&client, &config, &tokens.access_token), || {""",
+            "verify_scope(&client, &config, &tokens.access_token)?;")
+    replace("Ok(()) });", "return Ok(());")
+
+
 def test_authorization_display_refactor_recovers_the_exact_original_binding(tmp_path):
     tokens = CHECKER._production_rust_tokens((ROOT / AUTH_PATH).read_text(encoding="utf-8"))
     start, opening, end = function_range(tokens, "authorize")
@@ -48,12 +72,18 @@ def test_authorization_display_refactor_recovers_the_exact_original_binding(tmp_
     assert notices.count("println") == 2
     writer_start, writer_opening, writer_end = function_range(tokens, "authorize_with_code")
     body = tokens[writer_opening:writer_end]
+    reverse_session_fences(body)
+    writer_signature = CHECKER._rust_tokens(
+        "fn authorize_with_code(context: &ManagedContext, show_code: impl FnOnce(&str)) -> MaintenanceResult<()> ")
+    tokens[writer_start:writer_end] = writer_signature + body
+    before_session = tmp_path / "github-before-session-fences.rs"
+    before_session.write_text(" ".join(tokens), encoding="utf-8")
+    assert CHECKER.source_snapshot(before_session, AUTH_REVIEWED_SELECTOR) == {"sha256": AUTH_Q1_A25_SHA256}
     call = ["show_code", "(", "user_code", ")", ";"]
     at = only_sequence(body, call)
     body[at:at + len(call)] = notices
     original_signature = CHECKER._rust_tokens("pub fn authorize(context: &ManagedContext) -> MaintenanceResult<()> ")
-    tokens[writer_start:writer_end] = original_signature + body
-    del tokens[start:end]
+    tokens[start:end] = original_signature + body
     recovered = tmp_path / "github-before-display-callback.rs"
     recovered.write_text(" ".join(tokens), encoding="utf-8")
     assert CHECKER.source_snapshot(recovered, AUTH_ORIGINAL_SELECTOR) == {"sha256": AUTH_ORIGINAL_SHA256}
@@ -67,11 +97,44 @@ def test_authorization_binding_covers_the_actual_writer_and_not_only_the_display
     assert CHECKER.source_snapshot(ROOT / source["path"], source["selector"]) == {"sha256": source["sha256"]}
 
 
+def reverse_detached_model_layout(source):
+    # Q1/A25 added the model-bank layout after the handle extraction under review.
+    # Keep the browser runtime and the reader itself in the historical projection.
+    source = source.replace("RELEASE_MANIFEST, ReleaseFile};", "RELEASE_MANIFEST, unadmitted_tool_local_path};")
+    source = source.replace("MaintenanceResult, builtin_models, tree", "MaintenanceResult, tree")
+    source = source.replace("        || path == builtin_models::CATALOG\n", "")
+    begin = source.index("    reject_install_input_data(root, false)")
+    end = source.index("    for entry in std::fs::read_dir(root)", begin)
+    source = source[:begin] + "    tree::reject_resource_payload(root)?;\n" + source[end:]
+    begin = source.index("    validate_layout_with_models(release, inventory, previous")
+    end = source.index("    if previous { release.validate_previous_package()?", begin)
+    source = source[:begin] + source[end:]
+    begin = source.index("    release.validate_program_directories(")
+    end = source.index("    let expected = release.program_files", begin)
+    source = source[:begin] + """    if release.maintenance.as_ref().is_some_and(|support| support.schema_version == 3)
+        && inventory.directories.iter().any(|path| unadmitted_tool_local_path(path)) {
+        return Err("maintenance.unadmitted_tool_local_state".into());
+    }
+""" + source[end:]
+    source = source.replace(".chain(models)", "").replace(".filter(|file| !optional(&file.path))", "")
+    source = source.replace(".iter()\n        .map(|file| (file.path.to_lowercase(), file.size_bytes))",
+                            ".iter().map(|file| (file.path.to_lowercase(), file.size_bytes))")
+    begin = source.index("    validate_layout_with_models(release, &tree::program_shape")
+    end = source.index('    crate::installer_upgrade::progress::activity("counting");', begin)
+    source = source[:begin] + source[end:]
+    return source.replace(
+        "validate_layout_with_models(release, &tree::installed_program_inventory(root, installation, true)?, true, &[], detach_legacy_models)?;",
+        "validate_layout(release, &tree::program_shape(root, true)?, true)?;",
+    )
+
+
 def test_fast_program_handle_extraction_recovers_exact_r6a01_reader(tmp_path):
     entry = catalog_sources()["s0343"]
     path = ROOT / entry["path"]
     source = path.read_text(encoding="utf-8")
     assert CHECKER.source_snapshot(path, entry["selector"]) == {"sha256": entry["sha256"]}
+    assert entry["sha256"] == "a6df68808765575d3d39fa35482c9db32405ce69ced7d43e37c0e33a99116757"
+    source = reverse_detached_model_layout(source)
     verify = source.index("pub(crate) fn verify_member(")
     bind = source.index("pub(crate) fn bind_member(", verify)
     body = source.index(" {\n", bind)

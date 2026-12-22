@@ -90,9 +90,92 @@ def test_finished_scratch_requires_closed_job_and_never_erases_a_retained_marker
     assert not wa.candidates(tmp_path, policy(), later, [])
     receipt.write_text(json.dumps({**record, "job_closed":True}))
     target, = wa.candidates(tmp_path, policy(), later, [])
+    assert target.size is None and "retained marker" in target.keep_reason
     with pytest.raises(ValueError, match="retained"):
         wa.remove(tmp_path, target)
     assert receipt.exists() and (scratch / "data").exists()
+
+
+def test_finished_scratch_counts_only_observed_bytes_and_rebinds_the_job(tmp_path):
+    run = tmp_path / wa.RUNS / ("7" * 32)
+    scratch = run / "scratch"
+    (scratch / "sub").mkdir(parents=True)
+    payload = scratch / "sub" / "generated"
+    payload.write_bytes(b"job-output")
+    receipt = run / "result.json"
+    record = {"schema": 1, "run": run.name, "exit": 0, "job_closed": True}
+    future = time.time() + 5 * wa.DAY
+    for invalid in ([], {**record, "schema": True}, {**record, "run": "3" * 32}, {**record, "exit": False}):
+        receipt.write_text(json.dumps(invalid))
+        assert not wa.candidates(tmp_path, policy(), future, [])
+    receipt.write_text(json.dumps(record))
+    target, = wa.candidates(tmp_path, policy(), future, [])
+    assert target.size == len(b"job-output") and not target.keep_reason
+    payload.write_bytes(b"longer-job-output")
+    with pytest.raises(ValueError, match="contents changed"):
+        wa.remove(tmp_path, target)
+    target, = wa.candidates(tmp_path, policy(), future, [])
+    receipt.write_text(json.dumps({**record, "job_closed": False}))
+    with pytest.raises(ValueError, match="job receipt changed"):
+        wa.remove(tmp_path, target)
+    receipt.write_text(json.dumps({**record, "exit": 1}))
+    failed, = wa.candidates(tmp_path, policy(), future, [])
+    with pytest.raises(ValueError, match="failed job"):
+        wa.remove(tmp_path, failed)
+    assert payload.exists()
+    receipt.write_text(json.dumps(record))
+    os.link(payload, tmp_path / "retained-copy")
+    linked, = wa.candidates(tmp_path, policy(), future, [])
+    assert linked.size is None and "hard-linked" in linked.keep_reason
+    assert payload.exists()
+
+
+def test_same_size_scratch_substitution_and_later_preservation_stop_cleanup(tmp_path, purge_workspace):
+    _, source = purge_workspace
+    rules = json.loads(source.read_bytes())
+    run = tmp_path / wa.RUNS / ("5" * 32)
+    payload = purge_fixture(tmp_path, (run / "scratch/sub/temp").relative_to(tmp_path))
+    receipt = {"schema": 1, "run": run.name, "exit": 0, "job_closed": True}
+    (run / "result.json").write_text(json.dumps(receipt))
+    future = time.time() + 5 * wa.DAY
+    original, = wa.candidates(tmp_path, rules, future, [])
+    replacement = purge_fixture(tmp_path, "replacement")
+    stamp = payload.stat().st_mtime_ns
+    os.utime(replacement, ns=(stamp, stamp))
+    replacement.replace(payload)
+    with pytest.raises(ValueError, match="contents changed"):
+        wa.remove(tmp_path, original)
+    rules["zones"]["C"].append(payload.relative_to(tmp_path).as_posix())
+    held, = wa.candidates(tmp_path, rules, future, [])
+    assert held.size is None and "protected Zone C" in held.keep_reason
+    with pytest.raises(ValueError, match="protected Zone C"):
+        wa.remove(tmp_path, held)
+    assert payload.exists()
+
+
+def test_clean_summary_excludes_blocked_and_tracked_bytes(tmp_path, purge_workspace, monkeypatch, capsys):
+    cli, _ = purge_workspace
+    tracked = f"{wa.RUNS}/{'b' * 32}/scratch/generated"
+    for name in ("a", "b", "c"):
+        run = tmp_path / wa.RUNS / (name * 32)
+        entry = purge_fixture(tmp_path, (run / "scratch/generated").relative_to(tmp_path))
+        record = {"schema": 1, "run": run.name, "exit": int(name == "c"), "job_closed": True}
+        receipt = run / "result.json"
+        receipt.write_text(json.dumps(record))
+        for path in (entry.parent, receipt):
+            os.utime(path, (1_500_000_000, 1_500_000_000))
+    monkeypatch.setattr(wa.subprocess, "check_output", lambda *a, **k: tracked.encode() + b"\0")
+    assert cli("clean") == 0
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["state"] for r in rows[:-1]] == ["eligible", "tracked/keep", "blocked/keep"]
+    assert rows[-1]["eligible_logical_bytes"] == 4096 and rows[-1]["deleted_items"] == 0
+    assert len(list((tmp_path / wa.RUNS).glob("*/scratch/generated"))) == 3
+    assert cli("clean", "--apply") == 0
+    applied = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["state"] for r in applied[:-1]] == ["deleted", "tracked/keep", "blocked/keep"]
+    assert applied[-1]["deleted_items"] == 1 and applied[-1]["eligible_logical_bytes"] == 4096
+    assert len(list((tmp_path / wa.RUNS).glob("*/scratch/generated"))) == 2
+    assert len(list((tmp_path / wa.RUNS).glob("*/result.json"))) == 3
 
 
 def test_cleanup_rejects_escaped_and_substituted_paths(tmp_path):
@@ -111,7 +194,12 @@ def test_inventory_lists_root_files_and_local_cache_but_never_offers_them_for_de
     (tmp_path / "loose.log").write_bytes(b"abc")
     (tmp_path / ".cache/npm").mkdir(parents=True)
     (tmp_path / "node_modules").mkdir()
-    rows = {r["path"]: r for r in wa.catalog(tmp_path, policy(), True) if "path" in r}
+    (tmp_path / ".codex-test").mkdir()
+    (tmp_path / ".codex-test/old-output").write_bytes(b"legacy")
+    entries = [r for r in wa.catalog(tmp_path, policy(), True) if "path" in r]
+    rows = {r["path"]: r for r in entries}
+    assert len(rows) == len(entries)
+    assert rows[".codex-test"]["state"] == "legacy-review" and rows[".codex-test"]["logical_bytes"] == 6
     assert rows["loose.log"] == {"path": "loose.log", "state": "root-file/keep", "logical_bytes": 3}
     assert rows[".cache/npm"]["state"] == "review/keep"
     assert rows["node_modules"]["state"] == "tool-dependencies/keep"
@@ -279,6 +367,38 @@ def purge_fixture(root, name):
     return path
 
 
+def test_catalog_separates_work_slots_from_protected_or_unattributed_footprints(tmp_path, purge_workspace, capsys):
+    cli, source = purge_workspace
+    assert cli("slot", "ordinary", "--owner", "desktop", "--purpose", "non-public fixture name") == 0
+    capsys.readouterr()
+    root = tmp_path / ".work"
+    purge_fixture(tmp_path, ".work/ordinary/output.bin")
+    purge_fixture(tmp_path, ".work/no-marker/blob")
+    purge_fixture(tmp_path, ".work/ugproof-0123456789ab/i/.yu/retained")
+    purge_fixture(tmp_path, ".work/j07/preserved")
+    purge_fixture(tmp_path, ".work/partial/record")
+    purge_fixture(tmp_path, ".work/wrong/" + wa.SLOT_MARKER)
+    purge_fixture(tmp_path, "work/other/sample")
+    ledger = ".validation/new-round/windows-test-closeout.json"
+    purge_fixture(tmp_path, ledger)
+    rules = json.loads(source.read_bytes())
+    rules["zones"]["C"].append(".work/partial/record")
+    rows = {r["path"]: r for r in wa.catalog(tmp_path, rules, True) if "path" in r}
+    marked = rows[".work/ordinary"]
+    assert marked["state"] == "marked-slot/review" and marked["zone"] == "D"
+    assert marked["logical_bytes"] == 4096 + (root / "ordinary" / wa.SLOT_MARKER).stat().st_size
+    assert rows[".work/ugproof-0123456789ab"]["zone"] == "C" and rows[".work/j07"]["state"] == "pinned/keep"
+    assert rows[".work/no-marker"]["state"] == "unmarked/keep"
+    assert rows[".work/wrong"]["state"] == "invalid-slot/keep"
+    assert rows[".work/partial"]["state"] == "mixed-protected/keep"
+    assert rows["work/other"]["state"] == "review/keep"
+    assert "non-public fixture name" not in json.dumps(rows)
+    assert not wa.candidates(tmp_path, rules, time.time(), [])
+    compact = list(wa.compact_catalog(rows.values()))
+    assert any(row.get("scope") == ".work" for row in compact)
+    assert any(row.get("registration") == ledger and row["closeout"] == "registered/review" for row in compact)
+
+
 def test_purge_default_measures_all_four_scopes_without_writing(tmp_path, purge_workspace, capsys):
     cli, _ = purge_workspace
     assert cli("slot", "sample", "--owner", "desktop", "--purpose", "test fixture") == 0
@@ -308,6 +428,66 @@ def test_slot_rejects_unsafe_names_without_creating_root(tmp_path, purge_workspa
     cli, _ = purge_workspace
     assert cli("slot", name) == 1
     assert not (tmp_path / ".work").exists()
+
+
+def test_old_upgrade_and_mixed_evidence_are_not_disposable_even_if_marked(tmp_path, purge_workspace, capsys):
+    cli, _ = purge_workspace
+    names = ("u24-e6ce283d", "u24-01a282a4", "u24-0f14ea62", "u25local", "u25net",
+             "qa023-delta-proof-w23t03", "qa023-desktop-1202", "note-conversion-20261207", "ugproof-123456789abc",
+             "j07", "content-index-review-qa", "resource-index-review-book-20261208", "qa023-integrate-1204f",
+             "resource-shell-content-receipt", "resource-shell-" + "a" * 32)
+    for name in names:
+        marker = purge_fixture(tmp_path, f".work/{name}/{wa.SLOT_MARKER}")
+        marker.write_text(json.dumps({"schema": 1, "slot": name, "owner": "desktop",
+                                      "purpose": "old test", "created_at_utc": "2026-12-01"}))
+    assert cli("purge", "--slots") == 0
+    output = capsys.readouterr().out
+    assert "Targets: 0" in output and output.count("overlaps protected Zone C") == len(names)
+    assert cli("purge", "--slot-name", names[0], "--apply") == 1
+    assert cli("purge", "--slot-name", names[-1], "--apply") == 1
+    assert all((tmp_path / ".work" / name / wa.SLOT_MARKER).exists() for name in names)
+
+
+def test_named_slots_are_exact_and_do_not_implicitly_add_other_scopes(tmp_path, purge_workspace, capsys):
+    cli, _ = purge_workspace
+    for name in ("sample", "sample-next", "second"):
+        assert cli("slot", name) == 0
+    retained = [purge_fixture(tmp_path, path) for path in
+                (".work/sample-next/payload", "target/debug/cache", "var/test/old")]
+    capsys.readouterr()
+    args = ("purge", "--slot-name", "sample", "--slot-name", "second")
+    assert cli(*args) == 0
+    preview = capsys.readouterr().out
+    assert "Targets: 2" in preview and "sample-next" not in preview
+    assert (tmp_path / ".work/sample").is_dir()
+    assert cli(*args, "--apply") == 0
+    assert not any((tmp_path / ".work" / name).exists() for name in ("sample", "second"))
+    assert all(path.is_file() for path in retained)
+
+
+@pytest.mark.parametrize("extra", [("--slot-name", name) for name in
+                         ("", "missing", "*", "sample", "SamPle", "../outside", "NUL.log", "bad.")]
+                         + [(flag,) for flag in ("--all-disposable", "--slots", "--managed-scratch", "--debug-target")])
+def test_invalid_named_slot_set_stops_before_deletion(tmp_path, purge_workspace, extra):
+    cli, _ = purge_workspace
+    assert cli("slot", "sample") == 0
+    payload = purge_fixture(tmp_path, ".work/sample/payload")
+    assert cli("purge", "--slot-name", "sample", *extra, "--apply") == 1
+    assert payload.exists()
+
+
+def test_named_slots_detect_changed_ownership_and_stop(tmp_path, purge_workspace, monkeypatch):
+    cli, _ = purge_workspace
+    assert cli("slot", "first") == cli("slot", "next") == 0
+    original = wa.purge_size
+    def change_marker(path, check_directory):
+        measured = original(path, check_directory)
+        marker = path / wa.SLOT_MARKER
+        marker.write_text(json.dumps({**json.loads(marker.read_bytes()), "owner": "another run"}))
+        return measured
+    monkeypatch.setattr(wa, "purge_size", change_marker)
+    assert cli("purge", "--slot-name", "first", "--slot-name", "next", "--apply") == 1
+    assert all((tmp_path / ".work" / name / wa.SLOT_MARKER).exists() for name in ("first", "next"))
 
 
 def test_purge_apply_respects_ownership_and_preserves_evidence(tmp_path, purge_workspace, capsys):
@@ -396,6 +576,48 @@ def test_purge_minimum_age_uses_job_receipt_and_keeps_tracked_content(tmp_path, 
     subprocess.run(["git", "add", "--", scratch.relative_to(tmp_path).as_posix()], cwd=tmp_path, check=True)
     assert cli("purge", "--managed-scratch", "--min-age-hours", "1", "--apply") == 0
     assert scratch.exists() and "tracked path" in capsys.readouterr().out
+
+
+def test_closed_failure_and_conflicting_receipts_cannot_be_purged(tmp_path, purge_workspace, capsys):
+    cli, _ = purge_workspace
+    retained = []
+    for key, status in (("a", "failed"), ("b", "incomplete"), ("c", "wrong_id"), ("d", "duplicate")):
+        run_id = key * 32
+        payload = purge_fixture(tmp_path, f"{wa.RUNS}/{run_id}/scratch/output")
+        retained.append(payload)
+        receipt = payload.parents[1] / "result.json"
+        record = {"schema": 1, "run": run_id, "job_closed": True, "exit": 1 if status == "failed" else 0}
+        if status == "wrong_id":
+            record["run"] = "0" * 32
+        if status == "incomplete":
+            record.pop("exit")
+        raw = json.dumps(record)
+        if status == "duplicate":
+            raw = '{"exit":1,' + raw[1:]
+        receipt.write_text(raw)
+    assert cli("purge", "--managed-scratch", "--apply") == 0
+    output = capsys.readouterr().out
+    assert "failed job requires review" in output and output.count("invalid managed job receipt") == 2
+    assert "invalid ownership record" in output and all(path.exists() for path in retained)
+
+
+def test_ownership_marker_hardlink_is_not_read_or_treated_as_clearance(tmp_path, purge_workspace, monkeypatch):
+    cli, source = purge_workspace
+    assert cli("slot", "sample") == 0
+    marker = tmp_path / ".work/sample" / wa.SLOT_MARKER
+    os.link(marker, tmp_path / "another-owner")
+    policy_doc = json.loads(source.read_bytes())
+    original = Path.open
+
+    def deny_marker(path, *args, **kwargs):
+        assert path != marker
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny_marker)
+    rows = {row["path"]: row for row in wa.catalog(tmp_path, policy_doc, False) if "path" in row}
+    assert rows[".work/sample"]["state"] == "invalid-slot/keep"
+    assert cli("purge", "--slot-name", "sample", "--apply") == 1
+    assert marker.is_file()
 
 
 @pytest.mark.parametrize("location", ["ancestor", "target", "inside"])

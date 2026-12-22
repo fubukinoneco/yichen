@@ -9,18 +9,18 @@ export function modelConnectionTestLabel(
     return `连接成功 · ${result.operation ?? ""} · ${result.elapsed_ms} ms`;
   }
   const labels: Record<string, string> = {
-    image_sample_required: "缺少测试图片，尚未测试视觉输入",
+    image_sample_required: "缺少测试图片，尚未测试图像理解",
     audio_sample_required: "缺少测试音频，尚未测试语音识别",
     bounded_local_test_unavailable: "本地模型缺少有界连接测试接口",
     operation_unsupported: "当前适配器尚无此类型的安全连接测试",
     credential_missing: "尚未配置密钥",
-    model_not_found: "模型不存在，请重新载入",
-    channel_unavailable: "渠道配置尚不可用",
+    model_not_found: "模型不存在，请重新读取连接设置",
+    channel_unavailable: "当前无法使用此连接配置",
     response_invalid: "响应不完整，连接未通过",
     test_in_flight: "已有连接测试正在执行",
     test_timeout: "连接测试超时",
   };
-  return labels[result.code] ?? "连接测试失败，请核对渠道配置";
+  return labels[result.code] ?? "连接测试未通过，请核对连接配置";
 }
 
 export function ModelConnectionTestButton({
@@ -96,7 +96,7 @@ export function ModelConnectionTestButton({
         aria-busy={busy}
         aria-label={`测试模型 ${modelId} 连接`}
         title={
-          disabled ? "请先保存渠道配置" : "测试已保存模型的连接（可能产生费用）"
+          disabled ? "请先保存连接配置" : "测试已保存模型的连接（可能产生费用）"
         }
         data-tooltip="测试连接"
       >

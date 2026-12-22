@@ -58,7 +58,7 @@ export { ProviderChannelEditSession } from "./llm-workbench/provider-session.js"
 export { SearchSection } from "./llm-workbench/search.js";
 
 const SETTINGS_SECTIONS = [
-  { id: "models", label: "默认模型设置", icon: SlidersHorizontal },
+  { id: "models", label: "工作台默认模型", icon: SlidersHorizontal },
   { id: "execution", label: "运行与并发", icon: Settings2, tone: "blue" },
   { id: "agents", label: "智能体", icon: Bot, tone: "violet" },
   { id: "permissions", label: "权限与审批", icon: ShieldCheck, tone: "amber" },
@@ -367,7 +367,7 @@ export function LlmWorkbenchSettingsPanel({
     { name: "语音设置", dirty: voiceRoles?.dirty === true, ready: voiceRoles?.canSave === true, save: voiceRoles?.save },
     { name: "OCR 模型", dirty: ocr.modelDirty, ready: ocr.canSaveModel, save: ocr.saveModel },
     { name: "OCR 开关", dirty: ocr.enabledDirty, ready: ocr.canSaveEnabled, save: ocr.saveEnabled, requires: "OCR 模型" },
-    { name: "主搜索渠道", dirty: search.dirty, ready: search.canSave && !refreshingChannels, save: search.save },
+    { name: "主搜索服务", dirty: search.dirty, ready: search.canSave && !refreshingChannels, save: search.save },
   ];
   const pendingSteps = modelSteps.filter((step) => step.dirty);
   const modelsCanSave = pendingSteps.some((step) => step.ready && !pendingSteps.some((other) => other.name === step.requires && !other.ready));
@@ -471,7 +471,7 @@ export function LlmWorkbenchSettingsPanel({
         {saveSection === null ? null : (
           <SettingsSaveStatus message={sectionDirty(saveSection) ? "修改尚未保存" : "没有待保存的修改"}>
             {sectionDirty(saveSection) ? (
-              <button type="button" className="settings-button" disabled={saving} onClick={() => discard(saveSection)}>放弃修改</button>
+              <button type="button" className="settings-button" disabled={saving} onClick={() => discard(saveSection)}>放弃本页修改</button>
             ) : null}
             <button type="button" className="settings-button" aria-busy={saving}
               disabled={!sectionDirty(saveSection) || saving || (saveSection === "execution" && !validExecutionCapacity(draft))}

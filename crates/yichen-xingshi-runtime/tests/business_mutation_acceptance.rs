@@ -13,7 +13,7 @@ use yichen_runtime::StopReason;
 use yichen_xingshi_runtime::{
     BusinessMutationRequest, PostgresXingshiFormalStore, RuntimeBusinessGetRequest,
     RuntimeBusinessQueryRequest, STRANGER_GROUP_ID, XingshiFormalErrorKind,
-    xingshi_formal_migration_set,
+    XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION, xingshi_formal_migration_set,
 };
 
 static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -87,9 +87,9 @@ fn business_mutation_acceptance_proves_idempotency_cas_formal_isolation_and_back
     let current = xingshi_formal_migration_set().expect("formal migrations");
     let v2 = MigrationSet::new(current.module().clone(), current.migrations()[..2].to_vec()).expect("v2 migrations");
     catalog.apply_migrations(&target, &v2).expect("fresh v1 through v2");
-    let upgraded = catalog.apply_migrations(&target, &current).expect("upgrade v2 through v6 without changing v1/v2 checksums");
+    let upgraded = catalog.apply_migrations(&target, &current).expect("upgrade v2 without changing v1/v2 checksums");
     assert_eq!(upgraded.previous_version, 2);
-    assert_eq!(upgraded.applied_versions, vec![3, 4, 5, 6]);
+    assert_eq!(upgraded.applied_versions, (3..=XINGSHI_FORMAL_DATABASE_MIGRATION_VERSION).collect::<Vec<_>>());
 
     let store = PostgresXingshiFormalStore::new(catalog.connect(&target).expect("store"));
     let mut inspect = catalog.connect(&target).expect("inspect");

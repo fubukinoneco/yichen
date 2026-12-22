@@ -24,6 +24,23 @@ pub struct NativeOwnedStaging {
     birth: i64,
 }
 impl NativePrivateDirectory {
+    pub fn open_private_child_directory(&self, name: &OsStr) -> Result<Self, NativeError> {
+        self.control_security()?;
+        let child = self.0.metadata(name)?;
+        self.0.open_private_directory(name, child.identity)
+    }
+
+    /// Cold recovery reads data under the same local owner ACL, without
+    /// reopening a staged file for data writes or DELETE.
+    pub fn open_local_recovery_file(&self, name: &OsStr) -> Result<NativeFile, NativeError> {
+        if self.control_security()? != super::NativePrivateControlSecurity::LocalOwnerOnly {
+            return Err(NativeError::AccessDenied);
+        }
+        let file = self.0.open_file(name, false)?;
+        self.0.verify_application_control(&file.file)?;
+        Ok(file)
+    }
+
     /// Qualify an already-held private staging file. This never grants DELETE
     /// access, reopens its data handle, or follows a recovered filesystem path.
     pub fn qualify_live_owned_staging(&self, name: &OsStr, file: &NativeFile,

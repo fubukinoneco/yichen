@@ -34,8 +34,8 @@ export { reasons as documentCapabilityReasonLabels };
 
 export function OriginalDocumentView({ session, presentation, label, onError }: OriginalDocumentViewProps) {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const [loaded, setLoaded] = useState<{ owner: OriginalDocumentSession; revision: number; reader: DocumentReaderSession } | null>(null);
-  const [readError, setReadError] = useState(false);
+  const [load, setLoad] = useState<{ owner: OriginalDocumentSession; revision: number; retry: number; reader: DocumentReaderSession | null } | null>(null);
+  const [retry, setRetry] = useState(0);
   const frame = useRef<HTMLIFrameElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<DocumentReaderAnchor | null>(() => session.getViewState().anchor);
@@ -45,7 +45,8 @@ export function OriginalDocumentView({ session, presentation, label, onError }: 
   const sourceEditing = snapshot.sourceText !== null && (presentation !== "read" || snapshot.format === "plain_text");
   const office = snapshot.officeSession;
   const needsReader = !sourceEditing && office === null && snapshot.capabilities.actions.read.enabled;
-  const reader = loaded?.owner === session && loaded.revision === snapshot.revision ? loaded.reader : null;
+  const currentLoad = load?.owner === session && load.revision === snapshot.revision && load.retry === retry ? load : null;
+  const reader = currentLoad?.reader ?? null;
 
   useLayoutEffect(() => {
     const state = session.getViewState();
@@ -59,14 +60,13 @@ export function OriginalDocumentView({ session, presentation, label, onError }: 
 
   useEffect(() => {
     let active = true;
-    setReadError(false);
     if (needsReader) void session.getReader().then((nextReader) => {
-      if (active) setLoaded({ owner: session, revision: snapshot.revision, reader: nextReader });
-    }, (cause: unknown) => {
-      if (active) { setReadError(true); errorCallback.current?.(cause); }
+      if (active) setLoad({ owner: session, revision: snapshot.revision, retry, reader: nextReader });
+    }, () => {
+      if (active) setLoad({ owner: session, revision: snapshot.revision, retry, reader: null });
     });
     return () => { active = false; };
-  }, [session, snapshot.revision, needsReader]);
+  }, [session, snapshot.revision, needsReader, retry]);
 
   useLayoutEffect(() => {
     if (reader !== null && viewport.current !== null) {
@@ -107,7 +107,10 @@ export function OriginalDocumentView({ session, presentation, label, onError }: 
         onValidationError={() => errorCallback.current?.(new Error("document.source_validation_failed"))} />
     </div>;
   }
-  if (readError) return <div className="original-document-view original-document-view--unavailable" role="alert">文件读取失败；原文件未更改。</div>;
+  if (currentLoad && reader === null) return <div className="original-document-view original-document-view--unavailable" role="alert">
+    <p>文件读取失败；原文件未更改。</p>
+    <button type="button" className="command-button" onClick={() => setRetry(value => value + 1)}>重新读取文件</button>
+  </div>;
   if (reader === null) return <div className="original-document-view" role="status" aria-busy="true">正在读取文件…</div>;
   const info = reader.snapshot();
   const initialAnchor: DocumentReaderAnchor = info.outline[0]?.anchor ?? { version: 1, kind: info.format === "pdf" ? "page" : "section", index: 0 };
@@ -119,8 +122,8 @@ export function OriginalDocumentView({ session, presentation, label, onError }: 
   };
   return <div className="original-document-view original-document-view--reader">
     <div ref={viewport} className="original-document-view__reader-scroll" onScroll={(event) => session.updateViewState({ scrollTop: event.currentTarget.scrollTop, scrollLeft: event.currentTarget.scrollLeft })}>
-      <DocumentReaderPageRenderer session={reader} anchor={anchor} zoom={1} renderRevision={snapshot.revision} label={title}
-        onError={(cause) => { setReadError(true); errorCallback.current?.(cause); }} />
+      <OriginalReaderPage key={`${anchor.version}:${anchor.kind}:${anchor.index}:${snapshot.revision}`} reader={reader} anchor={anchor}
+        revision={snapshot.revision} label={title} />
     </div>
     {info.pageCount > 1 && <nav className="original-document-view__navigation" aria-label="文档位置">
       <button type="button" title="上一页或章节" aria-label="上一页或章节" disabled={anchor.index === 0} onClick={() => navigate(anchor.index - 1)}><ChevronLeft size={16} /></button>
@@ -133,4 +136,16 @@ export function OriginalDocumentView({ session, presentation, label, onError }: 
       </select>}
     </nav>}
   </div>;
+}
+
+function OriginalReaderPage({reader, anchor, revision, label}: {
+  reader: DocumentReaderSession; anchor: DocumentReaderAnchor; revision: number; label: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <div role="alert">
+    <p>第 {anchor.index + 1} 页或章节无法显示。</p>
+    <button type="button" className="command-button" onClick={() => setFailed(false)}>重试当前页</button>
+  </div>;
+  return <DocumentReaderPageRenderer session={reader} anchor={anchor} zoom={1} renderRevision={revision} label={label}
+    onError={() => setFailed(true)} />;
 }

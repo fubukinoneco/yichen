@@ -1076,63 +1076,145 @@ function RemoteForumWorkspaceSession({
         </section>
       ) : null}
 
-      <label className="remote-forum__board-select">
-        <span>版块</span>
-        <select
-          value={boardId}
-          disabled={loading || boards.length === 0}
-          onChange={(event) => {
-            setBoardId(event.currentTarget.value);
-            invalidateMutationLease();
+      <fieldset className="remote-forum__filters">
+        <legend className="visually-hidden">主题筛选</legend>
+        <label className="remote-forum__board-select">
+          <span>版块</span>
+          <select
+            value={boardId}
+            disabled={loading || boards.length === 0}
+            onChange={(event) => {
+              setBoardId(event.currentTarget.value);
+              invalidateMutationLease();
+            }}
+          >
+            {boards.map((board) => (
+              <option key={board.board_id} value={board.board_id}>
+                {board.display_name}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="remote-forum__sort">
+          <span>排序</span>
+          <select
+            value={sortMode}
+            onChange={(event) =>
+              setSortMode(event.currentTarget.value as typeof sortMode)
+            }
+          >
+            <option value="recent">最近回复</option>
+            <option value="replies">回复最多</option>
+            <option value="oldest">最早发布</option>
+          </select>
+        </label>
+
+        <label className="remote-forum__search">
+          <Search size={16} aria-hidden="true" />
+          <span className="visually-hidden">搜索主题</span>
+          <input
+            type="search"
+            value={search}
+            placeholder="搜索主题"
+            onChange={(event) => setSearch(event.currentTarget.value)}
+          />
+          {search.length === 0 ? null : (
+            <button
+              {...effectAttributes("press_feedback")}
+              type="button"
+              aria-label="清除搜索"
+              title="清除搜索"
+              onClick={() => setSearch("")}
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          )}
+        </label>
+        <p className="remote-forum__loaded-scope">
+          搜索与排序仅作用于当前已加载的 {threads.length}{" "}
+          个主题；加载更多后会自动纳入。
+        </p>
+      </fieldset>
+
+      {composerOpen ? (
+        <form
+          className="remote-forum__composer"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitThread();
           }}
         >
-          {boards.map((board) => (
-            <option key={board.board_id} value={board.board_id}>
-              {board.display_name}
-            </option>
-          ))}
-        </select>
-      </label>
-
-      <label className="remote-forum__sort">
-        <span>排序</span>
-        <select
-          value={sortMode}
-          onChange={(event) =>
-            setSortMode(event.currentTarget.value as typeof sortMode)
-          }
-        >
-          <option value="recent">最近回复</option>
-          <option value="replies">回复最多</option>
-          <option value="oldest">最早发布</option>
-        </select>
-      </label>
-
-      <label className="remote-forum__search">
-        <Search size={16} aria-hidden="true" />
-        <span className="visually-hidden">搜索主题</span>
-        <input
-          type="search"
-          value={search}
-          placeholder="搜索主题"
-          onChange={(event) => setSearch(event.currentTarget.value)}
-        />
-        {search.length === 0 ? null : (
+          <h2>发布新主题</h2>
+          <label>
+            <span>标题</span>
+            <input
+              value={title}
+              maxLength={120}
+              disabled={submitting}
+              onChange={(event) => {
+                setTitle(event.currentTarget.value);
+                invalidateMutationLease();
+              }}
+            />
+          </label>
+          {loadingTags || tags.length === 0 ? null : (
+            <fieldset className="remote-forum__tag-picker">
+              <legend>主题标签（最多 12 个）</legend>
+              {tags.map((tag) => {
+                const checked = selectedTagIds.includes(tag.tag_id);
+                return (
+                  <label key={tag.tag_id}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={
+                        submitting || (!checked && selectedTagIds.length >= 12)
+                      }
+                      onChange={(event) => {
+                        const next = event.currentTarget.checked
+                          ? [...selectedTagIds, tag.tag_id].sort()
+                          : selectedTagIds.filter(
+                              (tagId) => tagId !== tag.tag_id,
+                            );
+                        setSelectedTagIds(next);
+                        invalidateMutationLease();
+                      }}
+                    />
+                    <span>#{tag.label}</span>
+                  </label>
+                );
+              })}
+            </fieldset>
+          )}
+          <label>
+            <span>正文</span>
+            <textarea
+              value={body}
+              rows={7}
+              maxLength={20_000}
+              disabled={submitting}
+              onChange={(event) => {
+                setBody(event.currentTarget.value);
+                invalidateMutationLease();
+              }}
+            />
+          </label>
           <button
+            className="remote-forum__submit"
+            type="submit"
+            disabled={submitting || boards.length === 0}
             {...effectAttributes("press_feedback")}
-            type="button"
-            aria-label="清除搜索"
-            title="清除搜索"
-            onClick={() => setSearch("")}
           >
-            <X size={14} aria-hidden="true" />
+            {submitting ? (
+              <LoaderCircle className="spin" size={17} aria-hidden="true" />
+            ) : (
+              <MessageSquarePlus size={17} aria-hidden="true" />
+            )}
+            {submitting ? "正在提交" : "发布主题"}
           </button>
-        )}
-      </label>
-      <p className="remote-forum__loaded-scope">
-        搜索与排序仅作用于当前已加载的 {threads.length}{" "}
-        个主题；加载更多后会自动纳入。
-      </p>
+        </form>
+      ) : null}
 
       <div className="remote-forum__browser">
         <section className="remote-forum__threads" aria-label="主题列表">
@@ -1151,10 +1233,11 @@ function RemoteForumWorkspaceSession({
                 type="button"
                 key={thread.thread_id}
                 data-active={thread.thread_id === selectedThreadId}
+                aria-pressed={thread.thread_id === selectedThreadId}
                 onClick={() => setSelectedThreadId(thread.thread_id)}
                 {...effectAttributes("press_feedback")}
               >
-                <strong>{thread.title}</strong>
+                <strong title={thread.title}>{thread.title}</strong>
                 {thread.tag_ids.length === 0 ? null : (
                   <span className="remote-forum__thread-tags">
                     {thread.tag_ids.map((tagId, index) => (
@@ -1163,8 +1246,12 @@ function RemoteForumWorkspaceSession({
                   </span>
                 )}
                 <span className="remote-forum__thread-meta">
-                  <span>{thread.author_display_name}</span>
-                  <span>{thread.author_role_label}</span>
+                  <span title={thread.author_display_name}>
+                    {thread.author_display_name}
+                  </span>
+                  <span title={thread.author_role_label}>
+                    {thread.author_role_label}
+                  </span>
                   <span>{thread.reply_count} 条回复</span>
                   <time
                     dateTime={new Date(thread.updated_at_unix_ms).toISOString()}
@@ -1212,8 +1299,13 @@ function RemoteForumWorkspaceSession({
                       <span aria-hidden="true">
                         {Array.from(post.author_display_name).at(0)}
                       </span>
-                      <strong>{post.author_display_name}</strong>
-                      <small className="remote-forum__post-role">
+                      <strong title={post.author_display_name}>
+                        {post.author_display_name}
+                      </strong>
+                      <small
+                        className="remote-forum__post-role"
+                        title={post.author_role_label}
+                      >
                         {post.author_role_label}
                       </small>
                     </aside>
@@ -1362,85 +1454,6 @@ function RemoteForumWorkspaceSession({
           )}
         </article>
       </div>
-
-      {composerOpen ? (
-        <form
-          className="remote-forum__composer"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submitThread();
-          }}
-        >
-          <h2>发布新主题</h2>
-          <label>
-            <span>标题</span>
-            <input
-              value={title}
-              maxLength={120}
-              disabled={submitting}
-              onChange={(event) => {
-                setTitle(event.currentTarget.value);
-                invalidateMutationLease();
-              }}
-            />
-          </label>
-          {loadingTags || tags.length === 0 ? null : (
-            <fieldset className="remote-forum__tag-picker">
-              <legend>主题标签（最多 12 个）</legend>
-              {tags.map((tag) => {
-                const checked = selectedTagIds.includes(tag.tag_id);
-                return (
-                  <label key={tag.tag_id}>
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      disabled={
-                        submitting || (!checked && selectedTagIds.length >= 12)
-                      }
-                      onChange={(event) => {
-                        const next = event.currentTarget.checked
-                          ? [...selectedTagIds, tag.tag_id].sort()
-                          : selectedTagIds.filter(
-                              (tagId) => tagId !== tag.tag_id,
-                            );
-                        setSelectedTagIds(next);
-                        invalidateMutationLease();
-                      }}
-                    />
-                    <span>#{tag.label}</span>
-                  </label>
-                );
-              })}
-            </fieldset>
-          )}
-          <label>
-            <span>正文</span>
-            <textarea
-              value={body}
-              rows={7}
-              maxLength={20_000}
-              disabled={submitting}
-              onChange={(event) => {
-                setBody(event.currentTarget.value);
-                invalidateMutationLease();
-              }}
-            />
-          </label>
-          <button
-            className="remote-forum__submit"
-            type="submit"
-            disabled={submitting || boards.length === 0}
-            {...effectAttributes("press_feedback")}
-          >
-            {submitting ? (
-              <LoaderCircle className="spin" size={17} aria-hidden="true" />
-            ) : (
-              <MessageSquarePlus size={17} aria-hidden="true" />
-            )}
-            {submitting ? "正在提交" : "发布主题"}
-          </button>
-        </form>
-      ) : null}
 
       {error === null ? null : (
         <p className="remote-forum__error" role="alert">

@@ -29,7 +29,7 @@ import { WorkbenchAgentsPanel } from "./workbench-agents-panel.js";
 const sourceOptions: ReadonlyArray<
   Readonly<{ id: TerminalSourceId; label: string }>
 > = [
-  { id: "llm_workbench", label: "LLM 工作台" },
+  { id: "llm_workbench", label: "对话工作台" },
   { id: "yichen_architecture", label: "易辰架构" },
   { id: "beichen_hub", label: "北辰中枢" },
 ];

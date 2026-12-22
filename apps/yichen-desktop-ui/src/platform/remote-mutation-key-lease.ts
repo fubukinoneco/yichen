@@ -25,7 +25,8 @@ export class RemoteMutationKeyLease {
     return key;
   }
 
-  clear(): void {
-    this.#lease = null;
+  clear(expectedKey?: string): void {
+    if (expectedKey === undefined || this.#lease?.key === expectedKey)
+      this.#lease = null;
   }
 }

@@ -74,6 +74,7 @@ struct FurnaceHostRoute {
 #[derive(Default)]
 struct Queue {
     closed: bool,
+    shutdown: Option<(Instant, WriteFrame)>,
     ready: bool,
     revision: u64,
     admission_floor: u64,
@@ -93,6 +94,25 @@ struct Queue {
     workbench_reads: workbench_rechecks::ReadMailbox,
 }
 
+impl Queue {
+    fn close(&mut self) {
+        self.closed = true;
+        self.ready = false;
+        self.shutdown.take();
+        self.normal.take();
+        self.priority.take();
+        self.pending.take();
+        self.sequence.take();
+        self.sequence_pending.take();
+        self.furnace.clear();
+        self.furnace_control.clear();
+        self.furnace_pending.clear();
+        self.furnace_host.take();
+        self.furnace_host_replies.clear();
+        self.workbench_reads = Default::default();
+    }
+}
+
 #[derive(Default)]
 struct JobState {
     owned: Option<KillOnCloseJob>,
@@ -109,19 +129,7 @@ pub(super) struct PriorityPipe {
 impl PriorityPipe {
     fn close(&self) {
         if let Ok(mut queue) = self.queue.lock() {
-            queue.closed = true;
-            queue.ready = false;
-            queue.normal.take();
-            queue.priority.take();
-            queue.pending.take();
-            queue.sequence.take();
-            queue.sequence_pending.take();
-            queue.furnace.clear();
-            queue.furnace_control.clear();
-            queue.furnace_pending.clear();
-            queue.furnace_host.take();
-            queue.furnace_host_replies.clear();
-            queue.workbench_reads = Default::default();
+            queue.close();
             self.queued.notify_all();
         }
     }
@@ -283,7 +291,9 @@ impl PriorityPipe {
                 })
                 .and_then(|mut queue| {
                     if queue.closed {
-                        return None;
+                        return queue.shutdown.take()
+                            .filter(|(deadline, _)| Instant::now() < *deadline)
+                            .map(|(_, frame)| (frame, true));
                     }
                     let frame = queue.priority.take()
                         .or_else(|| queue.furnace_control.pop_front().map(|(_, frame)| frame))
@@ -405,6 +415,30 @@ impl PriorityInput {
     /// a write already queued or in progress; it must not resend the frame.
     pub(super) fn write_normal_before(&self, frame: &SidecarInboundFrame, deadline: Instant) -> WriteResult {
         let receive = self.queue_normal_write(frame)?;
+        Self::await_write(receive, deadline)
+    }
+
+    pub(super) fn write_shutdown_before(&self, frame: &SidecarInboundFrame, deadline: Instant) -> WriteResult {
+        let bytes = encode_frame(frame, SIDECAR_MAX_FRAME_BYTES)?;
+        let (sent, receive) = sync_channel(1);
+        {
+            let mut queue = self.pipe.queue.lock().map_err(|_| disconnected())?;
+            if queue.closed {
+                return Err(disconnected());
+            }
+            if Instant::now() >= deadline {
+                return Err(ManagedSidecarError::new(Kind::ProtocolTimedOut));
+            }
+            // No next business frame can pass this stop. The current write
+            // may already have reached the worker and is never replayed.
+            queue.close();
+            queue.shutdown = Some((deadline, WriteFrame { bytes, requires_ready: false, sent: Some(sent) }));
+            self.pipe.queued.notify_all();
+        }
+        Self::await_write(receive, deadline)
+    }
+
+    fn await_write(receive: Receiver<WriteResult>, deadline: Instant) -> WriteResult {
         match receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => Err(ManagedSidecarError::new(Kind::ProtocolTimedOut)),
@@ -434,22 +468,26 @@ impl PriorityInput {
         Ok(receive)
     }
 
-    pub(super) fn close(&mut self) {
+    pub(super) fn close_admission(&self) {
         self.pipe.close();
+    }
+
+    pub(super) fn retire(&mut self) -> Option<JoinHandle<()>> {
+        self.close_admission();
         // Only the owner slot or the isolation caller can take this exact job.
-        // Close it before joining so a blocked stdin writer observes EOF.
+        // Drop the job before the caller waits for its blocked writer.
         if let Ok(mut job) = self.pipe.job.lock() {
             job.owned.take();
         }
-        if let Some(writer) = self.writer.take() {
-            let _ = writer.join();
-        }
+        self.writer.take()
     }
 }
 
 impl Drop for PriorityInput {
     fn drop(&mut self) {
-        self.close();
+        if let Some(writer) = self.retire().filter(JoinHandle::is_finished) {
+            let _ = writer.join();
+        }
     }
 }
 

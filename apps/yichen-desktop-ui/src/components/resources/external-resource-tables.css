@@ -3,7 +3,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--ui-label-size);
   letter-spacing: 0;
 }
 .external-projection__toolbar {
@@ -11,14 +11,14 @@
   align-items: center;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 8px 14px;
+  gap: 5px 12px;
 }
 .external-projection__toolbar h2,
 .external-projection__toolbar h3 {
   margin: 0;
   color: var(--color-text-strong);
-  font-size: 15px;
-  font-weight: 650;
+  font-size: var(--ui-section-size);
+  font-weight: 600;
 }
 .external-projection__tools {
   display: flex;
@@ -56,12 +56,19 @@
   opacity: 0.5;
   cursor: default;
 }
+.external-projection button:hover:enabled {
+  background: var(--color-surface-control-hover);
+}
+.external-projection :is(input, button):focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: -2px;
+}
 .external-projection__toolbar input {
   box-sizing: border-box;
   flex: 1 1 auto;
   width: 100%;
   min-width: 0;
-  height: 30px;
+  height: var(--ui-field-height);
   padding: 4px 7px;
   color: inherit;
   background: var(--color-surface-input);
@@ -69,9 +76,11 @@
   border-inline-end: 0;
   border-radius: 4px 0 0 4px;
   font: inherit;
+  font-size: var(--ui-body-size);
 }
 .external-projection__toolbar form button {
-  flex: 0 0 30px;
+  flex: 0 0 var(--ui-field-height);
+  min-height: var(--ui-field-height);
   padding: 0;
   border-radius: 0;
 }
@@ -83,7 +92,7 @@
   min-width: 0;
   overflow-x: auto;
   border: 1px solid var(--color-border-subtle);
-  border-radius: 6px;
+  border-radius: var(--ui-panel-radius);
   background: var(--color-surface-raised);
 }
 .external-projection__scroll:focus-visible {
@@ -106,7 +115,7 @@
 .external-projection th,
 .external-projection td {
   box-sizing: border-box;
-  padding: 8px 10px;
+  padding: 5px 8px;
   border-block-end: 1px solid var(--color-border-subtle);
   border-inline-end: 1px solid color-mix(in srgb, var(--color-border-subtle) 63%, transparent);
   vertical-align: middle;
@@ -119,7 +128,7 @@
   border-inline-end: 0;
 }
 .external-projection tbody tr:not(.external-projection__items):hover > td {
-  background: var(--color-surface-content);
+  background: var(--color-surface-panel);
 }
 .external-projection__cell {
   display: flex;
@@ -144,6 +153,14 @@
 .external-projection__cell--view .external-projection__cell,
 .external-projection__cell--select .external-projection__cell {
   justify-content: center;
+}
+.external-projection .external-projection__cell--view button {
+  box-sizing: border-box;
+  width: var(--ui-tool-size);
+  height: var(--ui-tool-size);
+  min-width: var(--ui-tool-size);
+  min-height: var(--ui-tool-size);
+  padding: 0;
 }
 .external-projection .external-projection__cell--description,
 .external-projection .external-projection__cell--comments {

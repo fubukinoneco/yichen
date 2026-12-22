@@ -27,7 +27,7 @@ from .v2.sidecar_runtime import SIDECAR_RUNTIME_PROTOCOL, WorkbenchV2SidecarRunt
 
 
 BOOTSTRAP_PROTOCOL = "yichen-llm-workbench-bootstrap.v1"
-SIDECAR_VERSION = "0.2.5"
+SIDECAR_VERSION = "0.2.6"
 
 
 class _StagedRuntime:

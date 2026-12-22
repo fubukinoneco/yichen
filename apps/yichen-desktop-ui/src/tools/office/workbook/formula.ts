@@ -15,6 +15,13 @@ import {
 const lexer = new LexerTreeBuilder();
 const supportedFunctions = new Set<string>(WORKBOOK_FUNCTIONS);
 
+/** Univer completes unmatched closing brackets when committing a cell. */
+export function validatePendingWorkbookFormula(formula: string): WorkbookIssue[] {
+  if (formula.length > WORKBOOK_PROFILE.limits.maxFormulaCharacters) return validateParsedWorkbookFormula(formula);
+  const missing = lexer.checkIfAddBracket(formula);
+  return validateParsedWorkbookFormula(formula + ")".repeat(Math.max(0, missing)));
+}
+
 /** Engine lexer nodes distinguish literal text from functions and external references. */
 export function validateParsedWorkbookFormula(
   formula: string,

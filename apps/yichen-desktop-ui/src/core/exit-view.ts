@@ -31,7 +31,7 @@ export function workbenchTaskCount(
 }
 
 export function activityReadErrorText(error: SystemActivityReadError): string {
-  const source = error.source === "beichen" ? "北辰中枢" : "LLM 工作台";
+  const source = error.source === "beichen" ? "北辰中枢" : "对话工作台";
   const reasons: Readonly<Record<string, string>> = {
     "system_activity.beichen_profile_busy": "运行状态正在更新，请重试",
     "system_activity.beichen_queue_busy": "对话队列正在更新，请重试",
@@ -74,7 +74,7 @@ export function exitPreparationErrorText(error: unknown): string {
   }
   if (error instanceof DesktopRuntimeError) {
     if (error.code === "maintenance.update.dependency_job_running") {
-      return "依赖补全仍在运行。请等它结束后再打开维护窗口，易辰尚未退出。";
+      return "正在安装运行环境（依赖）。请等安装结束后再打开维护窗口，易辰尚未退出。";
     }
     if (error.code === "maintenance.update.activity_in_progress") {
       return maintenanceActivityInProgressText;
@@ -141,7 +141,7 @@ export function systemActivityReadErrors(
       ].every(knownCount)) &&
     !activity.errors.some((error) => error.source === "llm_workbench")
   ) {
-    errors.push("LLM 工作台未返回有效的任务数量，请重新读取");
+    errors.push("对话工作台未返回有效的任务数量，请重新读取");
   }
   return errors;
 }
@@ -209,7 +209,7 @@ export function shutdownActivityDetails(
     activity.workbench_tasks_has_more
   ) {
     details.push(
-      `LLM 工作台：${workbenchTaskText(activity)}；退出会终止未完成任务及队列`,
+      `对话工作台：${workbenchTaskText(activity)}；退出会终止未完成任务及队列`,
     );
   }
   return details;

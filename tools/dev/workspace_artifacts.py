@@ -25,13 +25,15 @@ POLICY = "architecture/workspace_artifact_retention.json"
 RUNS = ".tmp/managed-runs"
 DAY = 86400
 GIB = 1024 ** 3
-BUCKETS = {"build", ".validation", ".tmp", "target", "var", "dist", "artifacts", "work", ".cache"}
-LEGACY_OUTPUTS = {".notebook-build", ".test-tmp", ".w01tmp", "logs", "test_output", ".ruff_cache"}
+BUCKETS = {"build", ".validation", ".tmp", "target", "var", "dist", "artifacts", "work", ".work", ".cache"}
+LEGACY_OUTPUTS = {".notebook-build", ".test-tmp", ".w01tmp", "logs", "test_output", ".ruff_cache", ".codex-test"}
 INSTALLED_DEPENDENCIES = {"node_modules", ".pnpm-store"}
 PROTECTED = {".git", ".codex", ".agents", "backups", "data", "runtime_state", "uploads",
              "channel-settings-backup", "resource-data", "third_party", "assets", "test-assets"}
 MARKERS = {"data", "resource-data", "testdata", "user data", "identity", "identities", "pg_version",
            "webview", ".git", "receipt.json", "yichen-release-manifest.json"}
+SCRATCH_HOLD = MARKERS | {"old-data", "backups", ".yu", "credentials", "backup-inventory.json",
+                          "maintenance-journal.json", "active-release.json"}
 PDB = re.compile(r"([a-zA-Z0-9_]+)-[0-9a-f]{16}\.pdb")
 CARGO_INCREMENTAL = "target/debug/incremental"
 SPECIAL_ARCHIVE_DESCRIPTOR = "build/p24s/build/delivery-a04/installer-program.json"
@@ -80,16 +82,24 @@ def identity(st):
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def measure(path):
+def measure(path, *, skip_names=()):
     """Logical bytes only. Do not follow junctions, open files, or repair ACLs."""
     size = 0
     skipped = 0
     todo = [path]
     while todo:
         try:
-            with os.scandir(todo.pop()) as entries:
+            directory = todo.pop()
+            info = os.lstat(directory)
+            if linked(info) or not stat.S_ISDIR(info.st_mode):
+                skipped += 1
+                continue
+            with os.scandir(directory) as entries:
                 for e in entries:
                     try:
+                        if e.name.casefold() in skip_names:
+                            skipped += 1
+                            continue
                         info = e.stat(follow_symlinks=False)
                         if linked(info):
                             skipped += 1
@@ -97,6 +107,8 @@ def measure(path):
                             todo.append(e.path)
                         elif stat.S_ISREG(info.st_mode):
                             size += info.st_size
+                        else:
+                            skipped += 1
                     except OSError:
                         skipped += 1
         except OSError:
@@ -109,12 +121,51 @@ class Target:
     path: Path
     kind: str
     signature: tuple
-    size: int
+    size: int | None
     digest: str = ""
+    keep_reason: str = ""
+    receipt_signature: tuple = ()
+    tree_signature: str = ""
+
+
+def ownership_record(root, path, info, limit):
+    """Read a small, uniquely owned marker; never accept an alias or conflicting keys."""
+    if info.st_nlink != 1:
+        raise ValueError("hard-linked ownership record")
+    if not 0 < info.st_size <= limit:
+        raise ValueError("empty or oversize ownership record")
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if opened.st_nlink != 1 or identity(opened) != identity(info):
+            raise ValueError("ownership record changed on open")
+        raw = stream.read(limit + 1)
+    after = plain(root, path, directory=False)
+    if len(raw) != info.st_size or after.st_nlink != 1 or identity(after) != identity(info):
+        raise ValueError("ownership record changed during inspection")
+
+    def unique(pairs):
+        entries = dict(pairs)
+        if len(entries) != len(pairs):
+            raise ValueError("duplicate ownership field")
+        return entries
+
+    try:
+        record = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid ownership record") from None
+    if not isinstance(record, dict):
+        raise ValueError("invalid ownership record")
+    return record, hashlib.sha256(raw).hexdigest()
+
+
+def closed_job(record, run_id):
+    return (type(record.get("schema")) is int and record["schema"] == 1 and record.get("run") == run_id
+            and type(record.get("exit")) is int and record.get("job_closed") is True)
 
 
 def candidates(root, policy, now, issues):
     result = []
+    protected = artifact_zones(policy) if "zones" in policy else []
     for name, expected in policy["retired_install_volumes"].items():
         if not re.fullmatch(r"[rv][0-9]+d[0-9]+", name) or name in policy["protected_builds"]:
             raise ValueError("invalid retirement policy: " + name)
@@ -137,7 +188,7 @@ def candidates(root, policy, now, issues):
                     st = plain(root, path, directory=False)
                 except FileNotFoundError:
                     continue
-                if st.st_size != part["size_bytes"]:
+                if st.st_nlink != 1 or st.st_size != part["size_bytes"]:
                     raise ValueError("retired volume changed")
                 group.append(Target(path, "retired-volume", identity(st), st.st_size, part["sha256"]))
             result.extend(group)
@@ -172,16 +223,27 @@ def candidates(root, policy, now, issues):
             scratch = run / "scratch"
             try:
                 st = plain(root, receipt, directory=False)
-                if st.st_size > 4096 or now - st.st_mtime < policy["scratch_min_age_days"] * DAY:
+                if st.st_nlink != 1 or st.st_size > 4096 or now - st.st_mtime < policy["scratch_min_age_days"] * DAY:
                     continue
-                record = json.loads(receipt.read_bytes())
-                if (record.get("schema") != 1 or record.get("run") != run.name
-                        or type(record.get("exit")) is not int or record.get("job_closed") is not True):
+                receipt_id = identity(st)
+                record, digest = ownership_record(root, receipt, st, 4096)
+                if not closed_job(record, run.name):
                     continue
                 st = plain(root, scratch, directory=True)
                 if now - st.st_mtime < policy["scratch_min_age_days"] * DAY:
                     continue
-                result.append(Target(scratch, "finished-scratch", identity(st), 0))
+                # Preview the same retention checks as apply. A blocked tree is not a zero-byte cache.
+                try:
+                    if protected:
+                        check_disposable_path(root, scratch, "managed-scratch", protected)
+                    size, tree = tree_safe(root, scratch)
+                    reason = "failed job requires review" if record["exit"] else ""
+                except (OSError, ValueError) as error:
+                    size, tree = None, ""
+                    reason = str(error) if isinstance(error, ValueError) else "unreadable scratch"
+                result.append(Target(scratch, "finished-scratch", identity(st), size,
+                                     digest=digest, keep_reason=reason,
+                                     receipt_signature=receipt_id, tree_signature=tree))
             except FileNotFoundError:
                 pass
             except (OSError, ValueError) as error:
@@ -189,7 +251,27 @@ def candidates(root, policy, now, issues):
     return sorted(result, key=lambda target: target.path)
 
 
+def inventory_state(root, path, protected):
+    parts = tuple(p.casefold() for p in path.relative_to(root).parts)
+    for zone, rule, pattern in protected:
+        if path_matches(parts, pattern):
+            state = "pinned/keep" if len(parts) >= len(pattern) else "mixed-protected/keep"
+            return {"state": state, "zone": zone, "reason": rule}
+    if len(parts) == 2 and parts[0] == ".work":
+        if not protected:
+            return {"state": "invalid-slot/keep", "reason": "retention zones unavailable"}
+        try:
+            purge_metadata(root, path, "slots", protected, None)
+        except (OSError, ValueError, RecursionError) as error:
+            missing = str(error) == "slot marker missing"
+            return {"state": "unmarked/keep" if missing else "invalid-slot/keep",
+                    "reason": "slot marker missing" if missing else "invalid or unreadable slot or marker"}
+        return {"state": "marked-slot/review", "zone": "D", "reason": "ownership marker only; not clearance"}
+    return {"state": "review/keep"}
+
+
 def catalog(root, policy, sizes):
+    protected = artifact_zones(policy) if "zones" in policy else []
     for key in ("TEMP", "TMP", "TMPDIR", "CARGO_TARGET_DIR", "npm_config_cache", "PIP_CACHE_DIR", "YICHEN_HOST_FIXTURE_TEMP"):
         value = os.environ.get(key)
         if value:
@@ -198,7 +280,11 @@ def catalog(root, policy, sizes):
                    "workspace-route" if path.is_absolute() and path.is_relative_to(root) and ".." not in path.parts
                    else "outside-or-relative/report-only"}
     for entry in sorted(root.iterdir()):
-        info = entry.lstat()
+        try:
+            info = entry.lstat()
+        except OSError:
+            yield {"path": entry.name, "state": "unreadable/keep"}
+            continue
         if linked(info):
             yield {"path": entry.name, "state": "link/keep"}
             continue
@@ -212,24 +298,45 @@ def catalog(root, policy, sizes):
                  else "tool-dependencies/keep" if entry.name in INSTALLED_DEPENDENCIES
                  else "legacy-review" if entry.name in LEGACY_OUTPUTS or entry.name.startswith((".tmp", ".g1", ".pytest", "tmp-"))
                  else "unregistered/keep")
-        yield {"path": entry.name, "state": label}
-        if entry.name not in BUCKETS and label not in {"legacy-review", "tool-dependencies/keep"}:
+        if entry.name not in BUCKETS:
+            row = {"path": entry.name, **inventory_state(root, entry, protected)}
+            if row["state"] == "review/keep" or label in {"protected", "tool-dependencies/keep"}:
+                row["state"] = label
+            if sizes and label in {"legacy-review", "tool-dependencies/keep"}:
+                row["logical_bytes"], row["unmeasured"] = measure(entry)
+            yield row
             continue
         try:
-            children = sorted(entry.iterdir()) if entry.name in BUCKETS else []
+            children = sorted(entry.iterdir())
         except OSError:
             yield {"path": entry.name, "state": "unreadable/keep"}
             continue
-        for path in children or [entry]:
-            info = path.lstat()
+        yield {"path": entry.name, "state": label}
+        for path in children:
+            try:
+                info = path.lstat()
+            except OSError:
+                yield {"path": path.relative_to(root).as_posix(), "state": "unreadable/keep"}
+                continue
             if linked(info):
                 yield {"path": path.relative_to(root).as_posix(), "state": "link/keep"}
                 continue
-            row = {"path": path.relative_to(root).as_posix(), "state": "tool-dependencies/keep" if entry.name in INSTALLED_DEPENDENCIES else "review/keep"}
+            row = {"path": path.relative_to(root).as_posix(), **inventory_state(root, path, protected)}
+            if entry.name == ".validation" and stat.S_ISDIR(info.st_mode):
+                ledger = path / "windows-test-closeout.json"
+                try:
+                    record = plain(root, ledger, directory=False)
+                except FileNotFoundError:
+                    pass
+                except (OSError, ValueError):
+                    row["closeout"] = "unreadable/keep"
+                else:
+                    row["closeout"] = "registered/review" if record.st_nlink == 1 else "linked/keep"
+                    row["registration"] = ledger.relative_to(root).as_posix()
             if entry.name == "build" and path.name in policy["protected_builds"]:
                 row["state"] = "pinned/keep"
             if sizes:
-                row["logical_bytes"], row["unmeasured"] = measure(path) if path.is_dir() else (info.st_size, 0)
+                row["logical_bytes"], row["unmeasured"] = measure(path) if stat.S_ISDIR(info.st_mode) else (info.st_size, 0)
             yield row
 
 
@@ -249,7 +356,7 @@ def active_processes():
 def compact_catalog(rows):
     groups = defaultdict(int)
     for row in rows:
-        if "environment" in row or row["state"] == "pinned/keep":
+        if "environment" in row or "closeout" in row or row["state"] == "pinned/keep":
             yield row
         else:
             parent, sep, _ = row["path"].partition("/")
@@ -280,32 +387,52 @@ def busy(target, rows, root):
 
 
 def tree_safe(root, folder):
-    plain(root, folder, directory=True)
-    def fail(error):
-        raise error
-    for base, dirs, files in os.walk(folder, onerror=fail, followlinks=False):
-        for name in dirs + files:
-            if name.casefold() in MARKERS:
+    """Bind membership and metadata without opening a scratch payload."""
+    pending, size = [folder], 0
+    signature = hashlib.sha256()
+    while pending:
+        base = pending.pop()
+        plain(root, base, directory=True)
+        for child in sorted(base.iterdir()):
+            if child.name.casefold() in SCRATCH_HOLD:
                 raise ValueError("retained marker in scratch")
-            info = (Path(base) / name).lstat()
-            if linked(info) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+            info = child.lstat()
+            if linked(info):
                 raise ValueError("non-ordinary entry in scratch")
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(child)
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                size += info.st_size
+            else:
+                raise ValueError("non-ordinary or hard-linked entry in scratch")
+            row = (child.relative_to(folder).as_posix(), info.st_mode, identity(info))
+            signature.update(json.dumps(row, ensure_ascii=True).encode("ascii") + b"\n")
+    return size, signature.hexdigest()
 
 
 def remove(root, target):
+    if target.keep_reason:
+        raise ValueError(target.keep_reason)
     directory = target.kind == "finished-scratch"
     info = plain(root, target.path, directory=directory)
-    if identity(info) != target.signature:
+    if identity(info) != target.signature or (not directory and info.st_nlink != 1):
         raise ValueError("identity or contents changed after inventory")
     if directory:
-        tree_safe(root, target.path)
+        receipt = plain(root, target.path.parent / "result.json", directory=False)
+        if (identity(receipt) != target.receipt_signature or receipt.st_nlink != 1
+                or ownership_record(root, target.path.parent / "result.json", receipt, 4096)[1] != target.digest):
+            raise ValueError("job receipt changed after inventory")
+        if (tree_safe(root, target.path) != (target.size, target.tree_signature)
+                or identity(plain(root, target.path, directory=True)) != target.signature):
+            raise ValueError("scratch contents changed after inventory")
         shutil.rmtree(target.path)
     else:
         if target.digest:
             with target.path.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != target.digest:
                     raise ValueError("volume no longer matches retained receipt")
-        if identity(plain(root, target.path, directory=False)) != target.signature:
+        after = plain(root, target.path, directory=False)
+        if identity(after) != target.signature or after.st_nlink != 1:
             raise ValueError("target changed before delete")
         target.path.unlink()
 
@@ -417,13 +544,7 @@ def purge_metadata(root, path, kind, protected, cutoff):
             record_stat = plain(root, marker, directory=False)
         except FileNotFoundError:
             raise ValueError("slot marker missing" if kind == "slots" else "job receipt missing") from None
-        with marker.open("rb") as stream:
-            raw = stream.read(16385)
-        if len(raw) > 16384:
-            raise ValueError("oversize ownership record")
-        record = json.loads(raw)
-        if not isinstance(record, dict):
-            raise ValueError("invalid ownership record")
+        record, digest = ownership_record(root, marker, record_stat, 16384)
         if kind == "slots":
             if (type(record.get("schema")) is not int or record["schema"] != 1
                     or record.get("slot") != path.name or not valid_slot_name(path.name)
@@ -431,9 +552,13 @@ def purge_metadata(root, path, kind, protected, cutoff):
                 raise ValueError("invalid slot marker")
         elif record.get("job_closed") is not True:
             raise ValueError("job not closed")
-        if identity(plain(root, marker, directory=False)) != identity(record_stat):
-            raise ValueError("ownership record changed during inspection")
-        stamps.append(identity(record_stat))
+        elif (re.fullmatch("[0-9a-f]{32}", path.parent.name) or record.keys() & {"schema", "run", "exit"}):
+            # Keep legacy named closed fixtures distinct from managed v1 jobs.
+            if not closed_job(record, path.parent.name):
+                raise ValueError("invalid managed job receipt")
+            if record["exit"] != 0:
+                raise ValueError("failed job requires review")
+        stamps.append((identity(record_stat), digest))
         newest = max(newest, record_stat.st_mtime)
     if cutoff is not None and newest > cutoff:
         raise ValueError("below minimum age")
@@ -550,18 +675,36 @@ def retry_readonly(root, target, function, filename, exc_info):
     function(path)
 
 
-def purge(root, policy, scopes, min_age_hours, apply):
+def named_slots(root, names, protected, cutoff):
+    if (not names or not all(valid_slot_name(name) for name in names)
+            or len({name.casefold() for name in names}) != len(names)):
+        raise ValueError("expected distinct exact slot names")
+    # Reject the entire selection before deletion on a missing, protected or
+    # noncanonical name. Retain the ownership stamps while other slots are scanned.
+    candidates = {path.name: path for path, _, error in purge_targets(root, {"slots"}) if not error}
+    if not all(name in candidates for name in names):
+        raise ValueError("named slot missing or spelling differs")
+    return {candidates[name]: purge_metadata(root, candidates[name], "slots", protected, cutoff)
+            for name in names}
+
+
+def purge(root, policy, scopes, min_age_hours, apply, slot_names=None):
     root = root.resolve()
     protected = artifact_zones(policy)
     before = shutil.disk_usage(root).free
     cutoff = time.time() - min_age_hours * 3600 if min_age_hours else None
+    if slot_names is not None and scopes != {"slots"}:
+        raise ValueError("named slots cannot include other scopes")
+    selected = named_slots(root, slot_names, protected, cutoff) if slot_names is not None else None
+    targets = (purge_targets(root, scopes) if selected is None else
+               ((path, "slots", None) for path in selected))
     tracked = purge_tracked(root)
     check_directory = directory_delete_probe()
     processes = None
     count = size = skipped = failed = 0
     print(f"Purge {'apply' if apply else 'preview (no deletion)'}")
     print(f"{'Targets':<63} {'Logical GiB':>12}  Status")
-    for path, kind, discovery_error in purge_targets(root, scopes):
+    for path, kind, discovery_error in targets:
         label = path.relative_to(root).as_posix()
         try:
             if discovery_error:
@@ -569,7 +712,11 @@ def purge(root, policy, scopes, min_age_hours, apply):
             try:
                 signature = purge_metadata(root, path, kind, protected, cutoff)
             except FileNotFoundError:
+                if selected is not None:
+                    raise ValueError("named slot disappeared") from None
                 continue
+            if selected is not None and selected[path] != signature:
+                raise ValueError("named slot ownership changed")
             folded = label.casefold()
             if any(p == folded or p.startswith(folded + "/") or folded.startswith(p + "/") for p in tracked):
                 raise ValueError("tracked path in or above target")
@@ -597,10 +744,12 @@ def purge(root, policy, scopes, min_age_hours, apply):
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             skipped += 1
             print(f"{label:<63} {'-':>12}  skipped: {error}")
+            if selected is not None:
+                break
     after = shutil.disk_usage(root).free
     print(f"Targets: {count} | Logical GiB: {size / GIB:.6f} ({size:,} bytes) | "
           f"Drive Free Before vs. After: {before / GIB:.3f} -> {after / GIB:.3f} GiB | Skipped: {skipped}")
-    return int(bool(failed))
+    return int(bool(failed or (selected is not None and skipped)))
 
 
 def nonnegative_hours(value):
@@ -900,6 +1049,7 @@ def main():
     slot.add_argument("--owner", default="")
     slot.add_argument("--purpose", default="")
     purge_cli = commands.add_parser("purge", help="measure or remove whitelisted disposable trees")
+    purge_cli.add_argument("--slot-name", action="append", help="only this exact slot (repeatable, no other scopes)")
     for kind, pattern in ZONE_D.items():
         purge_cli.add_argument(f"--{kind}", action="store_true", help=f"include {pattern}")
     purge_cli.add_argument("--all-disposable", action="store_true", help="include all scopes (also the default)")
@@ -916,6 +1066,10 @@ def main():
             if args.action == "slot":
                 return create_slot(ROOT, policy, args.name, args.owner, args.purpose)
             scopes = {kind for kind in ZONE_D if getattr(args, kind.replace("-", "_"))}
+            if args.slot_name is not None:
+                if scopes or args.all_disposable:
+                    raise ValueError("--slot-name cannot be combined with scope switches")
+                return purge(ROOT, policy, {"slots"}, args.min_age_hours, args.apply, args.slot_name)
             return purge(ROOT, policy, set(ZONE_D) if args.all_disposable or not scopes else scopes,
                          args.min_age_hours, args.apply)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -942,11 +1096,14 @@ def main():
     tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "build", "target", RUNS], cwd=ROOT)
     tracked = {p.decode("utf-8").casefold() for p in tracked.split(b"\0") if p}
     removed = 0
+    eligible_bytes = 0
     duplicate_run = None
     for target in eligible:
         path = target.path.relative_to(ROOT).as_posix()
         state = "eligible"
-        if any(p == path.casefold() or p.startswith(path.casefold() + "/") for p in tracked):
+        if target.keep_reason:
+            state = "blocked/keep"
+        elif any(p == path.casefold() or p.startswith(path.casefold() + "/") for p in tracked):
             state = "tracked/keep"
         elif apply and busy(target, rows, ROOT):
             state = "active/keep"
@@ -958,7 +1115,12 @@ def main():
             except (OSError, ValueError) as error:
                 state = "failed/keep-remainder"
                 issues.append(f"{path}: {error}")
-        print(json.dumps({"path": path, "kind": target.kind, "state": state, "bytes": target.size}))
+        if state in {"eligible", "deleted"}:
+            eligible_bytes += target.size
+        row = {"path": path, "kind": target.kind, "state": state, "bytes": target.size}
+        if target.keep_reason:
+            row["reason"] = target.keep_reason
+        print(json.dumps(row))
     if apply and args.duplicates:
         ids = [row["pair_id"] for row in duplicates if row.get("status") == "candidate"]
         if ids:
@@ -972,7 +1134,8 @@ def main():
             if report["status"] != "completed":
                 issues.append("Duplicate cleanup was not completed; retained files and per-target status are in its receipt")
     print(json.dumps({"mode": "apply" if apply else "plan", "deleted_items": removed,
-                      "eligible_logical_GiB": round(sum(t.size for t in eligible)/GIB, 3),
+                      "eligible_logical_bytes": eligible_bytes,
+                      "eligible_logical_GiB": round(eligible_bytes/GIB, 3),
                       "drive_free_change_GiB": round((shutil.disk_usage(ROOT).free-before)/GIB, 3),
                       "duplicate_run": duplicate_run, "issues": issues}, ensure_ascii=True))
     return int(bool(issues))

@@ -775,6 +775,49 @@ pub struct ManagedSidecarStreamEvent {
 enum SidecarInput {
     Direct(ChildStdin),
     Priority(PriorityInput),
+    Closing(Option<JoinHandle<()>>),
+}
+
+impl SidecarInput {
+    fn shutdown_before(&mut self, deadline: Instant) -> Result<(), ManagedSidecarError> {
+        if Instant::now() >= deadline {
+            return Err(ManagedSidecarError::new(ManagedSidecarErrorKind::ProtocolTimedOut));
+        }
+        let frame = SidecarInboundFrame::Shutdown(SidecarShutdown {
+            protocol_version: SIDECAR_PROTOCOL_VERSION,
+        });
+        match self {
+            Self::Priority(input) => return input.write_shutdown_before(&frame, deadline),
+            Self::Closing(_) => {
+                return Err(ManagedSidecarError::new(ManagedSidecarErrorKind::ProtocolDisconnected));
+            }
+            Self::Direct(_) => {}
+        }
+        let mut input = std::mem::replace(self, Self::Closing(None));
+        let (sent, received) = mpsc::sync_channel(1);
+        let writer = thread::Builder::new()
+            .name("sidecar-shutdown-stdin".into())
+            .spawn(move || {
+                if Instant::now() < deadline {
+                    let _ = sent.try_send(write_frame(&mut input, &frame));
+                }
+            })
+            .map_err(|error| ManagedSidecarError::io(ManagedSidecarErrorKind::ShutdownFailed, error))?;
+        *self = Self::Closing(Some(writer));
+        received.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|error| ManagedSidecarError::new(match error {
+                RecvTimeoutError::Timeout => ManagedSidecarErrorKind::ProtocolTimedOut,
+                RecvTimeoutError::Disconnected => ManagedSidecarErrorKind::ProtocolDisconnected,
+            }))?
+    }
+
+    fn retire(&mut self) -> Option<JoinHandle<()>> {
+        match std::mem::replace(self, Self::Closing(None)) {
+            Self::Direct(_) => None,
+            Self::Priority(mut input) => input.retire(),
+            Self::Closing(writer) => writer,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1344,6 +1387,7 @@ pub struct ManagedSidecarManager {
     config: ManagedSidecarConfig,
     running: Option<RunningSidecar>,
     pending_startup_child: Option<PendingStartupChild>,
+    stop_deadline: Option<Instant>,
     background_host_request_routes: BackgroundHostRequestRoutes,
     snapshot: ManagedProcessSnapshot,
     clock_origin: Instant,
@@ -1378,6 +1422,7 @@ impl ManagedSidecarManager {
             config,
             running: None,
             pending_startup_child: None,
+            stop_deadline: None,
             background_host_request_routes: BackgroundHostRequestRoutes::default(),
             snapshot: ManagedProcessSnapshot {
                 process_id,
@@ -1606,7 +1651,7 @@ impl ManagedSidecarManager {
         }
         match &self.running.as_ref()?.input {
             SidecarInput::Priority(input) => Some(input),
-            SidecarInput::Direct(_) => None,
+            SidecarInput::Direct(_) | SidecarInput::Closing(_) => None,
         }
     }
 
@@ -1986,7 +2031,7 @@ impl ManagedSidecarManager {
         };
         let priority_reader = match &input {
             SidecarInput::Priority(input) => Some(input.reader()),
-            SidecarInput::Direct(_) => None,
+            SidecarInput::Direct(_) | SidecarInput::Closing(_) => None,
         };
         let (stderr, stderr_reader) = spawn_stderr_reader(stderr);
         let mut running = RunningSidecar {
@@ -3684,8 +3729,20 @@ impl ManagedSidecarManager {
         reason: StopReason,
         timeout: Duration,
     ) -> Result<ManagedSidecarStopOutcome, ManagedSidecarError> {
+        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+            ManagedSidecarError::new(ManagedSidecarErrorKind::ShutdownFailed)
+        })?;
+        self.stop_before(reason, deadline)
+    }
+
+    fn stop_before(
+        &mut self,
+        reason: StopReason,
+        deadline: Instant,
+    ) -> Result<ManagedSidecarStopOutcome, ManagedSidecarError> {
+        self.stop_deadline = Some(deadline);
         if self.pending_startup_child.is_some() {
-            return self.stop_pending_startup_child(reason, timeout);
+            return self.stop_pending_startup_child(reason, deadline);
         }
         if self.running.is_none() {
             self.set_stopped();
@@ -3698,8 +3755,7 @@ impl ManagedSidecarManager {
         self.snapshot.stop_reason = Some(reason);
         self.supervision.readiness = ManagedSidecarReadiness::Stopping;
         let stop_started_at = Instant::now();
-        let deadline = stop_started_at + timeout;
-        let force_reap_budget = timeout.min(HEALTH_POLL_INTERVAL);
+        let force_reap_budget = deadline.saturating_duration_since(stop_started_at).min(HEALTH_POLL_INTERVAL);
         let graceful_deadline = deadline
             .checked_sub(force_reap_budget)
             .unwrap_or(stop_started_at);
@@ -3708,34 +3764,23 @@ impl ManagedSidecarManager {
             .running
             .as_mut()
             .ok_or_else(|| ManagedSidecarError::new(ManagedSidecarErrorKind::NotRunning))?;
-        if let Err(error) = write_frame(
-            &mut running.input,
-            &SidecarInboundFrame::Shutdown(SidecarShutdown {
-                protocol_version: SIDECAR_PROTOCOL_VERSION,
-            }),
-        ) {
-            return self.force_after_stop_error(
-                error,
-                "shutdown_failed",
-                deadline.saturating_duration_since(Instant::now()),
-            );
-        }
+        let mut sent_shutdown = false;
+        let mut force_diagnostic = "shutdown_timed_out";
         loop {
             let status = match running.child.try_wait() {
                 Ok(status) => status,
-                Err(error) => {
-                    let error =
-                        ManagedSidecarError::io(ManagedSidecarErrorKind::ShutdownFailed, error);
-                    return self.force_after_stop_error(
-                        error,
-                        "shutdown_failed",
-                        deadline.saturating_duration_since(Instant::now()),
-                    );
+                Err(_) => {
+                    force_diagnostic = "shutdown_failed";
+                    break;
                 }
             };
             if let Some(status) = status {
+                if running.termination_requested {
+                    self.record_stopped_exit_before(deadline);
+                    return Ok(ManagedSidecarStopOutcome::Forced);
+                }
                 self.runtime_lifetime.observe_ended();
-                let diagnostic = finish_process_diagnostic(running, status.code());
+                let diagnostic = finish_process_diagnostic_before(running, status.code(), deadline);
                 self.record_process_diagnostic(diagnostic);
                 self.snapshot.last_exit = Some(ExitObservation {
                     cause: if status.success() {
@@ -3766,12 +3811,18 @@ impl ManagedSidecarManager {
                     ))
                 };
             }
-            if Instant::now() >= graceful_deadline {
-                return self.force_after_stop_error(
-                    ManagedSidecarError::new(ManagedSidecarErrorKind::ShutdownTimedOut),
-                    "shutdown_timed_out",
-                    deadline.saturating_duration_since(Instant::now()),
-                );
+            if running.termination_requested || Instant::now() >= graceful_deadline {
+                break;
+            }
+            if !sent_shutdown {
+                sent_shutdown = true;
+                if let Err(error) = running.input.shutdown_before(graceful_deadline) {
+                    if error.kind() != ManagedSidecarErrorKind::ProtocolTimedOut {
+                        force_diagnostic = "shutdown_failed";
+                    }
+                    break;
+                }
+                continue;
             }
             thread::sleep(
                 graceful_deadline
@@ -3779,6 +3830,13 @@ impl ManagedSidecarManager {
                     .min(HEALTH_POLL_INTERVAL),
             );
         }
+        if let SidecarInput::Priority(input) = &running.input {
+            // Close transport admission without changing the lifetime proofs.
+            // Existing consumers reconcile unknown effects with those proofs.
+            input.close_admission();
+        }
+        self.force_terminate_with_diagnostic_before(force_diagnostic, deadline)?;
+        Ok(ManagedSidecarStopOutcome::Forced)
     }
 
     /// Restart the owned sidecar, forcibly terminating it only when the
@@ -4657,7 +4715,7 @@ impl ManagedSidecarManager {
     fn stop_pending_startup_child(
         &mut self,
         reason: StopReason,
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<ManagedSidecarStopOutcome, ManagedSidecarError> {
         self.snapshot.desired = DesiredProcessState::Stopped;
         self.snapshot.phase = ProcessPhase::Stopping;
@@ -4672,7 +4730,7 @@ impl ManagedSidecarManager {
                 .pending_startup_child
                 .as_mut()
                 .expect("pending startup child exists");
-            terminate_child(&mut pending.child, timeout)
+            terminate_child_before(&mut pending.child, deadline)
         };
         match outcome {
             Ok(ChildTerminationOutcome::Exited { status, terminated }) => {
@@ -4718,6 +4776,10 @@ impl ManagedSidecarManager {
     }
 
     fn record_stopped_exit(&mut self) {
+        self.record_stopped_exit_before(Instant::now() + HEALTH_POLL_INTERVAL);
+    }
+
+    fn record_stopped_exit_before(&mut self, deadline: Instant) {
         let Some(running) = self.running.as_mut() else {
             self.set_stopped();
             self.clear_restart_budget();
@@ -4729,7 +4791,7 @@ impl ManagedSidecarManager {
         }
         let terminated = running.termination_requested;
         let exit_code = status.as_ref().and_then(std::process::ExitStatus::code);
-        let diagnostic = finish_process_diagnostic(running, exit_code);
+        let diagnostic = finish_process_diagnostic_before(running, exit_code, deadline);
         self.record_process_diagnostic(diagnostic);
         let cause = if terminated {
             ExitCause::Terminated
@@ -4756,30 +4818,10 @@ impl ManagedSidecarManager {
         self.clear_restart_budget();
     }
 
-    fn force_after_stop_error(
-        &mut self,
-        _error: ManagedSidecarError,
-        diagnostic_suffix: &str,
-        timeout: Duration,
-    ) -> Result<ManagedSidecarStopOutcome, ManagedSidecarError> {
-        self.force_terminate_with_diagnostic_timeout(diagnostic_suffix, timeout)?;
-        Ok(ManagedSidecarStopOutcome::Forced)
-    }
-
-    fn force_terminate_with_diagnostic(
+    fn force_terminate_with_diagnostic_before(
         &mut self,
         diagnostic_suffix: &str,
-    ) -> Result<(), ManagedSidecarError> {
-        self.force_terminate_with_diagnostic_timeout(
-            diagnostic_suffix,
-            self.config.profile.shutdown_timeout(),
-        )
-    }
-
-    fn force_terminate_with_diagnostic_timeout(
-        &mut self,
-        diagnostic_suffix: &str,
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<(), ManagedSidecarError> {
         if self.running.is_none() {
             self.set_stopped();
@@ -4787,7 +4829,7 @@ impl ManagedSidecarManager {
             return Ok(());
         }
         let (status, terminated) =
-            self.terminate_running_and_capture_diagnostic_with_timeout(timeout)?;
+            self.terminate_running_and_capture_diagnostic_before(deadline)?;
         let cause = if terminated {
             ExitCause::Terminated
         } else if status.success() {
@@ -4811,22 +4853,22 @@ impl ManagedSidecarManager {
     fn terminate_running_and_capture_diagnostic(
         &mut self,
     ) -> Result<(std::process::ExitStatus, bool), ManagedSidecarError> {
-        self.terminate_running_and_capture_diagnostic_with_timeout(
-            self.config.profile.shutdown_timeout(),
+        self.terminate_running_and_capture_diagnostic_before(
+            Instant::now() + self.config.profile.shutdown_timeout(),
         )
     }
 
-    fn terminate_running_and_capture_diagnostic_with_timeout(
+    fn terminate_running_and_capture_diagnostic_before(
         &mut self,
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<(std::process::ExitStatus, bool), ManagedSidecarError> {
         let running = self
             .running
             .as_mut()
             .ok_or_else(|| ManagedSidecarError::new(ManagedSidecarErrorKind::NotRunning))?;
-        let (status, terminated) = terminate_running_sidecar(running, timeout)?;
+        let (status, terminated) = terminate_running_sidecar_before(running, deadline)?;
         self.runtime_lifetime.observe_ended();
-        let diagnostic = finish_process_diagnostic(running, status.code());
+        let diagnostic = finish_process_diagnostic_before(running, status.code(), deadline);
         self.record_process_diagnostic(diagnostic);
         Ok((status, terminated))
     }
@@ -4957,15 +4999,13 @@ impl ManagedSidecarManager {
     fn close_protocol(&mut self) {
         self.runtime_lifetime.invalidate();
         if let Some(mut running) = self.running.take() {
-            let _ = write_frame(
-                &mut running.input,
-                &SidecarInboundFrame::Shutdown(SidecarShutdown {
-                    protocol_version: SIDECAR_PROTOCOL_VERSION,
-                }),
-            );
-            if running.child.try_wait().ok().flatten().is_some() {
+            // Failure reporting is not another graceful exchange. Only the
+            // still-owned process handle may be terminated here.
+            if matches!(terminate_child_before(&mut running.child, Instant::now()),
+                Ok(ChildTerminationOutcome::Exited { .. })) {
                 self.runtime_lifetime.observe_ended();
             }
+            let _ = running.input.retire();
         }
     }
 
@@ -4977,6 +5017,7 @@ impl ManagedSidecarManager {
     }
 
     fn set_stopped(&mut self) {
+        self.stop_deadline = None;
         self.runtime_lifetime.invalidate();
         self.running = None;
         self.background_host_request_routes.clear();
@@ -5040,17 +5081,13 @@ impl ProcessSupervisorPort for ManagedSidecarManager {
 impl Drop for ManagedSidecarManager {
     fn drop(&mut self) {
         if self.running.is_some() || self.pending_startup_child.is_some() {
-            if self.snapshot.phase != ProcessPhase::Stopping {
-                let _ = self.stop(StopReason::ApplicationShutdown);
-            }
-            if self.running.is_some() {
-                let _ = self.force_terminate_with_diagnostic("drop_forced_termination");
-            }
-            if self.pending_startup_child.is_some() {
-                let _ = self.stop_pending_startup_child(
-                    StopReason::ApplicationShutdown,
-                    self.config.profile.shutdown_timeout(),
-                );
+            let deadline = self.stop_deadline.unwrap_or_else(|| {
+                Instant::now() + self.config.profile.shutdown_timeout()
+            });
+            if self.running.is_some() && self.snapshot.phase == ProcessPhase::Stopping {
+                let _ = self.force_terminate_with_diagnostic_before("drop_forced_termination", deadline);
+            } else {
+                let _ = self.stop_before(StopReason::ApplicationShutdown, deadline);
             }
         }
     }
@@ -5825,6 +5862,9 @@ fn write_frame(
     let input = match input {
         SidecarInput::Priority(input) => return input.write_normal(frame),
         SidecarInput::Direct(input) => input,
+        SidecarInput::Closing(_) => {
+            return Err(ManagedSidecarError::new(ManagedSidecarErrorKind::ProtocolDisconnected));
+        }
     };
     frame
         .validate()
@@ -5934,20 +5974,37 @@ fn finish_process_diagnostic(
     running: &mut RunningSidecar,
     exit_code: Option<i32>,
 ) -> ManagedSidecarProcessDiagnostic {
-    // Closing the containment job first terminates any descendant that could
-    // still own the inherited stderr writer. The existing reader can then
-    // observe EOF and be joined instead of becoming a detached thread.
+    finish_process_diagnostic_before(running, exit_code, Instant::now() + HEALTH_POLL_INTERVAL)
+}
+
+fn finish_process_diagnostic_before(
+    running: &mut RunningSidecar,
+    exit_code: Option<i32>,
+    deadline: Instant,
+) -> ManagedSidecarProcessDiagnostic {
+    // Revoke only the original child's I/O and job. A legacy child may lack
+    // a job, so even after its exit, an inherited pipe need not reach EOF.
     running._job.take();
-    if let SidecarInput::Priority(input) = &mut running.input {
-        input.close();
+    let workers = [running.input.retire(), running.stderr_reader.take()];
+    while workers.iter().flatten().any(|worker| !worker.is_finished()) {
+        let wait = deadline.saturating_duration_since(Instant::now()).min(Duration::from_millis(5));
+        if wait.is_zero() {
+            break;
+        }
+        thread::sleep(wait);
     }
-    if let Some(reader) = running.stderr_reader.take() {
-        let _ = reader.join();
+    let capture_incomplete = workers[1].as_ref().is_some_and(|worker| !worker.is_finished());
+    for worker in workers.into_iter().flatten().filter(JoinHandle::is_finished) {
+        let _ = worker.join();
     }
     running
         .stderr
-        .lock()
-        .map(|stderr| stderr.diagnostic(exit_code))
+        .try_lock()
+        .map(|stderr| {
+            let mut diagnostic = stderr.diagnostic(exit_code);
+            diagnostic.stderr_truncated |= capture_incomplete;
+            diagnostic
+        })
         .unwrap_or(ManagedSidecarProcessDiagnostic {
             exit_code,
             stderr_total_bytes: 0,
@@ -6549,6 +6606,13 @@ fn terminate_child(
     child: &mut Child,
     timeout: Duration,
 ) -> std::io::Result<ChildTerminationOutcome> {
+    terminate_child_before(child, Instant::now() + timeout)
+}
+
+fn terminate_child_before(
+    child: &mut Child,
+    deadline: Instant,
+) -> std::io::Result<ChildTerminationOutcome> {
     if let Some(status) = child.try_wait()? {
         return Ok(ChildTerminationOutcome::Exited {
             status,
@@ -6567,10 +6631,9 @@ fn terminate_child(
             return Err(error);
         }
     };
-    if timeout.is_zero() {
+    if Instant::now() >= deadline {
         return Ok(ChildTerminationOutcome::TimedOut);
     }
-    let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(ChildTerminationOutcome::Exited { status, terminated });
@@ -6590,7 +6653,14 @@ fn terminate_running_sidecar(
     running: &mut RunningSidecar,
     timeout: Duration,
 ) -> Result<(std::process::ExitStatus, bool), ManagedSidecarError> {
-    match terminate_child(&mut running.child, timeout) {
+    terminate_running_sidecar_before(running, Instant::now() + timeout)
+}
+
+fn terminate_running_sidecar_before(
+    running: &mut RunningSidecar,
+    deadline: Instant,
+) -> Result<(std::process::ExitStatus, bool), ManagedSidecarError> {
+    match terminate_child_before(&mut running.child, deadline) {
         Ok(ChildTerminationOutcome::Exited { status, terminated }) => Ok((status, terminated)),
         Ok(ChildTerminationOutcome::TimedOut) => {
             running.termination_requested = true;
@@ -8846,6 +8916,100 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn stop_deadline_includes_a_shutdown_write_behind_a_blocked_writer() {
+        let root = TestRoot::new();
+        let marker = root.0.join("blocked-writer-survivor.txt");
+        let mut manager = manager_with_stubborn_process(&root, &marker);
+        manager.runtime_lifetime.advance(1);
+        let witness = manager.worker_generation_witness();
+        let mut running = manager.running.take().unwrap();
+        let SidecarInput::Direct(stdin) = running.input else {
+            panic!("expected the fixture's real stdin");
+        };
+        let job = KillOnCloseJob::assign(&running.child).unwrap();
+        let input = PriorityInput::start(stdin, job).map_err(|(error, _)| error).unwrap();
+        let blocked = SidecarInboundFrame::Request(SidecarRequest {
+            protocol_version: SIDECAR_PROTOCOL_VERSION,
+            request_id: "blocked-write".into(),
+            operation: "fixture.blocked".into(),
+            trace: TraceContext::root("1".repeat(32), "2".repeat(16)).unwrap(),
+            payload: json!({"body": "x".repeat(1024 * 1024)}),
+            max_output_bytes: 4096,
+        });
+        assert_eq!(
+            input.write_normal_before(&blocked, Instant::now() + Duration::from_millis(100))
+                .unwrap_err().kind(),
+            ManagedSidecarErrorKind::ProtocolTimedOut,
+        );
+        running.input = SidecarInput::Priority(input);
+        manager.running = Some(running);
+
+        let started = Instant::now();
+        let result = manager.stop_with_timeout(StopReason::UserRequest, Duration::from_millis(200));
+        assert!(started.elapsed() < Duration::from_millis(500), "write waited for child exit");
+        assert_eq!(result.unwrap(), ManagedSidecarStopOutcome::Forced);
+        assert!(witness.ended_proof().is_some());
+        assert!(!marker.exists(), "the non-reading child survived the stop");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stop_reaps_an_already_exited_child_without_writing_or_waiting_for_capture() {
+        let root = TestRoot::new();
+        let marker = root.0.join("already-exited-survivor.txt");
+        let mut manager = manager_with_stubborn_process(&root, &marker);
+        manager.runtime_lifetime.advance(1);
+        let witness = manager.worker_generation_witness();
+        let running = manager.running.as_mut().unwrap();
+        running.child.kill().unwrap();
+        running.child.wait().unwrap();
+        let real_reader = running.stderr_reader.take().unwrap();
+        let (release, hold) = mpsc::channel::<()>();
+        running.stderr_reader = Some(thread::spawn(move || {
+            let _ = hold.recv_timeout(Duration::from_secs(2));
+            real_reader.join().unwrap();
+        }));
+
+        let started = Instant::now();
+        let result = manager.stop_with_timeout(StopReason::UserRequest, Duration::from_millis(100));
+        let _ = release.send(());
+        assert!(started.elapsed() < Duration::from_millis(350), "stop waited on an unfinished pipe reader");
+        assert!(matches!(result, Err(ref error) if error.kind() == ManagedSidecarErrorKind::ShutdownFailed));
+        assert!(witness.ended_proof().is_some());
+        assert_eq!(manager.stop(StopReason::UserRequest).unwrap(), ManagedSidecarStopOutcome::AlreadyStopped);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn stop_with_a_partial_stdout_frame_only_reaps_its_own_child() {
+        let root = TestRoot::new();
+        let marker = root.0.join("partial-frame-ready.txt");
+        let other_marker = root.0.join("independent-worker.txt");
+        let escaped = marker.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "[Console]::Out.Write('{{'); [Console]::Out.Flush(); [IO.File]::WriteAllText('{escaped}','ready'); Start-Sleep -Seconds 3"
+        );
+        let mut manager = manager_with_stop_script(&root, &script);
+        let ready_deadline = Instant::now() + Duration::from_secs(2);
+        while !marker.exists() && Instant::now() < ready_deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(marker.exists(), "fixture did not send its partial frame");
+        let mut other = manager_with_stubborn_process(&root, &other_marker);
+
+        let started = Instant::now();
+        assert_eq!(
+            manager.stop_with_timeout(StopReason::UserRequest, Duration::from_millis(200)).unwrap(),
+            ManagedSidecarStopOutcome::Forced,
+        );
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert!(manager.running.is_none());
+        assert!(other.running.as_mut().unwrap().child.try_wait().unwrap().is_none());
+        let _ = other.stop(StopReason::ApplicationShutdown);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn stop_timeout_forces_and_reaps_the_owned_process() {
         let root = TestRoot::new();
         let marker = root.0.join("stop-timeout-survivor.txt");
@@ -8879,6 +9043,8 @@ mod tests {
         let mut manager = manager_with_stubborn_process(&root, &marker);
         let pid = manager.snapshot.operating_system_pid;
         let worker_generation = manager.worker_generation;
+        manager.runtime_lifetime.advance(1);
+        let witness = manager.worker_generation_witness();
 
         let error = manager
             .stop_with_timeout(StopReason::UserRequest, Duration::ZERO)
@@ -8894,6 +9060,8 @@ mod tests {
         assert_eq!(manager.snapshot.phase, ProcessPhase::Stopping);
         assert_eq!(manager.worker_generation, worker_generation);
         assert!(manager.snapshot.validate().is_ok());
+        assert!(witness.interruption_proof().is_none());
+        assert!(witness.ended_proof().is_none());
 
         for _ in 0..100 {
             manager.maintain().expect("bounded reap maintenance");
@@ -9968,6 +10136,15 @@ mod tests {
 
     #[cfg(windows)]
     fn manager_with_stubborn_process(root: &TestRoot, marker: &Path) -> ManagedSidecarManager {
+        let escaped_marker = marker.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "Start-Sleep -Milliseconds 700; [IO.File]::WriteAllText('{escaped_marker}','alive')"
+        );
+        manager_with_stop_script(root, &script)
+    }
+
+    #[cfg(windows)]
+    fn manager_with_stop_script(root: &TestRoot, script: &str) -> ManagedSidecarManager {
         let runtime = root.0.join("runtime");
         let resources = runtime.join("_internal");
         fs::create_dir_all(&resources).expect("resources");
@@ -9976,10 +10153,6 @@ mod tests {
         let config = beichen_config(executable, resources, root.0.join("data")).expect("config");
         let mut manager = ManagedSidecarManager::new(config).expect("manager");
 
-        let escaped_marker = marker.to_string_lossy().replace('\'', "''");
-        let script = format!(
-            "Start-Sleep -Milliseconds 700; [IO.File]::WriteAllText('{escaped_marker}','alive')"
-        );
         let mut command = hidden_command(Path::new("pwsh.exe"));
         let mut child = command
             .args([
@@ -9987,7 +10160,7 @@ mod tests {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                &script,
+                script,
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

@@ -137,7 +137,7 @@ function useSharedSearchCatalog(runtime: SearchPort, active: boolean) {
       const next = checkedWrite(snapshot, mutation, await runtime.searchApply(snapshot.revision, mutation));
       if (generation.current !== current) return null;
       setSnapshot(next);
-      setNotice({ kind: "success", text: "主搜索渠道已保存" });
+      setNotice({ kind: "success", text: "主搜索服务设置已保存" });
       return next;
     } catch (error) {
       if (generation.current !== current) return null;
@@ -145,7 +145,7 @@ function useSharedSearchCatalog(runtime: SearchPort, active: boolean) {
       const rejected = code !== null && SEARCH_ERRORS.has(code);
       setLocked(!rejected || code === "hub.search.revision_conflict");
       setNotice({ kind: "error", code, text: code === "hub.search.revision_conflict" ? "搜索设置已变化，请刷新核对。"
-        : code === "hub.search.channel_unavailable" ? "此渠道目前不可用，请核对渠道配置。"
+        : code === "hub.search.channel_unavailable" ? "此搜索服务当前不可用，请核对服务连接配置。"
         : rejected ? "搜索设置未保存，输入已保留。" : "提交结果尚未确认，请刷新核对。输入已保留，不会重复提交。" });
       return null;
     } finally {
@@ -164,7 +164,7 @@ function SearchNotice({ notice }: Readonly<{ notice: Notice | null }>) {
 }
 
 function SearchRefresh({ busy, disabled, onClick }: Readonly<{ busy: boolean; disabled: boolean; onClick: () => void }>) {
-  return <button type="button" className="settings-icon-button" aria-label="刷新搜索渠道" title="刷新搜索渠道" disabled={busy || disabled} onClick={onClick}>
+  return <button type="button" className="settings-icon-button" aria-label="重新读取搜索服务设置" title="重新读取搜索服务设置" disabled={busy || disabled} onClick={onClick}>
     {busy ? <LoaderCircle size={16} className="spin" aria-hidden="true" /> : <RefreshCw size={16} aria-hidden="true" />}
   </button>;
 }
@@ -224,14 +224,14 @@ export function useWorkbenchPrimarySearchSettings(
         throw new Error("llm.workbench.channels.response_unconfirmed");
       }
       setRefreshTarget(null);
-      setRefreshNotice(next.search_revision === revision ? { kind: "success", text: "主搜索渠道已保存，工作台快照已刷新。" }
-        : { kind: "success", text: "工作台已读取更新的渠道设置。" });
+      setRefreshNotice(next.search_revision === revision ? { kind: "success", text: "主搜索服务设置已保存，并已同步到工作台。" }
+        : { kind: "success", text: "工作台已读取更新的搜索服务设置。" });
       if (next.search_revision > revision) await reload();
       if (focus.current === current) onCacheRefreshed();
     } catch (error) {
       if (focus.current !== current) return;
       setRefreshTarget(revision);
-      setRefreshNotice({ kind: "error", text: "主搜索渠道已保存，但工作台快照刷新尚未确认。", code: settingsDiagnosticCode(error) });
+      setRefreshNotice({ kind: "error", text: "主搜索服务设置已保存，但还不能确认是否已同步到工作台。", code: settingsDiagnosticCode(error) });
     } finally {
       if (focus.current === current) {
         refreshInFlight.current = false;
@@ -288,7 +288,7 @@ export function WorkbenchPrimarySearchChannelSettings({ editor, disabled }: Read
       <div className="llm-settings__search-controls">
         <select id={id} value={editor.selection} disabled={snapshot === null || disabled || pending || locked}
           onChange={event => editor.select(event.currentTarget.value)}>
-          {snapshot === null ? <option value="">{editor.busy ? "正在读取搜索渠道" : "搜索设置不可用"}</option> :
+          {snapshot === null ? <option value="">{editor.busy ? "正在读取搜索服务设置" : "搜索设置不可用"}</option> :
             snapshot.channels.map(row => <option key={row.channel_id} value={row.channel_id} disabled={row.availability !== "available"}>
               {SEARCH_NAMES[row.channel_id]}{row.availability === "available" ? "" : ` · ${SEARCH_STATUS[row.availability]}`}
             </option>)}
@@ -297,11 +297,11 @@ export function WorkbenchPrimarySearchChannelSettings({ editor, disabled }: Read
       </div>
     </div>
     <SearchNotice notice={editor.notice} />
-    {snapshot === null ? null : <SettingsSaveStatus message={refreshing ? "正在刷新工作台快照" : locked ? "需要核对" : dirty ? "尚未保存"
+    {snapshot === null ? null : <SettingsSaveStatus message={refreshing ? "正在同步到工作台" : locked ? "需要核对" : dirty ? "尚未保存"
       : selected ? SEARCH_STATUS[selected.availability] : null}>
       {refreshTarget === null ? null : <button type="button" className="settings-button" disabled={disabled || pending || locked}
         onClick={() => void editor.refreshWorkbench(refreshTarget)}>
-        <RefreshCw size={15} aria-hidden="true" />重试刷新工作台
+        <RefreshCw size={15} aria-hidden="true" />重试同步到工作台
       </button>}
     </SettingsSaveStatus>}
   </div>;

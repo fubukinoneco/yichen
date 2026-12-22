@@ -1,6 +1,8 @@
 //! Host-owned notebook persistence. A projection has no authority to close this store.
 
+mod migration;
 mod office_document;
+mod receipt_storage;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,7 +22,10 @@ use yichen_contracts::{
     NotebookTemplateDeleteRequest, NotebookTemplateRecord,
 };
 
-pub const STORE_VERSION: u16 = 2;
+pub use migration::NotebookMigrationFilesystem;
+
+pub const STORE_VERSION: u16 = 3;
+const DATABASE_NAME: &str = "notebook.sqlite3";
 const MAX_REVISION: u64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,19 +97,22 @@ impl NotebookStore {
         Ok(Self { identities_root })
     }
 
-    fn open(&self, scope: &NotebookScope) -> Result<Connection> {
-        let directory = self
-            .identities_root
+    fn workspace_directory(&self, scope: &NotebookScope) -> PathBuf {
+        self.identities_root
             .join(&scope.owner_person_id)
             .join("modules")
             .join("notebook")
-            .join(&scope.workspace_id);
+            .join(&scope.workspace_id)
+    }
+
+    fn open(&self, scope: &NotebookScope) -> Result<Connection> {
+        let directory = self.workspace_directory(scope);
         ensure_private_directory(&self.identities_root, &directory)?;
-        let path = directory.join("notebook.sqlite3");
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            reject_link(&directory.join(format!("notebook.sqlite3{suffix}")))?;
-        }
+        let path = database_path(&directory)?;
         let version = validate_existing_owner_before_write(&path, scope)?;
+        if matches!(version, Some(1 | 2)) {
+            return Err(migration::migration_required());
+        }
         let mut connection = Connection::open_with_flags(
             &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -115,7 +123,11 @@ impl NotebookStore {
         connection
             .busy_timeout(Duration::from_secs(3))
             .map_err(storage)?;
-        initialize_or_migrate_store(&mut connection, scope, version)?;
+        if version.is_none() {
+            initialize_store(&mut connection, scope)?;
+        } else if existing_store_version(&connection, scope)? != Some(STORE_VERSION) {
+            return Err(corrupt());
+        }
         connection
             .execute_batch(
                 "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;",
@@ -126,6 +138,26 @@ impl NotebookStore {
 
     pub fn inspect(&self, scope: &NotebookScope) -> Result<()> {
         self.open(scope).map(|_| ())
+    }
+
+    /// Only a trusted local host can admit an incompatible legacy conversion.
+    pub fn inspect_guarded<F: NotebookMigrationFilesystem, G>(
+        &self,
+        scope: &NotebookScope,
+        files: &F,
+        check_current: impl Fn() -> Result<()>,
+        admit: impl FnOnce() -> Result<G>,
+    ) -> Result<()> {
+        check_current()?;
+        let directory = self.workspace_directory(scope);
+        let path = database_path(&directory)?;
+        if matches!(
+            validate_existing_owner_before_write(&path, scope)?,
+            Some(1 | 2)
+        ) {
+            return migration::migrate_legacy(&directory, scope, files, check_current, admit);
+        }
+        self.inspect(scope)
     }
 
     pub fn list(
@@ -142,7 +174,7 @@ impl NotebookStore {
         }
         let connection = self.open(scope)?;
         let mut statement = connection.prepare(
-            "SELECT id,title,kind,revision,updated_at FROM documents WHERE (?1 IS NULL OR id>?1) ORDER BY id LIMIT ?2"
+            "SELECT id,title,kind,revision,updated_at FROM documents_v3 WHERE (?1 IS NULL OR id>?1) ORDER BY id LIMIT ?2"
         ).map_err(storage)?;
         let mut documents = statement
             .query_map(params![after, u32::from(limit) + 1], |row| {
@@ -174,9 +206,11 @@ impl NotebookStore {
         validate_key(id)?;
         let connection = self.open(scope)?;
         let payload: Option<String> = connection
-            .query_row("SELECT payload FROM documents WHERE id=?1", [id], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT payload FROM documents_v3 WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
             .optional()
             .map_err(storage)?;
         payload
@@ -191,19 +225,7 @@ impl NotebookStore {
     pub fn operation(&self, scope: &NotebookScope, id: &str) -> Result<Option<Value>> {
         validate_key(id)?;
         let connection = self.open(scope)?;
-        let payload: Option<String> = connection
-            .query_row("SELECT result FROM operations WHERE id=?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(storage)?;
-        payload
-            .map(|value| {
-                let result = parse(&value)?;
-                validate_operation_result(id, &result)?;
-                Ok(result)
-            })
-            .transpose()
+        Ok(receipt_storage::lookup(&connection, id, None)?.map(|receipt| receipt.result))
     }
 
     pub fn commit(
@@ -236,7 +258,7 @@ impl NotebookStore {
         validate_revision(request.draft_generation)?;
         let fingerprint = commit_fingerprint(&request)?;
         let mut connection = self.open(scope)?;
-        let tx = connection
+        let mut tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(storage)?;
         if let Some(value) = replay(&tx, &request.operation_id, &fingerprint)? {
@@ -281,7 +303,7 @@ impl NotebookStore {
             },
         };
         let payload = bounded_json(&result.document)?;
-        tx.execute("INSERT INTO documents(id,title,kind,revision,updated_at,payload) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET title=excluded.title,kind=excluded.kind,revision=excluded.revision,updated_at=excluded.updated_at,payload=excluded.payload",
+        tx.execute("INSERT INTO documents_v3(id,title,kind,revision,updated_at,payload) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(id) DO UPDATE SET title=excluded.title,kind=excluded.kind,revision=excluded.revision,updated_at=excluded.updated_at,payload=excluded.payload",
             params![request.document_id,result.document["title"].as_str().ok_or_else(invalid)?,result.document["kind"].as_str().unwrap_or("paged"),revision,updated_at,payload]).map_err(storage)?;
         if let (Some(draft), Some(generation)) = (&request.draft_id, request.draft_generation) {
             let same_operation = checkpoint
@@ -289,15 +311,10 @@ impl NotebookStore {
                 .and_then(|checkpoint| checkpoint.recovery_intent.as_ref())
                 .is_none_or(|intent| intent.operation_id == request.operation_id);
             if same_operation {
-                tx.execute("DELETE FROM checkpoints WHERE draft_id=?1 AND document_id=?2 AND generation=?3",params![draft,request.document_id,generation]).map_err(storage)?;
+                tx.execute("DELETE FROM checkpoints_v3 WHERE draft_id=?1 AND document_id=?2 AND generation=?3",params![draft,request.document_id,generation]).map_err(storage)?;
             }
         }
-        record_operation(
-            &tx,
-            &request.operation_id,
-            &fingerprint,
-            &serde_json::to_value(&result).map_err(|_| invalid())?,
-        )?;
+        receipt_storage::record(&mut tx, &request.operation_id, &fingerprint, &result)?;
         let _admission = admit()?;
         tx.commit().map_err(storage)?;
         Ok(result)
@@ -310,11 +327,11 @@ impl NotebookStore {
     ) -> Result<Vec<NotebookCheckpoint>> {
         validate_key(instance_id)?;
         let connection = self.open(scope)?;
-        let (count, bytes):(u64,u64)=connection.query_row("SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))+COALESCE(length(CAST(recovery_intent AS BLOB)),0)),0) FROM checkpoints WHERE instance_id=?1",[instance_id],|row|Ok((row.get(0)?,row.get(1)?))).map_err(storage)?;
+        let (count, bytes):(u64,u64)=connection.query_row("SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))+COALESCE(length(CAST(recovery_intent AS BLOB)),0)),0) FROM checkpoints_v3 WHERE instance_id=?1",[instance_id],|row|Ok((row.get(0)?,row.get(1)?))).map_err(storage)?;
         if count > 32 || bytes > 64 * 1024 * 1024 {
             return Err(NotebookError::new("notebook.recovery_budget_exceeded"));
         }
-        let mut statement = connection.prepare("SELECT draft_id,document_id,revision,base_revision,generation,payload,recovery_intent FROM checkpoints WHERE instance_id=?1 ORDER BY rowid DESC").map_err(storage)?;
+        let mut statement = connection.prepare("SELECT draft_id,document_id,revision,base_revision,generation,payload,recovery_intent FROM checkpoints_v3 WHERE instance_id=?1 ORDER BY rowid DESC").map_err(storage)?;
         let rows = statement
             .query_map([instance_id], |row| {
                 Ok((
@@ -409,7 +426,7 @@ impl NotebookStore {
             current.map(|value| value.revision),
             request.expected_checkpoint_revision,
         )?;
-        let (other_count,other_bytes):(u64,u64)=tx.query_row("SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))+COALESCE(length(CAST(recovery_intent AS BLOB)),0)),0) FROM checkpoints WHERE instance_id=?1 AND draft_id<>?2",params![request.instance_id,request.draft_id],|row|Ok((row.get(0)?,row.get(1)?))).map_err(storage)?;
+        let (other_count,other_bytes):(u64,u64)=tx.query_row("SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))+COALESCE(length(CAST(recovery_intent AS BLOB)),0)),0) FROM checkpoints_v3 WHERE instance_id=?1 AND draft_id<>?2",params![request.instance_id,request.draft_id],|row|Ok((row.get(0)?,row.get(1)?))).map_err(storage)?;
         if other_count >= 32
             || other_bytes
                 + payload.len() as u64
@@ -420,7 +437,7 @@ impl NotebookStore {
         {
             return Err(NotebookError::new("notebook.recovery_budget_exceeded"));
         }
-        tx.execute("INSERT INTO checkpoints(draft_id,instance_id,document_id,revision,base_revision,generation,payload,recovery_intent) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(draft_id) DO UPDATE SET revision=excluded.revision,base_revision=excluded.base_revision,generation=excluded.generation,payload=excluded.payload,recovery_intent=excluded.recovery_intent",
+        tx.execute("INSERT INTO checkpoints_v3(draft_id,instance_id,document_id,revision,base_revision,generation,payload,recovery_intent) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(draft_id) DO UPDATE SET revision=excluded.revision,base_revision=excluded.base_revision,generation=excluded.generation,payload=excluded.payload,recovery_intent=excluded.recovery_intent",
             params![request.draft_id,request.instance_id,request.document_id,revision,request.base_revision,request.generation,payload,recovery_intent]).map_err(storage)?;
         let _admission = admit()?;
         tx.commit().map_err(storage)?;
@@ -459,18 +476,10 @@ impl NotebookStore {
             .map_err(storage)?;
         validate_existing_document(&tx, &request.document_id)?;
         let checkpoint = load_checkpoint(&tx, &request.draft_id)?;
-        let confirmed: Option<(String, String)> = tx
-            .query_row(
-                "SELECT fingerprint,result FROM operations WHERE id=?1",
-                [&request.operation_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(storage)?;
-        let (confirmed_fingerprint, result) =
-            confirmed.ok_or_else(|| NotebookError::new("notebook.operation_unconfirmed"))?;
-        let result = parse(&result)?;
-        validate_operation_result(&request.operation_id, &result)?;
+        let confirmed_receipt = receipt_storage::lookup(&tx, &request.operation_id, None)?
+            .ok_or_else(|| NotebookError::new("notebook.operation_unconfirmed"))?;
+        let confirmed_fingerprint = confirmed_receipt.fingerprint;
+        let result = confirmed_receipt.result;
         let confirmed: NotebookCommitResult = serde_json::from_value(result)
             .map_err(|_| NotebookError::new("notebook.operation_mismatch"))?;
         if confirmed.receipt.document_id != request.document_id {
@@ -515,7 +524,7 @@ impl NotebookStore {
         } else {
             false
         };
-        let cleared = eligible && tx.execute("DELETE FROM checkpoints WHERE draft_id=?1 AND instance_id=?2 AND document_id=?3 AND revision=?4 AND generation<=?5",params![request.draft_id,request.instance_id,request.document_id,request.expected_checkpoint_revision,request.through_generation]).map_err(storage)? == 1;
+        let cleared = eligible && tx.execute("DELETE FROM checkpoints_v3 WHERE draft_id=?1 AND instance_id=?2 AND document_id=?3 AND revision=?4 AND generation<=?5",params![request.draft_id,request.instance_id,request.document_id,request.expected_checkpoint_revision,request.through_generation]).map_err(storage)? == 1;
         let _admission = admit()?;
         tx.commit().map_err(storage)?;
         Ok(NotebookCheckpointClearResult { cleared })
@@ -524,7 +533,7 @@ impl NotebookStore {
     pub fn templates(&self, scope: &NotebookScope) -> Result<Vec<NotebookTemplateRecord>> {
         let connection = self.open(scope)?;
         let mut statement = connection
-            .prepare("SELECT id,revision,payload FROM templates ORDER BY id")
+            .prepare("SELECT id,revision,payload FROM templates_v3 ORDER BY id")
             .map_err(storage)?;
         let rows = statement
             .query_map([], |row| {
@@ -573,14 +582,14 @@ impl NotebookStore {
         }
         let actual = tx
             .query_row(
-                "SELECT revision FROM templates WHERE id=?1",
+                "SELECT revision FROM templates_v3 WHERE id=?1",
                 [&request.template_id],
                 |row| row.get(0),
             )
             .optional()
             .map_err(storage)?;
         let revision = next_revision(actual, request.expected_revision)?;
-        tx.execute("INSERT INTO templates(id,revision,payload) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload",params![request.template_id,revision,payload]).map_err(storage)?;
+        tx.execute("INSERT INTO templates_v3(id,revision,payload) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload",params![request.template_id,revision,payload]).map_err(storage)?;
         let result = NotebookTemplateRecord {
             id: request.template_id,
             revision,
@@ -616,15 +625,18 @@ impl NotebookStore {
         }
         let actual = tx
             .query_row(
-                "SELECT revision FROM templates WHERE id=?1",
+                "SELECT revision FROM templates_v3 WHERE id=?1",
                 [&request.template_id],
                 |row| row.get(0),
             )
             .optional()
             .map_err(storage)?;
         next_revision(actual, Some(request.expected_revision))?;
-        tx.execute("DELETE FROM templates WHERE id=?1", [&request.template_id])
-            .map_err(storage)?;
+        tx.execute(
+            "DELETE FROM templates_v3 WHERE id=?1",
+            [&request.template_id],
+        )
+        .map_err(storage)?;
         record_operation(
             &tx,
             &request.operation_id,
@@ -635,6 +647,13 @@ impl NotebookStore {
         tx.commit().map_err(storage)?;
         Ok(())
     }
+}
+
+fn database_path(directory: &Path) -> Result<PathBuf> {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        reject_link(&directory.join(format!("{DATABASE_NAME}{suffix}")))?;
+    }
+    Ok(directory.join(DATABASE_NAME))
 }
 
 fn validate_existing_owner_before_write(path: &Path, scope: &NotebookScope) -> Result<Option<u16>> {
@@ -649,11 +668,10 @@ fn validate_existing_owner_before_write(path: &Path, scope: &NotebookScope) -> R
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(storage)?;
-    let version = existing_store_version(&connection, scope)?;
-    if version == Some(1) {
-        validate_stored_payloads(&connection, 1)?;
-    }
-    Ok(version)
+    connection
+        .busy_timeout(Duration::from_secs(3))
+        .map_err(storage)?;
+    existing_store_version(&connection, scope)
 }
 
 fn existing_store_version(connection: &Connection, scope: &NotebookScope) -> Result<Option<u16>> {
@@ -682,62 +700,47 @@ fn existing_store_version(connection: &Connection, scope: &NotebookScope) -> Res
     if actual.0 != scope.owner_person_id || actual.1 != scope.workspace_id {
         return Err(NotebookError::new("notebook.store_owner_mismatch"));
     }
-    if !matches!(actual.2, 1 | STORE_VERSION) {
+    if !matches!(actual.2, 1 | 2 | STORE_VERSION) {
         return Err(NotebookError::new("notebook.store_version_unsupported"));
     }
     Ok(Some(actual.2))
 }
 
-fn initialize_or_migrate_store(
-    connection: &mut Connection,
-    scope: &NotebookScope,
-    version: Option<u16>,
-) -> Result<()> {
-    if version == Some(STORE_VERSION) {
-        return Ok(());
-    }
+fn initialize_store(connection: &mut Connection, scope: &NotebookScope) -> Result<()> {
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage)?;
-    // Recheck after acquiring the write lock; another opener may have migrated it.
+    // Recheck after acquiring the write lock; another opener may have initialized it.
     match existing_store_version(&tx, scope)? {
         None => {
             tx.execute_batch(
                 "CREATE TABLE owner (singleton INTEGER PRIMARY KEY CHECK(singleton=1), person TEXT NOT NULL, workspace TEXT NOT NULL, version INTEGER NOT NULL);
-                 CREATE TABLE documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0), updated_at TEXT NOT NULL, payload TEXT NOT NULL);
-                 CREATE TABLE operations (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL);
-                 CREATE TABLE templates (id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision>0), payload TEXT NOT NULL);
-                 CREATE TABLE checkpoints (draft_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL, document_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0), base_revision INTEGER, generation INTEGER NOT NULL, payload TEXT NOT NULL, recovery_intent TEXT);
-                 CREATE INDEX checkpoints_instance ON checkpoints(instance_id);"
+                 CREATE TABLE documents_v3 (id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0), updated_at TEXT NOT NULL, payload TEXT NOT NULL);
+                 CREATE TABLE operations_v3 (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL);
+                 CREATE TABLE templates_v3 (id TEXT PRIMARY KEY, revision INTEGER NOT NULL CHECK(revision>0), payload TEXT NOT NULL);
+                 CREATE TABLE checkpoints_v3 (draft_id TEXT PRIMARY KEY, instance_id TEXT NOT NULL, document_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0), base_revision INTEGER, generation INTEGER NOT NULL, payload TEXT NOT NULL, recovery_intent TEXT);
+                 CREATE INDEX checkpoints_instance ON checkpoints_v3(instance_id);"
             ).map_err(storage)?;
+            tx.execute(receipt_storage::CREATE_CHUNKS, [])
+                .map_err(storage)?;
             tx.execute(
                 "INSERT INTO owner(singleton,person,workspace,version) VALUES(1,?1,?2,?3)",
                 params![scope.owner_person_id, scope.workspace_id, STORE_VERSION],
             )
             .map_err(storage)?;
         }
-        Some(1) => {
-            validate_stored_payloads(&tx, 1)?;
-            tx.execute_batch("ALTER TABLE checkpoints ADD COLUMN recovery_intent TEXT;")
-                .map_err(storage)?;
-            if tx
-                .execute(
-                    "UPDATE owner SET version=?1 WHERE singleton=1 AND version=1",
-                    [STORE_VERSION],
-                )
-                .map_err(storage)?
-                != 1
-            {
-                return Err(corrupt());
-            }
-        }
+        Some(1 | 2) => return Err(migration::migration_required()),
         Some(STORE_VERSION) => {}
         _ => return Err(NotebookError::new("notebook.store_version_unsupported")),
     }
     tx.commit().map_err(storage)
 }
 
-fn validate_stored_payloads(connection: &Connection, version: u16) -> Result<()> {
+fn validate_stored_payloads(
+    connection: &Connection,
+    version: u16,
+    check_current: &impl Fn() -> Result<()>,
+) -> Result<()> {
     let mut documents = connection
         .prepare("SELECT id,kind,payload FROM documents")
         .map_err(storage)?;
@@ -751,6 +754,7 @@ fn validate_stored_payloads(connection: &Connection, version: u16) -> Result<()>
         })
         .map_err(storage)?;
     for row in rows {
+        check_current()?;
         let (id, kind, payload) = row.map_err(storage)?;
         let document = parse(&payload)?;
         validate_document(&id, &document)?;
@@ -767,6 +771,7 @@ fn validate_stored_payloads(connection: &Connection, version: u16) -> Result<()>
         })
         .map_err(storage)?;
     for row in rows {
+        check_current()?;
         let (id, payload) = row.map_err(storage)?;
         let template = parse(&payload)?;
         if template["id"] != id || !template["name"].is_string() || !template["content"].is_object()
@@ -784,6 +789,7 @@ fn validate_stored_payloads(connection: &Connection, version: u16) -> Result<()>
         })
         .map_err(storage)?;
     for row in rows {
+        check_current()?;
         let (id, payload) = row.map_err(storage)?;
         let result = parse(&payload)?;
         validate_operation_result(&id, &result)?;
@@ -806,6 +812,7 @@ fn validate_stored_payloads(connection: &Connection, version: u16) -> Result<()>
         })
         .map_err(storage)?;
     for row in rows {
+        check_current()?;
         let (draft_id, document_id, generation, payload, intent) = row.map_err(storage)?;
         validate_document(&document_id, &parse(&payload)?)?;
         if let Some(intent) = decode_recovery_intent(intent.as_deref())? {
@@ -824,7 +831,7 @@ fn decode_recovery_intent(value: Option<&str>) -> Result<Option<NotebookRecovery
 fn validate_existing_document(connection: &Connection, id: &str) -> Result<Option<u64>> {
     let current: Option<(u64, String)> = connection
         .query_row(
-            "SELECT revision,payload FROM documents WHERE id=?1",
+            "SELECT revision,payload FROM documents_v3 WHERE id=?1",
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
@@ -866,7 +873,7 @@ fn validate_operation_result(id: &str, result: &Value) -> Result<()> {
 }
 
 fn load_checkpoint(connection: &Connection, id: &str) -> Result<Option<NotebookCheckpoint>> {
-    let current: Option<(String,String,u64,Option<u64>,u64,String,Option<String>)> = connection.query_row("SELECT instance_id,document_id,revision,base_revision,generation,payload,recovery_intent FROM checkpoints WHERE draft_id=?1", [id], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?))).optional().map_err(storage)?;
+    let current: Option<(String,String,u64,Option<u64>,u64,String,Option<String>)> = connection.query_row("SELECT instance_id,document_id,revision,base_revision,generation,payload,recovery_intent FROM checkpoints_v3 WHERE draft_id=?1", [id], |row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?))).optional().map_err(storage)?;
     current
         .map(
             |(instance_id, document_id, revision, base_revision, generation, payload, intent)| {
@@ -1056,23 +1063,7 @@ fn office_commit_fingerprint(
 }
 
 fn replay(tx: &Transaction<'_>, id: &str, fingerprint: &str) -> Result<Option<Value>> {
-    let value: Option<(String, String)> = tx
-        .query_row(
-            "SELECT fingerprint,result FROM operations WHERE id=?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(storage)?;
-    match value {
-        Some((expected, result)) if expected == fingerprint => {
-            let result = parse(&result)?;
-            validate_operation_result(id, &result)?;
-            Ok(Some(result))
-        }
-        Some(_) => Err(NotebookError::new("notebook.operation_mismatch")),
-        None => Ok(None),
-    }
+    Ok(receipt_storage::lookup(tx, id, Some(fingerprint))?.map(|receipt| receipt.result))
 }
 
 fn record_operation(
@@ -1082,7 +1073,7 @@ fn record_operation(
     value: &Value,
 ) -> Result<()> {
     tx.execute(
-        "INSERT INTO operations(id,fingerprint,result) VALUES(?1,?2,?3)",
+        "INSERT INTO operations_v3(id,fingerprint,result) VALUES(?1,?2,?3)",
         params![
             id,
             fingerprint,
@@ -1183,13 +1174,18 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
-            let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../.notebook-build/notebook-store-tests");
-            let root = base.join(format!(
-                "isolated-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
+            let (base, root) = if std::env::var_os("YICHEN_ARTIFACT_OUTPUT").is_some() {
+                (PathBuf::new(), migration::tests::fixture_root("store"))
+            } else {
+                let base = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../.notebook-build/notebook-store-tests");
+                let root = base.join(format!(
+                    "isolated-{}-{}",
+                    std::process::id(),
+                    NEXT.fetch_add(1, Ordering::Relaxed)
+                ));
+                (base, root)
+            };
             let scope = NotebookScope::new("a".repeat(64), "b".repeat(32)).unwrap();
             let token = NotebookScopeToken {
                 owner_person_id: "a".repeat(64),
@@ -1218,6 +1214,9 @@ mod tests {
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
+            if self.base.as_os_str().is_empty() {
+                return; // Retain the declared managed test output for acceptance evidence.
+            }
             if let (Ok(base), Ok(root)) =
                 (fs::canonicalize(&self.base), fs::canonicalize(&self.root))
             {

@@ -145,7 +145,7 @@ export class NotebookRepository implements NotebookRepositoryPort {
       {},
     );
     if (
-      result.store_version !== 2 ||
+      result.store_version !== 3 ||
       !Number.isSafeInteger(result.max_document_bytes) || result.max_document_bytes < 1 || result.max_document_bytes > 33_554_432 ||
       !result.scope_token?.owner_person_id ||
       !result.scope_token.workspace_id ||

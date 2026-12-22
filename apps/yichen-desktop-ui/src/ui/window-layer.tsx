@@ -43,7 +43,7 @@ import { effectAttributes } from "../design/effects.js";
 import { useInstanceWindowStyles } from "../design/instance-visual-style.js";
 import { recordYichenDiagnostic } from "../diagnostics/yichen-diagnostics.js";
 import { fixedModuleWindowDefinition, fixedModuleInstanceProjectionSupported, isNotebookModuleProjection, isMultimediaModuleProjection, sameModuleInstanceBinding } from "../modules/fixed-module-window-registry.js";
-import { prepareNotebookProjectionHandoff, restoreNotebookInstance, getNotebookController, getNotebookRuntimeScopeVersion, subscribeNotebookRuntimeScope } from "../modules/notebook/notebook-runtime.js";
+import { canRetryNotebookOpen, prepareNotebookProjectionHandoff, restoreNotebookInstance, getNotebookController, getNotebookRuntimeScopeVersion, notebookOpenFailureMessage, subscribeNotebookInstanceReopen, subscribeNotebookRuntimeScope } from "../modules/notebook/notebook-runtime.js";
 import type { NotebookModuleInstanceProjection, NotebookInstancePresentation, MultimediaModuleInstanceProjection, MultimediaInstancePresentation, ModuleInstanceBinding, ModuleInstancePresentation } from "../modules/fixed-module-window-registry.js";
 import { getDesktopMultimediaResourceCatalog, getMultimediaRuntimeScopeVersion, restoreDesktopMultimediaInstance, subscribeMultimediaRuntimeScope } from "../platform/multimedia-runtime.js";
 import type { MultimediaResourceCatalog } from "../platform/multimedia-resource-catalog.js";
@@ -1378,36 +1378,53 @@ function NotebookWindowSurface({ moduleInstance, presentation, projection, onTit
 }>) {
   const scopeVersion = useSyncExternalStore(subscribeNotebookRuntimeScope, getNotebookRuntimeScopeVersion, getNotebookRuntimeScopeVersion);
   const key = `${scopeVersion}:${moduleInstance.instanceId}`;
-  const [result, setResult] = useState<{ key: string; status: "ready" | "unavailable" } | null>(null);
+  const bindingId = moduleInstance.binding.kind === "document" ? moduleInstance.binding.documentId
+    : moduleInstance.binding.kind === "source" ? moduleInstance.binding.sourceId : null;
+  const [result, setResult] = useState<({ key: string; status: "ready" } | { key: string; status: "unavailable"; message: string }) | null>(null);
   const latestBinding = useRef(moduleInstance.binding);
   const bindingListener = useRef(onBindingChange);
   latestBinding.current = moduleInstance.binding;
   bindingListener.current = onBindingChange;
-  useEffect(() => {
+  useLayoutEffect(() => {
     let active = true;
     let unsubscribe: (() => void) | undefined;
+    let stopFollowing: (() => void) | undefined;
     let lastBinding: ModuleInstanceBinding | null = null;
+    const isCurrent = () => active && scopeVersion === getNotebookRuntimeScopeVersion();
+    const publishReady = (controller: ReturnType<typeof getNotebookController>) => {
+      if (!isCurrent() || controller.getSnapshot().retired) return;
+      stopFollowing?.();
+      stopFollowing = undefined;
+      const publishBinding = () => {
+        const snapshot = controller.getSnapshot();
+        if (!isCurrent() || snapshot.retired) return;
+        const binding: ModuleInstanceBinding = snapshot.currentBinding;
+        if (lastBinding !== null && sameModuleInstanceBinding(lastBinding, binding)) return;
+        lastBinding = binding;
+        bindingListener.current?.(binding);
+      };
+      unsubscribe = controller.subscribe(publishBinding);
+      publishBinding();
+      setResult({ key, status: "ready" });
+    };
+    const publishFailure = (error: unknown) => {
+      if (!isCurrent()) return;
+      setResult({ key, status: "unavailable", message: notebookOpenFailureMessage(error) });
+      if (!canRetryNotebookOpen(error)) {
+        stopFollowing?.();
+        stopFollowing = undefined;
+      } else if (!stopFollowing) {
+        stopFollowing = subscribeNotebookInstanceReopen({ instanceId: moduleInstance.instanceId, binding: latestBinding.current },
+          { ready: publishReady, failed: publishFailure });
+      }
+    };
     void restoreNotebookInstance({ instanceId: moduleInstance.instanceId, binding: latestBinding.current })
-      .then(controller => {
-        if (!active) return;
-        const publishBinding = () => {
-          const snapshot = controller.getSnapshot();
-          if (snapshot.retired) return;
-          const binding: ModuleInstanceBinding = snapshot.currentBinding;
-          if (lastBinding !== null && sameModuleInstanceBinding(lastBinding, binding)) return;
-          lastBinding = binding;
-          bindingListener.current?.(binding);
-        };
-        unsubscribe = controller.subscribe(publishBinding);
-        publishBinding();
-        setResult({ key, status: "ready" });
-      })
-      .catch(() => { if (active) setResult({ key, status: "unavailable" }); });
-    return () => { active = false; unsubscribe?.(); };
-  }, [moduleInstance.instanceId, key]);
-  const state = result?.key === key ? result.status : "loading";
-  if (state !== "ready") return <div role="status" data-notebook-projection-state={state}>
-    {state === "loading" ? "正在打开笔记本" : "笔记本绑定不可用，请重新选择文档或授权来源。"}
+      .then(publishReady, publishFailure);
+    return () => { active = false; unsubscribe?.(); stopFollowing?.(); };
+  }, [moduleInstance.instanceId, moduleInstance.binding.kind, bindingId, key, scopeVersion]);
+  const currentResult = result?.key === key ? result : null;
+  if (currentResult?.status !== "ready") return <div role="status" data-notebook-projection-state={currentResult?.status ?? "loading"}>
+    {currentResult?.status === "unavailable" ? currentResult.message : "正在打开笔记本"}
   </div>;
   return <Suspense fallback={<div role="status">正在载入笔记本</div>}><NotebookView instanceId={moduleInstance.instanceId} presentation={presentation} projection={projection}
     {...(onTitleChange === undefined ? {} : { onTitleChange })} /></Suspense>;

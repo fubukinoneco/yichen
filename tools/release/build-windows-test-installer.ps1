@@ -63,6 +63,25 @@ function Resolve-PackagingPython([string]$ExplicitPath) {
     return [string]$selected
 }
 
+function Test-InstallerCommands($Interface) {
+    $commands = $Interface.PSObject.Properties['commands']
+    $recovery = $Interface.PSObject.Properties['installer_pending_setup_recovery_v1']
+    if ($null -eq $commands -or $commands.Name -cne 'commands' -or $commands.Value -isnot [array]) { return $false }
+
+    # Bind the exact command set to the advertised capability, independent of order.
+    $required = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    [void]$required.Add('installer-preview')
+    [void]$required.Add('installer-update')
+    if ($null -ne $recovery) {
+        if ($recovery.Name -cne 'installer_pending_setup_recovery_v1' -or $recovery.Value -isnot [bool]) { return $false }
+        if ($recovery.Value) { [void]$required.Add('installer-recover') }
+    }
+    foreach ($command in $commands.Value) {
+        if ($command -isnot [string] -or -not $required.Remove($command)) { return $false }
+    }
+    return $required.Count -eq 0
+}
+
 function Get-InstallerPayloadSize([string]$Root) {
     $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
     $directory = Get-Item -LiteralPath $Root -Force
@@ -299,8 +318,7 @@ if ($programArchive) {
 }
 $interface = Read-PackagingJson (Invoke-PackagingProcess 'installer-interface' $helper @('installer-interface'))
 if ($interface.schema_version -ne 1 -or $interface.scope -ne 'whole_release_program_only' -or
-    @($interface.commands).Count -ne 2 -or
-    'installer-preview' -notin $interface.commands -or 'installer-update' -notin $interface.commands -or
+    -not (Test-InstallerCommands $interface) -or
     $interface.PSObject.Properties.Name -notcontains 'dependency_report_utf16le' -or
     $interface.dependency_report_utf16le -isnot [bool] -or -not $interface.dependency_report_utf16le -or
     $interface.PSObject.Properties.Name -notcontains 'automatic_installation_backup_v1' -or
@@ -329,6 +347,11 @@ if ($programArchive -and ($interface.PSObject.Properties.Name -notcontains 'veri
 if ($programArchive -and ($interface.PSObject.Properties.Name -notcontains 'repair_same_build_v1' -or
     $interface.repair_same_build_v1 -isnot [bool] -or -not $interface.repair_same_build_v1)) {
     throw 'The v2 installer requires interactive exact-build program repair.'
+}
+$freshOnly = $PackageProfile -eq 'internal' -and $manifest.release_role -eq 'baseline'
+if ($programArchive -and -not $freshOnly -and ($interface.PSObject.Properties.Name -notcontains 'installer_pending_setup_recovery_v1' -or
+    $interface.installer_pending_setup_recovery_v1 -isnot [bool] -or -not $interface.installer_pending_setup_recovery_v1)) {
+    throw 'The v2 installer requires interactive recovery bound to the original Setup archive.'
 }
 $cpuData = $null
 $cpuCache = $null
@@ -398,7 +421,6 @@ $temporaryKib = [long][Math]::Ceiling($temporaryBytes / 1024.0)
 $externalUpdateTemporaryKib = [long][Math]::Ceiling($externalUpdateTemporaryBytes / 1024.0)
 Write-PackagingEvent @{ stage = 'payload-size'; event = 'completed'; duration_ms = $sizeWatch.Elapsed.TotalMilliseconds;
     file_count = $payloadSize.files; uncompressed_bytes = $payloadSize.bytes; utc = [DateTime]::UtcNow.ToString('o') }
-$freshOnly = $PackageProfile -eq 'internal' -and $manifest.release_role -eq 'baseline'
 $internalFlag = if ($PackageProfile -eq 'internal') { 1 } else { 0 }
 $freshFlag = if ($freshOnly) { 1 } else { 0 }
 . (Join-Path $PSScriptRoot 'windows-release-policy.ps1')
@@ -460,6 +482,7 @@ $receipt = [ordered]@{
     silent_update_retention_offer = 'requires_interactive_confirmation'
     verified_program_archive_v1 = $programArchive -and $interface.verified_program_archive_v1
     repair_same_build_v1 = $programArchive -and $interface.repair_same_build_v1
+    installer_pending_setup_recovery_v1 = $programArchive -and -not $freshOnly -and $interface.installer_pending_setup_recovery_v1
     update_data_root_input = $false
     update_os_privilege_elevation = $false
     update_automatic_process_termination = $false

@@ -86,7 +86,7 @@ export function FrameworkRunControls({
   return (
     <section
       className="conversation-module__run"
-      aria-label="北辰请求状态"
+      aria-label="北辰中枢（AI）请求状态"
       data-terminal={run.terminal}
     >
       <header className="conversation-module__run-heading">
@@ -99,7 +99,7 @@ export function FrameworkRunControls({
         {active ? (
           <button
             type="button"
-            aria-label="取消本次北辰请求"
+            aria-label="取消本次北辰中枢（AI）请求"
             title="取消本次请求"
             disabled={working}
             onClick={() => void cancel()}

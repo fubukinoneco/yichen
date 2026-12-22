@@ -39,7 +39,7 @@ export function ChannelCacheSettings({ runtime, readToken, disabled, onRefreshSt
       setReconcile(false);
       setNotice(null);
     }, (cause) => {
-      if (live.current && epoch === readEpoch.current) setNotice({ kind: "error", text: "无法读取渠道快照状态。", code: settingsDiagnosticCode(cause) });
+      if (live.current && epoch === readEpoch.current) setNotice({ kind: "error", text: "无法读取服务连接的同步状态。", code: settingsDiagnosticCode(cause) });
     }).finally(() => { if (live.current && epoch === readEpoch.current) setLoading(false); });
     return () => { readEpoch.current += 1; };
   }, [runtime, readToken, statusAttempt]);
@@ -56,18 +56,18 @@ export function ChannelCacheSettings({ runtime, readToken, disabled, onRefreshSt
       setSnapshot(next);
       if (next.status === "ready" && next.catalog_revision !== null && next.catalog_sha256 !== null &&
         next.refreshed_at_unix_ms !== null) {
-        setNotice({ kind: "success", text: next.stale ? "渠道快照已读取；北辰登记随后发生变化。" : "渠道快照已刷新。" });
+        setNotice({ kind: "success", text: next.stale ? "已读取连接信息，但北辰中枢中的设置随后有变动。请再次刷新。" : "已刷新共享的服务连接。" });
         onRefreshed();
       } else {
-        setNotice({ kind: "error", text: next.status === "recovering" ? "北辰中枢正在恢复，渠道刷新已暂停。" : "未能确认新的渠道快照。" });
+        setNotice({ kind: "error", text: next.status === "recovering" ? "北辰中枢正在恢复，连接刷新已暂停。" : "还不能确认是否取得了最新的连接信息。" });
       }
     } catch (cause) {
       if (!live.current) return;
       const code = settingsDiagnosticCode(cause);
       setReconcile(true);
       setNotice({ kind: "error", code, text: code === "llm.workbench.channels.recovering"
-        ? "北辰中枢正在恢复，渠道刷新已暂停。"
-        : "刷新结果未确认，请重新读取状态。现有快照未在此页替换。" });
+        ? "北辰中枢正在恢复，连接刷新已暂停。"
+        : "还不能确认是否已刷新，请重新查看同步状态。此页仍显示上次读取的信息。" });
     } finally {
       inFlight.current = false;
       if (live.current) setRefreshing(false);
@@ -75,22 +75,22 @@ export function ChannelCacheSettings({ runtime, readToken, disabled, onRefreshSt
     }
   }
 
-  return <SettingsGroup title="共享渠道">
+  return <SettingsGroup title="共享的服务连接">
     <dl className="llm-settings__key-values">
-      <div><dt>渠道目录版本</dt><dd>{snapshot?.catalog_revision == null ? "未读取" : `r${snapshot.catalog_revision}`}</dd></div>
-      <div><dt>搜索渠道版本</dt><dd>{snapshot?.search_revision == null ? "未读取" : `r${snapshot.search_revision}`}</dd></div>
+      <div><dt>连接列表版本</dt><dd>{snapshot?.catalog_revision == null ? "未读取" : `r${snapshot.catalog_revision}`}</dd></div>
+      <div><dt>搜索服务设置版本</dt><dd>{snapshot?.search_revision == null ? "未读取" : `r${snapshot.search_revision}`}</dd></div>
       <div><dt>最近刷新</dt><dd>{snapshot?.refreshed_at_unix_ms == null ? "尚未确认" : formatTime.format(snapshot.refreshed_at_unix_ms)}</dd></div>
     </dl>
     {notice === null ? null : <LlmSettingsNotice kind={notice.kind} code={notice.code ?? null}>{notice.text}</LlmSettingsNotice>}
-    <SettingsSaveStatus message={refreshing ? "正在刷新" : loading ? "正在读取快照状态" : reconcile ? "刷新结果待核对"
-      : snapshot?.status === "recovering" ? "北辰中枢恢复中" : snapshot?.status !== "ready" ? "渠道快照不可用"
-        : snapshot.stale ? "北辰登记已变化" : "当前使用此快照"}>
+    <SettingsSaveStatus message={refreshing ? "正在刷新服务连接" : loading ? "正在读取同步状态" : reconcile ? "刷新结果待核对"
+      : snapshot?.status === "recovering" ? "北辰中枢正在恢复" : snapshot?.status !== "ready" ? "当前无法使用连接快照"
+        : snapshot.stale ? "北辰中枢的连接设置已有新版" : "当前使用此连接快照"}>
       <button type="button" className="settings-button" disabled={loading || refreshing} aria-busy={loading}
-        onClick={() => setStatusAttempt((value) => value + 1)}>重读快照状态</button>
+        onClick={() => setStatusAttempt((value) => value + 1)}>重新查看同步状态</button>
       <button type="button" className="settings-button" disabled={loading || disabled || refreshing || reconcile || snapshot?.status === "recovering"}
         aria-busy={refreshing} onClick={() => void refresh()}>
         {refreshing ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <RefreshCw size={15} aria-hidden="true" />}
-        刷新北辰渠道快照
+        刷新共享的服务连接
       </button>
     </SettingsSaveStatus>
   </SettingsGroup>;

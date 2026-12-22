@@ -55,6 +55,7 @@ pub(crate) struct PersonalAppearanceTransferService {
     scope: AuthenticatedInterconnectScope,
     host: PdiHostSourceRefV1,
     journal: Arc<PostgresTransferStore>,
+    storage_generation: WorkspaceStorageGeneration,
     scheduler: SharedTransferScheduler,
     cache: Arc<AppearanceCache>,
     native: Mutex<Arc<dyn PersonalAppearanceNativeHost>>,
@@ -71,7 +72,10 @@ impl DesktopTransferHostState {
         if host.person_id != scope.native.owner_person_id || host.device_id != scope.native.device_id
             || host.source_workspace_id != scope.native.personal_workspace_id { return Err(CoreError::AuthorizationDenied); }
         app.state::<DesktopIdentityState>().check_interconnect_scope(scope).map_err(|_| CoreError::Revoked)?;
-        let key = fingerprint(&(&scope.epoch, scope.profile.workspace_database_key(), &host))?;
+        let (journal, storage_generation) = app.state::<DesktopPostgresState>()
+            .transfer_storage_for_workspace(scope.profile.workspace_database_key())
+            .map_err(|_| CoreError::StorageUnavailable)?;
+        let key = fingerprint(&(&scope.epoch, scope.profile.workspace_database_key(), &host, storage_generation.id()))?;
         let mut hosts = self.personal_appearance_hosts.lock().map_err(|_| CoreError::StorageUnavailable)?;
         if let Some(service) = hosts.get(&key) {
             service.check_scope()?;
@@ -80,11 +84,10 @@ impl DesktopTransferHostState {
         }
         hosts.retain(|_, service| Arc::strong_count(service) > 1);
         if hosts.len() >= 8 { return Err(CoreError::LimitExceeded); }
-        let journal = app.state::<DesktopPostgresState>().transfers_for_workspace(scope.profile.workspace_database_key())
-            .map_err(|_| CoreError::StorageUnavailable)?;
         let service = Arc::new_cyclic(|weak_self| PersonalAppearanceTransferService { app: app.clone(), scope: scope.clone(), host,
-            journal, scheduler: self.scheduler.clone(), cache, native: Mutex::new(native),
+            journal, storage_generation, scheduler: self.scheduler.clone(), cache, native: Mutex::new(native),
             activity:Mutex::new(BTreeMap::new()),maintenance:Arc::new(lifecycle::MaintenanceState::default()),weak_self: weak_self.clone() });
+        service.check_scope()?;
         hosts.insert(key, service.clone());
         Ok(service)
     }
@@ -145,6 +148,7 @@ impl PersonalAppearanceTransferService {
         Ok(self.binding(&task)?.source_ref.clone())
     }
     fn check_scope(&self) -> Result<(), CoreError> {
+        if !self.storage_generation.is_current() { return Err(CoreError::StorageUnavailable); }
         self.app.state::<DesktopIdentityState>().check_interconnect_scope(&self.scope).map_err(|_| CoreError::Revoked)
     }
     fn guard(&self, admission: Arc<NativePersonalAppearanceTransferAdmission>, binding: PersonalAppearanceTransferBinding)

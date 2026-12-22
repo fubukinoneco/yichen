@@ -1,7 +1,7 @@
 import type { PdiHostSourceRefV1, PdiSoftwareSourceRefV1 } from "../../../../.tmp/yichen-contracts/index.js";
 import type { CharacterDefinition } from "../modules/pixel-room/world-model.js";
 import type { PixelRoomEphemeralAssetLease } from "../modules/pixel-room/runtime-contracts.js";
-import { parsePixelAiAvatarSnapshot } from "./pixel-ai-avatar-runtime.js";
+import { parsePixelAiAvatarSnapshot } from "./pixel-ai-avatar-snapshot.js";
 import { sourceRef } from "./workspace-roster-runtime.js";
 
 export const PERSONAL_APPEARANCE_DESCRIBE = "pixel_room.personal_appearance.describe";

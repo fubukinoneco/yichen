@@ -74,6 +74,7 @@ const dependencyCache: DependencyCache = {
   last_error: null,
 };
 const calls: { name: string; command: string; payload: unknown }[] = [];
+let updateNetwork: unknown = { mode: "system" };
 const unexpected: string[] = [];
 let resolveCloseWrite: (() => void) | undefined;
 
@@ -90,6 +91,18 @@ Object.assign(window, {
       calls.push({ name, command: request.command, payload: request.payload });
       let data: unknown;
       switch (`${name}:${request.command}`) {
+        case "desktop_update:desktop.update":
+          if (request.payload.operation === "backup_list") data = { listing_id: "local", rows: [] };
+          else if (request.payload.operation === "network_get") data = updateNetwork;
+          else if (request.payload.operation === "network_set") {
+            if (JSON.stringify(request.payload.expected) !== JSON.stringify(updateNetwork))
+              throw new Error("maintenance.network.preference_changed");
+            updateNetwork = request.payload.policy;
+            data = updateNetwork;
+          } else if (request.payload.operation === "authorization_status") data = { active: false, device_code: null };
+          else if (request.payload.operation === "check") throw new Error("maintenance.network.response_timeout");
+          else unsupported(request.command);
+          break;
         case "llm_workbench_control_snapshot:llm.control.snapshot":
           data = snapshot;
           break;
@@ -131,6 +144,7 @@ Object.assign(window, {
           break;
         case "desktop_dependencies:desktop.dependencies":
           if (request.payload.operation === "job") data = null;
+          else if (request.payload.operation === "hiyori_status") data = { state: "missing" };
           else if (request.payload.operation === "cache") data = dependencyCache;
           else unsupported(request.command);
           break;

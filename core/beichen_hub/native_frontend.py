@@ -3801,27 +3801,27 @@ class NativePseudoFrontend:
 
     def _page(self, path: str) -> str:
         title = {
-            "/": "内部活动",
-            "/channels": "星核熔炉渠道",
+            "/": "任务与运行状态",
+            "/channels": "模型设置（星核熔炉）",
             "/chat": "原生对话",
-            "/sequence": "序轨协议",
+            "/sequence": "工具与技能（序轨协议）",
             "/napcat": "QQ 渠道配置",
-            "/onebot": "OneBot 设置",
-            "/settings": "内部活动",
-            "/trace": "中枢设置",
+            "/onebot": "易辰原生框架对话设置",
+            "/settings": "任务与运行状态",
+            "/trace": "运行与错误日志",
             "/hub": "基础人格",
-            "/terminal": "中枢设置",
-            "/automation": "自动化任务",
-            "/xingshi": "星识云图",
+            "/terminal": "运行与错误日志",
+            "/automation": "自动任务",
+            "/xingshi": "记忆与认知（星识云图）",
             "/xingshi/data": "星识数据",
             "/governance": "身份与权限",
         }.get(path, "中枢设置")
         navigation = (
-            '<a href="/settings">内部活动</a><a href="/hub">基础人格</a>'
-            '<a href="/hub?v3=persona-main">星核熔炉</a>\n'
-            '<a href="/sequence">序轨协议</a><a href="/napcat">QQ 回复</a>'
-            '<a href="/onebot">OneBot</a><a href="/automation">自动化</a>'
-            '<a href="/xingshi">星识云图</a><a href="/xingshi/data">星识数据</a>'
+            '<a href="/settings">任务与运行状态</a><a href="/hub">基础人格</a>'
+            '<a href="/hub?v3=persona-main">模型设置（星核熔炉）</a>\n'
+            '<a href="/sequence">工具与技能（序轨协议）</a><a href="/napcat">QQ 回复</a>'
+            '<a href="/onebot">易辰原生框架对话设置</a><a href="/automation">自动任务</a>'
+            '<a href="/xingshi">记忆与认知（星识云图）</a><a href="/xingshi/data">星识数据</a>'
             '<a href="/governance">身份与权限</a>'
         )
         appearance = self.application.hub_settings.load_appearance()

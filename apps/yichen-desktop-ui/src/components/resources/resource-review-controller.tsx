@@ -941,12 +941,12 @@ export function ResourceReviewController({
           })
           .catch((loadError: unknown) => {
             if (!disposed && selectedReviewIdRef.current === selectedReviewId) {
-              setEventsError(reviewFailureMessage("审核事件热重载", loadError));
+              setEventsError(reviewFailureMessage("重新加载审核事件（热重载）", loadError));
             }
           });
       } catch (loadError) {
         if (!disposed) {
-          setError(reviewFailureMessage("审核队列热重载", loadError));
+          setError(reviewFailureMessage("重新加载审核队列（热重载）", loadError));
         }
       } finally {
         resumeRefreshInFlightRef.current = false;

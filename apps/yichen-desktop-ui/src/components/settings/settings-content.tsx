@@ -1,5 +1,5 @@
 import { isTauri } from "@tauri-apps/api/core";
-import { ArrowDownToLine, Blocks, Bot, Cpu, House, ListChecks, Monitor, Settings2, Smile, Sparkles } from "lucide-react";
+import { ArrowDownToLine, Blocks, Bot, Cpu, Globe, House, ListChecks, Monitor, Settings2, Smile, Sparkles } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SettingsSection } from "../../app/app-state.js";
 import type { InteractivePluginRuntime } from "../../platform/interactive-plugin-runtime.js";
@@ -15,8 +15,9 @@ import { CapabilityRegistryView } from "./capability-registry-view.js";
 import { DependencySettings } from "./dependencies.js";
 import { GeneralSettings, type GeneralSettingsProps } from "./general-settings.js";
 import { LlmWorkbenchSettingsPanel } from "./llm-workbench-settings.js";
+import { NetworkSettings } from "./network-settings.js";
 import { SettingsNav, type SettingsNavGroup } from "./shared/settings-primitives.js";
-import { UpdateSettings } from "./update-settings.js";
+import { UpdateSettings, useUpdateCheck } from "./update-settings.js";
 import { VisualCustomizationSettings } from "./visual-customization-settings.js";
 
 type FrameworkSection = Exclude<SettingsSection, "beichen" | "llm">;
@@ -24,14 +25,15 @@ const frameworkNavigation: readonly SettingsNavGroup<FrameworkSection>[] = [
   { label: "使用偏好", items: [
     { id: "general", label: "常规", icon: Settings2 },
     { id: "appearance", label: "外观", icon: Sparkles, tone: "violet" },
-    { id: "conversation_stickers", label: "对话用表情库", icon: Smile, tone: "amber" },
+    { id: "conversation_stickers", label: "聊天表情库", icon: Smile, tone: "amber" },
   ] },
-  { label: "本机能力", items: [
-    { id: "live2d", label: "北辰中枢扩展", icon: Monitor, tone: "blue" },
+  { label: "本机功能", items: [
+    { id: "live2d", label: "北辰中枢：形象与语音唤醒", icon: Monitor, tone: "blue" },
     { id: "pixel_room", label: "像素房间", icon: House },
     { id: "registry", label: "能力注册表", icon: Blocks, tone: "blue" },
-    { id: "dependencies", label: "依赖", icon: ListChecks, tone: "amber" },
-    { id: "update", label: "版本管理", icon: ArrowDownToLine, tone: "blue" },
+    { id: "dependencies", label: "运行环境（依赖）", icon: ListChecks, tone: "amber" },
+    { id: "network", label: "网络", icon: Globe, tone: "blue" },
+    { id: "update", label: "更新与修复", icon: ArrowDownToLine, tone: "blue" },
   ] },
 ];
 
@@ -48,6 +50,7 @@ type Props = GeneralSettingsProps & Readonly<{
   onSelectSection: (section: SettingsSection) => void;
   initialBeichenEntry?: "external-cli" | undefined;
   onBeginUpgrade?: (target: AvailableUpdate) => void;
+  updateOwnerScope?: string | null;
   onRegisterCloseGuard?: (guard: (() => Promise<boolean>) | null) => void;
   workbenchPluginRuntime?: InteractivePluginRuntime;
   workbenchCommandStatusRuntime?: WorkbenchCommandStatusRuntime;
@@ -61,6 +64,9 @@ export function SettingsContent(props: Props) {
   const embeddedBeichen = section === "beichen" && sectionContent === undefined;
   const pluginRuntime = props.workbenchPluginRuntime ?? (isTauri() ? interactiveConversationRuntime.plugins : undefined);
   const scope = JSON.stringify([personId, personalWorkspaceId]);
+  const updateScope = personId === null || props.updateOwnerScope === null ? null
+    : JSON.stringify([scope, props.updateOwnerScope, props.onBeginUpgrade !== undefined]);
+  const updateCheck = useUpdateCheck(updateScope);
   const root = useRef<HTMLElement>(null);
   const page = useRef<HTMLDivElement>(null);
   const [toolbarTarget, setToolbarTarget] = useState<HTMLDivElement | null>(null);
@@ -147,7 +153,7 @@ export function SettingsContent(props: Props) {
   }
 
   const framework = section !== "beichen" && section !== "llm";
-  const unauthenticated = <p className="settings-status" data-tone="error" role="alert">当前身份不可用，无法管理此项设置。</p>;
+  const unauthenticated = <p className="settings-status" data-tone="error" role="alert">当前无法确认登录身份，暂时不能更改这项设置。</p>;
   return (
     <section ref={root} className="settings-standard settings-shell" aria-label="设置">
       <header className="settings-domain-bar">
@@ -174,12 +180,14 @@ export function SettingsContent(props: Props) {
           {...(props.workbenchCommandStatusRuntime === undefined ? {} : { commandStatus: props.workbenchCommandStatusRuntime })}
           {...(props.workbenchPluginRuntime === undefined ? {} : { pluginRuntime: props.workbenchPluginRuntime })} />}</div>
       ) : framework ? (
-        <div className="settings-layout">
+        <div className="settings-layout" data-settings-page={section}>
           <SettingsNav groups={frameworkNavigation} selected={section} onSelect={(next) => void select(next)} label="通用设置页面" />
           <div className="settings-page" ref={page} key={`${scope}:${section}`}>
             {section === "general" ? <GeneralSettings {...props} />
               : section === "dependencies" ? <DependencySettings personId={personId} />
-                : section === "update" ? <UpdateSettings personId={personId}
+                : section === "network" ? <NetworkSettings key={personId} personId={personId} onPolicyMayHaveChanged={updateCheck.discard} />
+                : section === "update" ? <UpdateSettings key={updateScope} personId={updateScope === null ? null : personId}
+                    check={updateCheck} onNetwork={() => void select("network")}
                     {...(props.onBeginUpgrade === undefined ? {} : { onBegin: props.onBeginUpgrade })} />
                 : section === "registry" ? <CapabilityRegistryView personId={personId} />
                   : personId === null ? unauthenticated

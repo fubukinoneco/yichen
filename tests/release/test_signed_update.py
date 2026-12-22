@@ -281,6 +281,100 @@ def test_online_framework_with_bundled_commands_uses_only_explicit_online_source
     assert ("source_manifest_sha256" in note) == declare_online_source
 
 
+@pytest.mark.parametrize("version,sources,code", [
+    ("0.2.6", [], "026_local_setup_only"),
+    ("0.2.6", [MODULE.PUBLIC_024_BUILD], "026_local_setup_only"),
+    ("0.2.7", [], "public_v1_requires_one_digest_bound_online_source"),
+    ("0.2.7", ["c" * 64], "public_source_readers_required_for_signing"),
+])
+def test_successor_signing_cannot_skip_reader_gate_with_repair_or_generic_build(tmp_path, monkeypatch, version, sources, code):
+    root, fixture, _ = candidate(tmp_path)
+    target = {**fixture, **online_release_manifest(version, "b" * 64)}
+    target["activation"]["validated_from_build_ids"] = [MODULE.PUBLIC_024_BUILD, MODULE.PUBLIC_025_BUILD, "c" * 64]
+    monkeypatch.setattr(MODULE, "_sealed_layout", lambda *a, **kw: (target, json.dumps(target).encode(), [{"model": "fixture"}]))
+    monkeypatch.setattr(MODULE, "verify_candidate_receipt", lambda *a, **kw: {})
+    monkeypatch.setattr(MODULE.subprocess, "run", lambda *a, **kw: pytest.fail("launched tool without source evidence"))
+    key = tmp_path / "inert.key"
+    key.write_bytes(b"fixture")
+    with pytest.raises(ValueError, match=code):
+        MODULE.prepare(root, tmp_path / "out", "notice", [], None, tmp_path / "inert.exe", key,
+                       online_framework=True, online_sources=sources)
+    assert not (tmp_path / "out").exists()
+
+
+def test_public_v1_keeps_one_exact_digest_with_two_validated_setup_edges(tmp_path, monkeypatch):
+    import release_upgrade_sources
+    from types import SimpleNamespace
+
+    root, fixture, _ = candidate(tmp_path)
+    alternate, shipped = "d" * 64, "a" * 64
+    target = {**fixture, **online_release_manifest("0.2.7", "b" * 64)}
+    target["activation"]["validated_from_build_ids"] = [alternate, shipped]
+    raw_target = json.dumps(target).encode()
+    receipt = {"path": str(tmp_path / ".validation/readers/receipt.json"), "sha256": "e" * 64}
+    verified = [({}, {"version": "0.2.6", "build_id": alternate, "manifest_sha256": "e" * 64}),
+                ({}, {"version": "0.2.6", "build_id": shipped, "manifest_sha256": "c" * 64})]
+
+    def checked(workspace, ref, observed, sha):
+        assert (workspace, ref, observed, sha) == (tmp_path, receipt, target, hashlib.sha256(raw_target).hexdigest())
+        return verified, "unused", [], SimpleNamespace(identity=verified[1][1])
+
+    monkeypatch.setattr(MODULE, "ROOT", tmp_path)
+    monkeypatch.setattr(release_upgrade_sources, "verify", checked)
+    monkeypatch.setattr(MODULE, "_sealed_layout", lambda *a, **kw: (target, raw_target, [{"model": "fixture"}]))
+    monkeypatch.setattr(MODULE, "verify_candidate_receipt", lambda *a, **kw: {})
+    monkeypatch.setattr(MODULE, "_create_archive", lambda *a: {"parts": []})
+    calls = []
+    monkeypatch.setattr(MODULE.subprocess, "run", lambda args, **kw: calls.append(args))
+    output = tmp_path / "out"
+    with pytest.raises(ValueError, match="public_v1_requires_one_digest_bound_online_source"):
+        MODULE.prepare(root, output, "notice", [], None, None, None, online_framework=True,
+                       online_sources=[shipped, alternate], public_source_readers=receipt)
+    with pytest.raises(ValueError, match="missing_validated_online_source"):
+        MODULE.prepare(root, output, "notice", [], None, None, None, online_framework=True,
+                       online_sources=[alternate], public_source_readers=receipt)
+    assert not output.exists()
+    MODULE.prepare(root, output, "notice", [], None, None, None, online_framework=True,
+                   online_sources=[shipped], public_source_readers=receipt)
+    note = json.loads((output / "update.json").read_bytes())
+    assert note["supported_sources"] == [shipped] and note["source_manifest_sha256"] == "c" * 64
+    assert target["activation"]["validated_from_build_ids"] == [alternate, shipped]
+    assert calls == [[str(root / "runtime/maintenance/yichen-updater.exe"), "verify", str(root)]]
+
+
+def test_026_local_media_keeps_two_setup_sources_and_can_be_a_later_online_source(tmp_path, monkeypatch):
+    root, fixture, _ = candidate(tmp_path)
+    target = {**fixture, **online_release_manifest("0.2.6", "b" * 64)}
+    q1, a25 = MODULE.PUBLIC_024_BUILD, MODULE.PUBLIC_025_BUILD
+    target["activation"]["validated_from_build_ids"] = [q1, a25]
+    raw = json.dumps(target).encode()
+    monkeypatch.setattr(MODULE, "_sealed_layout", lambda *_a, **_kw: (target, raw, [{"size_bytes": 123}]))
+    monkeypatch.setattr(MODULE, "verify_candidate_receipt", lambda *_a, **_kw: {})
+    monkeypatch.setattr(MODULE, "_create_archive", lambda *a: {"parts": [{"name": "program.zip"}]})
+    commands = []
+    monkeypatch.setattr(MODULE.subprocess, "run", lambda args, **kw: commands.append(args))
+    output = tmp_path / "out"
+    for options in ({"online_framework": True}, {"online_sources": []}, {"online_sources": [q1]},
+                    {"online_source_manifest": root / "none"}, {"public_source_readers": {}}):
+        with pytest.raises(ValueError, match="026_local_setup_only"):
+            MODULE.prepare(root, output, "notice", [], None, None, None, **options)
+    for missing in ([q1], [a25], [q1, a25, "d" * 64]):
+        with pytest.raises(ValueError, match="026_exact_q1_and_a25_sources_required"):
+            MODULE.require_local_setup({**target, "activation": {"startup_protocol": 2, "validated_from_build_ids": missing}}, [{}])
+    assert not commands and not output.exists()
+    report = MODULE.prepare(root, output, "notice", [], None, None, None)
+    assert not report["signature_created"] and not report["publishable"]
+    assert sorted(p.name for p in output.iterdir()) == sorted([MODULE.ARCHIVE_VERIFICATION, MODULE.INSTALLER_DESCRIPTOR])
+    assert commands == [[str(root / "runtime/maintenance/yichen-updater.exe"), "verify", str(root)]]
+    (output / "UPDATE-delta.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="026_local_setup_only"):
+        MODULE.reject_online_controls(output)
+    later = online_release_manifest("0.2.7", "c" * 64)
+    later["activation"]["validated_from_build_ids"] = [target["build_id"]]
+    assert MODULE._bind_online_source(raw, later, [target["build_id"]]) == (
+        [target["build_id"]], hashlib.sha256(raw).hexdigest())
+
+
 @pytest.mark.parametrize(("source_changes", "sources", "error"), [
     ({"build_id": "c" * 64}, ["a" * 64], "build_mismatch"),
     ({}, ["a" * 64, "c" * 64], "build_mismatch"),

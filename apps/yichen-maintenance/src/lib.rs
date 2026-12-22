@@ -21,6 +21,7 @@ pub mod manifest;
 mod tree;
 mod transaction;
 mod automatic_backup;
+pub mod upgrade_backups;
 #[cfg(windows)]
 pub use transaction::{
     Local023To024RecoveryReceipt, P17RecoveryReceipt, recover_local_023_to_024, recover_p17_bootstrap,

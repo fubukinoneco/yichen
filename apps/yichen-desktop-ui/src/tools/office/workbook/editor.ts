@@ -45,6 +45,7 @@ import {
 import {
   assertParsedWorkbookFormulas,
   validateParsedWorkbookFormula,
+  validatePendingWorkbookFormula,
 } from "./formula.js";
 import {
   assertWorkbookDocument,
@@ -197,7 +198,8 @@ export async function createWorkbookEditor(
   let composing = false;
   let mounted = false;
   let lastError: string | null = null;
-  let blockedEditError: WorkbookValidationError | null = null;
+  let pendingCellError: WorkbookValidationError | null = null;
+  let rejectedCellCommand: { error: WorkbookValidationError } | null = null;
   let flushTail: Promise<unknown> = Promise.resolve();
   const listeners = new Set<(state: OfficeEditorState) => void>();
   const compositionWaiters = new Set<(error?: Error) => void>();
@@ -351,10 +353,7 @@ export async function createWorkbookEditor(
         : history.getUndoRedoStatus(unitId);
       return Object.freeze({
         generation,
-        dirty:
-          generation !== savedGeneration ||
-          composing ||
-          blockedEditError !== null,
+        dirty: generation !== savedGeneration || composing || (!disposed && workbook.isCellEditing()),
         readOnly: effectiveReadOnly(),
         composing,
         canUndo: !effectiveReadOnly() && status.undos > 0,
@@ -459,11 +458,36 @@ export async function createWorkbookEditor(
       return issues;
     }
 
-    function rejectInput(issues: WorkbookIssue[]): void {
-      blockedEditError = new WorkbookValidationError(issues);
-      fail(blockedEditError);
-      changed();
+    function rejectInput(issues: WorkbookIssue[]): WorkbookValidationError {
+      const error = new WorkbookValidationError(issues);
+      fail(error);
+      return error;
     }
+
+    disposables.push(
+      api.addEvent(api.Event.BeforeSheetEditEnd, (event) => {
+        if (!ready || event.workbook.getId() !== unitId || !workbook.isCellEditing()) return;
+        if (!event.isConfirm) return; // Escape must always drop the active input, not other edits.
+        const value = (event.value.getData().body?.dataStream ?? "").replace(/\r\n$/u, "");
+        const textFormat = event.worksheet.getRange(event.row, event.column).getNumberFormat() === "@";
+        const issues = !textFormat && value.startsWith("=") ? validatePendingWorkbookFormula(value) : [];
+        if (value.length > WORKBOOK_PROFILE.limits.maxCellCharacters)
+          issues.push({ code: "budget.cell", location: "input", message: "单元格文本超过 32767 字符。" });
+        if (issues.length) {
+          event.cancel = true;
+          pendingCellError = rejectInput(issues);
+        }
+      }),
+      api.addEvent(api.Event.SheetEditStarted, (event) => {
+        if (ready && event.workbook.getId() === unitId) emit();
+      }),
+      api.addEvent(api.Event.SheetEditEnded, (event) => {
+        if (!ready || event.workbook.getId() !== unitId) return;
+        if (pendingCellError) clearError();
+        pendingCellError = null;
+        emit();
+      }),
+    );
 
     disposables.push(
       clipboard.addClipboardHook({
@@ -472,18 +496,12 @@ export async function createWorkbookEditor(
         onBeforePaste: () => !effectiveReadOnly(),
         onPasteCells(_from, _to, data) {
           const issues = inspectInput(data.getMatrix());
-          if (issues.length) {
-            rejectInput(issues);
-            throw blockedEditError;
-          }
+          if (issues.length) throw rejectInput(issues);
           return { undos: [], redos: [] };
         },
         onPastePlainText(_to, text) {
           const issues = /[\r\n]/.test(text) ? [] : inspectInput(text);
-          if (issues.length) {
-            rejectInput(issues);
-            throw blockedEditError;
-          }
+          if (issues.length) throw rejectInput(issues);
           return { undos: [], redos: [] };
         },
       }),
@@ -540,9 +558,9 @@ export async function createWorkbookEditor(
             });
           if (issues.length) {
             event.cancel = true;
-            rejectInput(issues);
+            const error = rejectInput(issues);
+            if (/set-range-values|set-formula/.test(event.id)) rejectedCellCommand = { error };
           } else if (/set-range-values|set-formula/.test(event.id)) {
-            blockedEditError = null;
             clearError();
           }
         }
@@ -642,15 +660,24 @@ export async function createWorkbookEditor(
       return structuredClone({ ...source, title: model.name, model });
     }
 
+    async function settleCellEdit(): Promise<void> {
+      await settleComposition();
+      const editing = workbook.isCellEditing();
+      const previousRejection = rejectedCellCommand;
+      await workbook.endEditingAsync(true);
+      if (composing || workbook.isCellEditing()) throw pendingCellError ?? new WorkbookInputPendingError();
+      // The engine also checks its normalized mutation. Report a rejection during this flush
+      // without making a discarded mutation block all later snapshots.
+      if (editing && rejectedCellCommand && rejectedCellCommand !== previousRejection) throw rejectedCellCommand.error;
+    }
+
     async function settleSnapshot(): Promise<OfficeEditorSnapshot<"workbook">> {
       checkLive();
-      await settleComposition();
-      await workbook.endEditingAsync(true);
+      await settleCellEdit();
       await api.getFormula().onCalculationResultApplied(15_000);
       checkLive();
       if (composing || workbook.isCellEditing())
         throw new WorkbookInputPendingError();
-      if (blockedEditError) throw blockedEditError;
       const snapshot = { generation, document: read() };
       assertWorkbookDocument(snapshot.document);
       assertParsedWorkbookFormulas(snapshot.document);
@@ -763,8 +790,7 @@ export async function createWorkbookEditor(
       },
       async undo() {
         checkWritable();
-        await settleComposition();
-        await workbook.endEditingAsync(true);
+        await settleCellEdit();
         focus();
         workbook.undo();
         await api.getFormula().onCalculationResultApplied(15_000);
@@ -772,8 +798,7 @@ export async function createWorkbookEditor(
       },
       async redo() {
         checkWritable();
-        await settleComposition();
-        await workbook.endEditingAsync(true);
+        await settleCellEdit();
         focus();
         workbook.redo();
         await api.getFormula().onCalculationResultApplied(15_000);
@@ -821,7 +846,6 @@ export async function createWorkbookEditor(
         const issues = inspectInput(values);
         if (issues.length) throw new WorkbookValidationError(issues);
         clearError();
-        blockedEditError = null;
         target.setValues(values as ICellData[][]);
       },
       select(sheetId, range) {

@@ -11,12 +11,18 @@ pub fn is_installer_command(args: &[OsString]) -> bool {
         .is_some_and(|command| {
             matches!(
                 command,
-                "installer-interface" | "installer-preview" | "installer-update"
+                "installer-interface" | "installer-preview" | "installer-update" | "installer-recover"
             )
         })
 }
 
 pub fn run_installer_command(args: &[OsString]) -> i32 {
+    if args.first().is_some_and(|value| value == "installer-recover") {
+        #[cfg(windows)]
+        return super::recovery::run_cli(args);
+        #[cfg(not(windows))]
+        return report_installer_rejection("installer.platform_not_supported".into());
+    }
     match run(args) {
         Ok((value, code)) => print_result(value, code),
         Err(error) => report_installer_rejection(error),
@@ -49,17 +55,18 @@ fn run(args: &[OsString]) -> MaintenanceResult<(serde_json::Value, i32)> {
         }
         return Ok((
             serde_json::json!({"schema_version":1,"scope":INSTALLER_UPGRADE_SCOPE,
-            "commands":["installer-preview","installer-update"],"dependency_report_utf16le":true,"cpu_data_companion_v1":true,
+            "commands":["installer-preview","installer-update","installer-recover"],"dependency_report_utf16le":true,"cpu_data_companion_v1":true,
             "whole_program_archive_v1":true,"installer_measured_progress_v1":true,
             "automatic_installation_backup_v1":true,"installer_cleanup_recovery_result_v1":true,"installer_stage_progress_v1":true,
-            "backup_retention_confirmation_v1":true,"verified_program_archive_v1":true,"repair_same_build_v1":true}),
+            "backup_retention_confirmation_v1":true,"verified_program_archive_v1":true,"repair_same_build_v1":true,
+            "installer_pending_setup_recovery_v1":cfg!(windows)}),
             0,
         ));
     }
     let command = parse(args)?;
     let executable = std::env::current_exe().map_err(|_| "installer.helper_unavailable")?;
     let (plan, transition, helper_proof) = preview_with_archive(&command.selection, &executable, command.archive_source.clone(),
-        command.update && command.archive_source.is_some())?;
+        command.update && command.archive_source.is_some(), command.bound_installation.as_deref())?;
     let ui = control_path(&plan, &command.ui_output, true)?;
     if !command.update {
         let receipt = control_path(&plan, &command.receipt, true)?;
@@ -138,6 +145,7 @@ fn finish_outputs(
 
 struct Command {
     selection: InstallerUpgradeSelection,
+    bound_installation: Option<PathBuf>,
     receipt: PathBuf,
     ui_output: PathBuf,
     result: Option<PathBuf>,
@@ -173,6 +181,7 @@ fn parse(args: &[OsString]) -> MaintenanceResult<Command> {
         if !matches!(
             key,
             "--installation-root"
+                | "--bound-installation"
                 | "--candidate-root"
                 | "--backup-root"
                 | "--receipt"
@@ -205,8 +214,14 @@ fn parse(args: &[OsString]) -> MaintenanceResult<Command> {
         (Some(staging_root), Some(asset_root), Some(value)) => Some(ArchiveSelection { staging_root, asset_root, descriptor_sha256: digest(value)? }),
         _ => return Err("installer.arguments_invalid".into()),
     };
+    let bound_installation = fields.remove("--bound-installation");
+    if bound_installation.is_some() && (archive_source.is_none() || !backup_root.as_os_str().is_empty()
+        || fields.get("--installation-root") != bound_installation.as_ref()) {
+        return Err("installer.bound_installation_changed".into());
+    }
     let mut take = |key| fields.remove(key).ok_or("installer.arguments_invalid");
     Ok(Command {
+        bound_installation,
         selection: InstallerUpgradeSelection {
             installation_root: take("--installation-root")?,
             candidate_root: take("--candidate-root")?,
@@ -364,7 +379,8 @@ fn preview_ini(plan: &InstallerUpgradePlan, transition: ProgramOnlyTransition) -
         ProgramOnlyTransition::ReviewedBrowserModuleV2OwnerForward => "first_switch_v2_owner_forward",
         ProgramOnlyTransition::SameBrowserModuleV2Contract | ProgramOnlyTransition::ReviewedLocal020To021
             | ProgramOnlyTransition::ReviewedLocal021To022
-            | ProgramOnlyTransition::ReviewedLocal023To024 => "retain_v2",
+            | ProgramOnlyTransition::ReviewedLocal023To024
+            | ProgramOnlyTransition::ReviewedLocal026 => "retain_v2",
         ProgramOnlyTransition::SameContract
         | ProgramOnlyTransition::DeferredEmptyMemeInitialization
         | ProgramOnlyTransition::ReviewedA08CatalogDeclaration
@@ -400,6 +416,10 @@ fn preview_ini(plan: &InstallerUpgradePlan, transition: ProgramOnlyTransition) -
             ("retention_inactive_slot", offer.and_then(|offer| offer.inactive_slot.as_ref())
                 .map(|path| path.display().to_string()).unwrap_or_default()),
             ("retention_removes_p17_recovery", if offer.is_some_and(|offer| offer.removes_p17_recovery) { "1".into() } else { "0".into() }),
+            ("retention_preserves_local_023_to_024_recovery", if offer.is_some_and(|offer| offer.preserves_local_023_to_024_recovery) { "1".into() } else { "0".into() }),
+            ("retention_preserves_unresolved_cleanup", if offer.is_some_and(|offer| offer.preserves_unresolved_cleanup) { "1".into() } else { "0".into() }),
+            ("retention_preserved_program_path", offer.and_then(BackupRetentionOffer::preserved_program_path)
+                .map(|path| path.display().to_string()).unwrap_or_default()),
         ],
     )
 }

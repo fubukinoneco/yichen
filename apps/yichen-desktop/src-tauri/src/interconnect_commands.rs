@@ -1204,7 +1204,17 @@ pub fn server_profile_set(
         .payload
         .validate()
         .map_err(|_| "server.profile_invalid")?;
-    ensure_circle_service(context.mode)?;
+    let (mode_revision, _, circle_service) = context.mode.listener_hosting_revision()?;
+    if !circle_service { return Err("server.circle_service_unavailable"); }
+    let expected_scope = context.identity.authenticated_interconnect_scope()?
+        .ok_or("identity.authentication_required")?;
+    let check = || {
+        let (revision, _, circle_service) = context.mode.listener_hosting_revision()?;
+        if revision != mode_revision || !circle_service {
+            return Err(crate::interconnect_runtime::LISTENER_START_SUPERSEDED);
+        }
+        context.identity.check_interconnect_scope(&expected_scope)
+    };
     let now = ipc::unix_time_ms()?;
     let root = context.postgres.primary_server_root();
     let material = DesktopServerRuntimeMaterial::load(&root, now)?;
@@ -1225,6 +1235,7 @@ pub fn server_profile_set(
         )
     };
     if request.payload.display_name == material.license.claims.display_name {
+        check()?;
         update()?;
     } else {
         context.runtime.update_server_profile(
@@ -1232,6 +1243,8 @@ pub fn server_profile_set(
             context.postgres,
             current_server_content_catalog(context.identity, context.components, context.runtime)?,
             network,
+            &expected_scope,
+            &check,
             update,
         )?;
     }

@@ -226,6 +226,8 @@ export function inspirationContentFingerprint(value: object): string {
 export interface InspirationInstanceStatePort {
   getViewState(): InspirationViewState;
   updateViewState(state: InspirationViewState, expectedDraftRevision?: number, writer?: symbol, proof?: string): void | Promise<number>;
+  trackDraftWrite?(writer: symbol, pending: Promise<void>): void;
+  refreshDraft?(): Promise<void>;
   releaseDraftWriter?(writer: symbol): void;
   getDraftRevision?(): number;
   subscribeBusinessDraft?: true;

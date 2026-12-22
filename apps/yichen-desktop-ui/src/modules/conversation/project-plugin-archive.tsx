@@ -11,7 +11,7 @@ import { interactiveErrorCode } from "./interactive-session-state.js";
 type Mode = "export" | "import";
 type Target = Readonly<{ project_id: string; revision: number }>;
 type Draft = Readonly<{ owner: object; mode: Mode; preview: ProjectPluginArchivePreview }>;
-const legacyNotice = "旧版项目包只保存导航草稿，未在序轨注册 Skill。";
+const legacyNotice = "旧版项目包只保存了导航草稿，未在工具与技能（序轨协议）中登记技能（Skill）。";
 const parts = ["skill", "folders", "chats"] as const;
 const partNames = { skill: "导航 Skill", folders: "项目文件夹", chats: "项目对话记录" } as const;
 const initialSelection = (preview: ProjectPluginArchivePreview): ProjectArchiveParts => ({
@@ -45,9 +45,9 @@ function incompleteImport(value: Readonly<{ status: "unknown" | "not_ready"; pha
     case "skill_limit_exceeded":
       return `包内 Skill 数超过当前上限${value.skill_limit === undefined ? "" : `（${value.skill_limit}）`}。请到「设置 → 对话工作台 → 插件」调整后重新预览。`;
     case "skill_not_staged":
-      return "项目和材料已保存，但序轨未完成准备，尚未发起 Skill 注册。请在北辰就绪后重新选择同一份 ZIP，确认继续原项目。";
+      return "项目和材料已保存，但工具与技能（序轨协议）尚未就绪，还没有提交技能登记。请等北辰中枢（AI）就绪后重新选择同一份 ZIP，确认继续原项目。";
     case "skill_not_applied":
-      return "项目已保留，Skill 未绑定，自制页尚未开放。请核对原项目和序轨登记记录，重复导入不会重新注册。";
+      return "项目已保留，技能（Skill）未绑定，自制页尚未开放。请核对原项目和工具与技能（序轨协议）中的登记记录，重复导入不会重新注册。";
     case "original_binding_unavailable":
       return "无法核实原项目的绑定关系，未创建副本。请检查原项目是否仍在。";
     case "original_material_changed":

@@ -126,6 +126,108 @@ mod production_transfer_host {
     }
 
     #[test]
+    #[ignore = "requires isolated Windows Wry and prepared PostgreSQL; uses only fixture memory secrets"]
+    fn database_restart_rebinds_host_and_keeps_original_canonical_transfer() {
+        use yichen_contracts::{AuthenticatedTransferContext, IdentityLoginRequest, IdentityLogoutRequest,
+            TransferActor, TransferChecksumAlgorithm, TransferResumeState, UnifiedTransferDescriptor,
+            UnifiedTransferIdentity};
+        use yichen_transfer::{TaskVisibility, integrity::sha256};
+
+        let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..").canonicalize().unwrap();
+        let approved = workspace.join(".validation/transfer-host-20261007");
+        fs::create_dir_all(&approved).unwrap();
+        let root = approved.join(format!("database-generation-{}", ipc::random_hex(16).unwrap()));
+        fs::create_dir(&root).unwrap();
+        assert_eq!(root.canonicalize().unwrap().parent(), Some(approved.canonicalize().unwrap().as_path()));
+        println!("database generation fixture retained: {}", root.display());
+        let runtime_root = workspace.join("var/vendor/postgresql-17.10-windows-x86_64").canonicalize().unwrap();
+        let mut host = NativeApp::new(&root.join("host-data"), &runtime_root, "restart-host", "a");
+        let prepared = bootstrap::prepare_host_listener(&host, &root);
+        let ports = prepared.ports.ports();
+        let license = prepared.initialized.license;
+        let database_key = host.scope.profile.workspace_database_key();
+        let runtime = host.app.state::<DesktopInterconnectState>();
+        let postgres = host.app.state::<DesktopPostgresState>();
+        let old_host = runtime.start_server_listener_with_material(prepared.material,
+            ServerWorkspaceContentCatalog::default(), ports.circle_server_port, prepared.ports,
+            prepared.clients, Some(&host.scope)).unwrap();
+        let old_runtime = old_host.transfer_runtime.get().unwrap().as_ref().unwrap();
+        let (old_journal, old_generation) = postgres.transfer_storage_for_workspace(database_key).unwrap();
+        let (source_id, now) = (license.claims.workspace_id.clone(), ipc::unix_time_ms().unwrap());
+        let effect_context = AuthenticatedTransferContext {
+            source_id: source_id.clone(),
+            actor: TransferActor::ServerMember { member_id: "fixture-member".into(), device_id: "fixture-device".into() },
+            session_binding: "fixture-session".into(), connection_epoch: 1,
+        };
+        let sink = TransferObjectRef {
+            domain: "system.local_file_manager".into(), object_id: "original-destination".into(),
+            version: "prepared".into(), binding_generation: 1,
+        };
+        let mut checkpoint = TransferResumeState {
+            descriptor: UnifiedTransferDescriptor {
+                identity: UnifiedTransferIdentity { protocol_version: 1, source_id,
+                    transfer_id: "original-task".into(), idempotency_key: "original-operation".into() },
+                direction: TransferDirection::Download,
+                source: TransferObjectRef { domain: "pixel.appearance".into(), object_id: "fixture-asset".into(),
+                    version: "original-version".into(), binding_generation: 1 },
+                sink: sink.clone(), total_bytes: 1, chunk_bytes: 1,
+                checksum_algorithm: TransferChecksumAlgorithm::Sha256, expected_sha256: Some(sha256(&[7])),
+            },
+            actor: effect_context.actor.clone(), staging_id: "original-stage".into(),
+            state: UnifiedTransferState::Queued, verified_chunks: Vec::new(), verified_sha256: None,
+            expires_at_unix_ms: now + 60_000,
+        };
+        let receiver = TransferReceiverIntent { preparation_id: "original-prepare".into(), device_id: "fixture-device".into(),
+            storage_owner: "fixture-store".into(), destination: sink };
+        let before = old_journal.create_canonical_task(&checkpoint, &effect_context, &sha256(b"original"),
+            Some(&receiver), TaskVisibility::Shared, None, now).unwrap();
+
+        let old_files = captured_owner_domain(host.app.handle(), &host.scope).unwrap();
+        postgres.restart_process_without_workspace_rebind_for_test();
+        assert!(!old_generation.is_current() && !old_host.database_binding_is_current());
+        assert!(!old_runtime.database_binding_is_current());
+        assert_eq!(postgres.transfers_for_workspace(database_key).err(), Some("transfer.storage_unavailable"));
+        assert!(old_files.validate_current_scope().is_err());
+        drop(old_files);
+        assert!(runtime.retire_stale_database_listeners().unwrap());
+        assert!(!runtime.server_snapshot().unwrap().enabled);
+        assert!(postgres.maintain().unwrap(), "old stores retire even when a caller restarted first");
+
+        let identity = host.app.state::<DesktopIdentityState>();
+        identity.handle_logout(test_command(crate::auth::IDENTITY_LOGOUT_COMMAND, "restart-logout", IdentityLogoutRequest {})).unwrap();
+        let response = identity.handle_login(test_command(crate::auth::IDENTITY_LOGIN_COMMAND, "restart-login", IdentityLoginRequest {
+            account_name: "restart-host".into(), passphrase: "restart-host isolated formal identity passphrase".into(),
+        })).unwrap();
+        require_success(&response.outcome, "same fixture account reauthentication");
+        let current = identity.authenticated_interconnect_scope().unwrap().unwrap();
+        assert_eq!(current.native, host.scope.native);
+        assert_ne!(current.epoch, host.scope.epoch);
+        assert_eq!(current.profile.workspace_database_key(), database_key);
+        assert!(identity.check_interconnect_scope(&host.scope).is_err());
+        postgres.activate_workspace(current.profile.workspace_database_key()).unwrap();
+        let clients = postgres.prepare_primary_server_listener_clients(&identity, &license).unwrap();
+        let new_host = runtime.start_server_listener_with_material(bootstrap::server_listener_material(&host, &license),
+            ServerWorkspaceContentCatalog::default(), ports.circle_server_port,
+            InterconnectPortsLease::for_test(&root.join("ports"), ports).unwrap(), clients, Some(&current)).unwrap();
+        let new_runtime = new_host.transfer_runtime.get().unwrap().as_ref().unwrap();
+        assert!(new_runtime.database_binding_is_current() && !Arc::ptr_eq(old_runtime, new_runtime));
+        assert_eq!(runtime.server_snapshot().unwrap().state, LISTENER_LISTENING);
+        let (journal, generation) = postgres.transfer_storage_for_workspace(database_key).unwrap();
+        assert_ne!(old_generation.instance_id(), generation.instance_id());
+        assert_eq!(journal.canonical_task_by_operation(&checkpoint.descriptor.identity).unwrap(), Some(before));
+        checkpoint.descriptor.identity.transfer_id = "different-task".into();
+        assert!(journal.create_canonical_task(&checkpoint, &effect_context, &sha256(b"changed"),
+            Some(&receiver), TaskVisibility::Shared, None, now + 1).is_err());
+        assert_eq!(journal.shared_canonical_tasks(&license.claims.workspace_id, 0, 10).unwrap().len(), 1);
+        drop(old_host);
+        drop(new_host);
+        drop(identity);
+        drop(runtime);
+        drop(postgres);
+        host.finish();
+    }
+
+    #[test]
     #[ignore = "requires isolated Windows Wry, prepared PostgreSQL, real pinned loopback and strict native file access"]
     fn real_host_account_tls_appearance_and_native_file_share_one_canonical_owner() {
         let started = Instant::now();

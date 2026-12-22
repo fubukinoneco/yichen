@@ -127,7 +127,7 @@ impl RemoteClient {
             },
             |session| { self.check(&scope)?; if self.core.sessions.invalidate_if_current(session)? { self.core.pool.invalidate_source(workspace); } Ok(()) },
         );
-        if let Err(error) = &result { self.record_failure(&scope, error.code()); }
+        if let Err(error) = &result { self.record_failure(&scope, error); }
         self.core.diagnostics.record(FeedbackStage::Forum, result.as_ref().map(|_| ()).map_err(|error| error.code()),
             started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
         result

@@ -1,24 +1,30 @@
 use super::*;
 use yichen_interconnect::{ControlLane, RemoteControlKey, RemoteControlLease};
 
+#[derive(Default)]
+pub(super) struct ControlPoolReaper {
+    worker: Option<JoinHandle<()>>,
+    cleanup_required: bool,
+}
+
 pub(super) fn start_reaper(runtime: &DesktopInterconnectState, app: Option<AppHandle>) -> Result<(), &'static str> {
-    let mut worker = runtime
+    let mut slot = runtime
         .control_pool_reaper
         .lock()
         .map_err(|_| "remote.control_pool_unavailable")?;
-    if worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
-        return Ok(());
-    }
-    if let Some(previous) = worker.take() {
-        let _ = previous.join();
-    }
     if runtime.keepalive_stopped.load(Ordering::Acquire) {
         return Err("interconnect.runtime_stopped");
+    }
+    if slot.worker.as_ref().is_some_and(|worker| !worker.is_finished()) {
+        return Ok(());
+    }
+    if let Some(previous) = slot.worker.take() {
+        let _ = previous.join();
     }
     let pool = runtime.control_pool.clone();
     let stopped = Arc::clone(&runtime.keepalive_stopped);
     let source_workers = Arc::clone(&runtime.owned_source_workers);
-    *worker = Some(
+    slot.worker = Some(
         thread::Builder::new()
             .name("control-pool-maintenance".into())
             .spawn(move || {
@@ -35,23 +41,49 @@ pub(super) fn start_reaper(runtime: &DesktopInterconnectState, app: Option<AppHa
             })
             .map_err(|_| "remote.control_pool_unavailable")?,
     );
+    slot.cleanup_required = true;
     Ok(())
 }
 
 pub(super) fn stop_reaper(runtime: &DesktopInterconnectState) {
-    // Serialize admission with the existing stop authority, then join without
-    // holding an activity lock that a finishing job must acquire.
-    {
-        let _activity = runtime.owned_source_activity.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        runtime.keepalive_stopped.store(true, Ordering::Release);
-    }
-    runtime.control_pool.clear();
-    if let Ok(mut worker) = runtime.control_pool_reaper.lock() {
-        if let Some(worker) = worker.take() {
+    // Registrations check this fence under their activity lock. An admission
+    // that already read the open fence remains counted until actual release.
+    runtime.keepalive_stopped.store(true, Ordering::Release);
+    if let Ok(slot) = runtime.control_pool_reaper.try_lock() {
+        if let Some(worker) = slot.worker.as_ref() {
             worker.thread().unpark();
-            let _ = worker.join();
         }
     }
+}
+
+pub(super) fn join_stopped_reaper_if_finished(runtime: &DesktopInterconnectState) -> Result<bool, &'static str> {
+    let mut slot = match runtime.control_pool_reaper.try_lock() {
+        Ok(slot) => slot,
+        Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
+        Err(_) => return Err("remote.control_pool_unavailable"),
+    };
+    if let Some(worker) = slot.worker.as_ref() {
+        // The original pool owner clears its own connections before returning.
+        // Neither that clear nor a live join is performed by terminal polling.
+        worker.thread().unpark();
+        if !worker.is_finished() { return Ok(false); }
+    }
+    if let Some(worker) = slot.worker.take() {
+        if worker.join().is_ok() {
+            slot.cleanup_required = false;
+        } else {
+            crate::interconnect_debug::record("interconnect.control_pool_reaper", Some("interconnect.background_worker_failed"), 0, None, None);
+        }
+    }
+    if slot.cleanup_required {
+        // A maintenance panic may have skipped its original terminal clear.
+        // Retry only that same App's pool, in a separately observed worker.
+        let pool = runtime.control_pool.clone();
+        slot.worker = Some(thread::Builder::new().name("control-pool-release".into())
+            .spawn(move || pool.clear()).map_err(|_| "remote.control_pool_unavailable")?);
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 pub(super) fn checkout(
@@ -196,6 +228,7 @@ mod tests {
             .control_pool_reaper
             .lock()
             .expect("worker")
+            .worker
             .as_ref()
             .expect("installed")
             .thread()
@@ -206,6 +239,7 @@ mod tests {
                 .control_pool_reaper
                 .lock()
                 .expect("worker")
+                .worker
                 .as_ref()
                 .expect("installed")
                 .thread()
@@ -213,15 +247,47 @@ mod tests {
             first
         );
         let started = std::time::Instant::now();
-        stop_reaper(&runtime);
+        runtime.shutdown().expect("terminal joins the stopped control reaper");
         assert!(started.elapsed() < Duration::from_secs(1));
         assert!(
             runtime
                 .control_pool_reaper
                 .lock()
                 .expect("worker")
+                .worker
                 .is_none()
         );
+    }
+
+    #[test]
+    fn terminal_shutdown_deadline_retains_blocked_control_reaper() {
+        let runtime = Arc::new(DesktopInterconnectState::default());
+        let (entered, running) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            let _ = entered.send(());
+            let _ = blocked.recv_timeout(Duration::from_secs(4));
+        });
+        let original = worker.thread().id();
+        *runtime.control_pool_reaper.lock().unwrap() = ControlPoolReaper { worker: Some(worker), cleanup_required: true };
+        running.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let terminal = Arc::clone(&runtime);
+        let (done, result) = std::sync::mpsc::channel();
+        let caller = thread::spawn(move || {
+            let _ = done.send(terminal.shutdown_before(Instant::now() + Duration::from_millis(40)));
+        });
+        let before_release = result.recv_timeout(Duration::from_secs(1));
+        let retained = runtime.control_pool_reaper.try_lock().ok().and_then(|slot|
+            slot.worker.as_ref().map(|worker| worker.thread().id()));
+        release.send(()).unwrap();
+        caller.join().unwrap();
+        runtime.shutdown().unwrap();
+
+        assert_eq!(before_release, Ok(Err("interconnect.background_shutdown_pending")));
+        assert_eq!(retained, Some(original));
+        assert!(runtime.control_pool_reaper.lock().unwrap().worker.is_none());
+        assert!(runtime.keepalive_stopped.load(Ordering::Acquire));
     }
 
     #[test]
@@ -312,7 +378,7 @@ mod tests {
         lease.finish_success();
         // No keepalive refresh runs here: its independent worker must reap the idle socket.
         let reclaimed = received.recv_timeout(Duration::from_millis(900));
-        stop_reaper(&runtime);
+        runtime.shutdown().expect("join the control pool owner");
         server.join().expect("listener stopped");
         assert_eq!(reclaimed, Ok(true));
     }

@@ -1,5 +1,6 @@
 export function readerTaskSubmissionError(cause: unknown): string {
   const code = cause instanceof Error ? cause.message : "";
+  if (code === "reader.task.already_submitting") return "上次提交尚未确认，本次未重复提交。";
   if (code === "reader.task.not_admitted") return "工作台未受理本次提交，草稿和已记录的任务材料仍保留。";
   if (code === "reader.task_owner.pending_limit") return "当前未结清任务已达上限，本次未新建任务。";
   if (code === "reader.task_owner.history_limit") return "当前任务记录已达上限，本次未新建任务。已有材料仍保留。";

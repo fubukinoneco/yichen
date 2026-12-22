@@ -138,7 +138,7 @@ export function GeneralSettings(props: GeneralSettingsProps) {
 
   const status = saving ? "正在保存设置"
     : state === "unknown" ? "保存结果未确认。部分设置可能已生效，请核对当前设置。"
-    : conflicted ? "设置来源已变化。当前草稿仍保留，请放弃修改后核对当前设置。"
+    : conflicted ? "设置来源已变化。当前草稿仍保留，请放弃本页修改后核对当前设置。"
     : state === "partial" ? "部分设置未确认保存，请检查错误提示。"
     : state === "saved" && !dirty ? "设置已保存"
     : dirty ? "有未保存的修改" : "无未保存的修改";
@@ -182,9 +182,9 @@ export function GeneralSettings(props: GeneralSettingsProps) {
       <SettingsSaveStatus message={status} {...(tone === undefined ? {} : { tone })}>
           <button type="button" className="settings-button" disabled={saving || !dirty && state !== "unknown"}
             onClick={() => { setDraft({}); setState("idle"); }} {...effectAttributes("press_feedback")}>
-            <RotateCcw size={15} aria-hidden="true" />放弃修改
+            <RotateCcw size={15} aria-hidden="true" />放弃本页修改
           </button>
-          <button type="button" className="settings-button" disabled={!dirty || conflicted || locked || busy}
+          <button type="button" className="settings-button settings-button--primary" disabled={!dirty || conflicted || locked || busy}
             onClick={() => void save()} {...effectAttributes("press_feedback")}>
             <Save size={15} aria-hidden="true" />{saving ? "正在保存" : "保存设置"}
           </button>

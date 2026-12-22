@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "component_id": "yichen.inspiration_generator",
-  "component_version": "0.2.5",
+  "component_version": "0.2.6",
   "display_name": "灵感生成组件",
   "summary": "按模板批量生成结构化创意，校验后组合并保存为文本或表格。",
   "icon_ref": "icon.sparkles",

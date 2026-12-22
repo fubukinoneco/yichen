@@ -10,15 +10,16 @@ import re
 import stat
 
 from release_provenance import rows, scoped
-from release_source_inputs import HEX, ROOT, _decode_json, digest_file, plain, snapshot, write_new_json
+from release_source_inputs import HEX, ROOT, _decode_json, plain, snapshot, write_new_json
 from verify_internal_release_fresh import StepObservationFailure, owned, run_step
 
 
 REQUIRED = ["internal_baseline_is_fresh_only_and_exact_probe_preserves_nonempty_owner_material",
             "internal_release_rejects_test_sources_probe_sources_and_schema_changes_even_if_allowlisted",
             "internal_interrupted_activation_recovers_the_previous_pointer_without_restoring_or_erasing_data"]
+V1_REQUIRED = tuple(f"transaction::activation_tests::{name}" for name in REQUIRED)
 V2_REQUIRED = (
-    *(f"transaction::activation_tests::{name}" for name in REQUIRED),
+    *V1_REQUIRED,
     "cold::tests::internal_modern_v2_cold_stop_only_probes_bound_startup_files",
     "cold::tests::internal_modern_cold_stop_refuses_shared_launcher_and_sidecar_handles_with_diagnostics",
     "cold::tests::internal_modern_v2_backup_only_excludes_bound_webview_members_and_checks_opaque_data",
@@ -50,6 +51,19 @@ LABEL = "maintenance-contracts"
 V2_COMMAND = ("cargo", "test", "-p", "yichen-maintenance", "--lib", "--locked", "--offline", "internal_", "--", "--format", "pretty")
 MODEL_LOCK = "architecture/windows_builtin_model_assets.json"
 DATA_GUARD = "tools/release/release_data_guard.py"
+ROLLING_GATE = "tools/release/release_upgrade_sources.py"
+MANUAL_BACKUP = "apps/yichen-maintenance/src/upgrade_backups.rs"
+MANUAL_REQUIRED = tuple(
+    f"transaction::activation_tests::manual_upgrade_backups::manual_backup_{name}" for name in (
+        "explicit_consent_preserves_control_live_data_and_next_rotation",
+        "proves_expiry_through_a_compact_retired_intermediate",
+        "fails_closed_on_pending_unknown_and_damaged_survivor",
+        "preserves_an_incomplete_removal_and_never_replays",
+    )
+) + (
+    "transaction::activation_tests::local_023_to_024::rolling_setup_fixture::direct::manual_backup_archive_receipts_distinguish_expired_from_current_after_026",
+    "transaction::activation_tests::local_023_to_024::rolling_setup_fixture::direct::manual_backup_rejects_survivor_damage_before_the_program_certificate",
+)
 DATA_REQUIRED = (
     "updates::github::public_023_rehearsal::public_same_contract_signed_delta_keeps_both_identities_and_their_cold_backup",
     "updates::delta_acquire::tests::merged_range_authenticates_every_member_and_never_retries_a_digest_mismatch",
@@ -60,6 +74,59 @@ DATA_REQUIRED = (
     "transaction::tests::security_stage_failure_preserves_active_program_and_data_before_any_clear",
     "transaction::tests::interrupted_replacement_restores_entire_program_and_data_and_preserves_failure",
     "copy_security::tests::copy_security_preserves_excluded_data_writer_and_container_dacls",
+)
+ROLLING_REQUIRED = tuple(
+    f"transaction::activation_tests::local_023_to_024::internal_rolling_upgrade_{name}"
+    for name in ("preserves_local_024_recovery_and_continues", "restores_protected_slots_after_failure",
+                 "keeps_committed_ordinary_slots_after_cleanup_interruption", "never_retires_against_a_substituted_result",
+                 "reserves_candidate_before_parking_the_previous_slot",
+                 "recovers_after_publishing_pending_before_slot_or_selector",
+                 "rejects_unproved_protected_material", "accepts_fresh_and_a25_predecessors",
+                 "rotates_full_a25_without_touching_flat_local_recovery")
+) + tuple(
+    f"transaction::activation_tests::local_023_to_024::rolling_scope::internal_rolling_upgrade_{name}"
+    for name in ("recovers_repeated_interruption_of_the_same_selector_restore",
+                 "keeps_torn_restore_retries_inside_the_bound_session",
+                 "retries_a_torn_data_volume_stage_without_adopting_prior_bytes",
+                 "refuses_substituted_data_staging_or_mismatched_security_before_writing",
+                 "rejects_orphan_pending_stage_before_backup", "isolates_unfinished_selector_bytes_from_live_installation",
+                 "uses_new_slot_inheritance_not_parent_acl_equality", "rereads_bound_data_before_resolving_a_changed_locator")
+) + tuple(
+    f"transaction::setup_recovery::tests::installer_setup_recovery_{name}"
+    for name in ("rolls_back_only_the_uncommitted_attempt_before_or_after_slot_install",
+                 "finishes_commit_without_rollback_or_reinstall",
+                 "finishes_interrupted_rollback_without_replaying_terminal_moves",
+                 "rejects_foreign_or_torn_control_and_refuses_replayed_review",
+                 "refuses_wrong_helper_missing_or_corrupt_split_media")
+) + (
+    "manifest::local_026::tests::local_setup_026_requires_both_separate_reviews_and_the_exact_pair",
+    "transaction::activation_tests::local_023_to_024::rolling_setup_fixture::direct::internal_rolling_setup_q1_direct_to_026_without_a25",
+    "transaction::activation_tests::local_023_to_024::rolling_setup_fixture::direct::internal_rolling_setup_a07_root_retires_022_then_q1_direct_to_026",
+    "transaction::activation_tests::local_023_to_024::rolling_setup_fixture::direct::internal_rolling_setup_q1_retains_022_warning_and_023_recovery_together",
+    "transaction::activation_tests::local_023_to_024::rolling_setup_fixture::direct::internal_rolling_setup_q1_warning_never_waives_recovery_helper_verification",
+    "transaction::activation_tests::local_023_to_024::rolling_setup_fixture::direct::internal_rolling_setup_a25_direct_to_026",
+    "updates::github::tests::setup_026_retained_public_listing_is_neither_a_signed_offer_nor_current",
+    "updates::github::tests::signed_older_latest_is_no_signed_successor_not_current",
+    "updates::github::tests::setup_026_repair_has_no_remote_lookup_or_offer",
+    "updates::github::public_023_rehearsal::delta_rolling::internal_rolling_delta_setup_026_to_027_to_028_recovers_on_protected_full_slots",
+    "updates::github::public_023_rehearsal::delta_rolling::internal_rolling_delta_after_protected_q1_warning_rotates_only_new_ordinary_backups",
+    "copy_security::tests::private_data::cold_privacy_first_copy_and_final_member_dacls_are_distinct",
+    "copy_security::tests::private_data::cold_privacy_rejects_changed_ancestors_and_existing_targets",
+    "transaction::activation_tests::cold_copy_privacy::cold_privacy_regular_backup_stops_private_before_activation",
+    "transaction::activation_tests::cold_copy_privacy::cold_privacy_special_recovery_leaves_interrupted_stage_private",
+    "transaction::activation_tests::local_023_to_024::setup_resume::installer_setup_recovery_preserves_original_q1_protected_objects_before_and_after_commit",
+    "installer_upgrade::cli::tests::protected_retention_ini_keeps_ordinary_backup_transport_compatible",
+    "installer_upgrade::tests::internal_setup_confirms_pre_selector_data_only_flat_rollback",
+    "installer_upgrade::tests::internal_setup_refuses_unproved_pre_selector_data_only_flat_rollback",
+    "updates::network::tests::policy_is_read_only_until_saved_and_compare_and_set_is_installation_bound",
+    "updates::network::tests::torn_preference_does_not_block_a_new_save_or_damage_the_other_installation",
+    "updates::network::tests::unknown_staging_is_not_activated_or_replaced",
+    "updates::network::tests::data_preference_will_not_follow_hard_links_or_write_during_recovery",
+    "updates::network::tests::system_proxy_never_silently_bypasses_automatic_configuration",
+    "updates::network::tests::system_proxy_uses_https_mapping_and_no_proxy_rules_only_for_release_origins",
+    "updates::network::tests::release_client_uses_the_stored_proxy_without_exposing_credentials_or_falling_back",
+    "managed::download::tests::release_request_distinguishes_timeout_before_headers_from_a_stalled_body",
+    "updates::desktop::tests::system_proxy_failure_explains_the_next_choice_without_disclosing_settings",
 )
 SPLIT_MODEL_REQUIRED = (
     "builtin_models::tests::complete_fresh_install_materializes_stock_only_at_the_installation_model_root",
@@ -87,13 +154,10 @@ def execute(evidence: Path):
               "required_tests": REQUIRED, "real_user_data_opened": False, "application_starts": 0,
               "boundary": "Real isolated Windows files/security/backup/pointer/recovery; inert owner payload, not authenticated owner readback."}
     try:
-        report["process"] = run_step(evidence, "maintenance-contracts",
-            ["cargo", "test", "-p", "yichen-maintenance", "--lib", "--locked", "--offline", "internal_", "--", "--nocapture"], {0})
-        output = evidence / "maintenance-contracts.stdout.log"
-        text = output.read_text(encoding="utf-8")
-        if not all(f"::{name} ... ok" in text for name in REQUIRED) or "0 passed" in text:
-            raise ValueError("release.required_native_tests_not_executed")
-        report["stdout_sha256"] = digest_file(output)
+        report["process"] = run_step(evidence, LABEL, list(V2_COMMAND), {0})
+        raw = _read_bound(evidence / f"{LABEL}.stdout.log", 4 * 1024**2)
+        _native_passes(raw, V1_REQUIRED)
+        report["stdout_sha256"] = hashlib.sha256(raw).hexdigest()
         report["status"] = "passed"
     finally:
         if report["status"] != "passed":
@@ -151,6 +215,10 @@ def _required(inputs):
     required = V2_REQUIRED + (SPLIT_MODEL_REQUIRED if MODEL_LOCK in files else ())
     if DATA_GUARD in files:
         required += DATA_REQUIRED
+    if ROLLING_GATE in files:
+        required += ROLLING_REQUIRED
+    if MANUAL_BACKUP in files:
+        required += MANUAL_REQUIRED
     if "architecture/reviewed_local_upgrade_0_2_1.json" in files:
         required += ("manifest::local_020_to_021::tests::reviewed_local_upgrade_requires_exact_predecessor_and_real_target_contract",
                      "builtin_models::tests::moving_legacy_models_preserves_user_bytes_missing_leaves_and_ntfs_identity",

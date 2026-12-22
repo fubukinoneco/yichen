@@ -68,10 +68,10 @@ type CopyResult<T> = Result<T, NativeCopySecurityError>;
 const MAX_COPY_DESCRIPTOR_BYTES: u32 = 1024 * 1024;
 const MIN_RELATIVE_DESCRIPTOR_BYTES: u32 = 20;
 
-struct CopyDescriptor(Vec<u64>);
+pub(super) struct CopyDescriptor(Vec<u64>);
 
 impl CopyDescriptor {
-    fn as_ptr(&self) -> PSECURITY_DESCRIPTOR { self.0.as_ptr().cast_mut().cast() }
+    pub(super) fn as_ptr(&self) -> PSECURITY_DESCRIPTOR { self.0.as_ptr().cast_mut().cast() }
     fn as_mut_ptr(&mut self) -> PSECURITY_DESCRIPTOR { self.0.as_mut_ptr().cast() }
 }
 
@@ -146,7 +146,23 @@ impl NativeCopySecurity {
     /// exact owned target before returning a regular-file receipt.
     pub fn apply_to_durable<'source>(&'source self, target_parent: &NativeDirectory,
         expected: ObjectIdentity) -> CopyResult<NativeCopiedSecurity<'source>> {
-        if self.snapshot.directory { return self.apply_to(target_parent, expected); }
+        self.apply_durable(target_parent, expected, false)
+    }
+
+    /// Preserve exact inherited source ACEs on a newly DAT-copied private
+    /// member, without changing the enclosing protected directory.
+    pub fn apply_private_copy<'source>(&'source self, private: &NativePrivateCopyDirectory,
+        target_parent: &NativeDirectory, expected: ObjectIdentity, durable: bool) -> CopyResult<NativeCopiedSecurity<'source>> {
+        if !private.pins_parent(target_parent) {
+            return Err(NativeCopySecurityError::native("dacl_private_parent", NativeError::VersionConflict));
+        }
+        if durable { self.apply_durable(target_parent, expected, true) }
+        else { self.apply(target_parent, expected, true) }
+    }
+
+    fn apply_durable<'source>(&'source self, target_parent: &NativeDirectory, expected: ObjectIdentity,
+        private: bool) -> CopyResult<NativeCopiedSecurity<'source>> {
+        if self.snapshot.directory { return self.apply(target_parent, expected, private); }
         let stage = "dacl_flush_target";
         let failure = |cause| NativeCopySecurityError::native(stage, cause);
         let raw = existing_name(&self.name).map_err(failure)?;
@@ -167,7 +183,7 @@ impl NativeCopySecurity {
         if member_snapshot(&flush, target_parent.0.scheme, false, stage)?.identity != expected {
             return Err(failure(NativeError::VersionConflict));
         }
-        let receipt = self.apply_to(target_parent, expected)?;
+        let receipt = self.apply(target_parent, expected, private)?;
         flush.sync_all().map_err(|error| NativeCopySecurityError::win32(stage,
             error.raw_os_error().unwrap_or_default() as u32))?;
         Ok(receipt)
@@ -198,6 +214,11 @@ impl NativeCopySecurity {
     /// not the unobservable identity at which an external copier created it.
     pub fn apply_to<'source>(&'source self, target_parent: &NativeDirectory,
         expected: ObjectIdentity) -> CopyResult<NativeCopiedSecurity<'source>> {
+        self.apply(target_parent, expected, false)
+    }
+
+    fn apply<'source>(&'source self, target_parent: &NativeDirectory, expected: ObjectIdentity,
+        private: bool) -> CopyResult<NativeCopiedSecurity<'source>> {
         let mut descriptor = self.verified_source_descriptor("pre_apply")?;
         let file = open_member(target_parent, &self.name, self.snapshot.directory, true)?;
         let before = member_snapshot(&file, target_parent.0.scheme, self.snapshot.directory, "target_identity")?;
@@ -216,6 +237,13 @@ impl NativeCopySecurity {
         }
         let owner_group = read_descriptor(&file, OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION,
             "target_owner_group")?;
+        if private {
+            // An unprotected-to-unprotected NT update retains the target's
+            // inherited ACEs, not the supplied source ACEs. Re-protect only
+            // this private member before applying its complete source DACL.
+            super::private_copy_directory::detach_inherited_copy_dacl(&file, before.directory)
+                .map_err(|cause| NativeCopySecurityError::native("dacl_private_detach", cause))?;
+        }
         // AUTO_INHERITED is the stored result; NT consumes AUTO_INHERIT_REQ to
         // produce it. Prepare only this independently owned write descriptor.
         let request = if self.inheritance_control & SE_DACL_AUTO_INHERITED != 0 { SE_DACL_AUTO_INHERIT_REQ } else { 0 };
@@ -325,7 +353,7 @@ fn dat_metadata(file: &File, stage: &'static str) -> CopyResult<DatMetadata> {
         last_write_time: basic.LastWriteTime, attributes: basic.FileAttributes })
 }
 
-fn read_descriptor(file: &File, information: u32, stage: &'static str) -> CopyResult<CopyDescriptor> {
+pub(super) fn read_descriptor(file: &File, information: u32, stage: &'static str) -> CopyResult<CopyDescriptor> {
     if information == 0 || information & !(DACL_SECURITY_INFORMATION | OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION) != 0 {
         return Err(NativeCopySecurityError::native(stage, NativeError::Unavailable));
     }

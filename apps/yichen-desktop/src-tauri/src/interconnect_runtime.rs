@@ -355,6 +355,21 @@ enum ListenerStartDisposition<T> {
     Start { stale: Option<T> },
 }
 
+type ListenerStartCheck<'a> = &'a dyn Fn() -> Result<(), &'static str>;
+type ListenerConnectionCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+pub(crate) const LISTENER_START_SUPERSEDED: &str = "interconnect.listener_start_superseded";
+
+fn retain_current_listener_handle(
+    handle: ListenerHandle,
+    check: ListenerStartCheck<'_>,
+) -> Result<ListenerHandle, &'static str> {
+    if let Err(error) = check() {
+        handle.stop();
+        return Err(error);
+    }
+    Ok(handle)
+}
+
 fn prepare_listener_start<T>(
     slot: &mut Option<T>,
     state: impl FnOnce(&T) -> u8,
@@ -386,7 +401,7 @@ pub struct DesktopInterconnectState {
     server_admission: Arc<ListenerAdmission>,
     client_sessions: ClientSessionState,
     control_pool: yichen_interconnect::RemoteControlPool,
-    control_pool_reaper: Mutex<Option<thread::JoinHandle<()>>>,
+    control_pool_reaper: Mutex<control_pool_adapter::ControlPoolReaper>,
     personal_trust: Arc<PersonalDeviceTrustRuntime>,
     pdi_local_owner: pdi::NativeLocalOwner,
     server_pdi_projection: pdi::ServerPdiProjectionFence,
@@ -869,10 +884,15 @@ impl DesktopInterconnectState {
     }
 
     pub fn begin_server_listener_restore(&self) -> Result<u64, &'static str> {
+        self.begin_server_listener_restore_checked(&|| Ok(()))
+    }
+
+    pub(crate) fn begin_server_listener_restore_checked(&self, check: ListenerStartCheck<'_>) -> Result<u64, &'static str> {
         let _operation = self
             .server_operation
             .lock()
             .map_err(|_| "interconnect.runtime_unavailable")?;
+        check()?;
         let mut inner = self
             .inner
             .lock()
@@ -1003,11 +1023,35 @@ impl DesktopInterconnectState {
         })
     }
 
+    pub(crate) fn start_personal_listener_for_restore(
+        &self,
+        identity: &DesktopIdentityState,
+        components: &DesktopComponentState,
+        network: &DesktopInterconnectNetworkState,
+        scope: &AuthenticatedInterconnectScope,
+        check: ListenerStartCheck<'_>,
+    ) -> Result<(), &'static str> {
+        network.with_ports_lease(|lease| {
+            self.start_personal_listener_with_lease_checked(identity, components, lease, Some(scope), check)
+        })
+    }
+
     pub(crate) fn start_personal_listener_with_lease(
         &self,
         identity: &DesktopIdentityState,
         components: &DesktopComponentState,
         lease: InterconnectPortsLease,
+    ) -> Result<(), &'static str> {
+        self.start_personal_listener_with_lease_checked(identity, components, lease, None, &|| Ok(()))
+    }
+
+    fn start_personal_listener_with_lease_checked(
+        &self,
+        identity: &DesktopIdentityState,
+        components: &DesktopComponentState,
+        lease: InterconnectPortsLease,
+        scope: Option<&AuthenticatedInterconnectScope>,
+        check: ListenerStartCheck<'_>,
     ) -> Result<(), &'static str> {
         let _operation = self
             .personal_operation
@@ -1021,8 +1065,11 @@ impl DesktopInterconnectState {
             components,
             lease.ports().personal_device_port,
             lease,
+            scope,
+            check,
         );
         if let Err(error) = result
+            && error != LISTENER_START_SUPERSEDED && check().is_ok()
             && let Ok(mut inner) = self.inner.lock()
         {
             inner.personal_error = Some(error);
@@ -1036,16 +1083,37 @@ impl DesktopInterconnectState {
         components: &DesktopComponentState,
         bind_port: u16,
         network_lease: InterconnectPortsLease,
+        expected_scope: Option<&AuthenticatedInterconnectScope>,
+        check: ListenerStartCheck<'_>,
     ) -> Result<(), &'static str> {
+        let host_scope = match expected_scope {
+            Some(scope) => scope.clone(),
+            None => identity.authenticated_interconnect_scope()?
+                .ok_or("identity.authentication_required")?,
+        };
+        let check = || {
+            check()?;
+            identity.check_interconnect_scope(&host_scope)
+        };
+        check()?;
         let disposition = {
             let mut inner = self
                 .inner
                 .lock()
                 .map_err(|_| "interconnect.runtime_unavailable")?;
-            prepare_listener_start(&mut inner.personal, |listener| listener.handle.state())
+            prepare_listener_start(&mut inner.personal, |listener| {
+                if listener.context.host_scope.epoch == host_scope.epoch
+                    && listener.context.host_scope.profile == host_scope.profile
+                    && listener.context.database_binding_is_current()
+                {
+                    listener.handle.state()
+                } else {
+                    LISTENER_STOPPING
+                }
+            })
         };
         match disposition {
-            ListenerStartDisposition::AlreadyListening => return Ok(()),
+            ListenerStartDisposition::AlreadyListening => return check(),
             ListenerStartDisposition::Start { stale } => {
                 if let Some(stale) = stale {
                     stale.handle.stop();
@@ -1053,8 +1121,6 @@ impl DesktopInterconnectState {
             }
         }
         let now = ipc::unix_time_ms()?;
-        let host_scope = identity.authenticated_interconnect_scope()?
-            .ok_or("identity.authentication_required")?;
         let app_handle = self.app_handle().ok();
         let addresses = network_addresses::scoped_https_candidates(network_lease.scope(), bind_port, &[]);
         let catalog = components.catalog_snapshot()?;
@@ -1137,8 +1203,13 @@ impl DesktopInterconnectState {
         .map_err(|_| "interconnect.personal_listener_bind_failed")?;
         #[cfg(test)]
         assert_eq!(listener.local_addr().unwrap(), bind_address);
-        identity.check_interconnect_scope(&host_scope)?;
+        check()?;
+        let storage_generation = app_handle.as_ref().map(|app| {
+            app.state::<DesktopPostgresState>().transfer_storage_for_workspace(host_scope.profile.workspace_database_key())
+                .map(|(_, generation)| generation)
+        }).transpose()?;
         let context = Arc::new(PeerHostContext {
+            storage_generation,
             server_id: host_license.device_id().as_str().to_owned(),
             workspace_id,
             host_device_id: host_license.device_id().as_str().to_owned(),
@@ -1146,7 +1217,7 @@ impl DesktopInterconnectState {
             host_workspace_descriptor: trust_presentation.workspace_descriptor,
             personal_link_invitation: None,
             app_handle,
-            host_scope,
+            host_scope: host_scope.clone(),
             page,
             challenges: Mutex::new(RemoteChallengeService::new()),
             pending_link_enrollments: Mutex::new(BTreeMap::new()),
@@ -1165,6 +1236,13 @@ impl DesktopInterconnectState {
         let transfer_services = personal_appearance::build_services(
             &context, pinned.server_name().to_owned(), config, Arc::clone(&listener_admission),
         )?;
+        check()?;
+        let published = Arc::new(AtomicBool::new(false));
+        let admission_open: ListenerConnectionCheck = {
+            let published = published.clone();
+            let context = context.clone();
+            Arc::new(move || published.load(Ordering::Acquire) && context.database_binding_is_current())
+        };
         let listener_context = Arc::clone(&context);
         let handle = spawn_listener_with_transfer(
             listener,
@@ -1172,11 +1250,18 @@ impl DesktopInterconnectState {
             "personal_host",
             Some(transfer_services),
             Some(Arc::clone(&self.keepalive_stopped)),
+            Some(admission_open),
             move |connection, stop| {
                 handle_peer_connection(connection, &listener_context, &stop);
             },
             create_listener_thread,
         )?;
+        let check = || {
+            check()?;
+            if !context.database_binding_is_current() { return Err("transfer.storage_unavailable"); }
+            Ok(())
+        };
+        let handle = retain_current_listener_handle(handle, &check)?;
         let mut inner = self
             .inner
             .lock()
@@ -1185,6 +1270,7 @@ impl DesktopInterconnectState {
             handle.stop();
             return Ok(());
         }
+        let handle = retain_current_listener_handle(handle, &check)?;
         inner.personal_error = None;
         inner.personal = Some(PersonalListener {
             handle,
@@ -1194,14 +1280,20 @@ impl DesktopInterconnectState {
             listen_addresses: addresses,
             tls_fingerprint: fingerprint,
         });
+        published.store(true, Ordering::Release);
         Ok(())
     }
 
     pub fn stop_personal_listener(&self) -> Result<(), &'static str> {
+        self.stop_personal_listener_checked(&|| Ok(()))
+    }
+
+    pub(crate) fn stop_personal_listener_checked(&self, check: ListenerStartCheck<'_>) -> Result<(), &'static str> {
         let _operation = self
             .personal_operation
             .lock()
             .map_err(|_| "interconnect.runtime_unavailable")?;
+        check()?;
         self.stop_personal_listener_locked()
     }
 
@@ -1246,13 +1338,22 @@ impl DesktopInterconnectState {
         restore_generation: u64,
         expected_scope: &AuthenticatedInterconnectScope,
     ) -> Result<(), &'static str> {
-        self.start_server_listener_guarded(
-            identity,
-            postgres,
-            catalog,
-            network,
-            Some((restore_generation, expected_scope)),
-        )
+        self.start_server_listener_for_restore_checked(identity, postgres, catalog, network, restore_generation, expected_scope, &|| Ok(()))
+    }
+
+    pub(crate) fn start_server_listener_for_restore_checked(
+        &self,
+        identity: &DesktopIdentityState,
+        postgres: &DesktopPostgresState,
+        catalog: yichen_server::ServerWorkspaceContentCatalog,
+        network: &DesktopInterconnectNetworkState,
+        restore_generation: u64,
+        expected_scope: &AuthenticatedInterconnectScope,
+        check: ListenerStartCheck<'_>,
+    ) -> Result<(), &'static str> {
+        network.with_ports_lease(|lease| self.start_server_listener_with_lease_checked(
+            identity, postgres, catalog, lease, Some((restore_generation, expected_scope)), check,
+        ))
     }
 
     fn start_server_listener_guarded(
@@ -1276,6 +1377,18 @@ impl DesktopInterconnectState {
         lease: InterconnectPortsLease,
         restore_generation: Option<(u64, &AuthenticatedInterconnectScope)>,
     ) -> Result<(), &'static str> {
+        self.start_server_listener_with_lease_checked(identity, postgres, catalog, lease, restore_generation, &|| Ok(()))
+    }
+
+    fn start_server_listener_with_lease_checked(
+        &self,
+        identity: &DesktopIdentityState,
+        postgres: &DesktopPostgresState,
+        catalog: yichen_server::ServerWorkspaceContentCatalog,
+        lease: InterconnectPortsLease,
+        restore_generation: Option<(u64, &AuthenticatedInterconnectScope)>,
+        check: ListenerStartCheck<'_>,
+    ) -> Result<(), &'static str> {
         let _operation = self
             .server_operation
             .lock()
@@ -1283,6 +1396,7 @@ impl DesktopInterconnectState {
         if self.keepalive_stopped.load(Ordering::Acquire) {
             return Err("interconnect.runtime_stopped");
         }
+        check()?;
         if let Some((_, scope)) = restore_generation {
             identity.check_interconnect_scope(scope)?;
         }
@@ -1311,9 +1425,11 @@ impl DesktopInterconnectState {
             lease.ports().circle_server_port,
             lease,
             restore_generation.map(|(_, scope)| scope),
+            check,
         );
         if let Err(error) = result
             && error != "server.listener_restore_cancelled"
+            && error != LISTENER_START_SUPERSEDED && check().is_ok()
             && let Ok(mut inner) = self.inner.lock()
         {
             inner.server_error = Some(error);
@@ -1329,28 +1445,43 @@ impl DesktopInterconnectState {
         bind_port: u16,
         network_lease: InterconnectPortsLease,
         expected_scope: Option<&AuthenticatedInterconnectScope>,
+        check: ListenerStartCheck<'_>,
     ) -> Result<(), &'static str> {
+        let scope = match expected_scope {
+            Some(scope) => scope.clone(),
+            None => identity.authenticated_interconnect_scope()?
+                .ok_or("identity.authentication_required")?,
+        };
+        let check = || {
+            check()?;
+            identity.check_interconnect_scope(&scope)
+        };
+        check()?;
         let disposition = {
             let mut inner = self
                 .inner
                 .lock()
                 .map_err(|_| "interconnect.runtime_unavailable")?;
-            prepare_listener_start(&mut inner.server, |listener| listener.handle.state())
+            prepare_listener_start(&mut inner.server, |listener| {
+                if listener.context.database_binding_is_current()
+                    && listener.context.authorization_scope.as_ref().is_some_and(|installed|
+                        installed.epoch == scope.epoch && installed.profile == scope.profile)
+                {
+                    listener.handle.state()
+                } else {
+                    LISTENER_STOPPING
+                }
+            })
         };
         match disposition {
-            ListenerStartDisposition::AlreadyListening => return Ok(()),
+            ListenerStartDisposition::AlreadyListening => return check(),
             ListenerStartDisposition::Start { stale } => {
                 if let Some(stale) = stale {
                     stale.handle.stop();
                 }
             }
         }
-        let scope = match expected_scope {
-            Some(scope) => scope.clone(),
-            None => identity.authenticated_interconnect_scope()?
-                .ok_or("identity.authentication_required")?,
-        };
-        identity.check_interconnect_scope(&scope)?;
+        check()?;
         let now = ipc::unix_time_ms()?;
         let material = DesktopServerRuntimeMaterial::load(&postgres.primary_server_root(), now)?;
         crate::interconnect_preferences::ServerListenerPreferenceStore::restore_capacity_and_apply(
@@ -1360,13 +1491,14 @@ impl DesktopInterconnectState {
         )?;
         let clients =
             postgres.prepare_primary_server_listener_clients(identity, &material.license)?;
-        self.start_server_listener_with_material(
+        self.start_server_listener_with_material_checked(
             material,
             catalog,
             bind_port,
             network_lease,
             clients,
             Some(&scope),
+            &check,
         )
         .map(|_| ())
     }
@@ -1380,7 +1512,21 @@ impl DesktopInterconnectState {
         clients: PreparedServerListenerClients,
         expected_scope: Option<&AuthenticatedInterconnectScope>,
     ) -> Result<Arc<ServerHostContext>, &'static str> {
+        self.start_server_listener_with_material_checked(material, catalog, bind_port, network_lease, clients, expected_scope, &|| Ok(()))
+    }
+
+    fn start_server_listener_with_material_checked(
+        &self,
+        material: DesktopServerRuntimeMaterial,
+        catalog: yichen_server::ServerWorkspaceContentCatalog,
+        bind_port: u16,
+        network_lease: InterconnectPortsLease,
+        clients: PreparedServerListenerClients,
+        expected_scope: Option<&AuthenticatedInterconnectScope>,
+        check: ListenerStartCheck<'_>,
+    ) -> Result<Arc<ServerHostContext>, &'static str> {
         if self.keepalive_stopped.load(Ordering::Acquire) { return Err("interconnect.runtime_stopped"); }
+        check()?;
         let bind_address = network_lease.server_bind_address(
             &material.license.claims.candidate_addresses,
             bind_port,
@@ -1393,6 +1539,7 @@ impl DesktopInterconnectState {
             ServerCertificateFingerprint::parse(material.license.claims.tls_certificate_sha256.clone())
                 .map_err(|_| "server.tls_material_invalid")?)
             .map_err(|_| "server.tls_material_invalid")?;
+        let (clients, database_instance) = clients.into_parts();
         let [
             registration_client,
             membership_client,
@@ -1405,7 +1552,7 @@ impl DesktopInterconnectState {
             conversation_additional_3,
             pixel_room_client,
             account_client,
-        ] = clients.into_clients();
+        ] = clients;
         let registration_store = PostgresRegistrationStore::new(registration_client);
         let membership_store = Arc::new(PostgresMembershipStore::new(membership_client));
         let session_store = PostgresSessionStore::new(session_client);
@@ -1466,6 +1613,7 @@ impl DesktopInterconnectState {
                 .with_framework(crate::framework_connector::server_operation(app.clone()));
         }
         let context = Arc::new(ServerHostContext {
+            database_instance,
             authorization_app: app.clone(),
             authorization_scope: host_scope.clone(),
             authorization_server_root: app.as_ref().map(|app| app.state::<DesktopPostgresState>().primary_server_root()),
@@ -1526,7 +1674,12 @@ impl DesktopInterconnectState {
             assert_eq!(actual, bind_address);
             eprintln!("server_tls_listener_bound={actual}");
         }
-        self.install_server_listener(Arc::clone(&context), listener, network_lease, transfer_services)?;
+        let check = || {
+            check()?;
+            if !context.database_binding_is_current() { return Err("server.database_connection_failed"); }
+            Ok(())
+        };
+        self.install_server_listener(Arc::clone(&context), listener, network_lease, transfer_services, &check)?;
         Ok(context)
     }
 
@@ -1536,9 +1689,17 @@ impl DesktopInterconnectState {
         listener: RemoteTlsListener,
         network_lease: InterconnectPortsLease,
         transfer: Arc<transfer_listener::ListenerTransferServices>,
+        check: ListenerStartCheck<'_>,
     ) -> Result<(), &'static str> {
+        check()?;
         let addresses = context.license.claims.candidate_addresses.clone();
         let fingerprint = context.license.claims.tls_certificate_sha256.clone();
+        let published = Arc::new(AtomicBool::new(false));
+        let admission_open: ListenerConnectionCheck = {
+            let published = published.clone();
+            let context = context.clone();
+            Arc::new(move || published.load(Ordering::Acquire) && context.database_binding_is_current())
+        };
         let listener_context = Arc::clone(&context);
         let handle = spawn_listener_with_transfer(
             listener,
@@ -1546,11 +1707,13 @@ impl DesktopInterconnectState {
             "server_host",
             Some(transfer),
             Some(Arc::clone(&self.keepalive_stopped)),
+            Some(admission_open),
             move |connection, stop| {
                 handle_server_connection(connection, &listener_context, &stop);
             },
             create_listener_thread,
         )?;
+        let handle = retain_current_listener_handle(handle, check)?;
         let mut inner = self
             .inner
             .lock()
@@ -1559,6 +1722,7 @@ impl DesktopInterconnectState {
             handle.stop();
             return Ok(());
         }
+        let handle = retain_current_listener_handle(handle, check)?;
         inner.server_error = None;
         inner.server = Some(ServerListener {
             handle,
@@ -1567,14 +1731,20 @@ impl DesktopInterconnectState {
             listen_addresses: addresses,
             tls_fingerprint: fingerprint,
         });
+        published.store(true, Ordering::Release);
         Ok(())
     }
 
     pub fn stop_server_listener(&self) -> Result<(), &'static str> {
+        self.stop_server_listener_checked(&|| Ok(()))
+    }
+
+    pub(crate) fn stop_server_listener_checked(&self, check: ListenerStartCheck<'_>) -> Result<(), &'static str> {
         let _operation = self
             .server_operation
             .lock()
             .map_err(|_| "interconnect.runtime_unavailable")?;
+        check()?;
         self.stop_server_listener_locked()
     }
 
@@ -1600,6 +1770,29 @@ impl DesktopInterconnectState {
             .server
             .take();
         Ok(())
+    }
+
+    pub(crate) fn retire_stale_database_listeners(&self) -> Result<bool, &'static str> {
+        let mut retired = false;
+        {
+            let _operation = self.personal_operation.lock().map_err(|_| "interconnect.runtime_unavailable")?;
+            let stale = self.inner.lock().map_err(|_| "interconnect.runtime_unavailable")?
+                .personal.as_ref().is_some_and(|listener| !listener.context.database_binding_is_current());
+            if stale {
+                self.stop_personal_listener_locked()?;
+                retired = true;
+            }
+        }
+        {
+            let _operation = self.server_operation.lock().map_err(|_| "interconnect.runtime_unavailable")?;
+            let stale = self.inner.lock().map_err(|_| "interconnect.runtime_unavailable")?
+                .server.as_ref().is_some_and(|listener| !listener.context.database_binding_is_current());
+            if stale {
+                self.stop_server_listener_locked()?;
+                retired = true;
+            }
+        }
+        Ok(retired)
     }
 
     pub(crate) fn update_personal_workspace_name(
@@ -1653,6 +1846,8 @@ impl DesktopInterconnectState {
                     components,
                     lease.ports().personal_device_port,
                     lease,
+                    None,
+                    &|| Ok(()),
                 );
                 if let Err(error) = restart {
                     if let Ok(mut inner) = self.inner.lock() {
@@ -1697,6 +1892,8 @@ impl DesktopInterconnectState {
         postgres: &DesktopPostgresState,
         catalog: yichen_server::ServerWorkspaceContentCatalog,
         network: &DesktopInterconnectNetworkState,
+        expected_scope: &AuthenticatedInterconnectScope,
+        check: ListenerStartCheck<'_>,
         update: impl FnOnce() -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {
         network.with_ports_lease(|lease| {
@@ -1704,6 +1901,7 @@ impl DesktopInterconnectState {
                 .server_operation
                 .lock()
                 .map_err(|_| "interconnect.runtime_unavailable")?;
+            check()?;
             let was_enabled = self.server_snapshot()?.enabled;
             if was_enabled {
                 self.stop_server_listener_locked()?;
@@ -1722,9 +1920,11 @@ impl DesktopInterconnectState {
                         catalog,
                         lease.ports().circle_server_port,
                         lease,
-                        None,
+                        Some(expected_scope),
+                        check,
                     ) {
-                        if let Ok(mut inner) = self.inner.lock() {
+                        if error != LISTENER_START_SUPERSEDED && check().is_ok()
+                            && let Ok(mut inner) = self.inner.lock() {
                             inner.server_error = Some(error);
                         }
                         return Err(result.err().unwrap_or(error));
@@ -1783,7 +1983,7 @@ fn spawn_listener_with_thread_factory(
     create_thread: ListenerThreadFactory,
 ) -> Result<ListenerHandle, &'static str> {
     spawn_listener_with_transfer(
-        listener, admission, direction, None, None, handler, create_thread,
+        listener, admission, direction, None, None, None, handler, create_thread,
     )
 }
 
@@ -1793,6 +1993,7 @@ fn spawn_listener_with_transfer(
     direction: &'static str,
     transfer: Option<Arc<transfer_listener::ListenerTransferServices>>,
     terminal_admission: Option<Arc<AtomicBool>>,
+    connection_is_allowed: Option<ListenerConnectionCheck>,
     handler: impl Fn(RemoteTlsConnection, Arc<AtomicBool>) + Send + Sync + 'static,
     create_thread: ListenerThreadFactory,
 ) -> Result<ListenerHandle, &'static str> {
@@ -1826,7 +2027,9 @@ fn spawn_listener_with_transfer(
                 reap_finished_children(&mut children);
                 match listener.accept_pending() {
                     Ok(Some(pending)) => {
-                        if terminal_admission.as_ref().is_some_and(|stopped| stopped.load(Ordering::Acquire)) {
+                        if terminal_admission.as_ref().is_some_and(|stopped| stopped.load(Ordering::Acquire))
+                            || connection_is_allowed.as_ref().is_some_and(|check| !check())
+                        {
                             let _ = pending.shutdown();
                             continue;
                         }
@@ -2050,6 +2253,7 @@ fn record_personal_session_association(
 }
 
 struct PeerHostContext {
+    storage_generation: Option<crate::postgres::WorkspaceStorageGeneration>,
     server_id: String,
     workspace_id: String,
     host_device_id: String,
@@ -2070,6 +2274,12 @@ struct PeerHostContext {
     crypto: IdentityCrypto,
     join_password: Option<SecretBytes>,
     trust: Arc<PersonalDeviceTrustRuntime>,
+}
+
+impl PeerHostContext {
+    fn database_binding_is_current(&self) -> bool {
+        self.storage_generation.as_ref().is_none_or(|generation| generation.is_current())
+    }
 }
 
 fn with_peer_host_material<T>(
@@ -2117,6 +2327,7 @@ fn peer_host_profile(
 }
 
 struct ServerHostContext {
+    database_instance: Option<yichen_postgres_runtime::PostgresInstanceGeneration>,
     authorization_app: Option<AppHandle>,
     authorization_scope: Option<AuthenticatedInterconnectScope>,
     authorization_server_root: Option<std::path::PathBuf>,
@@ -2136,6 +2347,15 @@ struct ServerHostContext {
     limiter: RegistrationRateLimiter,
     challenges: Mutex<RemoteChallengeService>,
     transfer_runtime: OnceLock<Result<Arc<transfer_host_runtime::HostTransferRuntime>, yichen_transfer::core::CoreError>>,
+}
+
+impl ServerHostContext {
+    fn database_binding_is_current(&self) -> bool {
+        self.database_instance.as_ref().is_none_or(|instance| instance.is_current())
+            && self.transfer_runtime.get().is_none_or(|runtime| {
+                runtime.as_ref().is_ok_and(|runtime| runtime.database_binding_is_current())
+            })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2298,7 +2518,7 @@ fn handle_peer_connection(
     use crate::interconnect_debug::ControlConnectionCloseReason as CloseReason;
     let mut diagnostic_connection = crate::interconnect_debug::ControlConnectionSpan::accepted("personal_host", connection.peer_addr());
     let mut close_reason = CloseReason::HandlerEnded;
-    while !stop.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) && context.database_binding_is_current() {
         connection.set_request_deadline(Some(Instant::now() + Duration::from_secs(15)));
         let envelope = match connection.receive_with_deadlines::<RemoteWireRequestEnvelope>(Duration::from_secs(15), Duration::from_secs(5)) {
             Ok(envelope) => envelope,
@@ -2366,6 +2586,7 @@ fn handle_peer_connection(
         if stop.load(Ordering::Acquire) {
             break;
         }
+        if !context.database_binding_is_current() { break; }
         let response = RemoteWireResponseEnvelope {
             schema_version: REMOTE_WIRE_SCHEMA_VERSION,
             message_id: envelope.message_id,
@@ -2417,6 +2638,9 @@ fn handle_peer_request(
 ) -> Result<RemoteWireResponse, &'static str> {
     if stop.load(Ordering::Acquire) {
         return Err("personal.link_listener_stopped");
+    }
+    if !context.database_binding_is_current() {
+        return Err("transfer.storage_unavailable");
     }
     let _request_work = shutdown_owner::register_host_request(context.app_handle.as_ref())?;
     let now = ipc::unix_time_ms()?;
@@ -3669,7 +3893,7 @@ fn handle_server_connection(
     let mut diagnostic_connection = crate::interconnect_debug::ControlConnectionSpan::accepted("server_host", connection.peer_addr());
     let mut close_reason = CloseReason::HandlerEnded;
     let source = connection.peer_addr().ip().to_string();
-    while !stop.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) && context.database_binding_is_current() {
         let envelope = match connection.receive_with_deadlines::<RemoteWireRequestEnvelope>(Duration::from_secs(15), Duration::from_secs(5)) {
             Ok(envelope) => envelope,
             Err(error) => {
@@ -3731,6 +3955,7 @@ fn handle_server_connection(
         if stop.load(Ordering::Acquire) {
             break;
         }
+        if !context.database_binding_is_current() { break; }
         let response = RemoteWireResponseEnvelope {
             schema_version: REMOTE_WIRE_SCHEMA_VERSION,
             message_id: envelope.message_id,
@@ -3757,6 +3982,9 @@ fn handle_server_request(
     context: &ServerHostContext,
     source: &str,
 ) -> Result<RemoteWireResponse, &'static str> {
+    if !context.database_binding_is_current() {
+        return Err("server.database_connection_failed");
+    }
     let request_work = shutdown_owner::register_host_request(context.authorization_app.as_ref())?;
     let now = ipc::unix_time_ms()?;
     match request {
@@ -4047,6 +4275,7 @@ fn handle_server_request(
 
 fn check_host_authorization_source(context: &ServerHostContext, app: &AppHandle,
     scope: &AuthenticatedInterconnectScope) -> Result<(), &'static str> {
+    if !context.database_binding_is_current() { return Err("server.database_connection_failed"); }
     let identity = app.state::<DesktopIdentityState>();
     crate::server_authorization_commands::check_local_scope(&identity, scope)?;
     let postgres = app.state::<DesktopPostgresState>();
@@ -6662,25 +6891,6 @@ fn authenticate_server(
         None,
         Some(locator),
     )
-}
-
-pub(crate) fn login_server_account_scoped(
-    identity: &DesktopIdentityState,
-    runtime: &DesktopInterconnectState,
-    known: &KnownWorkspaceConnection,
-    license: &ServerLicense,
-    scope: &AuthenticatedInterconnectScope,
-    authentication: ServerAccountAuthentication,
-) -> Result<
-    (
-        WorkspaceEntry,
-        WorkspacePageDeclaration,
-        KnownWorkspaceConnection,
-    ),
-    &'static str,
-> {
-    login_server_account_scoped_with_locator(identity, runtime, known, license, scope, authentication, None)
-        .map(KnownServerProjection::into_legacy_parts)
 }
 
 pub(crate) fn login_server_account_scoped_with_locator(
@@ -14265,6 +14475,43 @@ mod tests {
         assert!(!runtime_root.exists(), "a stale restore must stop before PostgreSQL or credentials");
     }
 
+    #[test]
+    fn delayed_listener_start_after_two_switches_retires_only_its_own_handle() {
+        let generation = AtomicU64::new(1);
+        let paused = std::sync::Barrier::new(2);
+        let resumed = std::sync::Barrier::new(2);
+        let make_handle = || ListenerHandle {
+            stop: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(AtomicU8::new(LISTENER_LISTENING)),
+            failure: Arc::new(AtomicU8::new(0)),
+            thread: None,
+        };
+        let old = make_handle();
+        let old_stop = old.stop.clone();
+        std::thread::scope(|scope| {
+            let stale = scope.spawn(|| {
+                assert_eq!(generation.load(Ordering::Acquire), 1);
+                paused.wait();
+                resumed.wait();
+                retain_current_listener_handle(old, &|| {
+                    (generation.load(Ordering::Acquire) == 1).then_some(())
+                        .ok_or(LISTENER_START_SUPERSEDED)
+                }).err()
+            });
+            paused.wait();
+            generation.store(2, Ordering::Release);
+            generation.store(3, Ordering::Release);
+            let newest = retain_current_listener_handle(make_handle(), &|| {
+                (generation.load(Ordering::Acquire) == 3).then_some(())
+                    .ok_or(LISTENER_START_SUPERSEDED)
+            }).ok().expect("last generation is admitted");
+            resumed.wait();
+            assert_eq!(stale.join().unwrap(), Some(LISTENER_START_SUPERSEDED));
+            assert!(old_stop.load(Ordering::Acquire));
+            assert!(!newest.stop.load(Ordering::Acquire));
+            assert_eq!(newest.state(), LISTENER_LISTENING);
+        });
+    }
     #[test]
     fn listener_capacity_default_bounds_and_hot_decrease_preserve_existing_workers() {
         let admission = Arc::new(ListenerAdmission::default());

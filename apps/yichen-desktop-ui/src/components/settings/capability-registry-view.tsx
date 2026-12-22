@@ -34,7 +34,7 @@ const tabs: ReadonlyArray<
 > = [
   { kind: "module", label: "模块", icon: Boxes },
   { kind: "component", label: "组件", icon: Box },
-  { kind: "prompt", label: "易辰框架提示词展示", icon: FileText },
+  { kind: "prompt", label: "查看易辰提示词", icon: FileText },
 ];
 
 export function CapabilityRegistryView({
@@ -149,7 +149,7 @@ export function CapabilityRegistryView({
         (cause) => {
           if (!active) return;
           const code = settingsDiagnosticCode(cause);
-          setPreviewError(code === null ? "易辰框架提示词读取失败，请刷新后重试。" : `易辰框架提示词读取失败：${code}`);
+          setPreviewError(code === null ? "暂时无法读取易辰提示词，请刷新后重试。" : `暂时无法读取易辰提示词：${code}`);
           setPreviewLoading(false);
         },
       );
@@ -249,11 +249,11 @@ export function CapabilityRegistryView({
             operationError !== null ||
             !snapshot?.refreshed_at_unix_ms
           }
-          title="保存当前注册表为固定提示词内容"
+          title="将能力注册表的当前清单存为固定提示词"
           {...effectAttributes("press_feedback")}
         >
           <Save aria-hidden="true" size={17} />
-          <span>{saving ? "保存中" : "保存注册表快照"}</span>
+          <span>{saving ? "保存中" : "将当前清单存为固定提示词"}</span>
         </button>
       </SettingsPageActions>
 
@@ -272,7 +272,7 @@ export function CapabilityRegistryView({
       )}
       {savedGeneration !== null ? (
         <p className="settings-status" data-tone="success" role="status">
-          已保存第 {savedGeneration} 代能力注册表；易辰将随通讯携带该内容。
+          已保存第 {savedGeneration} 版清单。易辰会在后续通信中附上这份内容。
         </p>
       ) : null}
 
@@ -368,7 +368,7 @@ function RegistryStatus({
           ? "启动刷新未完成"
           : `上次刷新 ${new Date(snapshot.refreshed_at_unix_ms).toLocaleString()}`}
       </span>
-      <span>第 {snapshot.generation} 代</span>
+      <span>第 {snapshot.generation} 版</span>
       {snapshot.sources.map((source) => (
         <span key={source.kind} data-state={source.state}>
           {kindLabel(source.kind)}：{sourceLabel(source.state)}
@@ -408,7 +408,7 @@ function RegistryEntry({
         className="capability-registry-entry__toggle"
         title={
           entry.exposure_configurable
-            ? "允许北辰中枢发现和调用，不会启停对应能力"
+            ? "允许北辰中枢（AI）查看并调用这些工具。这个开关不会启动或停止对应功能。"
             : "该项没有可调用工具"
         }
       >
@@ -418,7 +418,7 @@ function RegistryEntry({
           disabled={!entry.exposure_configurable || busy}
           onChange={onToggle}
         />
-        <span>{entry.exposure_configurable ? "向北辰开放" : "未提供北辰工具"}</span>
+        <span>{entry.exposure_configurable ? "向北辰中枢（AI）开放" : "没有可供北辰中枢（AI）调用的工具"}</span>
       </label>
     </article>
   );
@@ -452,6 +452,6 @@ function errorMessage(cause: unknown): string {
   if (text.includes("stale")) return "注册表已变化，请刷新后重试。";
   if (text.includes("refresh_required"))
     return "启动刷新尚未完成，请手动刷新注册表。";
-  if (text.includes("not_callable")) return "该项没有可供北辰调用的工具。";
+  if (text.includes("not_callable")) return "该项没有可供北辰中枢（AI）调用的工具。";
   return "注册表暂时不可用，请稍后重试。";
 }

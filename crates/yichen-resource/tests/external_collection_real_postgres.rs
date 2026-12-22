@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Barrier;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::json;
@@ -14,6 +15,7 @@ use yichen_postgres_runtime::{
 use yichen_resource::external_collection::{
     BILIBILI_MODULE_ID, ExternalCollectEntryRequest, ExternalCollectLinkRequest,
     ExternalCollectionErrorKind, ExternalCollectionSnapshotKind, ExternalCollectionSnapshotRequest,
+    ExternalIndexV2RebuildError,
     ExternalEntryRole, ExternalModuleSettingsRecord, ExternalRemoteStatus, MODULE_WEB_PAGE,
     PostgresExternalCollectionStore, SaveExternalModuleSettingsRequest,
     external_collection_migration_set,
@@ -21,6 +23,213 @@ use yichen_resource::external_collection::{
 use yichen_runtime::StopReason;
 
 static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+#[test]
+#[ignore = "requires the prepared PostgreSQL Windows runtime"]
+fn external_index_v2_manual_rebuild_verifies_and_commits_only_the_failed_partition() {
+    use ExternalIndexV2RebuildError as Error;
+
+    let runtime = PathBuf::from(std::env::var_os("YICHEN_POSTGRES_RUNTIME").expect("runtime"));
+    let root = std::env::temp_dir().join(format!(
+        "yichen-external-rebuild-{}-{}",
+        std::process::id(),
+        TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&root).expect("create synthetic PG root");
+    let cluster = root.canonicalize().expect("canonical root").join("cluster");
+    let credential = BootstrapCredential::from_secret("a".repeat(64)).expect("test credential");
+    PostgresClusterInitializer::new(&runtime, &cluster)
+        .expect("initializer").initialize(&credential).expect("cluster");
+    let mut manager = PostgresProcessManager::new(&runtime, &cluster, credential).expect("manager");
+    manager.start().expect("start isolated PG");
+    let key = WorkspaceDatabaseKey::new("b".repeat(32)).expect("test key");
+    let target = DatabaseTarget::workspace(&key);
+    let catalog = manager.database_catalog().expect("catalog");
+    catalog.ensure_workspace_database(&key).expect("database");
+    catalog.apply_migrations(&target, &external_collection_migration_set().expect("migrations"))
+        .expect("apply migrations");
+    let store = PostgresExternalCollectionStore::new(catalog.connect(&target).expect("store"));
+    let mut sql = catalog.connect(&target).expect("fixture connection");
+    const OWNER: &str = "rebuild-owner";
+    const MODULE: &str = BILIBILI_MODULE_ID;
+
+    let import = |owner: &str, module: &str, prefix: &str, count: usize| {
+        let result = store.external_index_v2_import(owner, &ExternalIndexV2ImportRequest {
+            module_id: module.to_owned(),
+            candidates: (0..count).map(|number| ExternalIndexV2ImportCandidate {
+                resource_kind: "video".to_owned(),
+                remote_provider: None,
+                remote_id: format!("{prefix}-{number}"),
+                canonical_url: Some(format!("https://example.invalid/{prefix}/{number}")),
+                mechanical_name: format!("Title {number}"),
+                source_fields: json!({"description": "Synthetic source", "value": number}),
+                usage_pipeline: ExternalIndexV2UsagePipeline::Video,
+                remote_status: "active".to_owned(),
+            }).collect(),
+        }).expect("import sources");
+        assert!(result.skipped.is_empty(), "synthetic import rejected: {:?}", result.skipped);
+        result.created
+    };
+    let packages = import(OWNER, MODULE, "rebuild", 205);
+    assert_eq!(packages.len(), 205);
+    import(OWNER, MODULE_WEB_PAGE, "other-module", 1);
+    import("other-owner", MODULE, "other-owner", 1);
+    let merged = store.external_index_v2_merge(OWNER, &yichen_contracts::ExternalIndexV2MergeRequest {
+        module_id: MODULE.to_owned(),
+        package_ids: packages.iter().take(2).map(|entry| entry.module_resource_id).collect(),
+        new_name: "Synthetic bundle".to_owned(),
+    }).expect("create package and member rows");
+    let root_package = merged.entries.first().expect("new root").module_resource_id as i64;
+    let child = packages.first().expect("first member").module_resource_id as i64;
+    let last = packages.last().expect("final source").module_resource_id as i64;
+
+    let rebuild = |revision| store.external_index_v2_rebuild_failed_module(OWNER, MODULE, revision, || Ok(()));
+    let observe = || store.external_index_v2_observe_error_revision(OWNER, MODULE);
+    assert_eq!(observe(), Err(Error::StateChanged));
+    assert_eq!(rebuild(1), Err(Error::StateChanged));
+
+    sql.execute(
+        "UPDATE yichen_resource.external_index_aggregate_v2 SET user_content_json=jsonb_build_object('author',true) \
+         WHERE owner_id=$1 AND module_id=$2 AND module_resource_id=$3",
+        &[&OWNER, &MODULE, &last],
+    ).expect("damage only the disposable aggregate");
+    assert!(store.external_index_v2_sync_module(OWNER, MODULE, 5_000).is_err());
+    let revision = observe().expect("actual persisted error from old projection path");
+    assert!(revision > 1);
+    assert_eq!(
+        store.external_index_v2_observe_error_revision("other-owner", MODULE),
+        Err(Error::StateChanged),
+    );
+    assert_eq!(rebuild(revision - 1), Err(Error::StateChanged));
+
+    fn snapshot(sql: &mut postgres::Client, table: &str, other: bool) -> Vec<String> {
+        sql.query(
+            &format!("SELECT to_jsonb(e)::text FROM yichen_resource.{table} e \
+                      WHERE (owner_id='rebuild-owner' AND module_id='bilibili') <> $1 \
+                      ORDER BY owner_id,module_id,module_resource_id"),
+            &[&other],
+        ).expect("snapshot field values").iter().map(|row| row.get(0)).collect()
+    }
+    const AGGREGATE: &str = "external_index_aggregate_v2";
+    const SOURCES: &str = "external_index_entries_v2";
+    let originals = snapshot(&mut sql, SOURCES, false);
+    let unrelated = snapshot(&mut sql, AGGREGATE, true);
+    assert_eq!(originals.len(), 206);
+    assert_eq!(unrelated.len(), 2);
+    assert!(snapshot(&mut sql, AGGREGATE, false).is_empty());
+    let last_content: String = sql.query_one(
+        "SELECT user_content_json::text FROM yichen_resource.external_index_entries_v2 \
+         WHERE owner_id=$1 AND module_id=$2 AND module_resource_id=$3",
+        &[&OWNER, &MODULE, &last],
+    ).expect("original editable fields").get(0);
+
+    // A refusal at the final native authority gate occurs after the transaction's writes.
+    let mut reached_commit = false;
+    assert_eq!(store.external_index_v2_rebuild_failed_module::<()>(OWNER, MODULE, revision, || {
+        reached_commit = true;
+        Err(())
+    }), Err(Error::AuthorityChanged));
+    assert!(reached_commit);
+    assert!(snapshot(&mut sql, AGGREGATE, false).is_empty());
+    assert_eq!(observe(), Ok(revision));
+
+    sql.execute(
+        "UPDATE yichen_resource.external_index_entries_v2 SET user_content_json=jsonb_build_object('author',true) \
+         WHERE owner_id=$1 AND module_id=$2 AND module_resource_id=$3",
+        &[&OWNER, &MODULE, &last],
+    ).expect("damage a source in the second batch");
+    assert_eq!(rebuild(revision), Err(Error::SourcesInvalid));
+    assert!(snapshot(&mut sql, AGGREGATE, false).is_empty());
+    assert_eq!(observe(), Ok(revision));
+    sql.execute(
+        "UPDATE yichen_resource.external_index_entries_v2 SET user_content_json=$4::text::jsonb \
+         WHERE owner_id=$1 AND module_id=$2 AND module_resource_id=$3",
+        &[&OWNER, &MODULE, &last, &last_content],
+    ).expect("restore synthetic source payload");
+
+    sql.execute(
+        "UPDATE yichen_resource.external_index_entries_v2 SET parent_module_resource_id=$4 \
+         WHERE owner_id=$1 AND module_id=$2 AND module_resource_id=$3",
+        &[&OWNER, &MODULE, &child, &i64::MAX],
+    ).expect("dangling child source");
+    assert_eq!(rebuild(revision), Err(Error::SourcesInvalid));
+    sql.execute(
+        "UPDATE yichen_resource.external_index_entries_v2 SET parent_module_resource_id=$4 \
+         WHERE owner_id=$1 AND module_id=$2 AND module_resource_id=$3",
+        &[&OWNER, &MODULE, &child, &root_package],
+    ).expect("restore synthetic parent");
+    sql.execute(
+        "INSERT INTO yichen_resource.external_index_quarantine_v2 \
+         VALUES ($1,$2,$3,'synthetic.corrupt',1,1,1)",
+        &[&OWNER, &MODULE, &child],
+    ).expect("existing isolation marker");
+    assert_eq!(rebuild(revision), Err(Error::SourcesInvalid));
+    assert!(sql.query_opt(
+        "SELECT 1 FROM yichen_resource.external_index_quarantine_v2 WHERE owner_id=$1 AND module_id=$2",
+        &[&OWNER, &MODULE],
+    ).expect("read quarantine").is_some());
+    sql.execute("DELETE FROM yichen_resource.external_index_quarantine_v2 WHERE owner_id=$1 AND module_id=$2", &[&OWNER, &MODULE])
+        .expect("remove synthetic marker after proving no production change");
+
+    sql.execute(
+        "INSERT INTO yichen_resource.external_index_module_state_v2 \
+         (owner_id,module_id,module_order,status,sync_revision,updated_at_unix_ms) \
+         VALUES ('empty-owner',$1,1,'error',1,1)",
+        &[&MODULE],
+    ).expect("synthetic empty error partition");
+    assert_eq!(store.external_index_v2_rebuild_failed_module("empty-owner", MODULE, 1, || Ok(())), Err(Error::SourcesMissing));
+
+    // Change a projected payload without changing its keys/count. Verification
+    // must fail even after complete insertion and roll back every batch.
+    sql.batch_execute(
+        "CREATE FUNCTION yichen_resource.rebuild_fixture_alter_projection() RETURNS trigger LANGUAGE plpgsql AS $$ \
+           BEGIN IF NEW.remote_id='rebuild-204' THEN NEW.mechanical_name='wrong'; END IF; RETURN NEW; END; $$; \
+         CREATE TRIGGER rebuild_fixture_alter_projection BEFORE INSERT ON yichen_resource.external_index_aggregate_v2 \
+           FOR EACH ROW EXECUTE FUNCTION yichen_resource.rebuild_fixture_alter_projection();",
+    ).expect("projection fault injection");
+    assert_eq!(rebuild(revision), Err(Error::VerificationFailed));
+    assert!(snapshot(&mut sql, AGGREGATE, false).is_empty());
+    assert_eq!(observe(), Ok(revision));
+    sql.batch_execute("DROP TRIGGER rebuild_fixture_alter_projection ON yichen_resource.external_index_aggregate_v2")
+        .expect("disable synthetic fault");
+
+    let another_store = PostgresExternalCollectionStore::new(catalog.connect(&target).expect("second writer"));
+    let barrier = Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let first = scope.spawn(|| { barrier.wait(); rebuild(revision) });
+        barrier.wait();
+        let second = another_store.external_index_v2_rebuild_failed_module(OWNER, MODULE, revision, || Ok(()));
+        [first.join().expect("first writer"), second]
+    });
+    let succeeded = results.iter().find_map(|result| result.as_ref().ok()).expect("one rebuild commits");
+    assert_eq!(succeeded.entry_count, 206);
+    assert_eq!(succeeded.status, "healthy");
+    assert_eq!(results.iter().filter(|result| **result == Err(Error::StateChanged)).count(), 1);
+    assert_eq!(observe(), Err(Error::StateChanged));
+    assert!(snapshot(&mut sql, SOURCES, false) == originals, "source values must not change");
+    assert!(snapshot(&mut sql, AGGREGATE, true) == unrelated, "other module/owner must not change");
+    let projection = sql.query(
+        "SELECT (to_jsonb(a) - 'content_fingerprint')::text FROM yichen_resource.external_index_aggregate_v2 a \
+         WHERE owner_id=$1 AND module_id=$2 ORDER BY module_resource_id",
+        &[&OWNER, &MODULE],
+    ).expect("read stored projection").iter().map(|row| row.get::<_, String>(0)).collect::<Vec<_>>();
+    assert!(projection == originals, "the persisted projection must match every source");
+    drop(another_store);
+    drop(store);
+    drop(sql);
+    manager.stop(StopReason::ApplicationShutdown).expect("cold-stop isolated PG");
+    manager.start().expect("cold-start isolated PG");
+    let cold = PostgresExternalCollectionStore::new(manager.database_catalog().expect("cold catalog")
+        .connect(&target).expect("cold store"));
+    let view = cold.external_index_v2_list_view(OWNER, &ExternalIndexV2ListRequest {
+        module_id: None, remote_provider: None, parent_module_resource_id: None,
+        after_module_resource_id: None, query: None, include_total: Some(true), limit: 10,
+    }).expect("cold aggregate page");
+    assert_eq!(view.total_count, Some(205));
+    assert!(view.module_status.iter().any(|status| status.module_id == MODULE && status.status == "healthy" && status.entry_count == 206));
+    drop(cold);
+    manager.stop(StopReason::ApplicationShutdown).expect("stop isolated PG");
+}
 
 #[test]
 #[ignore = "requires the prepared PostgreSQL Windows runtime"]
@@ -360,6 +569,9 @@ fn external_index_v2_sync_isolates_corrupt_module_and_repairs() {
             &yichen_contracts::ExternalIndexV2DeleteRequest {
                 module_id: BILIBILI_MODULE_ID.to_owned(),
                 module_resource_id: bilibili_package.module_resource_id,
+                expected_remote_id: bilibili_package.remote_id.clone(),
+                expected_created_at_unix_ms: bilibili_package.created_at_unix_ms,
+                expected_row_revision: bilibili_package.row_revision,
             },
         )
         .expect("delete bilibili package");

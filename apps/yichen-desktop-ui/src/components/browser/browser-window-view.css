@@ -1,9 +1,10 @@
 .browser-window-host.browser-window-view {
+  --browser-toolbar-control: var(--ui-field-height, 32px);
   display: grid;
   height: 100%;
   min-width: 0;
   min-height: 0;
-  grid-template-rows: 40px minmax(0, 1fr);
+  grid-template-rows: calc(var(--browser-toolbar-control) + 9px) minmax(0, 1fr);
   align-content: stretch;
   gap: 0;
   padding: 0;
@@ -15,19 +16,32 @@
 .browser-window-toolbar {
   display: grid;
   min-width: 0;
-  grid-template-columns: 18px minmax(0, 1fr) 30px;
+  grid-template-columns: 18px minmax(0, 1fr);
   align-items: center;
-  gap: 6px;
-  padding: 4px 6px;
+  gap: 8px;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--color-border-subtle);
   background: var(--color-surface-toolbar);
-  color: var(--color-text-toolbar);
+  color: var(--color-text-secondary);
+}
+
+.browser-window-toolbar:has(> button) {
+  grid-template-columns: 18px minmax(0, 1fr) var(--browser-toolbar-control);
+}
+
+.browser-window-toolbar > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--ui-label-size, 13px);
 }
 
 .browser-window-toolbar input {
+  box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  height: 30px;
+  height: var(--browser-toolbar-control);
   padding: 0 9px;
   border: 1px solid var(--color-border-control);
   border-radius: var(--radius-control);
@@ -35,6 +49,7 @@
   background: var(--color-surface-input);
   color: var(--color-text-primary);
   font: inherit;
+  font-size: var(--ui-body-size, 14px);
   letter-spacing: 0;
 }
 
@@ -44,14 +59,20 @@
 
 .browser-window-toolbar button {
   display: inline-grid;
-  width: 30px;
-  height: 30px;
+  box-sizing: border-box;
+  width: var(--browser-toolbar-control);
+  height: var(--browser-toolbar-control);
   place-items: center;
   padding: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-control);
   background: transparent;
   color: var(--color-text-secondary);
+}
+
+.browser-window-toolbar :is(input, button):focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: -2px;
 }
 
 .browser-window-toolbar button:hover:not(:disabled) {

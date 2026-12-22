@@ -292,6 +292,22 @@ class InstallerBoundaryTests(unittest.TestCase):
         self.assertIn('StrCmp $UpdateConfirmed "1" 0 operation_done', section)
         self.assertNotIn("$SilentConfirmed", self.function("UpdateConfirmationPageLeave"))
 
+    def test_rehearsal_locks_mode_target_and_both_helper_calls_without_supplying_consent(self):
+        init = self.function(".onInit")
+        bound = init.split('StrCmpS $R1 "BOUND"', 1)[1].split("standard_update_option:", 1)[0]
+        self.assertIn("IfSilent invalid_options", bound)
+        self.assertIn('StrCpy $BoundUpdateRoot $UpdateRoot', init)
+        self.assertIn('DiagnosticEvent "update_scope_bound" "passed"', init)
+        for page in ("ModePage", "ModePageLeave"):
+            self.assertIn('StrCmp $BoundUpdateRoot "" +2', self.function(page))
+        self.assertIn("EnableWindow $TargetInput 0", self.function("UpdateTargetsPage"))
+        self.assertIn('StrCmp $BoundUpdateRoot "" +2', self.function("BrowseUpdateRoot"))
+        self.assertIn("StrCmpS $UpdateRoot $BoundUpdateRoot", self.function("UpdateTargetsPageLeave"))
+        for helper in ("PreparePreview", "BuildUpdateCommand"):
+            self.assertIn('--bound-installation "$QuotedBoundUpdateRoot"', self.function(helper))
+        self.assertIn("StrCmpS $UpdateRoot $BoundUpdateRoot 0 update_transport_failed", self.wrapper)
+        self.assertEqual(len(re.findall(r"^  StrCpy \$BoundUpdateRoot ", self.wrapper, re.M)), 3)
+
     def test_silent_scope_confirmation_cannot_replace_a_prior_backup(self):
         section = self.wrapper.split("update_existing:\n", 1)[1]
         silent = section.split("update_confirm_check:\n", 1)[0]
@@ -561,7 +577,8 @@ class InstallerBoundaryTests(unittest.TestCase):
         self.assertNotIn('"cleaning_temporary_backup"', self.wrapper)
         fixture = (ROOT / "tests/release/fixtures/windows-installer-contract.nsi").read_text(encoding="utf-8")
         for case in ("approved_retirement", "approved_retirement_warning", "unapproved_retirement",
-                     "unreported_retirement", "stale_retention_approval"):
+                     "unreported_retirement", "stale_retention_approval", "unapproved_preservation",
+                     "approved_preservation", "protected_retired", "unexpected_preservation"):
             self.assertIn(f"!insertmacro ResultFixture {case} ", fixture)
 
     def test_preview_is_bound_to_the_sealed_candidate_and_displays_derived_data(self):
@@ -588,13 +605,54 @@ class InstallerBoundaryTests(unittest.TestCase):
         offer = self.function("ReadRetentionOffer")
         for key in ("retention_required", "retention_confirmation_sha256", "retention_backup_version",
                     "retention_backup_build_id", "retention_backup_path", "retention_inactive_slot",
-                    "retention_removes_p17_recovery"):
+                    "retention_removes_p17_recovery", "retention_preserves_local_023_to_024_recovery",
+                    "retention_preserves_unresolved_cleanup", "retention_preserved_program_path"):
             self.assertIn(f'"preview" "{key}"', offer)
         self.assertIn('StrCmpS $PreviewRetentionRequired "0" retention_offer_absent', offer)
         self.assertIn('StrCmpS $PreviewRetentionRequired "1" 0 retention_offer_invalid', offer)
         self.assertEqual(offer.count("Call IsDigest"), 2)
         self.assertIn('StrCmp $PreviewRetentionVersion "" retention_offer_invalid', offer)
-        self.assertEqual(offer.count("Call IsTransportPath"), 2)
+        self.assertEqual(offer.count("Call IsTransportPath"), 3)
+        self.assertIn('StrCmpS $PreviewP17RecoveryRisk "0" 0 retention_offer_invalid', offer)
+        self.assertIn('StrCmpS $PreviewPreservesLocalRecovery "1" 0 retention_offer_invalid', offer)
+        self.assertIn('StrCmpS $PreviewPreservesWarning "1" retention_protected_offer', offer)
+        self.assertIn('StrCmpS $PreviewPreservesWarning "0" 0 retention_offer_invalid', offer)
+        self.assertIn('StrCmp $PreviewRetentionSlot "" retention_offer_invalid', offer)
+        summary = self.function("UpdateConfirmationPage")
+        self.assertIn("$PreviewPreservedProgramPath", summary)
+        leave = self.function("UpdateConfirmationPageLeave")
+        approval = leave.split('StrCmpS $PreviewPreservesBackup "0" retention_regular_approval')[1].split("retention_regular_approval:")[0]
+        self.assertEqual(approval.count("/SD IDCANCEL IDYES retention_confirmed"), 2)
+        self.assertIn("不重试清理", approval)
+        self.assertIn("MB_YESNOCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2", approval)
+        self.assertIn("转存", approval)
+        self.assertIn("/SD IDCANCEL IDYES retention_confirmed", approval)
+        self.assertIn("Goto retention_declined", approval)
+        self.assertNotIn("替换", approval)
+
+    def test_combined_retention_discloses_both_reasons_and_reuses_explicit_approval(self):
+        summary = self.function("UpdateConfirmationPage").split("retention_regular_summary:\n", 1)[0]
+        warning, protected = summary.split('StrCmpS $PreviewPreservesWarning "1" 0 retention_local_summary\n', 1)[1].split(
+            "retention_local_summary:\n", 1)
+        self.assertIn("保留旧备份、原告警记录和相关文件，不重试旧清理", warning)
+        self.assertNotIn("Goto retention_preserved_path", warning)
+        self.assertIn('StrCmpS $PreviewPreservesLocalRecovery "1" 0 retention_preserved_path', protected)
+        self.assertIn("保留 0.2.3 到 0.2.4 的专项恢复备份及本次恢复点", protected)
+        self.assertIn("不提供直接降级", protected)
+
+        leave = self.function("UpdateConfirmationPageLeave")
+        self.assertIn('StrCmpS $PreviewPreservesLocalRecovery "1" retention_local_approval', leave)
+        protected = leave.split("retention_local_approval:\n", 1)[1].split("retention_regular_approval:\n", 1)[0]
+        extra, prompt = protected.split("retention_local_prompt:\n", 1)
+        self.assertIn('StrCmpS $PreviewPreservesWarning "0" retention_local_prompt', extra)
+        self.assertIn('StrCmpS $PreviewPreservesWarning "1" 0 retention_declined', extra)
+        self.assertIn("保留原告警记录和相关文件，不重试清理", extra)
+        self.assertIn("warning record and related files are kept; cleanup is not retried", extra)
+        self.assertIn("MessageBox MB_YESNOCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2", prompt)
+        for text in ("0.2.3 到 0.2.4 的专项恢复备份", "专项备份与本次恢复点均保留，不提供直接降级",
+                     "$1$\\r$\\n选择「否」或「取消」不更新、不转存", "$2$\\r$\\nNo or Cancel"):
+            self.assertIn(text, prompt)
+        self.assertTrue(prompt.endswith(" /SD IDCANCEL IDYES retention_confirmed\n  Goto retention_declined\n"))
 
     def test_preview_recovery_point_copy_is_accurate_for_both_backup_formats(self):
         preview = self.function("PreparePreview")
@@ -686,6 +744,14 @@ class InstallerBoundaryTests(unittest.TestCase):
             self.assertIn(copy, disclosure)
         self.assertNotIn("backs up all existing data", disclosure)
 
+    def test_026_discloses_post_activation_notebook_conversion_before_confirmation(self):
+        page = self.function("UpdateConfirmationPage")
+        notice = page.split('StrCmpS $CandidateVersion "0.2.6" 0 notebook_notice_done', 1)[1].split("notebook_notice_done:", 1)[0]
+        self.assertLess(page.index(notice), page.index("${NSD_CreateCheckbox}"))
+        for text in ("安装时不转换笔记", "首次访问旧笔记时", "先备份并核验", "旧版无法读取新格式",
+                     "verifies the backup before conversion", "Older versions cannot read the new format"):
+            self.assertIn(text, notice)
+
     def test_update_confirmation_discloses_shipped_program_and_user_content_boundary(self):
         managed_cli = (ROOT / "apps/yichen-maintenance/src/managed/cli.rs").read_text(encoding="utf-8")
         desktop = (ROOT / "apps/yichen-maintenance/src/updates/desktop.rs").read_text(encoding="utf-8")
@@ -746,7 +812,9 @@ class InstallerBoundaryTests(unittest.TestCase):
         self.assertIn("IntOp $R1 ${NSIS_MAX_STRLEN} - 1", bound)
         self.assertIn("IntCmp $R0 $R1 command_invalid command_valid command_invalid", bound)
         self.assertIn('command_valid:\n  Push "true"\n  Return\ncommand_invalid:\n  Push "false"', bound)
-        self.assertEqual(self.script.splitlines().count("  Call IsBoundedCommand"), 7)
+        recovery = self.function("RecoverInterruptedSetup")
+        self.assertEqual(recovery.splitlines().count("  Call IsBoundedCommand"), 1)
+        self.assertEqual(self.script.replace(recovery, "", 1).splitlines().count("  Call IsBoundedCommand"), 7)
         extract = self.function("ExtractPayload")
         self.assertLess(extract.index("prepare-installer-program"), extract.index("Call IsBoundedCommand"))
         self.assertEqual(extract.count("Call IsBoundedCommand"), 2)
@@ -812,8 +880,15 @@ class InstallerBoundaryTests(unittest.TestCase):
 
     def test_no_application_or_dependency_install_is_started(self):
         self.assertNotIn("ExecShell", self.script)
-        self.assertEqual(self.script.count("ExecWait"), 1)
-        self.assertIn('ExecWait "$HelperCommand" $HelperExit', self.function("RepairExisting"))
+        remaining = self.script
+        for name, verb in (("RepairExisting", "repair-installer"), ("RecoverInterruptedSetup", "installer-recover")):
+            console = self.function(name)
+            self.assertEqual(console.count("ExecWait"), 1)
+            self.assertIn(f'yichen-updater.exe" {verb} --staging-root', console)
+            self.assertLess(console.index("IfSilent "), console.index("Call IsBoundedCommand"))
+            self.assertLess(console.index("Call IsBoundedCommand"), console.index('ExecWait "$HelperCommand" $HelperExit'))
+            remaining = remaining.replace(console, "", 1)
+        self.assertNotIn("ExecWait", remaining)
         self.assertNotIn("inetc::", self.script)
         self.assertNotIn("RMDir", self.script)
         self.assertIn('check-dependencies "$QuotedInstallDir" ${FRESH_DEPENDENCY_PROFILE}', self.script)
@@ -847,6 +922,28 @@ class InstallerBoundaryTests(unittest.TestCase):
         self.assertIn('StrCmpS $HelperExit "2" repair_failed', repair)
         self.assertIn('StrCpy $ResultExit "30"', repair)
 
+    def test_setup_recovery_is_a_separate_manual_mode_without_update_or_fresh_fallback(self):
+        self.assertIn('!define INSTALLER_PENDING_RECOVERY', self.wrapper)
+        init = self.function(".onInit")
+        for option in ('"/RECOVER"', '"/CONFIRMRECOVER"'):
+            branch = init.split(option, 1)[1].split("ClearErrors", 1)[0]
+            self.assertIn("Goto invalid_options", branch)
+        self.assertNotIn('StrCpy $InstallMode "recover"', init)
+        self.assertIn('StrCpy $UpdateRoot ""', self.function("ModePageLeave"))
+        self.assertIn('StrCmp $BoundUpdateRoot "" +2\n  Abort', self.function("ModePage"))
+        stage = self.function("RecoverInterruptedSetup")
+        self.assertLess(stage.index("IfSilent recovery_no_console"), stage.index("File /oname"))
+        self.assertLess(stage.index('StrCmp $BoundUpdateRoot "" 0 recovery_no_console'), stage.index("File /oname"))
+        self.assertLess(stage.index("Call IsBoundedCommand"), stage.index("ExecWait"))
+        self.assertIn(r'SetOutPath "$PLUGINSDIR\setup-recovery"', stage)
+        self.assertIn('installer-recover --staging-root', stage)
+        self.assertIn('--descriptor-sha256 "${PAYLOAD_PROGRAM_DESCRIPTOR_SHA256}"', stage)
+        self.assertIn('--target-root "$QuotedUpdateRoot"', stage)
+        for forbidden in ("--data-root", "--confirm", "Call RunHelper", "Call ExtractPayload", "Call PrepareArchiveBootstrap",
+                          "installer-update", "install-fresh", "ReadUpdateResult", "CopyFiles", "RMDir", "Delete"):
+            self.assertNotIn(forbidden, stage)
+        self.assertIn("recover_existing:\n  Call RecoverInterruptedSetup\n  Goto operation_done", self.wrapper)
+
     def test_builder_requires_new_output_and_sealed_normal_auth_source(self):
         self.assertIn("Invoke-PackagingProcess 'candidate-verify' $helper @('verify', $candidate)", self.builder)
         self.assertIn("$manifest.schema_version -ne 2", self.builder)
@@ -861,6 +958,7 @@ class InstallerBoundaryTests(unittest.TestCase):
         self.assertIn("$interface.dependency_report_utf16le -isnot [bool]", self.builder)
         self.assertIn("silent_update_retention_offer = 'requires_interactive_confirmation'", self.builder)
         self.assertIn("repair_same_build_v1 = $programArchive -and $interface.repair_same_build_v1", self.builder)
+        self.assertIn("installer_pending_setup_recovery_v1 = $programArchive -and -not $freshOnly -and $interface.installer_pending_setup_recovery_v1", self.builder)
         self.assertIn("verified_program_archive_v1 = $programArchive -and $interface.verified_program_archive_v1", self.builder)
         self.assertIn('"/DPAYLOAD_BUILD_ID=$($manifest.build_id)"', self.builder)
         self.assertIn('"$version" -cne \'v3.13\'', self.builder)
@@ -880,8 +978,9 @@ class InstallerBoundaryTests(unittest.TestCase):
         for name, suffix in (("build", ""), ("verify", " --check")):
             script = (ROOT / f"tools/release/{name}-windows-test-candidate.ps1").read_text(encoding="utf-8")
             self.assertIn("[ValidateSet('1', '2')][string]$DependencyCatalogSchemaVersion = $(if ($PackageProfile -eq 'internal') { '2' } else { '1' })", script)
+            self.assertIn("$commandJavaCatalogArgs = @(if ($OmitCommandJava) { '--omit-command-java' })", script)
             self.assertIn('"generate-dependency-catalog.py") --resource-root $candidateRoot '
-                          f'--schema-version $DependencyCatalogSchemaVersion{suffix}\n', script)
+                          f'--schema-version $DependencyCatalogSchemaVersion{suffix} @commandJavaCatalogArgs\n', script)
             self.assertLess(script.index("Dependency catalog v2 requires a sealed normal-auth candidate."),
                             script.index("$projectRoot ="))
         self.assertIn("[ValidateSet('1', '2')][string]$DependencyCatalogSchemaVersion = $(if ($PackageProfile -eq 'internal') { '2' } else { '1' })", self.builder)
@@ -961,6 +1060,11 @@ class InstallerPayloadSizeTests(unittest.TestCase):
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $ast = [Management.Automation.Language.Parser]::ParseFile($env:YICHEN_INSTALLER_BUILDER, [ref]$null, [ref]$null)
+$commandGuard = $ast.Find({ param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-InstallerCommands'
+}, $true)
+if (-not $commandGuard) { throw 'Missing production installer command guard.' }
+. ([scriptblock]::Create($commandGuard.Extent.Text))
 $guard = $ast.Find({ param($node)
     $node -is [Management.Automation.Language.IfStatementAst] -and $node.Extent.Text.Contains('dependency_report_utf16le')
 }, $true)
@@ -997,6 +1101,32 @@ foreach ($capability in $valid.Keys | Where-Object { $valid[$_] -is [bool] }) {
 }
 $interface = [pscustomobject]($valid.Clone())
 . $check
+$legacy = $valid.commands
+$current = $legacy + 'installer-recover'
+function Test-Response([hashtable]$Fields, [bool]$ShouldPass) {
+    $response = $valid.Clone()
+    foreach ($key in $Fields.Keys) { $response[$key] = $Fields[$key] }
+    $interface = (ConvertTo-Json $response -Depth 5) | ConvertFrom-Json
+    $accepted = $true
+    try { . $check } catch {
+        if ($_.Exception.Message -ne 'Installer helper interface or sealed build binding is unsupported.') { throw }
+        $accepted = $false
+    }
+    if ($accepted -ne $ShouldPass) { throw "Unexpected command guard result: $(ConvertTo-Json $Fields -Compress)" }
+}
+Test-Response @{ installer_pending_setup_recovery_v1 = $false } $true
+Test-Response @{ commands = $current; installer_pending_setup_recovery_v1 = $true } $true
+Test-Response @{ commands = @('installer-update', 'installer-recover', 'installer-preview'); installer_pending_setup_recovery_v1 = $true } $true
+Test-Response @{ commands = $current } $false
+Test-Response @{ commands = $current; installer_pending_setup_recovery_v1 = $false } $false
+foreach ($flag in @($true, $null, 1, 'true')) {
+    Test-Response @{ installer_pending_setup_recovery_v1 = $flag } $false
+}
+foreach ($bad in @($null, 'installer-update', @('installer-recover', 'installer-preview'),
+                   ($current + 'extra'), ($legacy + 'installer-update'), ($legacy + 'INSTALLER-RECOVER'),
+                   ($legacy + 'other'), ($legacy + $null), ($legacy + 1), ($legacy + ,@('installer-recover')))) {
+    Test-Response @{ commands = $bad; installer_pending_setup_recovery_v1 = $true } $false
+}
 """
         result = subprocess.run([shutil.which("pwsh"), "-NoProfile", "-NonInteractive", "-Command", command],
                                 env={**os.environ, "YICHEN_INSTALLER_BUILDER": str(ROOT / "tools/release/build-windows-test-installer.ps1")},
@@ -1008,7 +1138,8 @@ $interface = [pscustomobject]($valid.Clone())
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $ast = [Management.Automation.Language.Parser]::ParseFile($env:YICHEN_INSTALLER_BUILDER, [ref]$null, [ref]$null)
-foreach ($capability in @('verified_program_archive_v1', 'repair_same_build_v1')) {
+$freshOnly = $false
+foreach ($capability in @('verified_program_archive_v1', 'repair_same_build_v1', 'installer_pending_setup_recovery_v1')) {
     $guard = $ast.Find({ param($node)
         $node -is [Management.Automation.Language.IfStatementAst] -and
             $node.Extent.Text.Contains("-notcontains '$capability'")

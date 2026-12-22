@@ -4,7 +4,7 @@ import { effectAttributes } from "../../../design/effects.js";
 import { beichenChannelsRuntime, type ChannelManagementPort } from "../../../platform/beichen-channels-runtime.js";
 import type { LlmWorkbenchProviderChannelProjection } from "../../../platform/llm-workbench-runtime.js";
 import { LocalConfirmationLayer } from "../../../ui/confirmation-layer.js";
-import { type ProviderChannelRole } from "../llm-workbench/provider-draft.js";
+import { CHANNEL_ROLE_OPTIONS, type ProviderChannelRole } from "../llm-workbench/provider-draft.js";
 import { ProviderChannelEditor } from "../llm-workbench/provider-editor.js";
 import { ProviderChannelEditSession, beichenRoleChannels } from "../llm-workbench/provider-session.js";
 import { LlmSettingsNotice, modelRoleDefinition } from "../llm-workbench/shared.js";
@@ -35,7 +35,8 @@ export function BeichenChannelSettings({ role, runtime = beichenChannelsRuntime 
     return () => { mounted.current = false; };
   }, [editor, runtime]);
   const ocr = role === "ocr";
-  const definition = ocr ? { key: "ocr", operation: "ocr", label: "OCR" } : modelRoleDefinition(role);
+  const definition = ocr ? { key: "ocr", operation: "ocr", label: "文字识别模型（OCR）" } : modelRoleDefinition(role);
+  const serviceLabel = ocr ? "文字识别服务（OCR）" : CHANNEL_ROLE_OPTIONS.find(([key]) => key === role)?.[1] ?? "模型服务";
   const activeRole = role === "vision" ? { ...definition, operation: "image_understanding" } : definition;
   const channels = beichenRoleChannels(state.catalog, role);
   const { busy, locked, dirty, editingNew, projection, draft } = state;
@@ -52,40 +53,40 @@ export function BeichenChannelSettings({ role, runtime = beichenChannelsRuntime 
     if (!dirty && !locked) run();
     else setDecision({
       title: "放弃未保存的修改？",
-      summary: locked ? "重新载入持久化状态不会撤销已经写入的内容。" : "当前渠道中未保存的修改将被放弃。",
-      label: reloading ? "放弃并载入" : "放弃修改",
+      summary: locked ? "重新读取已保存的设置不会撤销已经写入的内容。" : "此服务连接中未保存的修改将被放弃。",
+      label: reloading ? "放弃并重新读取" : "放弃连接修改",
       run,
     });
   };
   const remove = () => {
     if (!projection || busy || locked || projection.channel.system_managed) return;
     setDecision({
-      title: "删除渠道？", summary: `渠道“${projection.channel.channel_id}”将从北辰渠道目录移除。`,
-      label: "删除渠道", destructive: true, run: () => { void editor.remove(runtime); },
+      title: "删除服务连接？", summary: `连接“${projection.channel.channel_id}”将从北辰中枢的服务连接列表移除。`,
+      label: "删除服务连接", destructive: true, run: () => { void editor.remove(runtime); },
     });
   };
 
   return <div className="beichen-channel-settings" data-settings-dirty={dirty || editingNew} data-settings-pending={busy || locked}>
-    <SettingsGroup title={`${definition.label}渠道`} actions={
-      <button type="button" className="settings-icon-button" title="刷新渠道目录" aria-label="刷新渠道目录"
+    <SettingsGroup title={serviceLabel} actions={
+      <button type="button" className="settings-icon-button" title="刷新服务连接列表" aria-label="刷新服务连接列表"
         disabled={loading || busy || locked} aria-busy={loading} onClick={refresh} {...effectAttributes("press_feedback")}>
         {loading ? <LoaderCircle size={16} className="spin" aria-hidden="true" /> : <RefreshCw size={16} aria-hidden="true" />}
       </button>
     }>
       {state.error === null ? null : <LlmSettingsNotice kind="error" code={state.diagnosticCode}>{state.error}</LlmSettingsNotice>}
       {state.notice === null ? null : <LlmSettingsNotice kind="success">{state.notice}</LlmSettingsNotice>}
-      {state.catalog === null ? <p className="settings-status" role="status">{loading ? "正在读取北辰渠道目录" : "无法读取北辰渠道目录"}</p>
+      {state.catalog === null ? <p className="settings-status" role="status">{loading ? "正在读取北辰中枢的服务连接" : "无法读取北辰中枢的服务连接"}</p>
         : ocr ? <OcrChannelRows channels={channels} />
           : <div className="llm-settings__channel-layout">
-            <aside className="llm-settings__channel-list" aria-label={`${definition.label}渠道列表`}>
+            <aside className="llm-settings__channel-list" aria-label={`${serviceLabel}的连接列表`}>
               <div className="llm-settings__channel-list-header">
-                <span>{channels.length} 个渠道</span>
-                <button type="button" className="settings-button" aria-label="新增渠道" title="新增渠道"
+                <span>{channels.length} 个连接</span>
+                <button type="button" className="settings-button" aria-label="新增服务连接" title="新增服务连接"
                   disabled={busy || locked} onClick={() => afterDiscard(() => editor.create())}>
                   <Plus size={15} aria-hidden="true" />新增
                 </button>
               </div>
-              {channels.length === 0 ? <p className="settings-status">尚未配置此类渠道。</p> : (
+              {channels.length === 0 ? <p className="settings-status">尚未配置此类服务连接。</p> : (
                 <div className="llm-settings__channel-items">
                   {channels.map((row) => <button key={row.channel.channel_id} type="button" className="llm-settings__channel-item"
                     aria-current={!editingNew && row.channel.channel_id === projection?.channel.channel_id ? "true" : undefined}
@@ -98,7 +99,7 @@ export function BeichenChannelSettings({ role, runtime = beichenChannelsRuntime 
                 </div>
               )}
             </aside>
-            {draft === null ? <p className="llm-settings__provider-empty">选择或新增渠道。</p> : (
+            {draft === null ? <p className="llm-settings__provider-empty">选择或新增服务连接。</p> : (
               <ProviderChannelEditor key={projection?.channel.channel_id ?? "new"} profile="beichen" activeRole={activeRole}
                 draft={draft} projection={projection} busy={busy} locked={locked} reconciliationRequired={state.reconciliationRequired}
                 dirty={dirty} clearCredential={state.clearCredential} editingNew={editingNew} credentialValue={state.credentialValue}
@@ -117,8 +118,8 @@ export function BeichenChannelSettings({ role, runtime = beichenChannelsRuntime 
 }
 
 function OcrChannelRows({ channels }: Readonly<{ channels: readonly LlmWorkbenchProviderChannelProjection[] }>) {
-  if (channels.length === 0) return <p className="settings-status" role="status">尚无已登记的 OCR 引擎渠道。</p>;
-  return <div className="settings-table-scroll"><table aria-label="OCR 引擎渠道">
+  if (channels.length === 0) return <p className="settings-status" role="status">尚无已登记的文字识别服务（OCR）。</p>;
+  return <div className="settings-table-scroll"><table aria-label="文字识别服务（OCR）">
     <thead><tr><th scope="col">本机模型</th><th scope="col">设备</th><th scope="col">模型校验</th><th scope="col">状态</th></tr></thead>
     <tbody>{channels.map((row) => <tr key={row.channel.channel_id}>
       <td>{row.channel.models.map((model) => model.provider_model).join("、") || "未登记模型"}</td>

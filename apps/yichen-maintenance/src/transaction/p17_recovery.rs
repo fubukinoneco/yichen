@@ -316,6 +316,17 @@ pub(super) fn local_024_error(error: String) -> String {
     error.replace("maintenance.p17_recovery_", "maintenance.local_023_to_024_recovery_")
 }
 
+pub(super) fn require_unused_local_024_recovery(session: &Path, binding: &Local023To024Binding) -> MaintenanceResult<()> {
+    let parent = open_directory(session)?;
+    let _owner = private_owner(&parent, LOCAL_024_RECOVERY_DIR, &binding.recovery_owner).map_err(local_024_error)?;
+    let invalid = "maintenance.retention_prior_recovery_material_requires_preservation";
+    let mut entries = fs::read_dir(session.join(LOCAL_024_RECOVERY_DIR)).map_err(|_| invalid)?;
+    if !matches!(entries.next(), Some(Ok(entry)) if entry.file_name() == LOCAL_024_HELPER) || entries.next().is_some() {
+        return Err(invalid.into());
+    }
+    Ok(())
+}
+
 pub(super) fn create_local_024_binding(request: &MaintenanceRequest, session: &Path, candidate: &PortableRelease,
     inventory: &BackupInventory, old_data_members_dacl_sha256: String) -> MaintenanceResult<Local023To024Binding> {
     const ERROR: &str = "maintenance.local_023_to_024_recovery_helper_unproved";
@@ -388,7 +399,7 @@ pub(super) fn verify_cold_binding(request: &MaintenanceRequest, session: &Path, 
     original_activation(expected, &receipt.previous)?;
     let installation = request.installation_root();
     let candidate_bytes = serde_json::to_vec_pretty(&receipt.candidate).map_err(|_| "maintenance.activation_invalid")?;
-    if activation::read_active_record(installation)? != Some((receipt.candidate.clone(), candidate_bytes))
+    if activation::read_active_record_for_data(installation, &request.data_root)? != Some((receipt.candidate.clone(), candidate_bytes))
         || present(&installation.join(activation::ACTIVE_RELEASE_FILE).with_extension("next.json"))? {
         return Err("maintenance.p17_recovery_active_release_changed".into());
     }
@@ -677,9 +688,9 @@ fn preserve_failed(kind: RecoveryKind, data: &Path, root: &NativeDirectory, reco
         let name = entry.map_err(|_| error)?.file_name();
         if kind != RecoveryKind::Local023To024 || name != LOCAL_024_HELPER { return Err(error.into()); }
     }
-    let _failed_root = recovery_root.create_directory(FAILED_DATA).map_err(|_| "maintenance.p17_recovery_preservation_failed")?;
+    let private = recovery_root.create_private_copy_directory(FAILED_DATA).map_err(|_| "maintenance.p17_recovery_preservation_failed")?;
     let failed = recovery.join(FAILED_DATA);
-    let failed_dacl_sha256 = tree::copy_scoped_cold_data(data, &failed, scope)?;
+    let failed_dacl_sha256 = tree::copy_scoped_cold_data(data, &failed, &private, scope)?;
     let tree::TreeInventory { files, directories } = tree::snapshot_data_inventory(&failed, scope)?;
     let files = hash_inventory_files(&failed, files)?;
     let live_members = capture_live_members(data, root, &files, &directories, scope, &retained_webview)?;
@@ -752,10 +763,15 @@ fn verify_stage(path: &Path, inventory: &BackupInventory, expected_dacl: &str) -
 }
 
 fn read_stage_owner(system: &NativeDirectory, name: &str, stage_record: &Path, guard: &RecoveryGuard)
-    -> MaintenanceResult<(NativePrivateDirectory, RestoreStage)> {
+    -> MaintenanceResult<(NativeDirectory, RestoreStage)> {
     let proof: RestoreStage = parse(&read(stage_record, 16 * 1024)?)?;
     if proof.guard != *guard { return Err("maintenance.p17_recovery_stage_changed".into()); }
-    Ok((private_owner(system, name, &proof.directory)?, proof))
+    let stage = system.open_directory(OsStr::new(name)).map_err(|_| "maintenance.p17_recovery_stage_changed")?;
+    if directory_identity(&stage)? != proof.directory { return Err("maintenance.p17_recovery_stage_changed".into()); }
+    // A receipted legacy stage is only reopened for verification and move;
+    // never use it as a DAT destination or retrofit its DACL.
+    if stage.verify_private_copy_root().is_err() { private_owner(system, name, &proof.directory)?; }
+    Ok((stage, proof))
 }
 
 fn move_restored_members(source: &NativeDirectory, target: &NativeDirectory, prefix: &str,
@@ -793,7 +809,7 @@ fn move_restored_members(source: &NativeDirectory, target: &NativeDirectory, pre
     Ok(())
 }
 
-fn retire_stage(system: &NativeDirectory, name: &str, stage: &Path, private: NativePrivateDirectory,
+fn retire_stage(system: &NativeDirectory, name: &str, stage: &Path, private: NativeDirectory,
     proof: &RestoreStage, scope: BackupDataScope) -> MaintenanceResult<()> {
     let expected = private.snapshot().map_err(|_| "maintenance.p17_recovery_stage_changed")?;
     let root = open_directory(stage)?;
@@ -936,7 +952,7 @@ fn recover_cold(kind: RecoveryKind, journal_path: &Path, digest: &str, timeout: 
     let candidate_bytes = serde_json::to_vec_pretty(&activation.candidate).map_err(|_| "maintenance.activation_invalid")?;
     let pointer = installation.join(activation::ACTIVE_RELEASE_FILE);
     let pointer_next = pointer.with_extension("next.json");
-    let (_, current_bytes) = activation::read_active_record(installation)?.ok_or("maintenance.p17_recovery_active_release_changed")?;
+    let (_, current_bytes) = activation::read_active_record_for_data(installation, data)?.ok_or("maintenance.p17_recovery_active_release_changed")?;
     let pending = data.join(PENDING_FILE);
     if present(&pending.with_extension("next.json"))? { return Err("maintenance.previous_update_unresolved".into()); }
     let recovery = session.join(kind.directory());
@@ -1096,15 +1112,15 @@ fn recover_cold(kind: RecoveryKind, journal_path: &Path, digest: &str, timeout: 
                 if present(&stage)? || present(&stage_record.with_extension("next.json"))? {
                     return Err("maintenance.p17_recovery_stage_changed".into());
                 }
-                let private = system.create_private_directory(&stage_name).map_err(|_| "maintenance.p17_recovery_stage_changed")?;
-                let dacl = if scope.has_opaque_browser_roots() { tree::copy_scoped_cold_data(&backup_data, &stage, scope)? }
-                    else { tree::copy_cold_data_for_p17(&backup_data, &stage)? };
+                let private = system.create_private_copy_directory(&stage_name).map_err(|_| "maintenance.p17_recovery_stage_changed")?;
+                let dacl = if scope.has_opaque_browser_roots() { tree::copy_scoped_cold_data(&backup_data, &stage, &private, scope)? }
+                    else { tree::copy_cold_data_for_p17(&backup_data, &stage, &private)? };
                 if dacl != old_dacl { return Err("maintenance.p17_recovery_stage_changed".into()); }
                 let proof = RestoreStage { guard: guard.clone(),
-                    directory: object_identity(private.snapshot().map_err(|_| "maintenance.p17_recovery_stage_changed")?)?,
+                    directory: directory_identity(private.directory())?,
                     system: directory_identity(&open_directory(&stage.join("system"))?)? };
                 create_control_json(&stage_record, &proof)?;
-                (private, proof)
+                (private.directory().clone(), proof)
             };
             let staged = verify_stage(&stage, &inventory, old_dacl)?;
             let stage_root = open_directory(&stage)?;
@@ -1125,7 +1141,7 @@ fn recover_cold(kind: RecoveryKind, journal_path: &Path, digest: &str, timeout: 
             checkpoint(RecoveryCheckpoint::DataRestored)?;
         }
         matches_guard(&pending, &guard)?;
-        if activation::read_active_record(installation)?.as_ref().map(|(_, bytes)| bytes) != Some(&current_bytes) {
+        if activation::read_active_record_for_data(installation, data)?.as_ref().map(|(_, bytes)| bytes) != Some(&current_bytes) {
             return Err("maintenance.p17_recovery_active_release_changed".into());
         }
         if present(&pointer_next)? {
@@ -1137,7 +1153,7 @@ fn recover_cold(kind: RecoveryKind, journal_path: &Path, digest: &str, timeout: 
         } else if current_bytes != previous_bytes {
             tree::durable_write_bytes(&pointer, &previous_bytes)?;
         }
-        if activation::read_active_record(installation)? != Some((activation.previous.clone(), previous_bytes)) {
+        if activation::read_active_record_for_data(installation, data)? != Some((activation.previous.clone(), previous_bytes)) {
             return Err("maintenance.p17_recovery_activation_publish_failed".into());
         }
         checkpoint(RecoveryCheckpoint::ActivationPublished)?;

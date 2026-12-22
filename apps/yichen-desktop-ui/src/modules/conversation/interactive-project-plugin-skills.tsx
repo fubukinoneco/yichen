@@ -13,8 +13,8 @@ import "./interactive-project-plugin-skills.css";
 const legacyStatus: Record<ProjectPluginSkillCurrentReason, string> = {
   skill_replaced_or_withdrawn: "原导航 Skill 已被替换或撤销。",
   workbench_use_disabled: "导航 Skill 已登记，尚未允许工作台使用。",
-  skill_not_loaded: "导航 Skill 已登记，序轨暂未加载。",
-  sequence_owner_unavailable: "暂时无法核对序轨中的导航 Skill。",
+  skill_not_loaded: "导航技能（Skill）已登记，工具与技能（序轨协议）尚未加载这项技能。",
+  sequence_owner_unavailable: "暂时无法核对工具与技能（序轨协议）中的导航技能。",
   skill_access_revision_changed: "导航 Skill 的登记待重新核对。",
 };
 const registrationStatus = {
@@ -120,7 +120,7 @@ export function ProjectPluginSkills({ view, binding, changes, canManage, disable
   }
   return <section className="project-plugin-skills" aria-labelledby={headingId}>
     <header className="interactive-plugins__toolbar project-plugin-skills__header">
-      <h3 id={headingId}><BookOpen size={16} aria-hidden="true" />项目 Skill</h3>
+      <h3 id={headingId}><BookOpen size={16} aria-hidden="true" />项目技能（Skill）</h3>
       {mayWrite ? <button type="button" className="interactive-session__control" title="选择单份 Agent Skills ZIP"
         disabled={locked || legacyRegistration} onClick={() => change()}><Plus size={15} aria-hidden="true" />添加 Skill</button> : null}
     </header>
@@ -136,9 +136,9 @@ export function ProjectPluginSkills({ view, binding, changes, canManage, disable
           <div>
             <strong>{row.name}</strong>
             <dl className="project-plugin-skills__status">
-              <div><dt>序轨登记</dt><dd>{registrationStatus[row.registration_status]}</dd></div>
+              <div><dt>技能登记（序轨协议）</dt><dd>{registrationStatus[row.registration_status]}</dd></div>
               <div><dt>项目绑定</dt><dd>{row.bound ? "已绑定" : "已保存，待核对"}</dd></div>
-              <div><dt>北辰</dt><dd>{row.beichen_available ? "可发现" : "未确认可发现"}</dd></div>
+              <div><dt>北辰中枢（AI）</dt><dd>{row.beichen_available ? "可发现" : "未确认可发现"}</dd></div>
               <div><dt>工作台</dt><dd>{row.workbench_available ? "可借用" : row.current ? "不可借用" : "未确认可借用"}</dd></div>
             </dl>
           </div>

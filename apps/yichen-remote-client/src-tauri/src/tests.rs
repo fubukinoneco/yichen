@@ -196,7 +196,16 @@ fn check_logout_fact_contract(client: &RemoteClient, scope: &crate::state::Scope
     }) };
     assert_eq!(client.reconcile_logout_reply(scope, &request, member, Ok(response(&request, &"9".repeat(32)))).unwrap_err().code(), "remote.effect_unknown");
     assert!(client.prepare_logout(scope, &request, member).is_err(), "unknown original operation is never resent");
-    client.disconnect(selection).unwrap();
+    let observed = std::cell::Cell::new(false);
+    client.disconnect_before(selection, &|epoch, closing| {
+        let closing = closing.expect("disconnect owns a single source");
+        assert_eq!(epoch, scope.epoch);
+        assert_eq!(closing.source_revision, scope.source_revision);
+        assert!(client.check(closing).is_ok(), "original authority is checked before replacing revision");
+        observed.set(true);
+    }).unwrap();
+    assert!(observed.get());
+    assert!(client.check(scope).is_err());
     assert!(crate::metadata::Sources::load(&scope.material.directory).unwrap().get(&scope.workspace_id).unwrap().record.logout_fact.is_some());
     assert_eq!(client.reconcile_logout_reply(scope, &request, member, Ok(response(&request, member))).unwrap_err().code(), "remote.request_context_changed");
     {

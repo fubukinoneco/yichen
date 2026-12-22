@@ -6,7 +6,7 @@ use crate::component_user_data::bulk::{CapturedUserDataBulkCall, CapturedUserDat
 use crate::local_file_runtime::{CapturedLocalFileDomain, captured_owner_domain};
 use crate::pixel_ai_appearance_cache::{AppearanceCache, AppearanceCommitFence,
     AppearancePublishedSourceBinding, AppearanceUploadPreparationSource};
-use crate::postgres::DesktopPostgresState;
+use crate::postgres::{DesktopPostgresState, WorkspaceStorageGeneration};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::sync::atomic::AtomicBool;
@@ -111,6 +111,7 @@ impl Default for DesktopTransferHostState {
 pub(crate) struct HostTransferRuntime {
     app: AppHandle,
     scope: AuthenticatedInterconnectScope,
+    storage_generation: WorkspaceStorageGeneration,
     source_id: String,
     host: Mutex<Weak<ServerHostContext>>,
     journal: Arc<PostgresTransferStore>,
@@ -328,7 +329,10 @@ impl DesktopTransferHostState {
         domain: CapturedLocalFileDomain, context: AuthenticatedTransferContext)
         -> Result<Arc<local_move::OwnerLocalCopyRuntime>, CoreError> {
         domain.validate_current_scope().map_err(file_error)?;
-        let key = local_move::source_key(scope, &context)?;
+        let (journal, storage_generation) = app.state::<DesktopPostgresState>()
+            .transfer_storage_for_workspace(scope.profile.workspace_database_key())
+            .map_err(|_| CoreError::StorageUnavailable)?;
+        let key = fingerprint(&(local_move::source_key(scope, &context)?, storage_generation.id()))?;
         let mut copies = self.local_copies.lock().map_err(|_| CoreError::StorageUnavailable)?;
         if let Some(runtime) = copies.get(&key) {
             runtime.check_scope()?;
@@ -336,7 +340,8 @@ impl DesktopTransferHostState {
         }
         copies.retain(|_, runtime| Arc::strong_count(runtime) > 1);
         if copies.len() >= TASK_LIMIT { return Err(CoreError::LimitExceeded); }
-        let runtime = local_move::OwnerLocalCopyRuntime::new(app, scope.clone(), domain, context, self.scheduler.clone())?;
+        let runtime = local_move::OwnerLocalCopyRuntime::new(app, scope.clone(), domain, context,
+            self.scheduler.clone(), (journal, storage_generation))?;
         copies.insert(key, Arc::clone(&runtime));
         Ok(runtime)
     }
@@ -392,8 +397,15 @@ impl DesktopTransferHostState {
     ) -> Result<Arc<HostTransferRuntime>, CoreError> {
         let scope = host.file_source.as_ref().ok_or(CoreError::SourceUnavailable)?
             .checked_scope().map_err(|_| CoreError::AuthorizationDenied)?.clone();
+        let postgres = app.state::<DesktopPostgresState>();
+        let (journal, storage_generation) = postgres.transfer_storage_for_workspace(scope.profile.workspace_database_key())
+            .map_err(|_| CoreError::StorageUnavailable)?;
+        if host.database_instance.as_ref().is_some_and(|instance|
+            instance.id() != storage_generation.instance_id() || !instance.is_current()) {
+            return Err(CoreError::StorageUnavailable);
+        }
         let key = fingerprint(&(scope.epoch.as_str(), scope.profile.workspace_database_key(),
-            host.license.claims.workspace_id.as_str(), host.license.claims.server_id.as_str()))?;
+            host.license.claims.workspace_id.as_str(), host.license.claims.server_id.as_str(), storage_generation.id()))?;
         let mut hosts = self.hosts.lock().map_err(|_| CoreError::StorageUnavailable)?;
         if let Some(runtime) = hosts.get(&key) {
             runtime.check_scope()?;
@@ -402,14 +414,15 @@ impl DesktopTransferHostState {
         }
         hosts.retain(|_, value| Arc::strong_count(value) > 1);
         if hosts.len() >= 8 { return Err(CoreError::LimitExceeded); }
-        let postgres = app.state::<DesktopPostgresState>();
-        let journal = postgres.transfers_for_workspace(scope.profile.workspace_database_key())
-            .map_err(|_| CoreError::StorageUnavailable)?;
         let client = postgres.connect_primary_server_database_for_authorization_scope(&scope, &host.license)
             .map_err(|_| CoreError::StorageUnavailable)?;
+        if !storage_generation.is_current() {
+            return Err(CoreError::StorageUnavailable);
+        }
         let catalog = ServerAuthorizationCatalog::new(vec![], vec![]).map_err(auth_error)?;
         let runtime = Arc::new(HostTransferRuntime {
             app: app.clone(), scope, source_id: host.license.claims.workspace_id.clone(),
+            storage_generation,
             host: Mutex::new(Arc::downgrade(host)), journal,
             authorization: Arc::new(PostgresServerAuthorizationStore::new(client, catalog)),
             scheduler: self.scheduler.clone(), tasks: Arc::new(intake::HostTaskRegistry::default()),
@@ -466,7 +479,13 @@ impl HostTransferRuntime {
 
     fn check_scope(&self) -> Result<(), CoreError> {
         self.app.state::<DesktopIdentityState>().check_interconnect_scope(&self.scope)
-            .map_err(|_| CoreError::Revoked)
+            .map_err(|_| CoreError::Revoked)?;
+        if !self.database_binding_is_current() { return Err(CoreError::StorageUnavailable); }
+        Ok(())
+    }
+
+    pub(super) fn database_binding_is_current(&self) -> bool {
+        self.storage_generation.is_current()
     }
 
     fn host(&self) -> Result<Arc<ServerHostContext>, CoreError> {

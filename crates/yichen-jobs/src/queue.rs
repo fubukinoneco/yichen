@@ -6,12 +6,68 @@ use std::sync::{Arc, Mutex, TryLockError, Weak};
 use postgres::{Client, Transaction};
 use yichen_contracts::{
     ErrorCategory, ErrorEnvelope, ErrorSeverity, JobCancellation, JobLease, JobQueueLimits,
-    JobRecord, JobRecoverySummary, JobState, JobStepReplayPolicy, JobStepState, Retryability,
+    JobRecord, JobRecoverySummary, JobState, JobStep, JobStepReplayPolicy, JobStepState, Retryability,
     TaskProgress,
 };
 use yichen_postgres_runtime::{MigrationDefinition, MigrationModuleId, MigrationSet};
 
 use crate::{JobRecoveryDisposition, classify_recovery};
+
+const EFFECT_DISPATCH_MARKER: &str = "yichen.jobs.effect_dispatch.v1";
+const EFFECT_CHECKPOINT_MARKER: &str = "yichen.jobs.effect_checkpoint.v1";
+
+#[derive(Clone, Copy)]
+pub(crate) enum EffectDispatchTransition<'a> {
+    Bind {
+        binding: &'a str,
+        minimum_revision: Option<u64>,
+    },
+    Begin,
+    Finish,
+    FinishAt(u64),
+    Hold,
+}
+
+#[derive(Clone, Copy)]
+struct EffectCheckpoint<'a> {
+    binding: &'a str,
+    minimum_revision: Option<u64>,
+}
+
+impl EffectCheckpoint<'_> {
+    fn reference(self, marker: &str) -> String {
+        match self.minimum_revision {
+            Some(revision) => format!("{marker}.{}.{revision}", self.binding),
+            None => format!("{marker}.{}", self.binding),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum EffectOrigin<'a> {
+    Idempotent,
+    Checkpoint(EffectCheckpoint<'a>),
+}
+
+impl EffectOrigin<'_> {
+    fn pending(self) -> (JobStepReplayPolicy, Option<String>) {
+        let reference = match self {
+            Self::Idempotent => EFFECT_DISPATCH_MARKER.to_owned(),
+            Self::Checkpoint(checkpoint) => checkpoint.reference(EFFECT_DISPATCH_MARKER),
+        };
+        (JobStepReplayPolicy::NonReplayable, Some(reference))
+    }
+
+    fn restored(self) -> (JobStepReplayPolicy, Option<String>) {
+        match self {
+            Self::Idempotent => (JobStepReplayPolicy::Idempotent, None),
+            Self::Checkpoint(checkpoint) => (
+                JobStepReplayPolicy::Checkpointed,
+                Some(checkpoint.reference(EFFECT_CHECKPOINT_MARKER)),
+            ),
+        }
+    }
+}
 
 const JOB_MIGRATION_SQL: &str = r#"
 CREATE SCHEMA IF NOT EXISTS yichen_jobs;
@@ -232,7 +288,12 @@ impl PostgresJobQueue {
     ) -> Result<JobRecord, JobQueueError> {
         job.validate()
             .map_err(|_| JobQueueError::new(JobQueueErrorKind::InvalidRecord))?;
-        if job.state != JobState::Created || job.current_step_id.is_some() {
+        if job.state != JobState::Created
+            || job.current_step_id.is_some()
+            || job.steps.iter().any(|step| {
+                step.checkpoint_ref.as_deref().is_some_and(is_reserved_effect_reference)
+            })
+        {
             return Err(JobQueueError::new(JobQueueErrorKind::InvalidRecord));
         }
         job.state = JobState::Queued;
@@ -618,6 +679,110 @@ impl PostgresJobQueue {
         Ok(output)
     }
 
+    pub(crate) fn update_effect_dispatch(
+        &self,
+        job_id: &str,
+        worker_id: &str,
+        step_id: &str,
+        attempt: u32,
+        now_unix_ms: u64,
+        transition: EffectDispatchTransition<'_>,
+    ) -> Result<JobRecord, JobQueueError> {
+        validate_worker(worker_id)?;
+        let mut client = self.client()?;
+        let mut transaction = client
+            .transaction()
+            .map_err(|_| JobQueueError::new(JobQueueErrorKind::StorageUnavailable))?;
+        let (mut job, stored_revision, expires_at) =
+            lock_owned_running(&mut transaction, job_id, worker_id, now_unix_ms)?;
+        let now = require_current_database_lease(
+            &mut transaction, expires_at, now_unix_ms.max(job.updated_at_unix_ms),
+        )?;
+        if i64_from_u64(job.revision)? != stored_revision {
+            return Err(JobQueueError::new(JobQueueErrorKind::StorageIntegrity));
+        }
+        if job.job_id != job_id
+            || job.current_step_id.as_deref() != Some(step_id)
+            || !matches!(job.state, JobState::Running | JobState::PauseRequested | JobState::CancelRequested)
+        {
+            return Err(JobQueueError::new(JobQueueErrorKind::LeaseRejected));
+        }
+        let state = job.state;
+        let step = current_step_mut(&mut job)?;
+        if step.state != JobStepState::Running || attempt == 0 || step.attempt != attempt {
+            return Err(JobQueueError::new(JobQueueErrorKind::LeaseRejected));
+        }
+        let recoverable = replayable_effect_origin(step);
+        let dispatched = dispatched_effect_origin(step);
+        let update = match transition {
+            EffectDispatchTransition::Bind { binding, minimum_revision } if state == JobState::Running => {
+                if !valid_effect_binding(binding) || minimum_revision == Some(0) {
+                    return Err(JobQueueError::new(JobQueueErrorKind::InvalidRecord));
+                }
+                match recoverable {
+                    Some(EffectOrigin::Idempotent) => {
+                        Some(EffectOrigin::Checkpoint(EffectCheckpoint {
+                            binding,
+                            minimum_revision,
+                        }).restored())
+                    }
+                    Some(EffectOrigin::Checkpoint(checkpoint)) if checkpoint.binding == binding
+                        && minimum_revision.is_none_or(|revision| checkpoint.minimum_revision == Some(revision)) =>
+                    {
+                        None
+                    }
+                    _ => return Err(JobQueueError::new(JobQueueErrorKind::InvalidTransition)),
+                }
+            }
+            EffectDispatchTransition::Begin if state == JobState::Running => Some(
+                recoverable.ok_or_else(|| JobQueueError::new(JobQueueErrorKind::InvalidTransition))?.pending(),
+            ),
+            EffectDispatchTransition::Finish => Some(
+                dispatched.ok_or_else(|| JobQueueError::new(JobQueueErrorKind::InvalidTransition))?.restored(),
+            ),
+            EffectDispatchTransition::FinishAt(revision) => {
+                if revision == 0 {
+                    return Err(JobQueueError::new(JobQueueErrorKind::InvalidRecord));
+                }
+                let Some(EffectOrigin::Checkpoint(mut checkpoint)) = dispatched else {
+                    return Err(JobQueueError::new(JobQueueErrorKind::InvalidTransition));
+                };
+                if checkpoint.minimum_revision.is_some_and(|previous| revision <= previous) {
+                    return Err(JobQueueError::new(JobQueueErrorKind::InvalidTransition));
+                }
+                checkpoint.minimum_revision = Some(revision);
+                Some(EffectOrigin::Checkpoint(checkpoint).restored())
+            }
+            EffectDispatchTransition::Hold if dispatched.is_some() => None,
+            EffectDispatchTransition::Hold => Some(
+                recoverable.ok_or_else(|| JobQueueError::new(JobQueueErrorKind::InvalidTransition))?.pending(),
+            ),
+            _ => return Err(JobQueueError::new(JobQueueErrorKind::InvalidTransition)),
+        };
+        if let Some((policy, checkpoint_ref)) = update {
+            step.replay_policy = policy;
+            step.checkpoint_ref = checkpoint_ref;
+        } else if matches!(transition, EffectDispatchTransition::Bind { .. }) {
+            // Rebinding the same request must not erase its minimum revision.
+            transaction
+                .commit()
+                .map_err(|_| JobQueueError::new(JobQueueErrorKind::StorageUnavailable))?;
+            return Ok(job);
+        }
+        let lease = if matches!(transition, EffectDispatchTransition::Hold) {
+            mark_interrupted(&mut job, now)?;
+            LeaseUpdate::Clear
+        } else {
+            touch(&mut job, now)?;
+            LeaseUpdate::Keep
+        };
+        update_record(&mut transaction, job_id, stored_revision, &job, "running", now, lease)?;
+        transaction
+            .commit()
+            .map_err(|_| JobQueueError::new(JobQueueErrorKind::StorageUnavailable))?;
+        Ok(job)
+    }
+
     pub fn get(&self, job_id: &str) -> Result<Option<JobRecord>, JobQueueError> {
         let row = self
             .client()?
@@ -778,12 +943,17 @@ impl PostgresJobQueue {
             .map_err(|_| JobQueueError::new(JobQueueErrorKind::StorageUnavailable))?;
         let (mut job, stored_revision) = lock_job(&mut transaction, job_id)?;
         require_revision(stored_revision, expected_revision)?;
-        if job.state != JobState::Paused {
-            return Err(JobQueueError::new(JobQueueErrorKind::InvalidTransition));
+        match job.state {
+            JobState::Paused => {
+                current_step_mut(&mut job)?.state = JobStepState::Pending;
+                job.current_step_id = None;
+                job.state = JobState::Queued;
+            }
+            JobState::Interrupted if can_resume_interrupted_pause(&job) => {
+                requeue_interrupted(&mut job, now_unix_ms)?;
+            }
+            _ => return Err(JobQueueError::new(JobQueueErrorKind::InvalidTransition)),
         }
-        current_step_mut(&mut job)?.state = JobStepState::Pending;
-        job.current_step_id = None;
-        job.state = JobState::Queued;
         touch(&mut job, now_unix_ms)?;
         update_record(
             &mut transaction,
@@ -860,6 +1030,21 @@ impl PostgresJobQueue {
         progress: TaskProgress,
         checkpoint_ref: Option<String>,
     ) -> Result<JobRecord, JobQueueError> {
+        self.safe_point_for_step(
+            job_id, worker_id, now_unix_ms, lease_duration_ms, progress, checkpoint_ref, None,
+        )
+    }
+
+    pub(crate) fn safe_point_for_step(
+        &self,
+        job_id: &str,
+        worker_id: &str,
+        now_unix_ms: u64,
+        lease_duration_ms: u64,
+        progress: TaskProgress,
+        checkpoint_ref: Option<String>,
+        owned_step: Option<(&str, u32)>,
+    ) -> Result<JobRecord, JobQueueError> {
         validate_worker(worker_id)?;
         progress
             .validate()
@@ -867,42 +1052,75 @@ impl PostgresJobQueue {
         if !(1_000..=600_000).contains(&lease_duration_ms) {
             return Err(JobQueueError::new(JobQueueErrorKind::InvalidRecord));
         }
-        let expires = now_unix_ms
-            .checked_add(lease_duration_ms)
-            .ok_or_else(|| JobQueueError::new(JobQueueErrorKind::InvalidRecord))?;
         let mut client = self.client()?;
         let mut transaction = client
             .transaction()
             .map_err(|_| JobQueueError::new(JobQueueErrorKind::StorageUnavailable))?;
-        let (mut job, stored_revision) =
+        let (mut job, stored_revision, expires_at) =
             lock_owned_running(&mut transaction, job_id, worker_id, now_unix_ms)?;
+        let step = current_step_mut(&mut job)?;
+        let marked = has_effect_dispatch_marker(step);
+        let bound = read_effect_checkpoint(step).is_some();
+        if (marked || bound)
+            && owned_step.is_none_or(|(step_id, attempt)| {
+                step.step_id != step_id || step.attempt != attempt || step.state != JobStepState::Running
+            })
         {
-            let step = current_step_mut(&mut job)?;
-            if checkpoint_ref.is_some() && step.replay_policy != JobStepReplayPolicy::Checkpointed {
+            return Err(JobQueueError::new(JobQueueErrorKind::LeaseRejected));
+        }
+        if let Some(proposed) = checkpoint_ref.as_deref() {
+            if bound {
+                if step.checkpoint_ref.as_deref() != Some(proposed) {
+                    return Err(JobQueueError::new(JobQueueErrorKind::InvalidRecord));
+                }
+            } else if is_reserved_effect_reference(proposed)
+                || step.replay_policy != JobStepReplayPolicy::Checkpointed
+            {
                 return Err(JobQueueError::new(JobQueueErrorKind::InvalidRecord));
             }
+        }
+        let now_unix_ms = if marked || bound {
+            if job.job_id != job_id || i64_from_u64(job.revision)? != stored_revision {
+                return Err(JobQueueError::new(JobQueueErrorKind::StorageIntegrity));
+            }
+            require_current_database_lease(
+                &mut transaction, expires_at, now_unix_ms.max(job.updated_at_unix_ms),
+            )?
+        } else {
+            now_unix_ms
+        };
+        let (state, lease) = if marked
+            && matches!(job.state, JobState::PauseRequested | JobState::CancelRequested)
+        {
+            mark_interrupted(&mut job, now_unix_ms)?;
+            ("running", LeaseUpdate::Clear)
+        } else {
+            let step = current_step_mut(&mut job)?;
             step.progress = progress.clone();
             if checkpoint_ref.is_some() {
                 step.checkpoint_ref = checkpoint_ref;
             }
-        }
-        job.progress = progress;
-        let (state, lease) = match job.state {
-            JobState::Running => {
-                touch(&mut job, now_unix_ms)?;
-                ("running", LeaseUpdate::Set(worker_id, expires))
+            job.progress = progress;
+            match job.state {
+                JobState::Running => {
+                    let expires = now_unix_ms
+                        .checked_add(lease_duration_ms)
+                        .ok_or_else(|| JobQueueError::new(JobQueueErrorKind::InvalidRecord))?;
+                    touch(&mut job, now_unix_ms)?;
+                    ("running", LeaseUpdate::Set(worker_id, expires))
+                }
+                JobState::PauseRequested => {
+                    current_step_mut(&mut job)?.state = JobStepState::Paused;
+                    job.state = JobState::Paused;
+                    touch(&mut job, now_unix_ms)?;
+                    ("paused", LeaseUpdate::Clear)
+                }
+                JobState::CancelRequested => {
+                    cancel_active(&mut job, now_unix_ms)?;
+                    ("cancelled", LeaseUpdate::Clear)
+                }
+                _ => return Err(JobQueueError::new(JobQueueErrorKind::StorageIntegrity)),
             }
-            JobState::PauseRequested => {
-                current_step_mut(&mut job)?.state = JobStepState::Paused;
-                job.state = JobState::Paused;
-                touch(&mut job, now_unix_ms)?;
-                ("paused", LeaseUpdate::Clear)
-            }
-            JobState::CancelRequested => {
-                cancel_active(&mut job, now_unix_ms)?;
-                ("cancelled", LeaseUpdate::Clear)
-            }
-            _ => return Err(JobQueueError::new(JobQueueErrorKind::StorageIntegrity)),
         };
         update_record(
             &mut transaction,
@@ -957,16 +1175,24 @@ impl PostgresJobQueue {
         let mut transaction = client
             .transaction()
             .map_err(|_| JobQueueError::new(JobQueueErrorKind::StorageUnavailable))?;
-        let (mut job, stored_revision) =
+        let (mut job, stored_revision, expires_at) =
             lock_owned_running(&mut transaction, job_id, worker_id, now_unix_ms)?;
-        let state = complete_active_step_record(&mut job, progress, now_unix_ms, preserve_cancellation)?;
+        let state = if has_pending_effect_dispatch(&job) {
+            let now = require_current_database_lease(
+                &mut transaction, expires_at, now_unix_ms.max(job.updated_at_unix_ms),
+            )?;
+            mark_interrupted(&mut job, now)?;
+            "running"
+        } else {
+            complete_active_step_record(&mut job, progress, now_unix_ms, preserve_cancellation)?
+        };
         update_record(
             &mut transaction,
             job_id,
             stored_revision,
             &job,
             state,
-            now_unix_ms,
+            job.updated_at_unix_ms,
             LeaseUpdate::Clear,
         )?;
         transaction
@@ -991,12 +1217,18 @@ impl PostgresJobQueue {
         let mut transaction = client
             .transaction()
             .map_err(|_| JobQueueError::new(JobQueueErrorKind::StorageUnavailable))?;
-        let (mut job, stored_revision) =
+        let (mut job, stored_revision, expires_at) =
             lock_owned_running(&mut transaction, job_id, worker_id, now_unix_ms)?;
         if error.trace_id != job.trace.trace_id {
             return Err(JobQueueError::new(JobQueueErrorKind::InvalidRecord));
         }
-        let (state, available, lease) = if job.state == JobState::CancelRequested {
+        let (state, available, lease) = if has_pending_effect_dispatch(&job) {
+            let now = require_current_database_lease(
+                &mut transaction, expires_at, now_unix_ms.max(job.updated_at_unix_ms),
+            )?;
+            mark_interrupted(&mut job, now)?;
+            ("running", now, LeaseUpdate::Clear)
+        } else if job.state == JobState::CancelRequested {
             cancel_active(&mut job, now_unix_ms)?;
             ("cancelled", now_unix_ms, LeaseUpdate::Clear)
         } else {
@@ -1075,17 +1307,19 @@ impl PostgresJobQueue {
             let job_id: String = row.get("job_id");
             let expected_revision: i64 = row.get("revision");
             let mut job = parse_job(row.get("record_json"))?;
+            let has_control_intent = match job.state {
+                JobState::Running => false,
+                JobState::PauseRequested | JobState::CancelRequested => true,
+                _ => return Err(JobQueueError::new(JobQueueErrorKind::StorageIntegrity)),
+            };
             mark_interrupted(&mut job, now_unix_ms)?;
-            match (classify_recovery(&job), retry_available(&job)) {
-                (
-                    JobRecoveryDisposition::ResumeIdempotentStep
-                    | JobRecoveryDisposition::ResumeFromCheckpoint,
-                    true,
-                ) => {
+            // Losing the worker is not a safe-point acknowledgement. Retain
+            // the original attempt and its evidence without an executable lease.
+            if !has_control_intent && !has_pending_effect_dispatch(&job) {
+                if replay_available(&job) {
                     requeue_interrupted(&mut job, now_unix_ms)?;
                     summary.requeued = summary.requeued.saturating_add(1);
-                }
-                _ => {
+                } else {
                     fail_interrupted(&mut job, now_unix_ms)?;
                     summary.failed = summary.failed.saturating_add(1);
                 }
@@ -1143,7 +1377,9 @@ fn recovery_rows(
     if all_running {
         transaction.query(
             "SELECT job_id, record_json, revision FROM yichen_jobs.queue
-             WHERE state = 'running' FOR UPDATE",
+             WHERE state = 'running' AND NOT (
+                 lease_owner IS NULL AND record_json->>'state' IS NOT DISTINCT FROM 'interrupted'
+             ) FOR UPDATE",
             &[],
         )
     } else {
@@ -1183,18 +1419,39 @@ fn lock_owned_running(
     job_id: &str,
     worker_id: &str,
     now_unix_ms: u64,
-) -> Result<(JobRecord, i64), JobQueueError> {
+) -> Result<(JobRecord, i64, i64), JobQueueError> {
     let now = i64_from_u64(now_unix_ms)?;
     let row = transaction
         .query_opt(
-            "SELECT record_json, revision FROM yichen_jobs.queue
+            "SELECT record_json, revision, lease_expires_at_unix_ms FROM yichen_jobs.queue
              WHERE job_id = $1 AND lease_owner = $2 AND state = 'running'
                AND lease_expires_at_unix_ms > $3 FOR UPDATE",
             &[&job_id, &worker_id, &now],
         )
         .map_err(|_| JobQueueError::new(JobQueueErrorKind::StorageUnavailable))?
         .ok_or_else(|| JobQueueError::new(JobQueueErrorKind::LeaseRejected))?;
-    Ok((parse_job(row.get("record_json"))?, row.get("revision")))
+    Ok((
+        parse_job(row.get("record_json"))?,
+        row.get("revision"),
+        row.get("lease_expires_at_unix_ms"),
+    ))
+}
+
+fn require_current_database_lease(
+    transaction: &mut Transaction<'_>,
+    expires_at: i64,
+    now_unix_ms: u64,
+) -> Result<u64, JobQueueError> {
+    // Check the clock after obtaining the row lock, not before a lock wait.
+    let database_now: i64 = transaction
+        .query_one("SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint", &[])
+        .map_err(|_| JobQueueError::new(JobQueueErrorKind::StorageUnavailable))?
+        .get(0);
+    let now = now_unix_ms.max(u64::try_from(database_now).unwrap_or(0));
+    if expires_at <= i64_from_u64(now)? {
+        return Err(JobQueueError::new(JobQueueErrorKind::LeaseRejected));
+    }
+    Ok(now)
 }
 
 fn require_revision(stored: i64, expected: u64) -> Result<(), JobQueueError> {
@@ -1608,16 +1865,109 @@ fn job_value(job: &JobRecord) -> Result<serde_json::Value, JobQueueError> {
 fn persisted_state_name(state: JobState) -> Result<&'static str, JobQueueError> {
     match state {
         JobState::Queued => Ok("queued"),
-        JobState::Running => Ok("running"),
+        // Interrupted is an unresolved execution without a live lease. Keep
+        // the existing scalar bucket used by business owners and old readers.
+        JobState::Running | JobState::Interrupted => Ok("running"),
         JobState::Paused => Ok("paused"),
         JobState::Cancelled => Ok("cancelled"),
         JobState::Succeeded => Ok("succeeded"),
         JobState::Failed => Ok("failed"),
         JobState::Created
         | JobState::PauseRequested
-        | JobState::CancelRequested
-        | JobState::Interrupted => Err(JobQueueError::new(JobQueueErrorKind::StorageIntegrity)),
+        | JobState::CancelRequested => Err(JobQueueError::new(JobQueueErrorKind::StorageIntegrity)),
     }
+}
+
+/// Only an explicit resume may release a replayable pause. A dispatch
+/// without an acknowledgement is not a pause even if it lacks cancellation.
+#[must_use]
+pub fn can_resume_interrupted_pause(job: &JobRecord) -> bool {
+    !has_pending_effect_dispatch(job) && job.cancellation.is_none() && replay_available(job)
+}
+
+fn valid_effect_binding(binding: &str) -> bool {
+    binding.len() == 64
+        && binding.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn is_reserved_effect_reference(reference: &str) -> bool {
+    [EFFECT_CHECKPOINT_MARKER, EFFECT_DISPATCH_MARKER].into_iter().any(|marker| {
+        reference.strip_prefix(marker).is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'))
+    })
+}
+
+fn parse_effect_checkpoint<'a>(reference: &'a str, marker: &str) -> Option<EffectCheckpoint<'a>> {
+    let value = reference.strip_prefix(marker)?.strip_prefix('.')?;
+    let (binding, minimum_revision) = match value.split_once('.') {
+        Some((binding, revision)) => {
+            if revision.is_empty() || revision.starts_with('0')
+                || !revision.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            (binding, Some(revision.parse::<u64>().ok()?))
+        }
+        None => (value, None),
+    };
+    valid_effect_binding(binding).then_some(EffectCheckpoint { binding, minimum_revision })
+}
+
+fn read_effect_checkpoint(step: &JobStep) -> Option<EffectCheckpoint<'_>> {
+    if step.replay_policy != JobStepReplayPolicy::Checkpointed {
+        return None;
+    }
+    parse_effect_checkpoint(step.checkpoint_ref.as_deref()?, EFFECT_CHECKPOINT_MARKER)
+}
+
+/// Returns the stable request binding of a queue-owned effect checkpoint.
+#[must_use]
+pub fn effect_checkpoint_binding(step: &JobStep) -> Option<&str> {
+    read_effect_checkpoint(step).map(|checkpoint| checkpoint.binding)
+}
+
+/// Returns the minimum durable checkpoint revision required for recovery.
+#[must_use]
+pub fn effect_checkpoint_revision(step: &JobStep) -> Option<u64> {
+    read_effect_checkpoint(step)?.minimum_revision
+}
+
+fn replayable_effect_origin(step: &JobStep) -> Option<EffectOrigin<'_>> {
+    if step.replay_policy == JobStepReplayPolicy::Idempotent && step.checkpoint_ref.is_none() {
+        Some(EffectOrigin::Idempotent)
+    } else {
+        read_effect_checkpoint(step).map(EffectOrigin::Checkpoint)
+    }
+}
+
+fn dispatched_effect_origin(step: &JobStep) -> Option<EffectOrigin<'_>> {
+    if step.replay_policy != JobStepReplayPolicy::NonReplayable {
+        return None;
+    }
+    let reference = step.checkpoint_ref.as_deref()?;
+    if reference == EFFECT_DISPATCH_MARKER {
+        Some(EffectOrigin::Idempotent)
+    } else {
+        parse_effect_checkpoint(reference, EFFECT_DISPATCH_MARKER).map(EffectOrigin::Checkpoint)
+    }
+}
+
+fn has_effect_dispatch_marker(step: &JobStep) -> bool {
+    dispatched_effect_origin(step).is_some()
+}
+
+/// Reports unresolved external dispatch, both while owned and on a durable hold.
+#[must_use]
+pub fn has_pending_effect_dispatch(job: &JobRecord) -> bool {
+    job.current_step_id.as_deref().is_some_and(|current| {
+        job.steps.iter().any(|step| step.step_id == current && has_effect_dispatch_marker(step))
+    })
+}
+
+fn replay_available(job: &JobRecord) -> bool {
+    matches!(
+        classify_recovery(job),
+        JobRecoveryDisposition::ResumeIdempotentStep | JobRecoveryDisposition::ResumeFromCheckpoint
+    ) && retry_available(job)
 }
 
 fn retry_available(job: &JobRecord) -> bool {
@@ -1800,6 +2150,54 @@ mod tests {
             updated_at_unix_ms: 3,
             revision: 4,
         }
+    }
+
+    #[test]
+    fn ordinary_checkpoint_names_are_not_non_replayable_dispatch_markers() {
+        let job = failed_formal_job(
+            JobStepReplayPolicy::Checkpointed, Some(EFFECT_DISPATCH_MARKER), Retryability::Automatic,
+        );
+        assert!(!has_effect_dispatch_marker(&job.steps[0]));
+    }
+
+    #[test]
+    fn effect_checkpoint_requires_a_canonical_binding_revision_and_policy() {
+        let mut job = failed_formal_job(JobStepReplayPolicy::Checkpointed, Some("ordinary-ref"),
+            Retryability::Automatic);
+        let step = &mut job.steps[0];
+        let binding = "ac".repeat(32);
+        let checkpoint = format!("{EFFECT_CHECKPOINT_MARKER}.{binding}");
+        step.checkpoint_ref = Some(checkpoint.clone());
+        assert_eq!(effect_checkpoint_binding(step), Some(binding.as_str()));
+        assert_eq!(effect_checkpoint_revision(step), None);
+        step.checkpoint_ref = Some(format!("{checkpoint}.{}", u64::MAX));
+        assert!(step.validate(&job.trace.trace_id).is_ok(), "largest revision fits the identifier");
+        assert_eq!(effect_checkpoint_binding(step), Some(binding.as_str()));
+        assert_eq!(effect_checkpoint_revision(step), Some(u64::MAX));
+
+        for malformed in [
+            format!("{checkpoint}.0"), format!("{checkpoint}.01"), format!("{checkpoint}.+1"),
+            format!("{checkpoint}.18446744073709551616"), format!("{checkpoint}.1.2"),
+            format!("{checkpoint}."), format!("{EFFECT_CHECKPOINT_MARKER}.{}", binding.to_uppercase()),
+            format!("{EFFECT_CHECKPOINT_MARKER}.{}", &binding[..63]),
+            EFFECT_CHECKPOINT_MARKER.to_owned(),
+        ] {
+            assert!(is_reserved_effect_reference(&malformed));
+            step.checkpoint_ref = Some(malformed);
+            assert_eq!(effect_checkpoint_binding(step), None);
+            assert_eq!(effect_checkpoint_revision(step), None);
+        }
+        step.replay_policy = JobStepReplayPolicy::Idempotent;
+        step.checkpoint_ref = Some(checkpoint);
+        assert_eq!(effect_checkpoint_binding(step), None);
+        assert!(replayable_effect_origin(step).is_none());
+
+        step.replay_policy = JobStepReplayPolicy::NonReplayable;
+        step.checkpoint_ref = Some(format!("{EFFECT_DISPATCH_MARKER}.{binding}.{}", u64::MAX));
+        assert!(step.validate(&job.trace.trace_id).is_ok());
+        assert!(has_effect_dispatch_marker(step));
+        assert_eq!(effect_checkpoint_binding(step), None, "a pending effect is not a replay checkpoint");
+        assert_eq!(effect_checkpoint_revision(step), None);
     }
 
     #[test]

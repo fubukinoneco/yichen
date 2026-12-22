@@ -91,6 +91,12 @@ pub(crate) mod external_access;
 #[path = "xingshi_memory_source.rs"]
 mod memory_source;
 
+#[path = "xingshi_formal_maintenance.rs"]
+mod maintenance;
+
+#[path = "xingshi_model_dispatch.rs"]
+mod model_dispatch;
+
 #[cfg(test)]
 #[path = "xingshi_formal_supervisor_shutdown_tests.rs"]
 mod supervisor_shutdown_regression;
@@ -1197,7 +1203,7 @@ struct FormalRuntimeInner {
     // This is deliberately owner-local and resets on process start: the
     // no-model retention pass must run once on every successful startup and
     // at most once per workspace-local calendar day while the supervisor lives.
-    last_history_maintenance: Option<(String, String)>,
+    last_history_maintenance: Option<maintenance::HistorySweep>,
 }
 
 const FORMAL_SUPERVISOR_PANIC_PAYLOAD_MAX_CHARS: usize = 160;
@@ -3741,6 +3747,7 @@ impl RecoveryModelCancellation {
 fn cancel_settled_recovery_model_runs(
     artifacts: &FormalHostArtifactStore,
     settlement: &OfflineRepairFormalSettlement,
+    check_attempts: impl Fn(&FormalRunRecord, &JobRecord) -> Result<(), &'static str>,
     mut cancel: impl FnMut(&TraceContext, &SidecarFormalJobRef) -> Result<String, String>,
 ) -> RecoveryModelCancellation {
     let mut result = RecoveryModelCancellation::default();
@@ -3759,6 +3766,11 @@ fn cancel_settled_recovery_model_runs(
             });
         match tickets {
             Ok(tickets) => {
+                // An older receipt can still be cancelled. It cannot certify
+                // the outcome of an attempt missing from this checkpoint.
+                if let Err(code) = check_attempts(&cancelled.run, &cancelled.job) {
+                    result.record_gap(&cancelled.run, None, code);
+                }
                 for ticket in tickets {
                     if cancel_transport_failed {
                         result.record_gap(
@@ -4046,6 +4058,7 @@ fn recover_basic_store_after_admission(
             let model_cancellation = cancel_settled_recovery_model_runs(
                 &state.artifact_store,
                 &settlement,
+                |run, job| model_dispatch::require_accounted(job, &formal_store, &state.artifact_store, run),
                 |job_trace, job_ref| {
                     ensure_basic_store_recovery_owner(&app, &owner).map_err(str::to_owned)?;
                     beichen
@@ -5932,21 +5945,6 @@ fn ensure_row_restore_permission(allowed: bool) -> Result<(), &'static str> {
     }
 }
 
-fn map_row_restore_governance_error(
-    error: yichen_xingshi_runtime::XingshiFormalError,
-) -> &'static str {
-    match error.kind() {
-        XingshiFormalErrorKind::StorageIntegrity | XingshiFormalErrorKind::BackupIntegrity => {
-            "xingshi.formal.row_restore_integrity_failed"
-        }
-        _ => "xingshi.formal.row_restore_unavailable",
-    }
-}
-
-fn map_row_restore_error(error: yichen_xingshi_runtime::XingshiFormalError) -> &'static str {
-    map_row_restore_error_kind(error.kind())
-}
-
 fn map_row_restore_error_kind(kind: XingshiFormalErrorKind) -> &'static str {
     match kind {
         XingshiFormalErrorKind::StorageUnavailable
@@ -6466,6 +6464,36 @@ pub(crate) fn xingshi_formal_followup_retry(
         .map_err(|_| "desktop.response_envelope_unavailable")
 }
 
+/// All desktop cancel commands use the same evidence check. Do not hold a
+/// queue transaction while reading the owner's database or its checkpoint;
+/// request_cancel still compares this exact revision under its row lock.
+pub(crate) fn require_formal_cancel_evidence(
+    app: &AppHandle,
+    queue: &PostgresJobQueue,
+    job_id: &str,
+    revision: u64,
+) -> Result<(), &'static str> {
+    let Some(job) = queue.get(job_id).map_err(|_| "job.storage_unavailable")? else {
+        return Ok(());
+    };
+    if job.revision != revision || !job.job_type.starts_with("xingshi.formal.")
+        || !model_dispatch::needs_accounting(&job)
+    {
+        return Ok(());
+    }
+    if yichen_jobs::has_pending_effect_dispatch(&job) {
+        // A live submission must still be able to record a cancellation
+        // request. Its dispatch fence prevents pretending it has stopped.
+        return Ok(());
+    }
+    let store = app.state::<DesktopPostgresState>().xingshi_formal_if_initialized()?;
+    let run = store.get_run_by_job_id(job_id)
+        .map_err(|_| "xingshi.formal_database_unavailable")?
+        .ok_or("xingshi.formal_run_not_found")?;
+    let state = app.state::<DesktopXingshiFormalState>();
+    model_dispatch::require_accounted(&job, &store, &state.artifact_store, &run)
+}
+
 #[tauri::command]
 pub(crate) fn xingshi_formal_cancel(
     app: AppHandle,
@@ -6490,13 +6518,16 @@ pub(crate) fn xingshi_formal_cancel(
     if current.workspace_id != workspace_id || !current.job_type.starts_with("xingshi.formal.") {
         return Err("xingshi.formal_job_not_found");
     }
-    let run = postgres
-        .xingshi_formal()?
+    let store = postgres.xingshi_formal()?;
+    let run = store
         .get_run_by_job_id(&request.payload.job_id)
         .map_err(|_| "xingshi.formal_database_unavailable")?
         .ok_or("xingshi.formal_run_not_found")?;
     if run.workspace_id != workspace_id {
         return Err("xingshi.formal_run_not_found");
+    }
+    if current.revision == request.payload.expected_revision && !yichen_jobs::has_pending_effect_dispatch(&current) {
+        model_dispatch::require_accounted(&current, &store, &state.artifact_store, &run)?;
     }
     let now_unix_ms = ipc::unix_time_ms()?;
     if current.state == JobState::Failed {
@@ -6510,7 +6541,6 @@ pub(crate) fn xingshi_formal_cancel(
             return CommandResponseEnvelope::succeeded(trace, request.command_id, current)
                 .map_err(|_| "desktop.response_envelope_unavailable");
         }
-        let store = postgres.xingshi_formal()?;
         let cancelled_run = store
             .cancel_failed_job_run(
                 &run.run_id,
@@ -6589,6 +6619,8 @@ fn cancel_formal_run_for_job<R: Runtime>(
     }
     // Completed business results were handled above. Only unfinished work can
     // be abandoned; the queue has already revoked further publication.
+    model_dispatch::require_accounted(&job, &store,
+        &app.state::<DesktopXingshiFormalState>().artifact_store, &run)?;
     cancel_unfinished_cognition_run(&run, || {
         let cancelled_run = store
             .cancel_run(&run.run_id, reason, now_unix_ms.max(run.updated_at_unix_ms))
@@ -6694,6 +6726,7 @@ fn run_formal_supervisor(
     signal: &Arc<(Mutex<u64>, Condvar)>,
     supervisor_generation: u64,
 ) {
+    let mut cadence = maintenance::MaintenanceCadence::default();
     loop {
         let state = app.state::<DesktopXingshiFormalState>();
         if state
@@ -6720,7 +6753,7 @@ fn run_formal_supervisor(
             }
         };
         state.clear_supervisor_stage();
-        let reconciliation = reconcile_formal_runtime(app, now, supervisor_generation);
+        let reconciliation = reconcile_formal_runtime(app, now, supervisor_generation, &mut cadence);
         if reconciliation.is_ok() {
             state.clear_supervisor_stage();
         }
@@ -6732,9 +6765,15 @@ fn run_formal_supervisor(
             break;
         }
         match reconciliation {
-            Ok(()) => {
+            Ok(None) => {
                 if let Ok(mut inner) = state.inner.lock() {
                     inner.health.last_success_unix_ms = Some(now);
+                }
+            }
+            Ok(Some(code)) => {
+                if let Ok(mut inner) = state.inner.lock() {
+                    inner.health.last_error_code = Some(code.to_owned());
+                    inner.health.blocked_reason.get_or_insert_with(|| code.to_owned());
                 }
             }
             Err(error) if formal_supervisor_error_is_deferred(error) => {
@@ -6944,17 +6983,19 @@ fn reconcile_formal_runtime(
     app: &AppHandle,
     now_unix_ms: u64,
     supervisor_generation: u64,
-) -> Result<(), &'static str> {
+    cadence: &mut maintenance::MaintenanceCadence,
+) -> Result<Option<&'static str>, &'static str> {
     let state = app.state::<DesktopXingshiFormalState>();
     state.ensure_supervisor_pass_current(supervisor_generation)?;
     let identity = app.state::<DesktopIdentityState>();
-    let Some(person_id) = identity.authenticated_person_id()? else {
+    let Some(session) = identity.authenticated_interconnect_scope()? else {
         state.ensure_supervisor_pass_current(supervisor_generation)?;
         state.stop_active();
         let beichen = app.state::<DesktopBeichenState>();
         beichen.detach_xingshi_cognition_reader();
-        return Ok(());
+        return Ok(None);
     };
+    let person_id = session.native.owner_person_id.clone();
     if !app
         .state::<DesktopModeState>()
         .personal_beichen_available()?
@@ -6965,9 +7006,7 @@ fn reconcile_formal_runtime(
         beichen.detach_xingshi_cognition_reader();
         return Err("beichen.personal_mode_required");
     }
-    let personal_workspace_id = identity
-        .authenticated_workspace_id()?
-        .ok_or("identity.authentication_required")?;
+    let personal_workspace_id = session.native.personal_workspace_id.clone();
     let workspace_id = crate::authenticated_workspace_database_key_for_person(app, &person_id)?;
     state.ensure_supervisor_pass_current(supervisor_generation)?;
     crate::authenticated_resource_store_observation_if_ready(app, &person_id)?;
@@ -7067,45 +7106,55 @@ fn reconcile_formal_runtime(
                 inner.health.blocked_reason =
                     Some("xingshi.formal_memory_source_catch_up_pending".to_owned());
             }
-            return Ok(());
+            return Ok(None);
         }
         FormalMemorySourceSyncStatus::ReadingIncrementFenced => {
             if let Ok(mut inner) = state.inner.lock() {
                 inner.health.blocked_reason =
                     Some("xingshi.formal_memory_source_reading_fenced".to_owned());
             }
-            return Ok(());
+            return Ok(None);
         }
     }
-    state.ensure_supervisor_pass_current(supervisor_generation)?;
-    state.mark_supervisor_stage("history_maintenance");
-    reconcile_history_maintenance(app, &state, &store, &settings, &workspace_id, now_unix_ms)?;
-    state.ensure_supervisor_pass_current(supervisor_generation)?;
-    state.mark_supervisor_stage("due_organizer");
-    reconcile_due_periods(
-        app,
-        &settings,
-        &binding,
-        &person_id,
+    let require_current = || {
+        state.ensure_supervisor_pass_current(supervisor_generation)?;
+        identity.check_interconnect_scope(&session)?;
+        if !app.state::<DesktopModeState>().personal_beichen_available()? {
+            return Err("beichen.personal_mode_required");
+        }
+        ensure_formal_postgres_workspace(&postgres, &workspace_id)?;
+        if !Arc::ptr_eq(&store, &postgres.xingshi_formal()?) {
+            return Err("resource.manager_session_interrupted");
+        }
+        state.ensure_supervisor_pass_current(supervisor_generation)
+    };
+    let degraded = cadence.run(
+        &session.epoch,
         &workspace_id,
-        now_unix_ms,
+        settings.revision,
+        Instant::now(),
+        |lane| {
+            require_current()?;
+            state.mark_supervisor_stage(lane.stage());
+            match lane {
+                maintenance::Lane::History => reconcile_history_maintenance(
+                    app, &state, &store, &settings, &workspace_id, now_unix_ms,
+                ),
+                maintenance::Lane::Organizer => reconcile_due_periods(
+                    app, &settings, &binding, &person_id, &workspace_id, now_unix_ms,
+                ),
+                maintenance::Lane::Recovery => reconcile_backup_recovery(
+                    app, &settings, &binding, &person_id, &workspace_id, now_unix_ms,
+                ),
+            }
+        },
     )?;
-    state.ensure_supervisor_pass_current(supervisor_generation)?;
-    state.mark_supervisor_stage("backup_recovery");
-    reconcile_backup_recovery(
-        app,
-        &settings,
-        &binding,
-        &person_id,
-        &workspace_id,
-        now_unix_ms,
-    )?;
-    state.ensure_supervisor_pass_current(supervisor_generation)?;
+    require_current()?;
     state.mark_supervisor_stage("runtime_health");
     let runtime_health = store
         .runtime_health(&workspace_id, now_unix_ms)
         .map_err(|_| "xingshi.formal_database_unavailable")?;
-    state.ensure_supervisor_pass_current(supervisor_generation)?;
+    require_current()?;
     if let Ok(mut inner) = state.inner.lock() {
         inner.health.runtime_ready = true;
         inner.health.ready_node_ids = binding.ready_node_ids.clone();
@@ -7115,7 +7164,7 @@ fn reconcile_formal_runtime(
         inner.health.beichen_analysis_ready = binding.analysis_route.is_some();
         apply_runtime_health(&mut inner.health, &runtime_health);
     }
-    Ok(())
+    Ok(degraded)
 }
 
 fn apply_runtime_health(health: &mut FormalHealthState, runtime: &FormalRuntimeHealth) {
@@ -7610,6 +7659,18 @@ pub(crate) fn formal_memory_m01_entry_from_experience_item(
     })
 }
 
+fn preclaim_maintenance_error(
+    error: yichen_xingshi_runtime::XingshiFormalError,
+    stage: &'static str,
+) -> &'static str {
+    match (error.kind(), error.diagnostic_code()) {
+        (XingshiFormalErrorKind::Conflict, _)
+        | (XingshiFormalErrorKind::StorageUnavailable,
+           "xingshi.formal.storage_busy" | "xingshi.formal.storage_database_rejected") => stage,
+        (_, code) => code,
+    }
+}
+
 /// Keeps retention independent from the model-backed organizing switch. A
 /// successful source catch-up is required first, but disabled automatic
 /// organization never suppresses this bounded, no-model maintenance pass.
@@ -7631,25 +7692,26 @@ fn reconcile_history_maintenance(
         .date_naive()
         .format("%Y-%m-%d")
         .to_string();
-    let due = {
+    let as_of_ms = {
         let inner = state
             .inner
             .lock()
             .map_err(|_| "xingshi.formal_state_unavailable")?;
-        inner
-            .last_history_maintenance
-            .as_ref()
-            .is_none_or(|(prior_workspace_id, prior_date)| {
-                prior_workspace_id != workspace_id || prior_date != &local_date
-            })
+        maintenance::HistorySweep::due(
+            inner.last_history_maintenance.as_ref(),
+            workspace_id,
+            &local_date,
+            now_unix_ms,
+            Instant::now(),
+        )
     };
-    if !due {
+    let Some(as_of_ms) = as_of_ms else {
         return Ok(());
-    }
-    store
-        .maintain_expired_history(workspace_id, now_unix_ms)
-        .map_err(|_| "xingshi.formal_history_maintenance_failed")?;
-    if let Ok(outbox) = state.notice_outbox.as_ref() {
+    };
+    let batch = store
+        .maintain_expired_history(workspace_id, as_of_ms)
+        .map_err(|error| preclaim_maintenance_error(error, "xingshi.formal_history_maintenance_failed"))?;
+    if !batch.may_have_more() && let Ok(outbox) = state.notice_outbox.as_ref() {
         let cleanup = (|| {
             let owner = basic_store_recovery_owner(app)?;
             if owner.database_workspace_id != workspace_id {
@@ -7679,7 +7741,12 @@ fn reconcile_history_maintenance(
         .inner
         .lock()
         .map_err(|_| "xingshi.formal_state_unavailable")?;
-    inner.last_history_maintenance = Some((workspace_id.to_owned(), local_date));
+    inner.last_history_maintenance = Some(maintenance::HistorySweep {
+        workspace: workspace_id.to_owned(),
+        date: local_date,
+        as_of_ms,
+        next_page: batch.may_have_more().then(|| Instant::now() + SUPERVISOR_INTERVAL),
+    });
     Ok(())
 }
 
@@ -7695,12 +7762,12 @@ fn reconcile_due_periods(
     let store = postgres.xingshi_formal()?;
     store
         .reconcile_formal_organizer_receipts(workspace_id, now_unix_ms)
-        .map_err(|_| "xingshi.organizer_receipt_reconcile_failed")?;
+        .map_err(|error| preclaim_maintenance_error(error, "xingshi.organizer_receipt_reconcile_failed"))?;
     if !settings.enabled {
         return Ok(());
     }
     let first_memory_at = store.first_formal_memory_at_unix_ms(workspace_id)
-        .map_err(|_| "xingshi.organizer_memory_origin_unavailable")?;
+        .map_err(|error| preclaim_maintenance_error(error, "xingshi.organizer_memory_origin_unavailable"))?;
     let all_due = organizer_due_periods_for_origins(
         settings.created_at_unix_ms,
         first_memory_at,
@@ -7712,7 +7779,7 @@ fn reconcile_due_periods(
         .cloned().collect::<Vec<_>>();
     let reconcile_cursor = store
         .latest_organizer_plan_for_reconciliation(workspace_id)
-        .map_err(|_| "xingshi.organizer_plan_cursor_failed")?;
+        .map_err(|error| preclaim_maintenance_error(error, "xingshi.organizer_plan_cursor_failed"))?;
     let cursor_batch = organizer_due_batch_after_plan_for_lane(
         &cursor_due,
         reconcile_cursor.as_ref(),
@@ -7731,15 +7798,15 @@ fn reconcile_due_periods(
                 due_at_unix_ms: due.due_at_unix_ms,
                 now_unix_ms,
             })
-            .map_err(|_| "xingshi.organizer_plan_persist_failed")?;
+            .map_err(|error| preclaim_maintenance_error(error, "xingshi.organizer_plan_persist_failed"))?;
     }
     for journal_kind in [OrganizerTaskKind::Weekly, OrganizerTaskKind::Monthly] {
         if remaining == 0 { break; }
         let periods = all_due.iter().filter(|due| due.task_kind == journal_kind)
             .map(|due| due.period_key.clone()).collect::<Vec<_>>();
         let missing = store.missing_organizer_journal_periods(workspace_id, journal_kind, &periods,
-            u32::try_from(remaining).map_err(|_| "xingshi.organizer_plan_cursor_failed")?)
-            .map_err(|_| "xingshi.organizer_plan_cursor_failed")?
+            u32::try_from(remaining).map_err(|_| "xingshi.organizer_plan_cursor_invalid")?)
+            .map_err(|error| preclaim_maintenance_error(error, "xingshi.organizer_plan_cursor_failed"))?
             .into_iter().collect::<std::collections::BTreeSet<_>>();
         remaining = remaining.saturating_sub(missing.len());
         for due in all_due.iter().filter(|due| due.task_kind == journal_kind && missing.contains(&due.period_key)) {
@@ -7747,12 +7814,12 @@ fn reconcile_due_periods(
                 plan_id: organizer_plan_id(workspace_id, due.task_kind, &due.period_key),
                 workspace_id: workspace_id.to_owned(), task_kind: due.task_kind, period_key: due.period_key.clone(),
                 cutoff_end_unix_ms: due.cutoff_end_unix_ms, due_at_unix_ms: due.due_at_unix_ms, now_unix_ms,
-            }).map_err(|_| "xingshi.organizer_plan_persist_failed")?;
+            }).map_err(|error| preclaim_maintenance_error(error, "xingshi.organizer_plan_persist_failed"))?;
         }
     }
     let maintenance_cursor = store
         .latest_organizer_maintenance_plan_for_reconciliation(workspace_id)
-        .map_err(|_| "xingshi.organizer_maintenance_cursor_failed")?;
+        .map_err(|error| preclaim_maintenance_error(error, "xingshi.organizer_maintenance_cursor_failed"))?;
     for due in organizer_due_batch_after_plan_for_lane(
         &all_due,
         maintenance_cursor.as_ref(),
@@ -7769,12 +7836,12 @@ fn reconcile_due_periods(
                 due_at_unix_ms: due.due_at_unix_ms,
                 now_unix_ms,
             })
-            .map_err(|_| "xingshi.organizer_maintenance_plan_persist_failed")?;
+            .map_err(|error| preclaim_maintenance_error(error, "xingshi.organizer_maintenance_plan_persist_failed"))?;
     }
 
     let admission = store
         .peek_next_organizer_plan(workspace_id, now_unix_ms)
-        .map_err(|_| "xingshi.organizer_admission_failed")?;
+        .map_err(|error| preclaim_maintenance_error(error, "xingshi.organizer_admission_failed"))?;
     let mut next_due = all_due
         .iter()
         .filter(|due| due.due_at_unix_ms > now_unix_ms)
@@ -8523,6 +8590,14 @@ fn repair_incomplete_formal_jobs(
             }
             continue;
         }
+        if let Some(job) = queued.as_ref()
+            && matches!(job.state, JobState::Cancelled | JobState::Failed)
+            && model_dispatch::require_accounted(job, store, &state.artifact_store, &run).is_err()
+        {
+            // Preserve this period for reconciliation without blocking the
+            // rest of the supervisor page or creating a new business run.
+            continue;
+        }
         match queued {
             None if run.status != FormalRunStatus::Failed => {
                 enqueue_formal_job(queue, &run, ipc::fresh_trace()?, person_id, now_unix_ms)
@@ -8968,6 +9043,10 @@ impl<R: Runtime> JobStepHandler for DesktopFormalJobHandler<R> {
                 "xingshi.formal_operation_unsupported",
             )),
         };
+        if yichen_jobs::has_pending_effect_dispatch(context.job()) {
+            self.clear_current_health();
+            return JobStepOutcome::Stopped;
+        }
         if result.is_err() && !context.execution_cancelled() && context.take_queue_control_requested() {
             match context.safe_point(context.job().progress.clone(), None) {
                 Ok(JobControl::Cancelled) => {
@@ -10042,7 +10121,8 @@ fn execute_autonomous_business_node_step<R: Runtime>(
     }
     prepare_formal_target_snapshot(
         handler, context, run, store, source_binding, &step_id, &mut request, checkpoint,
-    )?;
+    ).map_err(|error| model_dispatch::preserve_unverified_ticket(context, checkpoint, error))?;
+    model_dispatch::bind(context, &request, checkpoint)?;
     handler.execute_store_step(
         store,
         context.lease_guard(),
@@ -10106,15 +10186,16 @@ fn execute_business_node_step<R: Runtime>(
         .state::<DesktopPostgresState>()
         .xingshi_formal()
         .map_err(FormalExecutionFailure::failed)?;
-    let mut checkpoint = handler
-        .artifacts
-        .load_or_new_checkpoint(&run.run_id)
-        .map_err(FormalExecutionFailure::failed)?;
+    let mut checkpoint = model_dispatch::recover(context, &store, &handler.artifacts, run, config.formal_step_kind)?;
     let source_binding = checkpoint
         .source_binding
         .clone()
         .or_else(|| store.get_source_binding(&run.run_id).ok().flatten())
         .ok_or_else(|| FormalExecutionFailure::failed("xingshi.formal_source_not_bound"))?;
+    if checkpoint.source_binding.is_none() || checkpoint.checkpoint_revision == 0 {
+        checkpoint.source_binding = Some(source_binding.clone());
+        handler.save_checkpoint_fenced(context, &mut checkpoint)?;
+    }
     let source = formal_source_material(run, &source_binding)?;
     execute_autonomous_business_node_step(
         handler,
@@ -12980,7 +13061,9 @@ fn run_formal_model_step<R: Runtime>(
             handler.save_checkpoint_fenced(context, checkpoint)?;
         }
     }
-    let request_binding_sha256 = formal_submit_recovery_binding_sha256(&request)?;
+    let request_binding_sha256 = yichen_jobs::effect_checkpoint_binding(context.step())
+        .ok_or_else(|| FormalExecutionFailure::failed("xingshi.formal_checkpoint_integrity_mismatch"))?
+        .to_owned();
     let restored_legacy_timeout = restore_legacy_unconfirmed_timeout_ticket(
         checkpoint,
         checkpoint_key,
@@ -13019,46 +13102,53 @@ fn run_formal_model_step<R: Runtime>(
         require_execution_lease(context)?;
         #[cfg(test)]
         eprintln!("xingshi-e2e: formal-submit-start step={checkpoint_key}");
-        let submitted = handler
-            .app
-            .state::<DesktopBeichenState>()
-            .xingshi_formal_submit(&trace, &request, context.cancellation_token().as_ref())
-            .map_err(FormalExecutionFailure::from_sidecar)?;
-        #[cfg(test)]
-        eprintln!(
-            "xingshi-e2e: formal-submit-complete step={checkpoint_key} beichen_run_id={}",
-            submitted.beichen_run_id
-        );
-        if submitted.run_id != request.run_id
-            || submitted.job_id != request.job_id
-            || submitted.step_id != request.step_id
-            || submitted.attempt != request.attempt
-            || submitted.timezone_name != request.timezone_name
-            || submitted.window_start_unix_ms != request.window_start_unix_ms
-            || submitted.window_end_exclusive_unix_ms != request.window_end_exclusive_unix_ms
-            || submitted.generation != request.generation
-            || submitted.supersedes_run_id != request.supersedes_run_id
-            || submitted.supersession_kind != request.supersession_kind
-            || submitted.source_fingerprint_sha256 != request.source_fingerprint_sha256
-            || submitted.target_journal_binding_sha256 != target_journal_binding_sha256
-            || submitted.beichen_run_id.is_empty()
-            || !valid_sha256(&submitted.input_sha256)
-        {
-            return Err(FormalExecutionFailure::failed(
-                "xingshi.formal_submit_binding_mismatch",
-            ));
-        }
-        let job_ref = SidecarFormalJobRef::from(submitted);
-        checkpoint.pending_model_steps.insert(
-            checkpoint_key.to_owned(),
-            FormalModelStepTicket {
-                request_binding_sha256,
-                expected_output_kind: expected_output_kind.to_owned(),
-                job_ref: job_ref.clone(),
-                terminal_error_code: None,
+        let cancellation = context.cancellation_token();
+        let job_ref = model_dispatch::submit_and_persist(
+            context,
+            |before_dispatch| {
+                handler.app.state::<DesktopBeichenState>().xingshi_formal_submit(
+                    &trace, &request, &cancellation, before_dispatch,
+                ).map_err(FormalExecutionFailure::from_sidecar)
             },
-        );
-        handler.save_model_recovery_checkpoint(context, checkpoint)?;
+            |context, submitted| {
+                #[cfg(test)]
+                eprintln!(
+                    "xingshi-e2e: formal-submit-complete step={checkpoint_key} beichen_run_id={}",
+                    submitted.beichen_run_id
+                );
+                if submitted.run_id != request.run_id
+                    || submitted.job_id != request.job_id
+                    || submitted.step_id != request.step_id
+                    || submitted.attempt != request.attempt
+                    || submitted.timezone_name != request.timezone_name
+                    || submitted.window_start_unix_ms != request.window_start_unix_ms
+                    || submitted.window_end_exclusive_unix_ms != request.window_end_exclusive_unix_ms
+                    || submitted.generation != request.generation
+                    || submitted.supersedes_run_id != request.supersedes_run_id
+                    || submitted.supersession_kind != request.supersession_kind
+                    || submitted.source_fingerprint_sha256 != request.source_fingerprint_sha256
+                    || submitted.target_journal_binding_sha256 != target_journal_binding_sha256
+                    || submitted.beichen_run_id.is_empty()
+                    || !valid_sha256(&submitted.input_sha256)
+                {
+                    return Err(FormalExecutionFailure::failed(
+                        "xingshi.formal_submit_binding_mismatch",
+                    ));
+                }
+                let job_ref = SidecarFormalJobRef::from(submitted);
+                checkpoint.pending_model_steps.insert(
+                    checkpoint_key.to_owned(),
+                    FormalModelStepTicket {
+                        request_binding_sha256,
+                        expected_output_kind: expected_output_kind.to_owned(),
+                        job_ref: job_ref.clone(),
+                        terminal_error_code: None,
+                    },
+                );
+                handler.save_model_recovery_checkpoint(context, checkpoint)?;
+                Ok((job_ref, checkpoint.checkpoint_revision))
+            },
+        )?;
         #[cfg(test)]
         eprintln!("xingshi-e2e: formal-ticket-checkpointed step={checkpoint_key}");
         job_ref
@@ -13070,7 +13160,9 @@ fn run_formal_model_step<R: Runtime>(
         if context.execution_cancelled() {
             return Err(FormalExecutionFailure::stopped());
         }
-        if context.take_queue_control_requested() {
+        if context.take_queue_control_requested()
+            || matches!(context.job().state, JobState::PauseRequested | JobState::CancelRequested)
+        {
             let progress = TaskProgress::new(
                 poll_index.min(model_poll_progress_total),
                 Some(model_poll_progress_total),
@@ -13577,6 +13669,12 @@ impl FormalHostArtifactStore {
     }
 
     fn load_checkpoint(&self, run_id: &str) -> Result<FormalRunCheckpoint, &'static str> {
+        self.read_checkpoint(run_id, true)
+    }
+
+    fn read_checkpoint(
+        &self, run_id: &str, repair_target: bool,
+    ) -> Result<FormalRunCheckpoint, &'static str> {
         let target = self.checkpoint_path(run_id)?;
         let backup = self.checkpoint_backup_path(run_id)?;
         let target_existed = target.exists();
@@ -13587,7 +13685,9 @@ impl FormalHostArtifactStore {
         }
         if let Ok(bytes) = fs::read(&backup) {
             let checkpoint = decode_checkpoint(&bytes, run_id)?;
-            self.restore_checkpoint_target(&target, &bytes)?;
+            if repair_target {
+                self.restore_checkpoint_target(&target, &bytes)?;
+            }
             return Ok(checkpoint);
         }
         Err(if target_existed {
@@ -18381,7 +18481,7 @@ mod tests {
         .expect("failed model ticket")
     }
 
-    fn retry_submit_request_fixture(attempt: u32) -> SidecarFormalSubmitRequest {
+    pub(super) fn retry_submit_request_fixture(attempt: u32) -> SidecarFormalSubmitRequest {
         SidecarFormalSubmitRequest {
             run_id: "run-ticket-retry".to_owned(),
             job_id: "job-ticket-retry".to_owned(),
@@ -18427,7 +18527,7 @@ mod tests {
         }
     }
 
-    fn running_ticket_for_request(
+    pub(super) fn running_ticket_for_request(
         request: &SidecarFormalSubmitRequest,
         request_binding_sha256: String,
         target_journal_binding_sha256: String,
@@ -19625,14 +19725,14 @@ mod tests {
         for terminal in ["cancelled", "completed", "failed"] {
             let mut calls = 0;
             let result =
-                cancel_settled_recovery_model_runs(&artifacts, &settlement, |_, job_ref| {
+                cancel_settled_recovery_model_runs(&artifacts, &settlement, |_, _| Ok(()), |_, job_ref| {
                     calls += 1;
                     assert_eq!(job_ref, &ticket.job_ref);
                     Ok(terminal.to_owned())
                 });
             assert_eq!((calls, result.confirmed_count, result.gap_count), (1, 1, 0));
         }
-        let uncertain = cancel_settled_recovery_model_runs(&artifacts, &settlement, |_, _| {
+        let uncertain = cancel_settled_recovery_model_runs(&artifacts, &settlement, |_, _| Ok(()), |_, _| {
             Err("beichen.not_running".to_owned())
         });
         assert_eq!((uncertain.confirmed_count, uncertain.gap_count), (0, 1));
@@ -19641,7 +19741,7 @@ mod tests {
             Some(ticket.job_ref.beichen_run_id.as_str())
         );
         assert_eq!(uncertain.gaps[0].diagnostic_code, "beichen.not_running");
-        let still_running = cancel_settled_recovery_model_runs(&artifacts, &settlement, |_, _| {
+        let still_running = cancel_settled_recovery_model_runs(&artifacts, &settlement, |_, _| Ok(()), |_, _| {
             Ok("running".to_owned())
         });
         assert_eq!(
@@ -19672,7 +19772,7 @@ mod tests {
             .push_str("-older");
         artifacts.save_checkpoint(&mut checkpoint).expect("expected a value in test basic store recovery model cancellation is scoped and reports gaps");
         let mut calls = 0;
-        let stalled = cancel_settled_recovery_model_runs(&artifacts, &settlement, |_, _| {
+        let stalled = cancel_settled_recovery_model_runs(&artifacts, &settlement, |_, _| Ok(()), |_, _| {
             calls += 1;
             Err("beichen.formal_cancel_worker_busy".to_owned())
         });

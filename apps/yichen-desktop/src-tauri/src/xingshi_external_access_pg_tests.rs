@@ -22,7 +22,7 @@ impl Drop for TempRootGuard {
     }
 }
 
-fn insert_run(writer: &mut postgres::Client, run: &FormalRunRecord) {
+pub(in super::super) fn insert_run(writer: &mut postgres::Client, run: &FormalRunRecord) {
     let record = serde_json::to_value(run).expect("run record");
     writer.execute(
         "INSERT INTO yichen_xingshi.formal_runs

@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use reqwest::{blocking::{Client, RequestBuilder, Response}, Url};
+use reqwest::{blocking::{Client, ClientBuilder, RequestBuilder, Response}, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use crate::{MaintenanceResult, manifest::lower_hex, tree};
@@ -41,10 +41,14 @@ pub(super) fn validate_identity(name: &str, size: u64, sha256: &str, max: u64) -
 }
 
 pub(crate) fn client() -> MaintenanceResult<Client> {
+    client_builder().build().map_err(|_| "maintenance.download.client_failed".into())
+}
+
+pub(crate) fn client_builder() -> ClientBuilder {
     Client::builder().https_only(true).redirect(reqwest::redirect::Policy::none()).referer(false)
         .retry(reqwest::retry::never())
         .connect_timeout(Duration::from_secs(20)).timeout(Duration::from_secs(60))
-        .user_agent("YiChen-maintenance/1").build().map_err(|_| "maintenance.download.client_failed".into())
+        .user_agent("YiChen-maintenance/1")
 }
 
 pub(crate) fn https_url(value: &str) -> MaintenanceResult<Url> {
@@ -191,6 +195,8 @@ fn redirect_location(headers: &reqwest::header::HeaderMap) -> MaintenanceResult<
 }
 
 pub(crate) const ASSET_METADATA_TIMEOUT: &str = "maintenance.download.asset_metadata_timeout";
+pub(crate) const REQUEST_TIMEOUT: &str = "maintenance.network.request_timeout";
+pub(crate) const RESPONSE_TIMEOUT: &str = "maintenance.network.response_timeout";
 const ASSET_NETWORK_FAILED: &str = "maintenance.download.network_failed";
 const ASSET_TRANSIENT_HTTP: &str = "maintenance.download.transient_http_failure";
 pub(crate) const GITHUB_ACCESS_DENIED: &str = "maintenance.github.access_denied_reauthorize";
@@ -206,7 +212,7 @@ pub(crate) fn get_asset(client: &Client, asset: GitHubAsset<'_>, deadline: Optio
             request.timeout(remaining)
         } else { request };
         request.send().map_err(|error| {
-            if deadline.is_some() && error.is_timeout() { ASSET_METADATA_TIMEOUT } else { ASSET_NETWORK_FAILED }.into()
+            request_error(&error, ASSET_NETWORK_FAILED, if deadline.is_some() { ASSET_METADATA_TIMEOUT } else { REQUEST_TIMEOUT }).into()
         })
     })?;
     asset.status(&response, redirected)?;
@@ -236,7 +242,7 @@ pub(crate) fn get_asset_range(client: &Client, asset: GitHubAsset<'_>,
         .ok_or("maintenance.update.delta_range_invalid")? - 1;
     let range = format!("bytes={offset}-{end}");
     let (response, redirected) = request_asset(client, asset, Some(&range), |request| {
-        request.send().map_err(|_| ASSET_NETWORK_FAILED.into())
+        request.send().map_err(|error| request_error(&error, ASSET_NETWORK_FAILED, REQUEST_TIMEOUT).into())
     })?;
     if !matches!(response.status().as_u16(), 200 | 206) {
         asset.status(&response, redirected)?;
@@ -246,7 +252,16 @@ pub(crate) fn get_asset_range(client: &Client, asset: GitHubAsset<'_>,
 }
 
 pub(crate) fn retryable_asset_range_error(error: &str) -> bool {
-    matches!(error, ASSET_NETWORK_FAILED | ASSET_TRANSIENT_HTTP)
+    matches!(error, ASSET_NETWORK_FAILED | ASSET_TRANSIENT_HTTP | REQUEST_TIMEOUT)
+}
+
+#[cfg(all(test, windows))]
+pub(crate) fn verify_asset_range_fixture(response: Response, offset: u64, size: u64, asset_size: u64)
+    -> MaintenanceResult<Response> {
+    let end = offset.checked_add(size).filter(|end| size != 0 && *end <= asset_size)
+        .ok_or("maintenance.update.delta_range_invalid")? - 1;
+    require_asset_range(response.status().as_u16(), response.headers(), response.content_length(), offset, end, size, asset_size)?;
+    Ok(response)
 }
 
 fn require_asset_range(status: u16, headers: &reqwest::header::HeaderMap, content_length: Option<u64>,
@@ -307,9 +322,19 @@ fn github_status(status: u16, headers: &reqwest::header::HeaderMap) -> Maintenan
 pub(crate) fn bounded_body(mut response: Response, limit: u64) -> MaintenanceResult<Vec<u8>> {
     if response.content_length().is_some_and(|n| n > limit) { return Err("maintenance.download.response_too_large".into()); }
     let mut result = Vec::new();
-    response.by_ref().take(limit + 1).read_to_end(&mut result).map_err(|_| "maintenance.download.read_failed")?;
+    response.by_ref().take(limit + 1).read_to_end(&mut result)
+        .map_err(|error| if body_timed_out(&error) { RESPONSE_TIMEOUT } else { "maintenance.download.read_failed" })?;
     if result.len() as u64 > limit { return Err("maintenance.download.response_too_large".into()); }
     Ok(result)
+}
+
+pub(crate) fn request_error(error: &reqwest::Error, network_code: &'static str, timeout_code: &'static str) -> &'static str {
+    if error.is_timeout() { timeout_code } else { network_code }
+}
+
+pub(crate) fn body_timed_out(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::TimedOut || error.get_ref()
+        .and_then(|source| source.downcast_ref::<reqwest::Error>()).is_some_and(reqwest::Error::is_timeout)
 }
 
 fn cache_path(context: &ManagedContext, download: &Download) -> MaintenanceResult<PathBuf> {
@@ -695,6 +720,47 @@ mod tests {
         headers.remove(CONTENT_ENCODING);
         headers.append(CONTENT_RANGE, HeaderValue::from_static("bytes 6-8/18"));
         assert!(require_asset_range(206, &headers, Some(3), 6, 8, 3, 18).is_err());
+    }
+
+    #[test]
+    fn release_request_distinguishes_timeout_before_headers_from_a_stalled_body() {
+        use std::{io::{BufRead, BufReader}, net::TcpListener, sync::mpsc, thread};
+
+        for headers_sent in [false, true] {
+            let client = client_builder().https_only(false).no_proxy().timeout(Duration::from_secs(1)).build().unwrap();
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (finished, keep_open) = mpsc::channel::<()>();
+            let server = thread::spawn(move || {
+                listener.set_nonblocking(true).unwrap();
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let (mut socket, _) = loop {
+                    match listener.accept() {
+                        Ok(pair) => break pair,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                            thread::sleep(Duration::from_millis(10)),
+                        Err(error) => panic!("timeout fixture accept failed: {error}"),
+                    }
+                };
+                socket.set_nonblocking(false).unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                socket.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
+                let mut request = BufReader::new(&socket);
+                for _ in 0..16 {
+                    let mut line = Vec::new();
+                    request.read_until(b'\n', &mut line).unwrap();
+                    if line.is_empty() || line == b"\r\n" { break; }
+                }
+                if headers_sent { socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n").unwrap(); }
+                let _ = keep_open.recv_timeout(Duration::from_secs(3));
+            });
+            let result = client.get(endpoint).send()
+                .map_err(|error| request_error(&error, ASSET_NETWORK_FAILED, REQUEST_TIMEOUT).to_owned())
+                .and_then(|response| bounded_body(response, 50));
+            drop(finished);
+            server.join().unwrap();
+            assert_eq!(result.unwrap_err(), if headers_sent { RESPONSE_TIMEOUT } else { REQUEST_TIMEOUT });
+        }
     }
 
     #[test]

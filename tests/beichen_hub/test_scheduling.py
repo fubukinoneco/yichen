@@ -404,6 +404,45 @@ def test_stopped_plan_finishes_existing_coalesced_occurrence(
         state.stop()
 
 
+def test_pending_active_pages_do_not_starve_work_or_exceed_one_slot(tmp_path) -> None:
+    state = state_service(tmp_path)
+    state.start()
+    try:
+        sink = RecordingSubmitter()
+        anchor = utc_now() - timedelta(seconds=1)
+        tasks = [
+            state.schedules.create(task(
+                kind=ScheduleKind.INTERVAL, next_fire_at=anchor, interval_seconds=600, make_up=True,
+            ))
+            for _ in range(9)
+        ]
+        initial = ScheduleEventSource(state.schedules, config=SchedulerConfig(due_batch_size=10))
+        initial._submit, initial._get_run, initial._startup_reconciled = sink.submit, sink.get_run, True
+        initial._tick()
+        assert len(sink.events) == len(tasks)
+        for scheduled in tasks:
+            next_fire = state.schedules.get(scheduled.schedule_id).next_fire_at
+            assert state.schedules.coalesce_due(scheduled.schedule_id, next_fire) is not None
+        ordinary = [state.schedules.create(task(kind=ScheduleKind.ONCE, next_fire_at=anchor)) for _ in range(2)]
+        scheduler = ScheduleEventSource(state.schedules, config=SchedulerConfig(due_batch_size=1))
+        scheduler._submit, scheduler._get_run, scheduler._startup_reconciled = sink.submit, sink.get_run, True
+        for _ in range(6):
+            before = len(sink.events)
+            scheduler._tick()
+            assert len(sink.events) - before <= 1
+        assert [event.payload.schedule_id for event in sink.events[len(tasks):]] == sorted(
+            item.schedule_id for item in ordinary
+        )
+        assert all(state.schedules.get(item.schedule_id).pending_coalesced for item in tasks)
+        sink.complete(state.schedules.get(tasks[0].schedule_id).last_run_id)
+        for _ in range(4):
+            scheduler._tick()
+        assert len(sink.events) == len(tasks) + 3
+        assert sink.events[-1].payload.schedule_id == tasks[0].schedule_id
+    finally:
+        state.stop()
+
+
 def test_make_up_interval_coalesces_one_opportunity(
     tmp_path,
 ) -> None:

@@ -130,7 +130,7 @@ export function SystemJobStatusView({
   const taskPageKnown =
     status.tasks !== null &&
     status.tasks.providers.every((provider) => provider.available);
-  const title = quickStatus ? "系统工作状态" : "系统作业状态";
+  const title = quickStatus ? "任务与运行状态" : "任务与运行状态";
   const errorNotice =
     status.errors.length === 0 ? null : (
       <p className="system-job-status__error" role="alert">
@@ -164,7 +164,7 @@ export function SystemJobStatusView({
             <button
               type="button"
               title="打开完整页面"
-              aria-label="打开完整系统作业状态页面"
+              aria-label="打开完整任务与运行状态页面"
               onClick={onOpenFullPage}
               {...effectAttributes("press_feedback")}
             >
@@ -174,7 +174,7 @@ export function SystemJobStatusView({
           <button
             type="button"
             title="刷新"
-            aria-label="刷新系统作业状态"
+            aria-label="刷新任务与运行状态"
             aria-busy={status.loading}
             disabled={status.loading}
             onClick={() => void coordinator.refresh()}
@@ -423,10 +423,10 @@ export function SystemActivityPanel({
   return (
     <section
       className="system-job-status__activity"
-      aria-label="模块与任务活动"
+      aria-label="任务与运行状态"
     >
       <header>
-        <h2>模块与任务活动</h2>
+        <h2>任务与运行状态</h2>
         <small>
           {snapshot === null ||
           !Number.isSafeInteger(snapshot.observed_at_unix_ms)
@@ -445,7 +445,7 @@ export function SystemActivityPanel({
           </dd>
         </div>
         <div>
-          <dt>LLM 工作台</dt>
+          <dt>对话工作台</dt>
           <dd>
             <span>服务：{running(snapshot?.workbench_running)}</span>
             <span>
@@ -508,7 +508,7 @@ function RefreshPolicy({
           step={1}
           value={intervalDraft}
           disabled={!snapshot.autoRefresh}
-          aria-label="系统作业状态自动刷新间隔秒数"
+          aria-label="任务与运行状态自动刷新间隔秒数"
           onChange={(event) => setIntervalDraft(event.currentTarget.value)}
           onBlur={commitInterval}
           onKeyDown={(event) => {
@@ -693,7 +693,7 @@ function LlmAndResourceView({
         </section>
         <section>
           <header>
-            <h2>LLM 工作台模型</h2>
+            <h2>对话工作台模型</h2>
             <span>
               {workbenchDefaultRoute === null
                 ? "未取得"
@@ -848,7 +848,7 @@ export function DefaultRouteOverview({
     >
       <DefaultRouteRow
         icon={Cpu}
-        label="LLM 工作台"
+        label="对话工作台"
         channelId={workbench?.channel_id ?? null}
         modelId={workbench?.model_id ?? null}
         state={workbench?.availability ?? "unknown"}
@@ -864,7 +864,7 @@ export function DefaultRouteOverview({
         <DefaultRouteRow
           key={role.role}
           icon={Cpu}
-          label={`LLM 工作台 · ${workbenchRoleLabels[role.role] ?? role.role}`}
+          label={`对话工作台 · ${workbenchRoleLabels[role.role] ?? role.role}`}
           channelId={role.channel_id ?? null}
           modelId={role.model_id ?? null}
           state={role.availability}

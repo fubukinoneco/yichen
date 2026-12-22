@@ -24,7 +24,6 @@ import {
 } from "./server-pixel-room-runtime-port.js";
 import { ServerPixelRoomMapWriter } from "./server-pixel-room-map-writer.js";
 import { PersonalPixelProjectionRenderer, parsePersonalPixelProjection } from "./personal-pixel-source-projection.js";
-import { createServerConversationRuntime } from "./server-conversation-runtime.js";
 
 export const PIXEL_ROOM_WORLD_READ_ACTION = "pixel_room.world_read";
 export const PIXEL_ROOM_WORLD_PRESENCE_LIST_ACTION =
@@ -142,6 +141,7 @@ export class ServerWorldRuntimeCore {
   #personalPublicAuthors: Readonly<Record<string, string>> = {};
   #publicConversationIds: readonly string[] = [];
   #publicDirectoryRead = false;
+  readonly #mapWriter: ServerPixelRoomMapWriter | null;
 
   constructor(
     workspaceId: string,
@@ -156,6 +156,7 @@ export class ServerWorldRuntimeCore {
     const writer = mapWrite === undefined ? null : new ServerPixelRoomMapWriter(mapWrite,
       (signal) => this.#readWorld("published", signal), () => this.#member,
       (signal) => this.#assertActive(signal), splitWorldBytes);
+    this.#mapWriter = writer;
     const save: WorldRoomPersistence["save"] = async (world, expectedRevision, signal, onCommitted) => {
       this.#assertActive(signal);
       if (writer === null) throw new ServerWorldRuntimeError("pixel_room.published_projection_read_only");
@@ -398,14 +399,14 @@ export class ServerWorldRuntimeCore {
       const visible = new Set(projected.map((row) => row.id));
       this.#personalPublicAuthors = Object.fromEntries(personal.rows.filter((row) => visible.has(row.id)).map((row) => [row.id, row.actorId]));
     } else this.#personalRenderer?.clear();
-    if (!this.#publicDirectoryRead) {
+    const readConversationThreads = this.#ports.conversationThreads;
+    if (readConversationThreads !== undefined && !this.#publicDirectoryRead) {
       try {
         // Original typed thread metadata is the public-kind evidence. Do not
         // fetch message history or use a preview as a live scene bubble.
-        const conversation = createServerConversationRuntime(this.#ports.capability);
         let snapshot: number | undefined; let beforeEvent: number | undefined; let beforeThread: string | undefined;
         for (let index = 0; index < 64; index += 1) {
-          const page = await conversation.threads(this.workspaceId, { limit: 64,
+          const page = await readConversationThreads(this.workspaceId, { limit: 64,
             ...(snapshot === undefined ? {} : { snapshotWorkspaceEventSequence: snapshot }),
             ...(beforeEvent === undefined ? {} : { beforeWorkspaceEventSequence: beforeEvent }),
             ...(beforeThread === undefined ? {} : { beforeThreadId: beforeThread }) });
@@ -558,6 +559,12 @@ export class ServerWorldRuntimeCore {
     };
   }
 
+  retireConflictedMapIntent(signal: AbortSignal): void {
+    this.#assertActive(signal);
+    if (this.#mapWriter === null) throw new ServerWorldRuntimeError("pixel_room.published_projection_read_only");
+    this.#mapWriter.retireConflictedIntent();
+  }
+
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
@@ -632,9 +639,6 @@ export class ServerWorldRuntimeCore {
       )
         throw invalidPayload();
       fragments.push(range.fragment);
-      this.#member = { memberId: range.memberId, role: range.role,
-        roomScope: { publishedWorkspaceId: this.workspaceId, memberId: range.memberId } };
-      this.#memberDisplayName = range.displayName;
       offset += bytes;
       if (range.nextByteOffset === null) {
         if (offset !== range.totalByteLength) throw invalidPayload();
@@ -659,6 +663,11 @@ export class ServerWorldRuntimeCore {
             : { ...parsed, revision: range.revision };
         if (this.#source !== null && !sameSource(this.#source, source))
           throw new ServerWorldRuntimeError("pixel_room.source_conflict");
+        if (this.#member !== null && this.#member.memberId !== range.memberId)
+          throw new ServerWorldRuntimeError("remote.request_context_changed");
+        this.#member = { memberId: range.memberId, role: range.role,
+          roomScope: { publishedWorkspaceId: this.workspaceId, memberId: range.memberId } };
+        this.#memberDisplayName = range.displayName;
         this.#source = source;
         this.#lastWorld = world;
         return world;

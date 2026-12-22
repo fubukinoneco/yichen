@@ -71,17 +71,25 @@ if (-not $SkipInstall) {
 }
 
 $pyInstallerExitCode = 1
+$nativeInputs = Join-Path $PSScriptRoot 'windows_native_inputs.py'
+$freezerPath = & $python -I -B $nativeInputs path llm-workbench-sidecar
+if ($LASTEXITCODE -ne 0 -or $freezerPath -isnot [string] -or !$freezerPath) {
+    throw "Could not isolate LLM workbench native library search."
+}
+$previousPath = $env:PATH
 $previousRuntimeLayout = [Environment]::GetEnvironmentVariable('YICHEN_LOCAL_RUNTIME_LAYOUT', 'Process')
 Push-Location $root
 try {
     $env:YICHEN_LOCAL_RUNTIME_LAYOUT = $LocalRuntimeLayout
-    & $python -m PyInstaller `
+    $env:PATH = $freezerPath
+    & $python -E -s -m PyInstaller `
         --noconfirm `
         --workpath $work `
         --distpath $dist `
         $spec
     $pyInstallerExitCode = $LASTEXITCODE
 } finally {
+    $env:PATH = $previousPath
     [Environment]::SetEnvironmentVariable('YICHEN_LOCAL_RUNTIME_LAYOUT', $previousRuntimeLayout, 'Process')
     Pop-Location
 }
@@ -90,6 +98,8 @@ if ($pyInstallerExitCode -ne 0) {
 }
 
 $bundle = Join-Path $dist "llm-workbench-sidecar"
+& $python -I -B $nativeInputs verify llm-workbench-sidecar --work $work
+if ($LASTEXITCODE -ne 0) { throw "LLM workbench native input verification failed." }
 $manifestPath = Join-Path $dist "llm-workbench-sidecar-manifest.json"
 $files = Get-ChildItem -LiteralPath $bundle -File -Recurse | Sort-Object FullName
 $manifestFiles = foreach ($file in $files) {

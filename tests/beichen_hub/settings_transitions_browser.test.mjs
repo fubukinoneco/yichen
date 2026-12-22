@@ -381,7 +381,7 @@ test("narrow directories stay out of flow; sibling reads coalesce without cachin
   });
 });
 
-test("Forge chat channel exposes window and approval capability without opening advanced JSON", options, async () => {
+test("Forge chat channel saves model window and structured output without opening advanced JSON", options, async () => {
   const channel = { channel_id: "fixture-chat", provider_id: "openai", adapter: "openai", channel_role: "chat",
     enabled: true, base_url: "https://models.invalid/v1", auth_kind: "bearer", max_concurrent: 1, headers: {},
     api_key_present: true, credential_ref_present: false, options: { api_variant: "responses", context_window: 384_000 },
@@ -391,10 +391,10 @@ test("Forge chat channel exposes window and approval capability without opening 
     await selectDirectoryView(frame, "forge", "model-chat");
     const row = frame.locator("#roleChannelModels .modelRow");
     const window = row.getByRole("textbox", { name: "上下文窗口（token）", exact: true });
-    const structured = row.getByRole("checkbox", { name: /支持结构化输出（代审）/u });
+    const structured = row.getByRole("checkbox", { name: /^支持结构化输出/u });
     assert.equal(await window.inputValue(), "");
     assert.match(await row.locator(".modelWindowHint").textContent(), /384,000 token/u);
-    assert.equal(await structured.isChecked(), false, "model name alone does not admit an approval model");
+    assert.equal(await structured.isChecked(), false, "model name alone does not declare structured output support");
     assert.equal(await frame.locator("#optionsJson").isVisible(), false);
     await window.fill("512000");
     await structured.check();

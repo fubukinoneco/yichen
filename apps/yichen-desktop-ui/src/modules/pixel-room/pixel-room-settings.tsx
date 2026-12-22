@@ -109,7 +109,7 @@ export function PixelRoomSettingsPanel({
       />
       <SettingToggle
         icon={<Play size={16} aria-hidden="true" />}
-        label="播放动作帧"
+        label="播放角色动画"
         checked={settings.animateActors}
         onChange={(animateActors) => update({ ...settings, animateActors })}
       />

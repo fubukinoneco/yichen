@@ -1,6 +1,7 @@
 import type { CharacterDefinition } from "../modules/pixel-room/world-model.js";
 import type { PixelRoomEphemeralAssetLease } from "../modules/pixel-room/runtime-contracts.js";
 import type { WorkspaceCapabilityRuntimePort } from "./remote-capability-runtime.js";
+import type { ServerConversationRuntimePort } from "./server-conversation-runtime.js";
 import type { WorkspaceResourceRuntimePort } from "./workspace-resource-runtime.js";
 import type { ServerPixelRoomMapWritePart as MapWritePart, ServerPixelRoomWorldWriteProgress } from "../../../../.tmp/yichen-contracts/index.js";
 import type { WorkspacePixelRoomMapBinding } from "../../../../.tmp/yichen-contracts/WorkspacePixelRoomMapBinding.js";
@@ -21,6 +22,7 @@ export type ServerPixelRoomRuntimePorts = Readonly<{
   runtimeKey: string;
   capability: Pick<WorkspaceCapabilityRuntimePort, "invoke">;
   resource: WorkspaceResourceRuntimePort;
+  conversationThreads?: ServerConversationRuntimePort["threads"];
   boundMaps?: ServerPixelRoomBoundMapPort;
 }>;
 

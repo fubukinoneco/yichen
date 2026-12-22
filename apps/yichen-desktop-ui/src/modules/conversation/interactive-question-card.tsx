@@ -50,7 +50,7 @@ export function InteractiveQuestionCard({ row, current, answered, answeredByBeic
     <div className="interactive-question__heading">
       <CircleHelp size={15} aria-hidden="true" /><strong id={`${id}-title`}>{heading}</strong>
       {canSelect ? null : <small>{answered
-        ? (answeredByBeichen ? t("北辰代答", "Answered by Beichen") : t("已回答", "Answered"))
+        ? (answeredByBeichen ? t("北辰中枢（AI）代答", "Answered by Beichen") : t("已回答", "Answered"))
         : t("已不再接收回答", "No longer accepting answers")}</small>}
     </div>
     {promptAlreadyVisible ? null : <p className="interactive-question__prompt"><bdi>{prompt}</bdi></p>}

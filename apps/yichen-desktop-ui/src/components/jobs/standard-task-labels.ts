@@ -1,6 +1,6 @@
 const labels: Readonly<Record<string, string>> = {
   created: "已创建", queued: "排队中", running: "运行中", active: "运行中",
-  waiting: "等待中", waiting_for_beichen: "等待北辰", waiting_for_channel: "等待渠道",
+  waiting: "等待中", waiting_for_beichen: "等待北辰中枢（AI）", waiting_for_channel: "等待渠道",
   prepared: "已准备", preflight: "检查中", reading: "读取中", cleaning: "整理中",
   structuring: "构建结构", analyzing: "分析中", validating: "校验中",
   pause_requested: "等待暂停", paused: "已暂停", cancel_requested: "等待取消",

@@ -14,7 +14,7 @@ async function loadSequence() {
   return renderSequenceResources(value.resources, isCurrent, v3View === "sequence-canvas" ? "skills" : "tools");
 }
 
-const SEQUENCE_CATEGORY_LABELS = { tools: "普通工具", mcp: "MCP", skills: "Skill" };
+const SEQUENCE_CATEGORY_LABELS = { tools: "普通工具", mcp: "MCP", skills: "技能（Skill）" };
 
 function sequenceCountTabs(resources, selected = "") {
   return `<div class="sequenceResourceTabs" role="group" aria-label="序轨资源">${Object.entries(SEQUENCE_CATEGORY_LABELS).map(([id, label]) =>
@@ -26,7 +26,7 @@ async function renderSequenceOverview(resources, isCurrent) {
     <section class="standardGuidanceEntries" id="standardGuidanceEntrypoints" aria-label="标准运行指南"></section>
     <section class="settings-group"><header class="settings-group-head"><h3>资源总览</h3></header><div id="sequenceCategories" class="settings-group-body">${sequenceCountTabs(resources)}</div></section>
     <div id="sequenceMonitoring"></div>
-    <section class="settings-group"><header class="settings-group-head"><div><h3>工具提示词</h3><p id="sequencePromptMeta" role="status"></p></div><label class="settings-field"><span>来源</span><select id="sequencePromptSource"><option value="configuration">当前配置</option><option value="latest">最近实际调用</option></select></label></header><div class="settings-group-body"><textarea id="sequencePrompt" class="settingsLargeText" readonly></textarea><div id="sequenceToken" class="summaryGrid"></div></div></section></div>`;
+    <section class="settings-group"><header class="settings-group-head"><div><h3>工具提示词</h3><p id="sequencePromptMeta" role="status"></p></div><label class="settings-field"><span>来源</span><select id="sequencePromptSource"><option value="configuration">按当前设置预览</option><option value="latest">上次实际发送的内容</option></select></label></header><div class="settings-group-body"><textarea id="sequencePrompt" class="settingsLargeText" readonly></textarea><div id="sequenceToken" class="summaryGrid"></div></div></section></div>`;
   void mountStandardGuidanceEntrypoints(byId("standardGuidanceEntrypoints"), undefined, isCurrent);
   if (typeof mountSequenceOverviewAlerts === "function") {
     void mountSequenceOverviewAlerts(byId("sequenceMonitoring"), isCurrent);
@@ -73,7 +73,7 @@ function renderSequenceResources(initial, viewCurrent, category = "tools") {
     if (category !== "skills") {
       details.innerHTML = `<h3>${escapeHtml(row.name)}</h3><div class="sequenceResourceIdentity">${escapeHtml(row.identity.ref_id)}</div><p>${escapeHtml(row.description)}</p>
         ${category === "mcp" && row.workbench_pin ? `<dl class="sequenceResourceIdentity"><dt>版本</dt><dd>${escapeHtml(row.identity.version)}</dd>
-          <dt>工作台依赖指纹</dt><dd><code>${escapeHtml(row.workbench_pin)}</code></dd></dl>` : ""}`;
+          <dt>工作台依赖校验值</dt><dd><code>${escapeHtml(row.workbench_pin)}</code></dd></dl>` : ""}`;
       return;
     }
     details.textContent = "正在读取…";
@@ -83,7 +83,7 @@ function renderSequenceResources(initial, viewCurrent, category = "tools") {
       if (!current() || !sameSequenceIdentity(detail.identity, selected)) return;
       mountSequenceSkillViews(details, detail, current);
     } catch (error) {
-      if (current()) details.textContent = "此 Skill 版本已不可用，请刷新资源列表。";
+      if (current()) details.textContent = "此技能版本当前无法使用，请刷新资源列表。";
     }
   };
   const drawRows = () => {
@@ -105,7 +105,7 @@ function renderSequenceResources(initial, viewCurrent, category = "tools") {
     previous.disabled = offset === 0;
     next.disabled = meta?.next_offset == null;
     pageText.textContent = meta?.total ? `${offset + 1}–${Math.min(offset + meta.limit, meta.total)} / ${meta.total}` : "0";
-    details.textContent = category === "skills" ? "选择一个 Skill" : "选择一项资源";
+    details.textContent = category === "skills" ? "选择一项技能" : "选择一项资源";
     for (const button of tabs.querySelectorAll("[data-category]")) {
       button.onclick = () => {
         const nextCategory = button.dataset.category;
@@ -157,7 +157,7 @@ async function sequencePromptProjection(source = "configuration") {
   if (desktopHostAvailable)
     return beichenSettingsHostRequest("prompt_read", payload);
   if (source !== "configuration")
-    throw new Error("最近实际调用仅可在易辰桌面身份桥中读取");
+    throw new Error("请在已登录的易辰桌面查看上次实际发送的内容");
   return api(
     "/api/hub/prompts?section=tool_navigation&source=configuration&work_mode_id=1",
   );
@@ -316,7 +316,7 @@ async function renderSequenceHome(value, isCurrent = () => true) {
   app.innerHTML = `<div class="pageShell"><header class="settings-page-actions">${refreshToolbarMarkup()}</header>
     <section class="standardGuidanceEntries" id="standardGuidanceEntrypoints" aria-label="标准运行指南"></section>
     <section class="settings-group"><header class="settings-group-head"><div><h3>工具树</h3><p>${packages.length} 个包节点 · ${tools.length} 项工具 · ${protocols.length} 项序轨能力</p></div><label class="settings-field"><span>搜索</span><input id="sequenceSearch" type="search" placeholder="工具、能力或路径"></label></header><div class="settings-group-body"><div id="sequenceToolTree" class="sequenceToolTree"></div><div id="sequenceHomePager"></div></div></section>
-    <section class="settings-group"><header class="settings-group-head"><div><h3>工具提示词</h3><p id="sequencePromptMeta" class="muted"></p></div><label class="settings-field"><span>来源</span><select id="sequencePromptSource"><option value="configuration">当前配置投影</option><option value="latest">最近实际调用</option></select></label></header><div class="settings-group-body"><textarea id="sequencePrompt" class="settingsLargeText" readonly></textarea><div id="sequenceToken" class="summaryGrid"></div></div></section></div>`;
+    <section class="settings-group"><header class="settings-group-head"><div><h3>工具提示词</h3><p id="sequencePromptMeta" class="muted"></p></div><label class="settings-field"><span>来源</span><select id="sequencePromptSource"><option value="configuration">按当前设置预览</option><option value="latest">上次实际发送的内容</option></select></label></header><div class="settings-group-body"><textarea id="sequencePrompt" class="settingsLargeText" readonly></textarea><div id="sequenceToken" class="summaryGrid"></div></div></section></div>`;
   void mountStandardGuidanceEntrypoints(byId("standardGuidanceEntrypoints"), undefined, isCurrent);
   const toolMarkup = (tool) =>
     `<article class="sequenceCapabilityLeaf"><header><strong>${escapeHtml(sequenceToolName(tool))}</strong><span class="statusPill">${escapeHtml(tool.exposure_mode || "未报告")}</span></header><div class="mini">${escapeHtml(tool.llm_name || tool.capability_id)}</div><div class="mini">${escapeHtml((tool.behavior_path || []).join(" / ") || tool.capability_id)}</div><p>${escapeHtml(tool.description || "")}</p><footer><span>${escapeHtml(tool.access_profile || "-")}</span><span>${escapeHtml(tool.side_effect || "-")}</span></footer></article>`;
@@ -401,7 +401,7 @@ async function renderSequenceHome(value, isCurrent = () => true) {
       byId("sequencePrompt").value = String(prompt.content || "");
       byId("sequencePromptMeta").textContent =
         prompt.state === "available"
-          ? `${source === "latest" ? "实际调用" : "配置投影"} · ${prompt.created_at || "未记录"}`
+          ? `${source === "latest" ? "上次实际发送的内容" : "按当前设置预览"} · ${prompt.created_at || "未记录"}`
           : `不可用 · ${prompt.reason_code || "未说明"}`;
       byId("sequenceToken").innerHTML =
         `<div class="summaryItem"><span>片段预估</span><strong>${escapeHtml(prompt.token_estimate ?? 0)}</strong></div><div class="summaryItem"><span>估算口径</span><strong>${escapeHtml(prompt.token_estimate_kind || "未报告")}</strong></div><div class="summaryItem"><span>包含工具 Schema</span><strong>${prompt.includes_tool_schemas ? "是" : "否"}</strong></div>`;
@@ -464,7 +464,7 @@ function renderSequenceDetails(value) {
                 )
                 .join(
                   "",
-                )}</div></section><section class="v3ReadonlyBlock"><strong>通过北辰对话导入</strong><span>将标准包作为对话附件交给北辰。已导入不等于已登记或可执行；登记、运行环境和权限仍需分别确认。</span></section>`;
+                )}</div></section><section class="v3ReadonlyBlock"><strong>通过北辰中枢（AI）对话导入</strong><span>将标准包作为对话附件交给该 AI。导入后不一定能运行，请分别确认是否已登记、运行环境是否就绪、是否已获授权。</span></section>`;
             byId("sequenceExportPackage").onclick = () => exportSequencePackage(entry, byId("sequenceExportPackage"), byId("sequencePackageStatus"));
           }),
       );

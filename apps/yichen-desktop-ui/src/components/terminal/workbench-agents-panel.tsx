@@ -55,7 +55,7 @@ export async function loadWorkbenchTaskPage(
 ): Promise<LlmWorkbenchTaskListResult> {
   const page = await loadPage({ limit: PAGE_SIZE, cursor });
   if (page.next_cursor !== null && page.next_cursor === cursor) {
-    throw new Error("LLM 工作台返回了重复分页游标");
+    throw new Error("对话工作台返回了重复分页游标");
   }
   return page;
 }
@@ -224,7 +224,7 @@ export async function loadWorkbenchTranscriptDelta(
     });
     if (!isCurrent()) break;
     if (page.execution_ref !== executionRef) {
-      throw new Error("LLM 工作台返回了不匹配的任务过程");
+      throw new Error("对话工作台返回了不匹配的任务过程");
     }
     if (page.reset_required) {
       events = [];
@@ -262,7 +262,7 @@ export async function loadWorkbenchTranscriptDelta(
       cursor === requestedCursor ||
       (cursor !== null && visitedCursors.has(cursor))
     ) {
-      throw new Error("LLM 工作台返回了重复过程游标");
+      throw new Error("对话工作台返回了重复过程游标");
     }
     if (cursor !== null) visitedCursors.add(cursor);
   }
@@ -299,7 +299,7 @@ export async function loadWorkbenchTranscriptHistoryPage(
   });
   if (!isCurrent()) return previous;
   if (page.execution_ref !== executionRef) {
-    throw new Error("LLM 工作台返回了不匹配的任务过程");
+    throw new Error("对话工作台返回了不匹配的任务过程");
   }
   if (page.reset_required && requestedCursor !== null) {
     base = EMPTY_WORKBENCH_TRANSCRIPT;
@@ -311,7 +311,7 @@ export async function loadWorkbenchTranscriptHistoryPage(
     });
     if (!isCurrent()) return previous;
     if (page.execution_ref !== executionRef) {
-      throw new Error("LLM 工作台返回了不匹配的任务过程");
+      throw new Error("对话工作台返回了不匹配的任务过程");
     }
   }
   const merged = boundWorkbenchTranscriptEvents(
@@ -328,7 +328,7 @@ export async function loadWorkbenchTranscriptHistoryPage(
     requestedCursor !== null &&
     page.next_cursor === requestedCursor
   ) {
-    throw new Error("LLM 工作台返回了重复过程游标");
+    throw new Error("对话工作台返回了重复过程游标");
   }
   return {
     events: merged.events,
@@ -420,7 +420,7 @@ export function WorkbenchAgentsPanel({ compact = false }: Readonly<{ compact?: b
           }
         } catch (cause) {
           if (isCurrent()) {
-            setError(runtimeErrorText(cause, "读取 LLM 工作台任务失败"));
+            setError(runtimeErrorText(cause, "读取 对话工作台任务失败"));
           }
           shouldContinue = false;
         } finally {
@@ -460,12 +460,12 @@ export function WorkbenchAgentsPanel({ compact = false }: Readonly<{ compact?: b
     );
   }
   return (
-    <section className="workbench-agents" aria-label="LLM 工作台任务">
+    <section className="workbench-agents" aria-label="对话工作台任务">
       <div className="workbench-agents__list">
         <header className="workbench-agents__list-header">
           <Bot size={18} aria-hidden="true" />
           <div>
-            <strong>LLM 工作台智能体</strong>
+            <strong>对话工作台智能体</strong>
             <small>当前身份 · 全部任务来源</small>
           </div>
           {loading ? (
@@ -851,7 +851,7 @@ function TaskDetail({
   return (
     <section
       className="workbench-agents__detail"
-      aria-label="LLM 工作台任务详情"
+      aria-label="对话工作台任务详情"
     >
       <header className="workbench-agents__detail-header">
         <button
@@ -1821,7 +1821,7 @@ function phaseText(task: LlmWorkbenchTaskSummary): string {
   const labels: Record<string, string> = {
     queued: "排队中",
     active: "运行中",
-    waiting_for_beichen: "等待北辰回应",
+    waiting_for_beichen: "等待北辰中枢（AI）回应",
     cancelling: "取消中",
     finalizing: "正在收尾",
     initializing: "初始化",

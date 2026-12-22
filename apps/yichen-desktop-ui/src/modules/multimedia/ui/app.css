@@ -13,6 +13,7 @@
   --mm-green: #35725d;
   --mm-blue: #3b6685;
   --mm-focus: #376d93;
+  --mm-tool-size: var(--ui-tool-size, 28px);
   position: relative;
   width: 100%;
   height: 100%;
@@ -85,7 +86,7 @@
 }
 .mm-app .mm-module-link.is-active { color: var(--mm-accent-hover); background: var(--mm-accent-soft); }
 .mm-app .mm-instance-heading { min-height: 52px; display: flex; align-items: center; gap: 7px; padding-left: 10px; color: var(--mm-muted); font-size: 11px; }
-.mm-app .mm-instance-heading > .mm-icon-button { margin-left: auto; width: 25px; height: 25px; flex-basis: 25px; }
+.mm-app .mm-instance-heading > .mm-icon-button { margin-left: auto; width: var(--mm-tool-size); height: var(--mm-tool-size); flex-basis: var(--mm-tool-size); }
 .mm-app .mm-instance-heading > .mm-icon-button svg { width: 15px; height: 15px; }
 .mm-app .mm-instance-list { min-height: 0; overflow-y: auto; }
 .mm-app .mm-instance-row { display: flex; align-items: center; min-height: 39px; margin-bottom: 4px; border-radius: 5px; }
@@ -96,7 +97,8 @@
 .mm-app .mm-instance-number.is-playing { color: var(--mm-green); }
 .mm-app .mm-instance-number svg { width: 14px; height: 14px; }
 .mm-app .mm-instance-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-.mm-app .mm-instance-row > .mm-icon-button { width: 25px; height: 27px; flex-basis: 25px; }
+.mm-app .mm-instance-row > .mm-icon-button { width: var(--mm-tool-size); height: var(--mm-tool-size); flex-basis: var(--mm-tool-size); }
+.mm-app .mm-instance-row > button:focus-visible { outline-offset: -2px; }
 .mm-app .mm-instance-row > .mm-icon-button svg { width: 13px; height: 13px; }
 .mm-app .mm-module-footer { min-height: 43px; margin-top: auto; padding: 10px 7px; display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--mm-muted); }
 .mm-app .mm-module-footer svg { width: 13px; height: 13px; }
@@ -166,23 +168,23 @@
 .mm-app .mm-stage-loading > svg { animation: mm-spin 1s linear infinite; }
 .mm-app .mm-transport { min-width: 0; display: grid; grid-template-rows: 19px 40px; gap: 5px; padding: 6px 18px 10px; border-top: 1px solid #dedfe1; background: var(--mm-surface); }
 .mm-app .mm-seek-row { min-width: 0; display: flex; align-items: center; gap: 9px; }
-.mm-app .mm-seek-row output { min-width: 33px; color: var(--mm-muted); text-align: center; font-size: 10px; font-variant-numeric: tabular-nums; }
+.mm-app .mm-seek-row output { min-width: 33px; color: var(--mm-muted); text-align: center; font-size: var(--ui-meta-size, 12px); font-variant-numeric: tabular-nums; }
 .mm-app .mm-seek-row input { width: 100%; flex: 1; }
 .mm-app .mm-transport-row { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; }
 .mm-app .mm-playback-status { min-width: 0; color: var(--mm-green); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mm-app .mm-playback-status > strong { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mm-text); font-size: 11px; font-weight: 500; }
 .mm-app .mm-transport-buttons { min-width: 0; display: flex; align-items: center; justify-content: center; gap: 5px; }
-.mm-app .mm-transport-buttons > .mm-icon-button { width: 27px; height: 30px; flex-basis: 27px; }
-.mm-app .mm-transport-buttons > .mm-seek-step { width: 24px; flex-basis: 24px; }
+.mm-app :is(.mm-transport-buttons, .mm-player-utilities) > .mm-icon-button {
+  width: var(--mm-tool-size); height: var(--mm-tool-size); flex-basis: var(--mm-tool-size);
+}
 .mm-app .mm-seek-step > svg { width: 15px; height: 15px; }
 .mm-app .mm-play-button { width: 37px; height: 37px; flex: 0 0 37px; display: grid; place-items: center; padding: 0; border-radius: 50%; color: #fff; background: var(--mm-accent); }
 .mm-app .mm-play-button:hover { background: var(--mm-accent-hover); }
 .mm-app .mm-play-button > svg { width: 17px; height: 17px; fill: currentColor; }
 .mm-app .mm-player-utilities { min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
-.mm-app .mm-player-utilities > .mm-icon-button { width: 27px; height: 29px; flex-basis: 27px; }
 .mm-app .mm-player-utilities > .mm-icon-button > svg { width: 16px; height: 16px; }
 .mm-app .mm-player-utilities > input { width: 50px; flex: 0 1 50px; }
-.mm-app .mm-player-utilities > select { width: 52px; height: 28px; padding: 2px; border-color: transparent; }
+.mm-app .mm-player-utilities > select { width: 52px; height: var(--mm-tool-size); padding: 2px; border-color: transparent; }
 .mm-app .mm-divider { width: 1px; height: 15px; background: var(--mm-line); margin: 0 3px; flex-shrink: 0; }
 .mm-app .mm-lower-panel { min-width: 0; min-height: 0; display: grid; grid-template-rows: 43px minmax(0, 1fr); border-top: 1px solid var(--mm-line); }
 .mm-app .mm-tabs { min-width: 0; display: flex; align-items: stretch; gap: 25px; padding: 0 22px; border-bottom: 1px solid var(--mm-line); }
@@ -391,9 +393,8 @@
   .mm-app .mm-module-link > span, .mm-app .mm-instance-heading > span, .mm-app .mm-instance-name, .mm-app .mm-module-footer > span { display: none; }
   .mm-app .mm-instance-heading { justify-content: center; padding: 0; min-height: 46px; }
   .mm-app .mm-instance-heading > .mm-icon-button { margin: 0; }
-  .mm-app .mm-instance-row { flex-direction: column; gap: 0; min-height: 52px; }
+  .mm-app .mm-instance-row { flex-direction: column; gap: 0; min-height: calc(2 * var(--mm-tool-size)); }
   .mm-app .mm-instance-select { width: 100%; justify-content: center; padding: 5px 0 0; }
-  .mm-app .mm-instance-row > .mm-icon-button { width: 26px; height: 21px; flex-basis: 21px; }
   .mm-app .mm-module-footer { justify-content: center; padding-inline: 0; }
   .mm-app .mm-workspace-body { grid-template-columns: 55px minmax(0, 1fr); }
   .mm-app .mm-resource-navigation { gap: 7px; padding: 13px 6px 0; }
@@ -403,7 +404,6 @@
   .mm-app .mm-mode-controls > button { padding-inline: 7px; }
   .mm-app .mm-transport { padding-inline: 11px; }
   .mm-app .mm-transport-buttons { gap: 1px; }
-  .mm-app .mm-player-utilities > .mm-icon-button { width: 25px; flex-basis: 25px; }
   .mm-app .mm-divider { margin-inline: 1px; }
   .mm-app .mm-tabs, .mm-app .mm-control-content { padding-inline: 17px; }
   .mm-app .mm-current-resource { padding-inline: 17px; }
@@ -433,16 +433,11 @@
   .mm-app .mm-view-left { grid-template-rows: minmax(0, 1fr) 118px; }
   .mm-app .mm-transport { grid-template-rows: 19px minmax(0, 1fr); gap: 4px; padding: 5px 8px 7px; }
   .mm-app .mm-seek-row { gap: 5px; }
-  .mm-app .mm-seek-row output { min-width: 28px; font-size: 9px; }
   .mm-app .mm-transport-row { display: flex; flex-direction: column; justify-content: center; gap: 4px; }
   .mm-app .mm-transport-buttons { justify-content: center; gap: 5px; }
-  .mm-app .mm-transport-buttons > .mm-icon-button { width: 25px; height: 29px; flex-basis: 25px; }
-  .mm-app .mm-transport-buttons > .mm-seek-step { width: 22px; flex-basis: 22px; }
-  .mm-app .mm-play-button { width: 34px; height: 34px; flex-basis: 34px; }
-  .mm-app .mm-player-utilities { justify-content: center; gap: 2px; }
-  .mm-app .mm-player-utilities > .mm-icon-button { width: 24px; height: 25px; flex-basis: 24px; }
+  .mm-app .mm-player-utilities { max-width: 100%; justify-content: center; gap: 2px; }
   .mm-app .mm-player-utilities > input { width: 37px; flex-basis: 37px; }
-  .mm-app .mm-player-utilities > select { width: 45px; height: 25px; font-size: 10px; }
+  .mm-app .mm-player-utilities > select { width: 45px; flex: 0 0 45px; }
   .mm-app .mm-lower-panel { grid-template-rows: 39px minmax(0, 1fr); }
   .mm-app .mm-tabs { gap: 13px; padding-inline: 11px; }
   .mm-app .mm-tabs > button { gap: 4px; font-size: 10px; }

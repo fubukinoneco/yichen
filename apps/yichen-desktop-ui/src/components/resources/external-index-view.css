@@ -91,6 +91,15 @@
   overflow-wrap: anywhere;
 }
 
+.external-index__module-error > svg,
+.external-index__rebuild {
+  flex: none;
+}
+
+.external-index__module-error > span {
+  min-width: 0;
+}
+
 .external-index__body {
   flex: 1;
   min-width: 0;
@@ -698,8 +707,8 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 7px 12px;
-  padding: 3px 0;
+  gap: 6px 10px;
+  padding: 2px 0;
 }
 
 .external-all__search {
@@ -710,19 +719,23 @@
 }
 
 .external-all__search input {
+  box-sizing: border-box;
   flex: 1 1 auto;
   width: 100%;
+  height: var(--ui-field-height);
   border-inline-end: 0;
   border-radius: 4px 0 0 4px;
+  font-size: var(--ui-body-size);
 }
 
 .external-all__search button,
 .external-all__select-actions button:first-child {
-  flex: 0 0 30px;
+  flex: 0 0 var(--ui-field-height);
   padding-inline: 0;
 }
 
 .external-all__search button {
+  min-height: var(--ui-field-height);
   border-radius: 0;
 }
 
@@ -732,12 +745,13 @@
 }
 
 .external-all__table-wrap {
+  container: external-all-table / inline-size;
   min-height: 0;
   flex: none;
   min-width: 0;
   overflow-x: auto;
   border: 1px solid var(--color-border-subtle);
-  border-radius: 6px;
+  border-radius: var(--ui-panel-radius);
   background: var(--color-surface-raised);
 }
 
@@ -754,8 +768,9 @@
   justify-content: space-between;
   gap: 6px 10px;
   padding: 6px 0;
-  color: var(--color-text-muted);
-  font-size: 12px;
+  color: var(--color-text-secondary);
+  font-size: var(--ui-meta-size);
+  font-variant-numeric: tabular-nums;
 }
 
 .external-page-controls > div {
@@ -765,9 +780,9 @@
 }
 
 .external-page-controls button {
-  min-height: 26px;
+  min-height: var(--ui-tool-size);
   padding: 0 9px;
-  font-size: 12px;
+  font-size: var(--ui-label-size);
 }
 
 .external-all__table {
@@ -780,12 +795,11 @@
 .external-all__table th,
 .external-all__table td {
   box-sizing: border-box;
-  padding: 8px 10px;
+  padding: 5px 8px;
   border-block-end: 1px solid var(--color-border-subtle);
   border-inline-end: 1px solid color-mix(in srgb, var(--color-border-subtle) 63%, transparent);
   text-align: left;
   vertical-align: middle;
-  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
@@ -802,24 +816,22 @@
 }
 
 .external-all__table tbody tr:hover:not(.external-all__items-row) > * {
-  background: var(--color-surface-content);
+  background: var(--color-surface-panel);
 }
 
-.external-all__table tbody tr.is-targeted > * {
-  background: color-mix(
-    in srgb,
-    var(--color-accent-fill) 11%,
-    var(--color-surface-panel)
-  );
+.external-all__table tbody tr:is(.is-targeted, :has(.external-all__selection input:checked)) > * {
+  background: var(--color-surface-selected);
 }
 
 .external-all__table strong {
-  color: var(--color-text-primary);
-  font-size: 13px;
+  color: var(--color-text-strong);
+  font-size: var(--ui-body-size);
+  font-weight: 600;
 }
 
 .external-all__table small {
   color: var(--color-text-muted);
+  font-size: var(--ui-meta-size);
   font-weight: 400;
 }
 
@@ -849,14 +861,14 @@
 .external-all__identity {
   display: grid;
   gap: 2px;
-  min-width: 114px;
-  max-width: 180px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .external-all__identity code,
 .external-all__identity > small {
   overflow: hidden;
-  font-size: 11px;
+  font-size: var(--ui-meta-size);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -871,9 +883,10 @@
 }
 
 .external-all__updated {
+  padding-inline: 5px;
   color: var(--color-text-secondary);
+  font-size: var(--ui-meta-size);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .external-all__fields {
@@ -903,13 +916,13 @@
 }
 
 .external-all__status {
-  display: inline-flex;
-  padding: 2px 6px;
+  display: inline-block;
+  max-width: 100%;
+  padding: 2px 4px;
   border-radius: 4px;
   background: var(--color-surface-panel);
   color: var(--color-text-secondary);
-  font-size: 11px;
-  white-space: nowrap;
+  font-size: var(--ui-meta-size);
 }
 
 .external-all__status--active {
@@ -936,13 +949,27 @@
   white-space: nowrap;
 }
 
+.external-all__table td:has(> .external-all__actions) {
+  padding-inline: 6px;
+}
+
+.external-all__table td:last-child:not([colspan]) {
+  padding-inline: 4px;
+  text-align: center;
+}
+
 .external-all__actions button,
-.external-all__actions a {
+.external-all__actions a,
+.external-all__table td:last-child > button {
   display: inline-flex;
-  min-width: 28px;
-  min-height: 28px;
+  box-sizing: border-box;
+  width: var(--ui-tool-size);
+  height: var(--ui-tool-size);
+  min-height: var(--ui-tool-size);
+  flex: 0 0 var(--ui-tool-size);
   align-items: center;
   justify-content: center;
+  padding: 0;
   border: 1px solid var(--color-border-control);
   border-radius: 4px;
   background: var(--color-surface-control);
@@ -952,6 +979,19 @@
 .external-all__actions a {
   color: var(--color-accent-text);
   text-decoration: none;
+}
+
+.external-all__toolbar button:hover:enabled,
+.external-page-controls button:hover:enabled,
+.external-all__table :is(button:enabled, a):hover {
+  background: var(--color-surface-control-hover);
+}
+
+.external-all__toolbar :is(input, button):focus-visible,
+.external-page-controls button:focus-visible,
+.external-all__table :is(button, a):focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: -2px;
 }
 
 .external-all__empty {
@@ -1160,14 +1200,14 @@
 
 .external-all__select-actions button {
   display: inline-flex;
-  min-height: 28px;
+  min-height: var(--ui-field-height);
   align-items: center;
   padding: 4px 10px;
   border: 1px solid var(--color-border-control);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   background: var(--color-surface-control);
   color: var(--color-text-primary);
-  font-size: 12px;
+  font-size: var(--ui-label-size);
   cursor: pointer;
 }
 
@@ -1224,6 +1264,44 @@
 
 .external-all__expand .is-expanded {
   transform: rotate(90deg);
+}
+
+@container external-all-table (max-width: 60rem) {
+  .external-all__table tbody th.external-all__resource-name {
+    padding-inline: 4px;
+  }
+
+  .external-all__name-cell {
+    display: grid;
+    grid-template-columns: var(--ui-tool-size) minmax(0, 1fr);
+    align-items: start;
+    gap: 2px 4px;
+  }
+
+  .external-all__name-cell:has(.external-all__expand-placeholder) {
+    grid-template-columns: 24px minmax(0, 1fr);
+  }
+
+  .external-all__name-cell:has(.external-all__expand-placeholder) .external-all__cover {
+    width: 24px;
+    height: 24px;
+  }
+
+  .external-all__expand-placeholder {
+    display: none;
+  }
+
+  .external-all__name-main {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+
+  .external-all__name-main small {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
 }
 
 .external-all__items-row td {

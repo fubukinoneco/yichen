@@ -4,6 +4,7 @@ import { cloneNativeOfficeDocument, encodeNativeOfficeDocument, type NativeOffic
   type OfficeOwnerPort, type OfficeSaveRequest, type OfficeSaveResult, type OfficeOperationResult, type OfficeConversionLoss } from "../../tools/office/index.js";
 import type { OfficeByteFingerprint } from "../../tools/office/writeback/index.js";
 import type { NotebookSourceWriter } from "../../platform/notebook-runtime.js";
+import { SourceSaveNotAppliedError } from "../../tools/document-capabilities/source-save-outcome.js";
 import { sameOfficeDocument } from "./office-record.js";
 
 export type NotebookOfficeSourceFormat = "native_office" | "xlsx" | "pptx";
@@ -132,7 +133,14 @@ export class NotebookOfficeSource {
       const result = await this.input.writer.write(pending.bytes, pending.baselineId, { operationId: request.operationId });
       this.baselineId = result.baselineId; pending.completedRevision = result.baselineId;
       return { status: "saved", operationId: request.operationId, revision: result.baselineId };
-    } catch (error) { this.markFailure(error); throw error; }
+    } catch (error) {
+      if (error instanceof SourceSaveNotAppliedError) {
+        this.pending = null;
+        this.markFailure(error);
+        return { status: "rejected", operationId: request.operationId, code: error.code };
+      }
+      this.markFailure(error); throw error;
+    }
   }
 
   private async query(operationId: string): Promise<OfficeOperationResult> {
@@ -146,8 +154,10 @@ export class NotebookOfficeSource {
       }
       if (receipt.state === "staging") return { status: "staging", operationId };
       if ((receipt.state === "failed" || receipt.state === "cancelled") && !receipt.recovery_required) {
-        this.markFailure(new Error(`notebook.source_${receipt.failure ?? receipt.state}`));
-        return { status: "conflict", operationId, actualRevision: null };
+        this.pending = null;
+        const code = receipt.failure === "source_changed" ? "notebook.source_changed" : `notebook.source_${receipt.failure ?? receipt.state}`;
+        this.markFailure(new Error(code));
+        return { status: "rejected", operationId, code };
       }
       return { status: "unknown", operationId };
     } catch (error) {

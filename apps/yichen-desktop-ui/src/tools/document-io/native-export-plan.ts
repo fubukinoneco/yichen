@@ -1,4 +1,4 @@
-import type { ElementData, FlowData, NotebookDocument } from "../document-core/contracts.js";
+import type { ElementData, NotebookDocument } from "../document-core/contracts.js";
 import { controlElements, elementText } from "../document-core/objects.js";
 import { surfaceOf } from "../document-core/leaf-annotations.js";
 import { validateDocument } from "../document-core/document-model.js";

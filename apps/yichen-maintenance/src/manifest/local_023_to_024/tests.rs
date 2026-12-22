@@ -8,7 +8,7 @@ const POSTGRES_EVIDENCE: [&str; 2] = [
     "postgres:workspace/yichen.xingshi.formal",
 ];
 
-fn current_support() -> MaintenanceSupport {
+pub(in crate::manifest) fn current_support() -> MaintenanceSupport {
     MaintenanceSupport {
         schema_version: 3,
         postgres_major_version: 17,
@@ -44,7 +44,7 @@ fn module_row<'a>(support: &'a mut MaintenanceSupport, name: &str) -> &'a mut Va
         .unwrap()
 }
 
-fn seal(mut release: PortableRelease) -> PortableRelease {
+pub(in crate::manifest) fn seal(mut release: PortableRelease) -> PortableRelease {
     release.build_id = None;
     release.build_id = Some(format!(
         "{:x}",
@@ -53,7 +53,7 @@ fn seal(mut release: PortableRelease) -> PortableRelease {
     PortableRelease::decode_manifest(&serde_json::to_vec(&release).unwrap()).unwrap()
 }
 
-fn package(version: &str, support: &MaintenanceSupport, sources: &[&str]) -> PortableRelease {
+pub(in crate::manifest) fn package(version: &str, support: &MaintenanceSupport, sources: &[&str]) -> PortableRelease {
     let paths = STARTUP_MEMBERS
         .into_iter()
         .chain(crate::activation::REQUIRED_ROOT_SCRIPTS)
@@ -226,13 +226,16 @@ fn review_requires_both_exact_database_advances_and_complete_evidence() {
 }
 
 #[test]
-#[ignore = "reads only the retained exact W23T03 program manifest, never Data"]
+#[ignore = "reads only the retained exact W23T03 and Q1 program manifests, never Data"]
 fn retained_w23t03_bytes_bind_readback_and_the_reviewed_setup_edge() {
     let root =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build/yichen-0.2.3-w23t03/program");
     let previous = PortableRelease::read(&root).unwrap();
     let old = previous.maintenance.as_ref().unwrap();
-    let new = current_support();
+    let candidate = PortableRelease::read(&Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../build/q1/build/p")).unwrap();
+    let new = candidate.maintenance.as_ref().unwrap().clone();
+    assert_eq!(candidate.manifest_sha256(), Some("97dfb1ef3929691d07a667fdd805b0dbdd4d805f43a3d8e1c7d7b3d0dcf0032c"));
     assert!(validate_archived_source(&previous, old).unwrap());
     previous.validate_previous_package().unwrap();
     assert!(
@@ -240,25 +243,23 @@ fn retained_w23t03_bytes_bind_readback_and_the_reviewed_setup_edge() {
         "readability is not new-install admission of the old tree"
     );
 
-    let candidate = package(TARGET_VERSION, &new, &[SOURCE_BUILD]);
-    let review = Review::parse(&fixture_review(old, &new).to_string()).unwrap();
+    let review = Review::bundled().unwrap();
+    candidate.validate_previous_package().unwrap();
+    assert!(only_reviewed_database_advances(old, &new));
+    assert!(review.admits(old, &new));
+    assert!(!review.admits(old, &current_support()));
+    // The archived Setup was approved for its own reader, not this new catalog.
     assert_eq!(
-        classify_review(&candidate, &previous, &review),
-        Ok(ProgramOnlyTransition::ReviewedLocal023To024)
+        classify_review(&candidate, &previous, review),
+        Err(UNAPPROVED.into())
     );
     assert_eq!(
         candidate.classify_program_only_transition(&previous),
         Err(VERIFIED_SETUP_REQUIRED.into())
     );
-    let bundled = Review::bundled().unwrap();
-    let expected = if bundled.target_support_sha256.is_some() {
-        Ok(ProgramOnlyTransition::ReviewedLocal023To024)
-    } else {
-        Err(UNAPPROVED.into())
-    };
     assert_eq!(
         classify_verified_setup_transition(&candidate, &previous),
-        expected
+        Err(UNAPPROVED.into())
     );
 
     let mut changed_bytes = serde_json::to_vec(&previous).unwrap();
@@ -268,7 +269,7 @@ fn retained_w23t03_bytes_bind_readback_and_the_reviewed_setup_edge() {
     assert_ne!(changed.manifest_sha256(), previous.manifest_sha256());
     assert!(changed.validate_previous_package().is_err());
     assert_eq!(
-        classify_review(&candidate, &changed, &review),
+        classify_review(&candidate, &changed, review),
         Err(UNAPPROVED.into())
     );
 
@@ -278,7 +279,7 @@ fn retained_w23t03_bytes_bind_readback_and_the_reviewed_setup_edge() {
         package(TARGET_VERSION, &new, &[SOURCE_BUILD, &"d".repeat(64)]),
     ] {
         assert_eq!(
-            classify_review(&invalid, &previous, &review),
+            classify_review(&invalid, &previous, review),
             Err(UNAPPROVED.into())
         );
     }
@@ -287,10 +288,10 @@ fn retained_w23t03_bytes_bind_readback_and_the_reviewed_setup_edge() {
         .program_files
         .retain(|row| row.path != crate::builtin_models::CATALOG);
     assert_eq!(
-        classify_review(&seal(no_detached_catalog), &previous, &review),
+        classify_review(&seal(no_detached_catalog), &previous, review),
         Err(UNAPPROVED.into())
     );
-    let mut baseline = candidate;
+    let mut baseline = package(TARGET_VERSION, &current_support(), &[SOURCE_BUILD]);
     baseline.release_role = Some("baseline".into());
     baseline
         .activation
@@ -301,7 +302,7 @@ fn retained_w23t03_bytes_bind_readback_and_the_reviewed_setup_edge() {
     let baseline = seal(baseline);
     baseline.validate_update_package().unwrap();
     assert_eq!(
-        classify_review(&baseline, &previous, &review),
+        classify_review(&baseline, &previous, review),
         Err(UNAPPROVED.into())
     );
 }

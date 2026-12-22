@@ -3,6 +3,7 @@ use tauri_plugin_dialog::DialogExt;
 use yichen_identity::SecretInput;
 use yichen_contracts::RemoteRegistrationSecret;
 use yichen_interconnect::client::ClientError;
+use std::time::{Duration, Instant};
 
 use crate::{ClientSnapshot, ConversationMutation, ConversationRead, ForumMutation, ForumRead,
     LocalFilesRead, LocalFilesResult, PixelRoomMutation, PixelRoomRead, RemoteClient, SourceSelection};
@@ -10,6 +11,7 @@ use super::{ShellState, check_window};
 
 pub(super) fn public_error(error: ClientError) -> String {
     // Raw remote messages/data never enter shell errors or manual diagnostics.
+    if crate::connection::is_local_tls_timeout(&error) { return "client.offline".into(); }
     if matches!(&error, ClientError::Remote(failure) if failure.code == "remote.idempotency_conflict"
         && failure.retryability == yichen_contracts::Retryability::Never) {
         return "remote.idempotency_conflict".into();
@@ -74,10 +76,33 @@ pub(super) async fn blocking<T: Send + 'static>(client: RemoteClient,
 }
 
 async fn changing<T: Send + 'static>(app: tauri::AppHandle, client: RemoteClient,
-    call: impl FnOnce(RemoteClient) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    call: impl for<'a> FnOnce(RemoteClient, crate::state::BeforeScopeChange<'a>) -> Result<T, String> + Send + 'static) -> Result<T, String> {
     let components = app.state::<ShellState>().components.clone();
+    let transition_app = app.clone();
     let (result, retired) = blocking(client, move |client| {
-        let result = call(client.clone());
+        let _gate = components.enter_retirement().map_err(str::to_owned)?;
+        let before = |epoch: &str, scope: Option<&crate::state::Scope>| {
+            let settle = || -> Result<(), ClientError> {
+                let ids = components.retire_matching(epoch, scope)?;
+                if ids.is_empty() { return Ok(()); }
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+                let cleanup_app = transition_app.clone();
+                let dropped_ids = ids.clone();
+                transition_app.run_on_main_thread(move || {
+                    let dropped = super::component_view::drop_retired_on_ui(&cleanup_app, dropped_ids).is_ok();
+                    let _ = sender.try_send(dropped);
+                }).map_err(|_| "component.view_cleanup_pending")?;
+                if receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) != Ok(true) {
+                    return Err("component.view_cleanup_pending".into());
+                }
+                components.close_retired_until(&ids, Some(deadline))
+            };
+            if let Err(error) = settle() {
+                client.core.diagnostics.record(crate::FeedbackStage::Component, Err(error.code()), 0);
+            }
+        };
+        let result = call(client.clone(), &before);
         // Some failures follow a committed native revocation. Check facts, not
         // the frontend outcome, and never revive an old port after A-B-A.
         let retired = components.retire_stale();
@@ -130,10 +155,10 @@ pub(super) async fn client_identity_import(window: WebviewWindow, state: State<'
     check_window(&window)?;
     let app = window.app_handle().clone();
     let secret = SecretInput::from_utf8(passphrase).map_err(|_| "client.secret_invalid")?;
-    changing(app.clone(), state.client.clone(), move |client| {
+    changing(app.clone(), state.client.clone(), move |client, before| {
         let selected = app.dialog().file().add_filter("易辰身份凭证", &["yid"]).blocking_pick_file().ok_or("client.cancelled")?
             .into_path().map_err(|_| "client.selection_invalid")?;
-        client.import_identity(&scope_epoch, &selected, &account_name, secret, &device_name).map_err(str::to_owned)
+        client.import_identity_before(&scope_epoch, &selected, &account_name, secret, &device_name, before).map_err(str::to_owned)
     }).await
 }
 
@@ -142,15 +167,15 @@ pub(super) async fn client_identity_unlock(window: WebviewWindow, state: State<'
     scope_epoch: String, person_id: String, passphrase: String) -> Result<(), String> {
     check_window(&window)?;
     let secret = SecretInput::from_utf8(passphrase).map_err(|_| "client.secret_invalid")?;
-    changing(window.app_handle().clone(), state.client.clone(), move |client|
-        client.unlock_identity(&scope_epoch, &person_id, secret).map_err(str::to_owned)).await
+    changing(window.app_handle().clone(), state.client.clone(), move |client, before|
+        client.unlock_identity_before(&scope_epoch, &person_id, secret, before).map_err(str::to_owned)).await
 }
 
 #[tauri::command]
 pub(super) async fn client_identity_lock(window: WebviewWindow, state: State<'_, ShellState>, scope_epoch: String) -> Result<(), String> {
     check_window(&window)?;
-    changing(window.app_handle().clone(), state.client.clone(), move |client|
-        client.lock_identity(&scope_epoch).map_err(str::to_owned)).await
+    changing(window.app_handle().clone(), state.client.clone(), move |client, before|
+        client.lock_identity_before(&scope_epoch, before).map_err(str::to_owned)).await
 }
 
 #[tauri::command]
@@ -162,14 +187,14 @@ pub(super) async fn client_source_add(window: WebviewWindow, state: State<'_, Sh
 #[tauri::command]
 pub(super) async fn client_source_connect(window: WebviewWindow, state: State<'_, ShellState>, selection: SourceSelection) -> Result<(), String> {
     check_window(&window)?;
-    changing(window.app_handle().clone(), state.client.clone(), move |client|
-        client.connect(&selection).map_err(public_error)).await
+    changing(window.app_handle().clone(), state.client.clone(), move |client, before|
+        client.connect_before(&selection, before).map_err(public_error)).await
 }
 
 #[tauri::command]
 pub(super) async fn client_source_page_refresh(window: WebviewWindow, state: State<'_, ShellState>, selection: SourceSelection) -> Result<(), String> {
     check_window(&window)?;
-    changing(window.app_handle().clone(), state.client.clone(), move |client|
+    changing(window.app_handle().clone(), state.client.clone(), move |client, _|
         client.refresh_workspace_page(&selection).map_err(public_error)).await
 }
 
@@ -178,29 +203,29 @@ pub(super) async fn client_source_login(window: WebviewWindow, state: State<'_, 
     account_name: String, password: String) -> Result<(), String> {
     check_window(&window)?;
     let secret = RemoteRegistrationSecret::new(password).map_err(|_| "client.secret_invalid")?;
-    changing(window.app_handle().clone(), state.client.clone(), move |client|
-        client.login(&selection, account_name, secret).map_err(public_error)).await
+    changing(window.app_handle().clone(), state.client.clone(), move |client, before|
+        client.login_before(&selection, account_name, secret, before).map_err(public_error)).await
 }
 
 #[tauri::command]
 pub(super) async fn client_source_disconnect(window: WebviewWindow, state: State<'_, ShellState>, selection: SourceSelection) -> Result<(), String> {
     check_window(&window)?;
-    changing(window.app_handle().clone(), state.client.clone(), move |client|
-        client.disconnect(&selection).map_err(str::to_owned)).await
+    changing(window.app_handle().clone(), state.client.clone(), move |client, before|
+        client.disconnect_before(&selection, before).map_err(str::to_owned)).await
 }
 
 #[tauri::command]
 pub(super) async fn client_source_forget(window: WebviewWindow, state: State<'_, ShellState>, selection: SourceSelection) -> Result<(), String> {
     check_window(&window)?;
-    changing(window.app_handle().clone(), state.client.clone(), move |client|
-        client.forget(&selection).map_err(str::to_owned)).await
+    changing(window.app_handle().clone(), state.client.clone(), move |client, before|
+        client.forget_before(&selection, before).map_err(str::to_owned)).await
 }
 
 #[tauri::command]
 pub(super) async fn client_account_logout(window: WebviewWindow, state: State<'_, ShellState>, selection: SourceSelection) -> Result<(), String> {
     check_window(&window)?;
-    changing(window.app_handle().clone(), state.client.clone(), move |client|
-        client.logout_account(&selection).map_err(public_error)).await
+    changing(window.app_handle().clone(), state.client.clone(), move |client, before|
+        client.logout_account_before(&selection, before).map_err(public_error)).await
 }
 
 #[tauri::command]

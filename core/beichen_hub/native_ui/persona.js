@@ -1,6 +1,6 @@
 async function preparePersonaAvatar(file, options = {}) {
   const result = await globalThis.YichenAvatarCrop.open(file, {
-    ...options, title: "裁剪北辰头像", encode: true,
+    ...options, title: "裁剪北辰中枢（AI）的头像", encode: true,
     icon: (name, button) => {
       if (typeof memeIcon === "function" && name !== "minus")
         button.innerHTML = memeIcon({ plus: "plus", reset: "undo", close: "close" }[name]);
@@ -68,8 +68,8 @@ function bindXingshiMigrationSettings(host, isCurrent) {
     catch (_) { /* The native owner, not this pointer, owns effects. */ }
   };
   ui.rebind = () => { if (isCurrent() && find("Settings")?.isConnected) bindXingshiMigrationSettings(host, isCurrent); };
-  const label = value => ({ awaiting_confirmation: "等待本机确认", applying: "原 owner 正在处理", completed: "原回执已确认",
-    unknown: "效果待查，不会自动重做", rejected: "未执行，候选已拒绝", expired: "确认已过期", source_closed: "原本已关闭",
+  const label = value => ({ awaiting_confirmation: "等待本机确认", applying: "原工作区正在处理", completed: "已核对原执行结果",
+    unknown: "还不能确认结果，不会自动重做", rejected: "未执行，修补方案已被拒绝", expired: "确认已过期", source_closed: "参考备份已关闭",
     row_error: "此行未恢复，需核对依赖", rebuild_required: "派生数据需原 owner 重建" }[value] || value || "");
   const checkedProposal = value => value?.status === "completed" && !value.receipt
     ? { ...value, status: "unknown", error_code: "xingshi.repair.receipt_unavailable" } : value;
@@ -99,7 +99,7 @@ function bindXingshiMigrationSettings(host, isCurrent) {
     if (!live() || ui.busy || !available) return;
     ui.busy = true; ui.submitting = submitting; ui.message = message; render();
     try { await work(); }
-    catch (error) { if (live()) ui.message = "操作未确认成功 · " + String(error.message || error).slice(0, 180); }
+    catch (error) { if (live()) ui.message = "还不能确认操作结果 · " + String(error.message || error).slice(0, 180); }
     finally { ui.busy = false; ui.submitting = false; persist(); render(); }
   };
   const choices = (select, values, key, caption) => {
@@ -118,7 +118,7 @@ function bindXingshiMigrationSettings(host, isCurrent) {
     choices(find("ProposalSelect"), proposals.proposals || [], "proposal_id",
       value => value.proposal_id.slice(0, 18) + " · " + label(value.status));
     if (ui.operation) ui.status = await xingshiFormalHostRequest("migration_status", { operation_id: ui.operation });
-    ui.message = references.references?.length ? "参考原本已解密，未修改当前记忆。" : "";
+    ui.message = references.references?.length ? "参考备份已解密，未修改当前记忆。" : "";
   };
   const review = async () => {
     const id = find("ProposalSelect").value;
@@ -128,20 +128,20 @@ function bindXingshiMigrationSettings(host, isCurrent) {
   };
   find("Reference").onchange = render;
   find("ProposalSelect").onchange = render;
-  find("Import").onclick = () => perform("正在选择并解密参考原本...", async () => {
+  find("Import").onclick = () => perform("正在选择并解密参考备份…", async () => {
     const result = await xingshiFormalHostRequest("backup_reference_open", {});
     await refresh();
-    if (live()) { find("Reference").value = result.reference.reference_id; ui.message = "参考原本已打开，未导入或替换当前数据。"; }
+    if (live()) { find("Reference").value = result.reference.reference_id; ui.message = "参考备份已打开，未导入或替换当前数据。"; }
   }, true);
-  find("Close").onclick = () => perform("正在关闭参考原本...", async () => {
+  find("Close").onclick = () => perform("正在关闭参考备份…", async () => {
     const result = await xingshiFormalHostRequest("backup_reference", { action: "close", reference_id: find("Reference").value });
     await refresh(); ui.proposal = null;
-    ui.message = result.cleanup_complete === true ? "参考原本已关闭；依赖它的未确认提案已失效。" : "读取权已关闭，原本明文收尾尚未确认。";
+    ui.message = result.cleanup_complete === true ? "参考备份已关闭，依赖它的未确认提案已失效。" : "参考备份已关闭，但还不能确认解密后的临时文件是否已清理。";
   }, true);
   find("Refresh").onclick = () => perform("正在读取原生状态...", refresh);
-  find("Review").onclick = () => perform("正在读取冻结提案...", review);
+  find("Review").onclick = () => perform("正在读取修补内容…", review);
   find("ScopeConfirmed").onchange = render;
-  find("Confirm").onclick = () => perform("正在核对冻结候选...", async () => {
+  find("Confirm").onclick = () => perform("正在核对已审阅的修补方案…", async () => {
     const proposal = ui.proposal;
     if (proposal?.status !== "awaiting_confirmation" || !find("ScopeConfirmed").checked) return;
     let password = "", actor_person_id;
@@ -153,7 +153,7 @@ function bindXingshiMigrationSettings(host, isCurrent) {
         const authorization = await requestProtectedSave("确认正式记忆修补", {
           initialReason: frozen.reason, includeActor: true, initialActorPersonId: frozen.actor_person_id,
           confirmLabel: frozen.action === "tombstone" ? "确认作废" : "确认修补",
-          warning: "仅执行已核对的冻结候选；当前版本变化时拒绝，不会采用最新版本重新批准。",
+          warning: "只执行你刚核对的修补方案。如果原始数据的版本已变化，本次操作会停止，需重新核对；不会自动按新版本批准。",
           signal: ui.authorizationAbort.signal,
         });
         if (authorization.reason !== frozen.reason) throw new Error("理由已变化，请提交新候选后重新核对。");
@@ -180,7 +180,7 @@ function bindXingshiMigrationSettings(host, isCurrent) {
     ui.message = result.saved === true ? "已另存 · " + result.display_name : result.cancelled ? "已取消另存。" : "另存结果待查。";
   }, true);
   render();
-  if (available) void perform("正在读取参考原本与提案...", refresh);
+  if (available) void perform("正在读取参考备份与提案…", refresh);
 }
 async function loadHub(host = app, isCurrent = () => true) {
   const viewScope = typeof captureSettingsView === "function" ? captureSettingsView() : { isCurrent: () => true, onCleanup: () => {}, onBeforeLeave: () => {} };
@@ -219,7 +219,7 @@ async function loadHub(host = app, isCurrent = () => true) {
     <section id="personaCoreAdmin" class="settings-group personaCoreAdmin" aria-labelledby="personaCoreAdminTitle"></section>
     <section id="personaPromptDisplay" class="settings-group personaPromptDisplay">
       <header><h3>人格提示词展示</h3><button id="refreshPersonaPrompt" class="secondary" type="button" title="刷新提示词" aria-label="刷新提示词">&#8635;</button></header>
-      <div class="settings-field-grid"><label class="settings-field"><span>来源</span><select id="promptSource"><option value="configuration">当前配置投影</option><option value="latest">最近实际调用</option></select></label>
+      <div class="settings-field-grid"><label class="settings-field"><span>来源</span><select id="promptSource"><option value="configuration">按当前设置预览</option><option value="latest">上次实际发送的内容</option></select></label>
       <label class="settings-field"><span>工作状态</span><select id="promptWorkMode"></select></label></div>
       <p id="promptMetadata" class="muted" role="status"></p>
       <textarea id="personaPromptContent" aria-label="人格提示词展示" class="settingsLargeText" readonly></textarea>
@@ -336,14 +336,15 @@ async function loadHub(host = app, isCurrent = () => true) {
       state = byId("state");
     if (modalHost.children.length) return;
     modalHost.innerHTML = `<dialog id="personaSaveDialog" class="xModal small personaSaveDialog settings-dialog" aria-labelledby="personaSaveTitle">
-      <h3 id="personaSaveTitle">密码超限保存：${escapeHtml(label)}</h3>
+      <h3 id="personaSaveTitle">验证管理员密码并直接保存：${escapeHtml(label)}</h3>
+      <p>本次提交不等待常规投票。通过验证后尝试按草稿保存，请以保存结果为准。</p>
       <label>当前核心管理员<select id="personaSaveVoter"><option value="">正在读取...</option></select></label>
       <label>登录 / 核心管理员密码<input id="personaSavePassword" type="password" autocomplete="current-password"></label>
       <div id="personaSaveError" class="status" role="alert"></div>
       <button id="reviewPersonaConflict" class="secondary" type="button" hidden>核对最新配置</button>
       <textarea id="personaConflictDetails" class="settingsLargeText" aria-label="最新配置与当前草稿差异" readonly hidden></textarea>
-      <button id="acceptPersonaRevision" class="secondary" type="button" hidden>已核对，保留草稿并采用此版本号</button>
-      <div class="settings-actions"><button id="confirmPersonaSave" type="button" disabled>确认保存</button><button id="cancelPersonaSave" class="secondary" type="button">取消</button></div></dialog>`;
+      <button id="acceptPersonaRevision" class="secondary" type="button" hidden>保留我的草稿，按新版继续</button>
+      <div class="settings-actions"><button id="confirmPersonaSave" type="button" disabled>验证密码并保存</button><button id="cancelPersonaSave" class="secondary" type="button">取消</button></div></dialog>`;
     const dialog = byId("personaSaveDialog"),
       password = byId("personaSavePassword"),
       voter = byId("personaSaveVoter");
@@ -402,7 +403,7 @@ async function loadHub(host = app, isCurrent = () => true) {
           if (!draft.work_modes.some((item) => item.mode_id === Number(mode.mode_id)))
             differences.push("工作状态 " + mode.mode_id + "（" + mode.title + "）仅存在于最新配置，当前草稿将删除它。");
         compare("当前工作状态", latest.persona?.active_work_modes?.[draft.work_mode_selection.scope_key], draft.work_mode_selection.mode_id);
-        conflictDetails.value = "最新版本：" + latest.basic_persona_revision + "。下列差异将在重新保存时以当前草稿为准；此操作尚未保存。\n\n" +
+        conflictDetails.value = "最新版本：" + latest.basic_persona_revision + "。按新版继续只更新版本号，不会合并内容，也不会保存草稿。再次确认保存时会使用你的草稿，请先检查以下差异。\n\n" +
           (differences.join("\n\n") || "基础人格内容与当前草稿相同，仅版本号发生变化。");
         conflictDetails.hidden = false;
         reviewed = latest;
@@ -422,9 +423,9 @@ async function loadHub(host = app, isCurrent = () => true) {
       password.value = "";
       reviewed = null;
       reviewButton.hidden = acceptRevision.hidden = conflictDetails.hidden = true;
-      lastOutcome = "已采用核对过的版本号，尚未保存；当前草稿不变，请重新输入密码确认保存。";
+      lastOutcome = "只更新了版本号，尚未保存，草稿不变。再次输入密码并确认时会按你的草稿保存。";
       errorHost.textContent = lastOutcome;
-      confirmButton.textContent = "确认保存";
+      confirmButton.textContent = "验证密码并保存";
       password.focus();
     };
     confirmButton.onclick = async () => {
@@ -538,7 +539,7 @@ async function loadHub(host = app, isCurrent = () => true) {
           pendingCandidates.set(key, { ...pendingCandidates.get(key), outcome: lastOutcome,
             observedApplyFailure: /content_apply_unavailable|content_apply_failed|persona_fence_release_failed/.test(code) ? code : previous?.observedApplyFailure });
         if (isCurrent()) errorHost.textContent = lastOutcome;
-        confirmButton.textContent = applied ? "查询保存结果" : proposalId ? "查询并重试保存" : "确认保存";
+        confirmButton.textContent = applied ? "查询保存结果" : proposalId ? "查询并重试保存" : "验证密码并保存";
       } finally {
         password.value = "";
         saving = false;
@@ -710,18 +711,18 @@ async function loadHub(host = app, isCurrent = () => true) {
 }
 
 async function loadPersonaCoreAdminSettings(host, isCurrent = () => true) {
-  host.innerHTML = `<header class="settings-group-head"><div><h3 id="personaCoreAdminTitle">北辰核心管理员权限</h3><p>只控制北辰软件身份的核心管理员能力，不改变当前登录身份，也不是无限权限。</p></div>
+  host.innerHTML = `<header class="settings-group-head"><div><h3 id="personaCoreAdminTitle">北辰中枢（AI）的核心管理员权限</h3><p>这项设置只影响该 AI 自身的管理权限，不会切换你的账号，也不会授予该 AI 所有权限。</p></div>
     <button id="refreshPersonaCoreAdmin" class="secondary" type="button" title="刷新权限状态" aria-label="刷新权限状态">&#8635;</button></header>
     <p class="personaCoreWarning" role="note"><strong>AI 人格自我认知与自我迭代的实验性操作，请谨慎对待</strong></p>
-    <div class="personaCoreEffects"><div><h4>潜在正面作用</h4><p>允许北辰软件身份在已有治理和工具规则中使用核心组权限、参与治理投票，为受控的自我管理与自我迭代提供授权基础；不会自动执行修改或保证人格改善。</p></div>
-    <div><h4>风险与负面影响</h4><p>判断错误、上下文污染或不当建议可能影响后续获准操作；自我迭代不保证正向、稳定或可预测。开启后，新治理提案可能计入北辰投票，改变所需审批人数。</p></div></div>
-    <p class="personaCoreBoundary">关闭不会撤销已发生的修改，也不会自动恢复历史人格；已有提案仍受冻结投票规则约束。此开关不取消密码验证、精确操作确认、数据范围与工具执行限制；工具自动批准是另一项设置。</p>
+    <div class="personaCoreEffects"><div><h4>授权范围</h4><p>在已有治理和工具规则内，允许该 AI 使用核心权限组并参与治理投票。该授权支持受控的自我管理与自我迭代，但不会自动执行修改，也不保证人格改善。</p></div>
+    <div><h4>风险与负面影响</h4><p>判断错误、上下文污染或不当建议可能影响后续获准操作；自我迭代不保证正向、稳定或可预测。开启后，新治理提案可能计入该 AI 的投票，改变所需审批人数。</p></div></div>
+    <p class="personaCoreBoundary">关闭后不会撤销已有修改，也不会自动恢复旧人格。已有提案仍按发起时的投票规则处理。密码验证、操作确认、数据范围和工具执行限制仍有效，工具自动批准需另行设置。</p>
     <div id="personaCoreAdminCurrent" class="status" role="status">正在读取当前权限状态...</div>
-    <label class="toggleOption"><input id="rootSwitchEnabled" type="checkbox" disabled>启用北辰核心管理员能力</label>
-    <div class="settings-field-grid"><label class="settings-field"><span>安装根人物 ID</span><input id="rootSwitchVoterPid" placeholder="PID_..." autocomplete="off"></label>
-    <label class="settings-field"><span>安装根登录密码</span><input id="rootSwitchPassword" type="password" autocomplete="current-password"></label>
+    <label class="toggleOption"><input id="rootSwitchEnabled" type="checkbox" disabled>为北辰中枢（AI）启用核心管理员权限</label>
+    <div class="settings-field-grid"><label class="settings-field"><span>根管理员的人物 ID</span><input id="rootSwitchVoterPid" placeholder="PID_..." autocomplete="off"></label>
+    <label class="settings-field"><span>根管理员的易辰登录密码</span><input id="rootSwitchPassword" type="password" autocomplete="current-password"></label>
     <label class="settings-field personaCoreReason"><span>操作理由</span><textarea id="rootSwitchReason" maxlength="2000"></textarea></label></div>
-    <p class="personaCoreBoundary">仅当前登录的安装根管理员验证密码后可更改，不经过治理投票；独立保存此权限，不会提交基础人格草稿。</p>
+    <p class="personaCoreBoundary">仅本套易辰的根管理员可在登录后验证密码并更改，不经过治理投票。这里要求易辰身份，不是 Windows 管理员身份。单独保存此权限，不会提交基础人格草稿。</p>
     <div class="settings-actions"><button id="rootSetBeichenCore" type="button" disabled>保存权限状态</button><div id="rootSetBeichenCoreState" class="status" role="status"></div></div>`;
   const input = byId("rootSwitchEnabled"), button = byId("rootSetBeichenCore");
   const refreshButton = byId("refreshPersonaCoreAdmin"), currentState = byId("personaCoreAdminCurrent");
@@ -745,7 +746,7 @@ async function loadPersonaCoreAdminSettings(host, isCurrent = () => true) {
     if (!current()) return null;
     const result = await beichenGovernanceHostRequest("beichen_core_status", {});
     if (typeof result?.enabled !== "boolean" || !Number.isSafeInteger(result.governance_revision) || result.governance_revision < 1)
-      throw new Error("北辰核心管理员权限状态回读无效");
+      throw new Error("无法核对北辰中枢（AI）的核心管理员权限状态");
     if (!current()) return null;
     currentEnabled = result.enabled;
     currentState.textContent = `当前已保存状态：${result.enabled ? "开启" : "关闭"} · 治理 revision ${result.governance_revision}`;
@@ -784,7 +785,7 @@ async function loadPersonaCoreAdminSettings(host, isCurrent = () => true) {
     let submitted = false, acknowledged = false;
     try {
       if (!voter.value.trim() || !password.value || !reason.value.trim())
-        throw new Error("请填写安装根人物 ID、登录密码和操作理由。");
+        throw new Error("请填写本套易辰根管理员的人物 ID、易辰登录密码和操作理由。");
       setBusy(true);
       submitting = true;
       state.textContent = "正在验证并保存权限状态...";
@@ -850,7 +851,7 @@ function bindPersonaPromptDisplay(modes, isCurrent = () => true) {
     try {
       const desktopHostAvailable = embedded && window.parent !== window;
       if (!desktopHostAvailable && source !== "configuration")
-        throw new Error("最近实际调用仅可在易辰桌面身份桥中读取");
+        throw new Error("请在已登录的易辰桌面查看上次实际发送的内容");
       const key = JSON.stringify(request);
       if (force) cache.delete(key);
       if (!cache.has(key)) cache.set(key, desktopHostAvailable
@@ -878,7 +879,7 @@ function bindPersonaPromptDisplay(modes, isCurrent = () => true) {
     content.value = String(value.content || "");
     metadata.textContent =
       value.state === "available"
-        ? `${value.source === "latest" ? "实际调用" : "配置投影"} · ${value.created_at || "未记录"}${value.snapshot_id ? " · " + value.snapshot_id : ""}`
+        ? `${value.source === "latest" ? "上次实际发送的内容" : "按当前设置预览"} · ${value.created_at || "未记录"}${value.snapshot_id ? " · " + value.snapshot_id : ""}`
         : `不可用 · ${value.reason_code || "未提供原因"}`;
     tokenInfo.innerHTML =
       `<div class="summaryItem"><span>脚本预估</span><strong>${escapeHtml(value.token_estimate ?? 0)}</strong></div>

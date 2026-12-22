@@ -15,12 +15,14 @@ use yichen_contracts::{
     FileReferenceRootKind, LocalTransferRequest,
 };
 use yichen_files::{
-    AllowedRootAccess, ControlledFileRegistry, FileAccessScope, FileReferenceLifetime,
-    TrustedAllowedRootRegistration,
+    AllowedRootAccess, ControlledFileRegistry, FileAccessScope, FileError, FileReferenceLifetime,
+    ScopedUserSaveTarget, TrustedAllowedRootRegistration,
 };
+#[cfg(windows)]
+use yichen_files::local_save::{LocalOverwriteGate, LocalSaveOwner, LocalSaveTarget};
 
 use crate::{
-    LocalCopyOutcome, TransferError, TransferErrorKind, copy_local_file, replace_local_file,
+    LocalCopyOutcome, TransferError, TransferErrorKind, copy_local_file, copy_to_scoped_user_save_target,
 };
 use super::conversation_media::validate_conversation_media_bytes;
 
@@ -825,6 +827,43 @@ impl ConversationAttachmentStore {
         target_path: &Path,
         now_unix_ms: u64,
     ) -> Result<BeichenConversationAttachmentSaveAsResult, TransferError> {
+        self.save_as_using(person_id, attachment_id, now_unix_ms,
+            |scope, expires_at| self.registry.register_scoped_user_save_target(scope, target_path, now_unix_ms, expires_at),
+            #[cfg(windows)]
+            None,
+        )
+    }
+
+    #[cfg(windows)]
+    pub fn save_qualified_as(
+        &self,
+        person_id: &str,
+        attachment_id: &str,
+        selection: LocalSaveTarget,
+        owner: Option<&LocalSaveOwner>,
+        local_operation: &str,
+        now_unix_ms: u64,
+        gate: &mut dyn LocalOverwriteGate,
+    ) -> Result<BeichenConversationAttachmentSaveAsResult, TransferError> {
+        if selection.requires_overwrite_confirmation() != owner.is_some()
+            || owner.is_some_and(|value| !value.matches_person(person_id))
+        {
+            return Err(TransferError::new(TransferErrorKind::ReferenceRejected));
+        }
+        self.save_as_using(person_id, attachment_id, now_unix_ms,
+            |scope, expires_at| self.registry.register_qualified_user_save_target(scope, selection, now_unix_ms, expires_at),
+            Some(super::NativeSaveAuthority { owner, operation: local_operation, gate }),
+        )
+    }
+
+    fn save_as_using<'a>(
+        &'a self,
+        person_id: &str,
+        attachment_id: &str,
+        now_unix_ms: u64,
+        register: impl FnOnce(FileAccessScope, u64) -> Result<ScopedUserSaveTarget<'a>, FileError>,
+        #[cfg(windows)] authority: Option<super::NativeSaveAuthority<'_>>,
+    ) -> Result<BeichenConversationAttachmentSaveAsResult, TransferError> {
         validate_person_id(person_id)?;
         self.purge_expired(now_unix_ms)?;
         let scope = scope(person_id)?;
@@ -833,26 +872,23 @@ impl ConversationAttachmentStore {
         let expires_at = now_unix_ms
             .checked_add(SAVE_TARGET_LIFETIME_MS)
             .ok_or_else(|| TransferError::new(TransferErrorKind::InvalidRequest))?;
-        let target = self
-            .registry
-            .register_user_save_target(scope.clone(), target_path, now_unix_ms, expires_at)
+        let target = register(scope.clone(), expires_at)
             .map_err(|_| TransferError::new(TransferErrorKind::ReferenceRejected))?;
         let transfer_id = random_id("transfer")?;
         let request = LocalTransferRequest {
             transfer_id: transfer_id.clone(),
             source_reference_id: stored.reference_id,
-            target_reference_id: target.reference_id.clone(),
+            target_reference_id: target.reference().reference_id.clone(),
         };
-        let outcome = if target
-            .capabilities
-            .contains(&FileReferenceCapability::Create)
-        {
-            copy_local_file(&self.registry, &scope, &request, now_unix_ms, |_| Ok(true))
+        #[cfg(windows)]
+        let copy = if let Some(authority) = authority {
+            super::copy_to_native_user_save_target(&scope, &request, &target, now_unix_ms, authority, |_| Ok(true))
         } else {
-            replace_local_file(&self.registry, &scope, &request, now_unix_ms, |_| Ok(true))
+            copy_to_scoped_user_save_target(&scope, &request, &target, now_unix_ms, |_| Ok(true))
         };
-        let _ = self.registry.revoke_reference(&target.reference_id);
-        let size_bytes = match outcome? {
+        #[cfg(not(windows))]
+        let copy = copy_to_scoped_user_save_target(&scope, &request, &target, now_unix_ms, |_| Ok(true));
+        let size_bytes = match copy? {
             LocalCopyOutcome::Completed { size_bytes } => size_bytes,
             LocalCopyOutcome::Stopped => {
                 return Err(TransferError::new(TransferErrorKind::ControlUnavailable));
@@ -861,7 +897,7 @@ impl ConversationAttachmentStore {
         Ok(BeichenConversationAttachmentSaveAsResult {
             status: BeichenConversationAttachmentSaveAsStatus::Saved,
             transfer_id: Some(transfer_id),
-            target_display_name: Some(target.display_name),
+            target_display_name: Some(target.reference().display_name.clone()),
             size_bytes: Some(size_bytes),
         })
     }
@@ -2237,9 +2273,44 @@ mod tests {
             b"conversation attachment"
         );
         fs::write(&save_target, b"obsolete").expect("existing save target");
+        #[cfg(not(windows))]
         store
             .save_as(&person_id(), &staged.attachment_id, &save_target, NOW)
             .expect("confirmed overwrite transfer");
+        #[cfg(windows)]
+        {
+            use yichen_files::local_save::{LocalOverwriteError, LocalOverwriteStep};
+
+            struct Permit;
+            impl LocalOverwriteGate for Permit {
+                fn run(
+                    &mut self,
+                    _: Option<LocalOverwriteStep>,
+                    effect: &mut dyn FnMut() -> Result<(), LocalOverwriteError>,
+                ) -> Result<(), LocalOverwriteError> { effect() }
+            }
+            assert_eq!(store.save_as(&person_id(), &staged.attachment_id, &save_target, NOW)
+                .unwrap_err().kind(), TransferErrorKind::ReferenceRejected);
+            let private = root.0.join("private");
+            let profile = private.join("identities").join(person_id());
+            fs::create_dir_all(&profile).unwrap();
+            let owner = LocalSaveOwner::bind(&private, &profile, &person_id()).unwrap();
+            let mut denied = LocalSaveTarget::from_native_file_dialog(save_target.clone()).unwrap();
+            assert!(!denied.confirm_overwrite(&owner, |_| false));
+            assert!(store.save_qualified_as(&person_id(), &staged.attachment_id, denied,
+                Some(&owner), "denied", NOW, &mut Permit).is_err());
+            assert_eq!(fs::read(&save_target).unwrap(), b"obsolete");
+            let mut selected = LocalSaveTarget::from_native_file_dialog(save_target.clone()).unwrap();
+            assert!(selected.confirm_overwrite(&owner, |_| true));
+            store.save_qualified_as(&person_id(), &staged.attachment_id, selected,
+                Some(&owner), "approved", NOW, &mut Permit).expect("confirmed overwrite transfer");
+            let mut replay = LocalSaveTarget::from_native_file_dialog(save_target.clone()).unwrap();
+            assert!(replay.confirm_overwrite(&owner, |_| true));
+            let replay_error = store.save_qualified_as(&person_id(), &staged.attachment_id, replay,
+                Some(&owner), "approved", NOW, &mut Permit).unwrap_err();
+            assert_eq!(replay_error.kind(), TransferErrorKind::CommitFailed);
+            assert!(!replay_error.effect_uncertain(), "a durable terminal receipt is a definite refusal, not a suspected write");
+        }
         assert_eq!(
             fs::read(&save_target).expect("overwritten bytes"),
             b"conversation attachment"

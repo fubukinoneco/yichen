@@ -55,6 +55,8 @@ LEGACY_DEPENDENCY_ENTRYPOINTS = ("check-deps.bat", "update-deps.bat")
 # not interchangeable with the installed public predecessor.
 PUBLIC_024_BUILD = "24c7e99f7f04f3c123da7e62dec9042e96caee935023407ac2f7d89799b08b6a"
 PUBLIC_024_MANIFEST = "97dfb1ef3929691d07a667fdd805b0dbdd4d805f43a3d8e1c7d7b3d0dcf0032c"
+PUBLIC_025_BUILD = "35a6dd37c5d41ab72698fcd829886e2bc88ba07b43346b0f0690d49caec3b8a8"
+PUBLIC_025_MANIFEST = "4f2c04b5232b7e146c24084bb46b7c80036dd8cc9ca518f1a0e43c6c5c29e51c"
 OFFICIAL_IDS = ["beichen.sequence.authoring_guide", "beichen.hub.operating_guide",
                 "yichen.framework.operating_guide", "beichen.data_chart.design", "beichen.media.reading"]
 
@@ -224,8 +226,13 @@ def check_sealed_layout(candidate: Path) -> dict:
     return {"status": "sealed_catalog_layout_admitted", "schema_version": 2, "build_id": manifest["build_id"]}
 
 
-def select_online_sources(manifest: dict, requested: list[str] | None = None) -> list[str]:
-    """Publish only reviewed edges; an empty array makes the tag repair-only."""
+def setup_only(manifest: dict) -> bool:
+    # This is an inbound distribution restriction, not a restriction on using
+    # the exact installed program as the source of a later signed update.
+    return manifest.get("version") == "0.2.6"
+
+
+def _validated_sources(manifest: dict, requested: list[str] | None = None) -> list[str]:
     activation = manifest.get("activation")
     target = manifest["build_id"]
     if not isinstance(activation, dict) or type(activation.get("startup_protocol")) is not int or activation["startup_protocol"] != 2:
@@ -239,10 +246,34 @@ def select_online_sources(manifest: dict, requested: list[str] | None = None) ->
         return list(values)
 
     validated = checked(activation.get("validated_from_build_ids"), "release.validated_source_build_ids_invalid")
+    if setup_only(manifest) and (manifest.get("release_role") != "update"
+                                 or set(validated) != {PUBLIC_024_BUILD, PUBLIC_025_BUILD}):
+        raise ValueError("release.026_exact_q1_and_a25_sources_required")
     sources = validated if requested is None else checked(requested, "release.online_source_build_ids_invalid")
     if not set(sources).issubset(validated):
         raise ValueError("release.online_sources_not_validated")
     return sources
+
+
+def select_online_sources(manifest: dict, requested: list[str] | None = None) -> list[str]:
+    """An empty list is still a machine-readable offer, not a local-only package."""
+    if setup_only(manifest):
+        raise ValueError("release.026_local_setup_only")
+    return _validated_sources(manifest, requested)
+
+
+def require_local_setup(manifest: dict, model_rows: Sequence[dict]) -> None:
+    if not setup_only(manifest):
+        return
+    _validated_sources(manifest)
+    if (not model_rows or manifest.get("package_profile") != "internal"
+            or manifest.get("release_channel") != "internal" or manifest.get("temporary_auth_bypass_capable") is not False):
+        raise ValueError("release.026_complete_setup_required")
+
+
+def reject_online_controls(folder: Path) -> None:
+    if any(child.name.casefold().startswith(("update.", "update-delta.", "delta-")) for child in folder.iterdir()):
+        raise ValueError("release.026_local_setup_only")
 
 
 def exact_online_source_digest(path: Path, target: dict, sources: list[str]) -> str:
@@ -250,12 +281,47 @@ def exact_online_source_digest(path: Path, target: dict, sources: list[str]) -> 
     return _bind_online_source(raw, target, sources)[1]
 
 
+def rolling_successor(target: dict) -> bool:
+    """Neither a caller-supplied empty edge list nor a new build ID opts out of readback."""
+    version = target.get("version")
+    return uses_bundled_windows_delivery(version) and tuple(map(int, version.split("."))) >= (0, 2, 6)
+
+
+def public_reader_digests(root: Path, candidate: Path, target: dict, target_sha: str, readers: dict | None) -> dict[str, str]:
+    """Both signed control files require the same sealed candidate and every predecessor reader."""
+    from release_upgrade_sources import verify
+
+    if readers is None:
+        raise ValueError("release.public_source_readers_required_for_signing")
+    # A frozen source export may live inside the release workspace. Its
+    # archived predecessors remain read-only, outside that export.
+    receipt = Path(readers["path"]).absolute()
+    workspace = next((parent.parent for parent in receipt.parents if parent.name == ".validation"), None)
+    if workspace is None or not root.is_relative_to(workspace) or not candidate.is_relative_to(workspace):
+        raise ValueError("release.public_source_readers_workspace_mismatch")
+    verified, _, _, delivery = verify(workspace, {**readers, "path": str(receipt)}, target, target_sha)
+    if rolling_successor(target):
+        # Every Setup source must be readable; only the delivered one may be
+        # offered by the single-source online protocol.
+        if delivery is None or not any(source == delivery.identity for _, source in verified):
+            raise ValueError("release.delivered_predecessor_unproved")
+        return {delivery.identity["build_id"]: delivery.identity["manifest_sha256"]}
+    return {source["build_id"]: source["manifest_sha256"] for _, source in verified}
+
+
 def _bind_online_source(raw: bytes, target: dict, sources: list[str] | None) -> tuple[list[str], str]:
+    if setup_only(target):
+        raise ValueError("release.026_local_setup_only")
+    return bind_setup_source(raw, target, sources)
+
+
+def bind_setup_source(raw: bytes, target: dict, sources: list[str] | None) -> tuple[list[str], str]:
     source = json.loads(raw, object_pairs_hook=_unique_pairs)
     if sources is None and isinstance(source, dict):
-        sources = select_online_sources(target, [source.get("build_id")])
-    if not isinstance(source, dict) or len(sources) != 1 or source.get("build_id") != sources[0]:
+        sources = _validated_sources(target, [source.get("build_id")])
+    if not isinstance(source, dict) or not isinstance(sources, list) or len(sources) != 1 or source.get("build_id") != sources[0]:
         raise ValueError("release.online_source_manifest_build_mismatch")
+    _validated_sources(target, sources)
     for manifest in (source, target):
         activation = manifest.get("activation")
         if (type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 2
@@ -272,6 +338,9 @@ def _bind_online_source(raw: bytes, target: dict, sources: list[str] | None) -> 
     if ((source["version"] == "0.2.4" or source["build_id"] == PUBLIC_024_BUILD)
             and (source["build_id"] != PUBLIC_024_BUILD or digest != PUBLIC_024_MANIFEST)):
         raise ValueError("release.public_024_source_mismatch")
+    if ((source["version"] == "0.2.5" or source["build_id"] == PUBLIC_025_BUILD)
+            and (source["build_id"] != PUBLIC_025_BUILD or digest != PUBLIC_025_MANIFEST)):
+        raise ValueError("release.public_025_source_mismatch")
     return sources, digest
 
 
@@ -294,6 +363,9 @@ def check_installer_archive(candidate: Path, root: Path) -> dict:
     if root.is_relative_to(candidate) or candidate.is_relative_to(root):
         raise ValueError("release.installer_archive_overlaps_candidate")
     manifest, raw_manifest, model_rows = _sealed_layout(candidate)
+    if setup_only(manifest):
+        require_local_setup(manifest, model_rows)
+        reject_online_controls(root)
     if is_formal_target(manifest.get("version")):
         load_policy(ROOT).require_candidate(manifest)
     binding, expanded = _program_binding(manifest, raw_manifest, model_rows)
@@ -467,7 +539,8 @@ def _create_archive(candidate: Path, output: Path, manifest: dict, raw_manifest:
 def prepare(candidate: Path, output: Path, notice: str, risks: list[str], seven_zip: Path | None,
             signer: Path | None, key: Path | None, *, maintenance_gate_receipt: Path | None = None,
             online_sources: list[str] | None = None, online_framework: bool = False,
-            online_source_manifest: Path | None = None, notices_and_sources: Path | None = None) -> dict:
+            online_source_manifest: Path | None = None, notices_and_sources: Path | None = None,
+            public_source_readers: dict | None = None) -> dict:
     candidate = candidate.absolute()
     output = output.absolute()
     plain(candidate)
@@ -480,6 +553,11 @@ def prepare(candidate: Path, output: Path, notice: str, risks: list[str], seven_
         raise ValueError("release.command_sources_require_online_framework")
     manifest, raw_manifest, model_rows = _sealed_layout(candidate,
         signing=online_framework or signer is not None or key is not None, notices_and_sources=notices_and_sources)
+    local_only = setup_only(manifest)
+    if local_only and (online_framework or any(value is not None for value in (
+            signer, key, online_sources, online_source_manifest, public_source_readers))):
+        raise ValueError("release.026_local_setup_only")
+    require_local_setup(manifest, model_rows)
     if online_framework and not model_rows:
         raise ValueError("release.framework_online_archive_requires_split_models")
     if model_rows and not online_framework and (signer is not None or key is not None or online_sources is not None):
@@ -495,10 +573,27 @@ def prepare(candidate: Path, output: Path, notice: str, risks: list[str], seven_
         if uses_bundled_windows_delivery(manifest["version"]) and tuple(map(int, manifest["version"].split("."))) > (0, 2, 4):
             raise ValueError("release.explicit_online_sources_or_repair_only_required")
         online_sources = []
-    sources = select_online_sources(manifest, online_sources)
-    if online_framework and PUBLIC_024_BUILD in sources and online_source_manifest is None:
-        raise ValueError("release.public_024_original_manifest_required")
+    sources = _validated_sources(manifest, online_sources)
+    # Unsplit test archives are not public release controls.
+    if signer is not None and (online_framework or manifest["package_profile"] == "internal") and rolling_successor(manifest):
+        if not online_framework or len(sources) != 1:
+            raise ValueError("release.public_v1_requires_one_digest_bound_online_source")
+        if public_source_readers is None:
+            raise ValueError("release.public_source_readers_required_for_signing")
+    if online_framework and online_source_manifest is None and public_source_readers is None:
+        for old_build, version in ((PUBLIC_024_BUILD, "024"), (PUBLIC_025_BUILD, "025")):
+            if old_build in sources:
+                raise ValueError(f"release.public_{version}_original_manifest_required")
+    archive_models = [] if online_framework else model_rows
+    binding, expanded = _program_binding(manifest, raw_manifest, archive_models)
     source_digest = None
+    if public_source_readers is not None:
+        if not online_framework or online_source_manifest is not None or len(sources) != 1:
+            raise ValueError("release.public_v1_requires_one_digest_bound_online_source")
+        digests = public_reader_digests(ROOT, candidate, manifest, binding["manifest_sha256"], public_source_readers)
+        source_digest = digests.get(sources[0])
+        if source_digest is None:
+            raise ValueError("release.public_v1_missing_validated_online_source")
     if online_source_manifest is not None:
         source_path = online_source_manifest.absolute()
         if (not online_framework or source_path.is_relative_to(candidate) or source_path.is_relative_to(output)):
@@ -512,8 +607,6 @@ def prepare(candidate: Path, output: Path, notice: str, risks: list[str], seven_
         plain(key)
         if key.absolute().is_relative_to(candidate) or key.absolute().is_relative_to(output):
             raise ValueError("release.signing_key_must_remain_external")
-    archive_models = [] if online_framework else model_rows
-    binding, expanded = _program_binding(manifest, raw_manifest, archive_models)
     gate = None
     if manifest["package_profile"] == "internal":
         gate = verify_candidate_receipt(maintenance_gate_receipt, candidate, sealed=(manifest, binding["manifest_sha256"]))
@@ -537,8 +630,8 @@ def prepare(candidate: Path, output: Path, notice: str, risks: list[str], seven_
     note_path = output / "update.json"
     # An offline Setup does not need machine update controls. Do not leave
     # unsigned controls ready to sign for a local-validation-only payload.
-    emit_note = online_framework or signer is not None or (
-        not model_rows and bool(sources or online_sources is not None) and not local_only_command_payload(manifest))
+    emit_note = not local_only and (online_framework or signer is not None or (
+        not model_rows and bool(sources or online_sources is not None) and not local_only_command_payload(manifest)))
     if emit_note:
         _write_new_json(note_path, note)
         assets.append(str(note_path))
@@ -587,16 +680,21 @@ def main() -> None:
     parser.add_argument("--secret-key", type=Path)
     parser.add_argument("--maintenance-gate-receipt", type=Path)
     parser.add_argument("--online-source-manifest", type=Path,
-                        help="Bind the sole reviewed online source to its exact archived manifest bytes.")
+                        help="Read-only planning or historical packaging of one exact online source.")
+    parser.add_argument("--public-source-readers", type=Path, help="Source-reader gate receipt for the sealed public successor.")
+    parser.add_argument("--public-source-readers-sha256", help="Reviewed digest of --public-source-readers.")
     parser.add_argument("--notices-and-sources", type=Path, help="Version-matched public command runtime notices and sources.")
     routes = parser.add_mutually_exclusive_group()
     routes.add_argument("--online-source-build-id", action="append", help="Declare exact desktop-tested source builds; for a repair-only tag pass --repair-only instead.")
     routes.add_argument("--repair-only", action="store_true", help="Prepare an online note with no incoming upgrade edges.")
     args = parser.parse_args()
+    if bool(args.public_source_readers) != bool(args.public_source_readers_sha256):
+        parser.error("the public source-reader receipt and its reviewed digest are required together")
     if args.check_layout_only or args.check_installer_archive:
         if any(value is not None for value in (args.output, args.notice, args.seven_zip, args.minisign, args.secret_key,
                                                args.maintenance_gate_receipt, args.online_source_build_id,
-                                               args.online_source_manifest, args.notices_and_sources)) or args.risk or args.repair_only or args.online_framework:
+                                               args.online_source_manifest, args.notices_and_sources,
+                                               args.public_source_readers)) or args.risk or args.repair_only or args.online_framework:
             parser.error("layout checks cannot be combined with archive or signing arguments")
         if args.check_layout_only and args.check_installer_archive:
             parser.error("select only one layout check")
@@ -611,11 +709,13 @@ def main() -> None:
     if missing:
         parser.error("the following arguments are required: " + ", ".join(missing))
     try:
+        readers = ({"path": str(args.public_source_readers), "sha256": args.public_source_readers_sha256}
+                   if args.public_source_readers is not None else None)
         result = prepare(args.candidate, args.output, args.notice, args.risk, args.seven_zip, args.minisign, args.secret_key,
                          maintenance_gate_receipt=args.maintenance_gate_receipt,
                          online_sources=[] if args.repair_only else args.online_source_build_id,
                          online_framework=args.online_framework, online_source_manifest=args.online_source_manifest,
-                         notices_and_sources=args.notices_and_sources)
+                         notices_and_sources=args.notices_and_sources, public_source_readers=readers)
     except (ValueError, OSError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
         parser.exit(2, f"{error}\n")
     print(json.dumps(result, indent=2))

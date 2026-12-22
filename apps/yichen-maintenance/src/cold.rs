@@ -1,5 +1,5 @@
 use std::fs::{File, OpenOptions};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -17,7 +17,7 @@ pub(crate) use release::describe as probe_error;
 pub(crate) use release::probe_data_member;
 
 #[derive(Debug)]
-pub struct DataWriterLease { _file: File }
+pub struct DataWriterLease { _file: File, data_root: PathBuf }
 
 pub fn installation_digest(program_root: &Path) -> String {
     let canonical = program_root.to_string_lossy().to_lowercase();
@@ -48,7 +48,11 @@ impl DataWriterLease {
         if winapi_util::file::information(&file)
             .map(|information| information.number_of_links() != 1).unwrap_or(true)
         { return Err("desktop.data_root_writer_lease_path_invalid"); }
-        Ok(Self { _file: file })
+        Ok(Self { _file: file, data_root: data_root.to_owned() })
+    }
+
+    pub(crate) fn owns_root(&self, canonical_root: &Path) -> bool {
+        tree::canonical_root(&self.data_root).is_ok_and(|root| root == canonical_root)
     }
 }
 
@@ -113,7 +117,7 @@ impl ColdLease {
                     Proof::SelectedProgram { current, restore_data } => {
                         let selected;
                         let current = if let Some(current) = current { current } else {
-                            let active = activation::read_active_release(installation).map_err(|error| {
+                            let active = activation::read_active_release_for_data(installation, data).map_err(|error| {
                                 let detail = probe_error(&error, "program", Path::new(activation::ACTIVE_RELEASE_FILE), "select_active_release", None);
                                 if error == "maintenance.file_in_use" { Failure::Busy(detail) } else { Failure::Fatal(detail) }
                             })?;

@@ -59,6 +59,7 @@ pub(crate) struct ConversationMediaTransferService {
     app: AppHandle,
     scope: AuthenticatedInterconnectScope,
     journal: Arc<PostgresTransferStore>,
+    storage_generation: WorkspaceStorageGeneration,
     scheduler: SharedTransferScheduler,
     store: std::sync::OnceLock<ConversationMediaSnapshotStore>,
     native: Mutex<Arc<dyn ConversationMediaNativeHost>>,
@@ -107,12 +108,16 @@ impl DesktopTransferHostState {
         app.state::<DesktopIdentityState>()
             .check_interconnect_scope(scope)
             .map_err(|_| CoreError::Revoked)?;
-        let key = fingerprint(&(&scope.epoch, scope.profile.workspace_database_key(), key))?;
+        let (journal, storage_generation) = app.state::<DesktopPostgresState>()
+            .transfer_storage_for_workspace(scope.profile.workspace_database_key())
+            .map_err(|_| CoreError::StorageUnavailable)?;
+        let key = fingerprint(&(&scope.epoch, scope.profile.workspace_database_key(), key, storage_generation.id()))?;
         let mut services = self
             .conversation_media_hosts
             .lock()
             .map_err(|_| CoreError::StorageUnavailable)?;
         if let Some(service) = services.get(&key) {
+            service.check_scope()?;
             *service
                 .native
                 .lock()
@@ -122,7 +127,8 @@ impl DesktopTransferHostState {
         let lifecycle = services
             .values()
             .find(|service| {
-                service.scope.epoch == scope.epoch
+                service.storage_generation.id() == storage_generation.id()
+                    && service.scope.epoch == scope.epoch
                     && service.scope.profile.workspace_database_key()
                         == scope.profile.workspace_database_key()
             })
@@ -132,14 +138,11 @@ impl DesktopTransferHostState {
         if services.len() >= TASK_LIMIT {
             return Err(CoreError::LimitExceeded);
         }
-        let journal = app
-            .state::<DesktopPostgresState>()
-            .transfers_for_workspace(scope.profile.workspace_database_key())
-            .map_err(|_| CoreError::StorageUnavailable)?;
         let service = Arc::new_cyclic(|weak_self| ConversationMediaTransferService {
             app: app.clone(),
             scope: scope.clone(),
             journal,
+            storage_generation,
             scheduler: self.scheduler.clone(),
             store: std::sync::OnceLock::new(),
             native: Mutex::new(native),
@@ -147,6 +150,7 @@ impl DesktopTransferHostState {
             live_uploads: Mutex::new(BTreeMap::new()),
             lifecycle,
         });
+        service.check_scope()?;
         services.insert(key, service.clone());
         Ok(service)
     }
@@ -636,6 +640,7 @@ impl ConversationMediaTransferService {
             .ok_or(CoreError::EffectUncertain)
     }
     fn check_scope(&self) -> Result<(), CoreError> {
+        if !self.storage_generation.is_current() { return Err(CoreError::StorageUnavailable); }
         self.app
             .state::<DesktopIdentityState>()
             .check_interconnect_scope(&self.scope)

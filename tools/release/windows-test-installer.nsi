@@ -36,6 +36,9 @@ ShowInstDetails show
     !error "Whole-program and legacy CPU payloads cannot be combined."
   !endif
   !define FRESH_DEPENDENCY_PROFILE core_only
+  !if ${PAYLOAD_FRESH_ONLY} == 0
+    !define INSTALLER_PENDING_RECOVERY
+  !endif
 !else
   !define FRESH_DEPENDENCY_PROFILE cpu
 !endif
@@ -72,6 +75,7 @@ InstallButtonText "执行"
 
 Var InstallMode
 Var UpdateRoot
+Var BoundUpdateRoot
 Var BackupRoot
 Var ReceiptPath
 Var ResultPath
@@ -85,6 +89,9 @@ Var PayloadReady
 Var ArchiveBootstrapReady
 Var QuotedArchiveAssetRoot
 Var RepairRadio
+!endif
+!ifdef INSTALLER_PENDING_RECOVERY
+Var RecoveryRadio
 !endif
 Var PreviewReady
 Var PreviewAttempted
@@ -150,6 +157,7 @@ Var ResultDetailsVisible
 Var HelperCommand
 Var HelperExecutable
 Var QuotedUpdateRoot
+Var QuotedBoundUpdateRoot
 Var QuotedBackupRoot
 Var QuotedReceiptPath
 Var QuotedResultPath
@@ -242,6 +250,7 @@ Function .onInit
   Call RequireWindows11X64
 !endif
   StrCpy $InstallMode "fresh"
+  StrCpy $BoundUpdateRoot ""
   StrCpy $PayloadReady "0"
   StrCpy $PreviewReady "0"
   StrCpy $PreviewAttempted "0"
@@ -260,10 +269,27 @@ Function .onInit
   Call ReadDiagnosticOption
   Call OpenDiagnostic
   !insertmacro DiagnosticEvent "options" "started" "" "" "none"
+  ; Do not let a presumed recovery switch fall through to fresh or update.
+  ClearErrors
+  ${GetOptions} $R0 "/RECOVER" $R1
+  IfErrors +2
+  Goto invalid_options
+  ClearErrors
+  ${GetOptions} $R0 "/CONFIRMRECOVER" $R1
+  IfErrors +2
+  Goto invalid_options
   ClearErrors
   ${GetOptions} $R0 "/UPDATE" $R1
   IfErrors no_update_option
+  ; Older Setup versions reject the nonempty /UPDATE suffix. This
+  ; interactive-only restriction never supplies update or retention consent.
+  StrCmpS $R1 "BOUND" 0 standard_update_option
+  IfSilent invalid_options
+  StrCpy $BoundUpdateRoot "required"
+  Goto select_update_option
+standard_update_option:
   StrCmp $R1 "" 0 invalid_options
+select_update_option:
   StrCpy $InstallMode "update"
 no_update_option:
   ClearErrors
@@ -298,6 +324,13 @@ repair_options:
   Goto invalid_options
 !endif
 update_options:
+  StrCmp $BoundUpdateRoot "" normal_update_options
+  StrCmp $UpdateRoot "" invalid_options
+  StrCmp $ReceiptPath "" invalid_options
+  StrCmp $ResultPath "" invalid_options
+  StrCmpS $SilentConfirmed "0" 0 invalid_options
+  StrCpy $BoundUpdateRoot $UpdateRoot
+normal_update_options:
   IfSilent update_silent_options
   ; The interactive flow always uses the helper-owned, installation-local backup.
   StrCmp $BackupRoot "" options_ready invalid_options
@@ -311,42 +344,54 @@ options_ready:
   StrCmp $InstallMode "update" invalid_options
 !endif
   !insertmacro DiagnosticEvent "options" "passed" "" "" "none"
+  StrCmp $BoundUpdateRoot "" options_done
+  !insertmacro DiagnosticEvent "update_scope_bound" "passed" "" "" "none"
+options_done:
   Return
 invalid_options:
   !insertmacro DiagnosticEvent "options" "failed" "" "installer.invalid_options" "wrapper"
   Call FinalizeDiagnostic
   SetErrorLevel 2
-  MessageBox MB_OK|MB_ICONSTOP "安装器参数不完整或相互冲突。静默更新须指定 /UPDATE /TARGET= /RECEIPT= /RESULT= /CONFIRMUPDATE，且不能替换旧备份。交互更新不能指定 /BACKUP=。/REPAIR 仅用于支持修复的整包，不能与 /S 或 /UPDATE 同用。$\r$\nInvalid options. Use /REPAIR interactively and separately from /UPDATE." /SD IDOK
+  MessageBox MB_OK|MB_ICONSTOP "安装器参数不完整或相互冲突。静默更新须指定 /UPDATE /TARGET= /RECEIPT= /RESULT= /CONFIRMUPDATE，且不能替换旧备份。交互更新不能指定 /BACKUP=。/REPAIR 仅用于支持修复的整包，不能与 /S 或 /UPDATE 同用。中断恢复请从 Setup 页面选择，不接受命令行授权。$\r$\nInvalid options. Setup recovery can only be chosen interactively." /SD IDOK
   Quit
 FunctionEnd
 
 Function ModePage
+  StrCmp $BoundUpdateRoot "" +2
+  Abort
 !if ${PAYLOAD_PROGRAM_ARCHIVE} == 0
 !if ${PAYLOAD_FRESH_ONLY} == 1
   StrCpy $InstallMode "fresh"
   Abort
 !endif
 !endif
-  !insertmacro MUI_HEADER_TEXT "选择操作" "新安装、更新和同版本修复互不混用。"
+  !insertmacro MUI_HEADER_TEXT "选择操作" "新安装、更新、修复和中断恢复互不混用。"
   nsDialogs::Create 1018
   Pop $Dialog
   StrCmp $Dialog "error" 0 +2
   Abort
   ${NSD_CreateRadioButton} 0 3u 100% 15u "新安装"
   Pop $FreshRadio
-  ${NSD_CreateLabel} 12u 20u 94% 22u "仅接受尚不存在的新目录，不接管原安装或个人数据。"
+  ${NSD_CreateLabel} 12u 18u 94% 13u "只安装到不存在的新目录。"
   Pop $0
 !if ${PAYLOAD_FRESH_ONLY} == 0
-  ${NSD_CreateRadioButton} 0 47u 100% 15u "更新已有安装"
+  ${NSD_CreateRadioButton} 0 35u 100% 15u "更新已有安装"
   Pop $UpdateRadio
-  ${NSD_CreateLabel} 12u 64u 94% 22u "整包程序更新。确认前可查看本次的数据处理和备份范围。"
+  ${NSD_CreateLabel} 12u 50u 94% 13u "先预览整包更新和备份范围，再确认。"
   Pop $0
 !endif
 !if ${PAYLOAD_PROGRAM_ARCHIVE} == 1
-  ${NSD_CreateRadioButton} 0 91u 100% 15u "修复此版本 / Repair this version"
+  ${NSD_CreateRadioButton} 0 67u 100% 15u "修复此版本 / Repair this version"
   Pop $RepairRadio
-  ${NSD_CreateLabel} 12u 108u 94% 22u "同构建修复框架程序，不升级或改动用户数据与外部依赖。"
+  ${NSD_CreateLabel} 12u 82u 94% 13u "同构建框架修复，不升级。"
   Pop $0
+!ifdef INSTALLER_PENDING_RECOVERY
+  ${NSD_CreateRadioButton} 0 99u 100% 15u "恢复中断更新"
+  Pop $RecoveryRadio
+  ${NSD_CreateLabel} 12u 114u 94% 13u "只处理本套 Setup 未完成的一次切换。"
+  Pop $0
+  StrCmpS $InstallMode "recover" mode_recover
+!endif
   StrCmpS $InstallMode "repair" mode_repair
 !endif
 !if ${PAYLOAD_FRESH_ONLY} == 0
@@ -362,13 +407,26 @@ mode_update:
 !if ${PAYLOAD_PROGRAM_ARCHIVE} == 1
 mode_repair:
   ${NSD_Check} $RepairRadio
+  Goto mode_show
+!ifdef INSTALLER_PENDING_RECOVERY
+mode_recover:
+  ${NSD_Check} $RecoveryRadio
+!endif
 !endif
 mode_show:
   nsDialogs::Show
 FunctionEnd
 
 Function ModePageLeave
+  StrCmp $BoundUpdateRoot "" +2
+  Return
   StrCpy $1 "fresh"
+!ifdef INSTALLER_PENDING_RECOVERY
+  ${NSD_GetState} $RecoveryRadio $0
+  StrCmp $0 ${BST_CHECKED} 0 +3
+  StrCpy $1 "recover"
+  Goto selected_mode
+!endif
 !if ${PAYLOAD_PROGRAM_ARCHIVE} == 1
   ${NSD_GetState} $RepairRadio $0
   StrCmp $0 ${BST_CHECKED} 0 +3
@@ -414,6 +472,9 @@ Function FreshDirectoryPageShow
 FunctionEnd
 
 Function UpdateTargetsPage
+!ifdef INSTALLER_PENDING_RECOVERY
+  StrCmpS $InstallMode "recover" recovery_target_header
+!endif
   StrCmpS $InstallMode "repair" repair_target_header
   StrCmp $InstallMode "update" +2
   Abort
@@ -421,6 +482,11 @@ Function UpdateTargetsPage
   Goto target_header_ready
 repair_target_header:
   !insertmacro MUI_HEADER_TEXT "选择要修复的安装" "仅修复与此安装包完全相同的构建。"
+  Goto target_header_ready
+!ifdef INSTALLER_PENDING_RECOVERY
+recovery_target_header:
+  !insertmacro MUI_HEADER_TEXT "选择中断更新的原安装" "请使用启动该次更新的同一套 Setup 和全部分卷。"
+!endif
 target_header_ready:
   nsDialogs::Create 1018
   Pop $Dialog
@@ -433,19 +499,32 @@ target_header_ready:
   ${NSD_CreateBrowseButton} 251u 16u 49u 16u "浏览..."
   Pop $0
   ${NSD_OnClick} $0 BrowseUpdateRoot
+  StrCmp $BoundUpdateRoot "" target_inputs_ready
+  EnableWindow $TargetInput 0
+  EnableWindow $0 0
+target_inputs_ready:
   StrCmp $PathHintFont "" 0 +2
   CreateFont $PathHintFont "SimSun" 8
   ${NSD_CreateLabel} 0 36u 100% 8u "建议安装路径越短越好，避免路径过长导致部分依赖或组件异常。"
   Pop $PathHint
   SendMessage $PathHint ${WM_SETFONT} $PathHintFont 1
   SetCtlColors $PathHint "C00000" transparent
+!ifdef INSTALLER_PENDING_RECOVERY
+  StrCmpS $InstallMode "recover" recovery_target_hint
+!endif
   StrCmpS $InstallMode "repair" repair_target_hint
-  ${NSD_CreateLabel} 0 54u 100% 34u "本次恢复点将保留。替换旧备份前，须另行确认当前版本与数据正常。$\r$\nSetup keeps the new recovery point. Replacing a prior backup requires separate approval."
+  ${NSD_CreateLabel} 0 54u 100% 34u "本次恢复点将保留。处理旧备份或转存旧程序前须另行确认。$\r$\nSetup keeps the new recovery point. Moving old files or replacing a backup requires separate approval."
   Pop $0
   Goto target_cold_hint
 repair_target_hint:
   ${NSD_CreateLabel} 0 54u 100% 34u "下一步在维护控制台检查同一构建，确认前不修复。$\r$\nThe repair console checks the exact build and asks for confirmation before repair."
   Pop $0
+  Goto target_cold_hint
+!ifdef INSTALLER_PENDING_RECOVERY
+recovery_target_hint:
+  ${NSD_CreateLabel} 0 54u 100% 34u "维护控制台将核对原 Data、切换记录和当前版本，并要求确认。不会重新执行更新或任意降级。"
+  Pop $0
+!endif
 target_cold_hint:
   ${NSD_CreateLabel} 0 98u 100% 34u "请先自行关闭易辰及相关运行任务；安装器不会强杀进程、取消任务、提权或要求易辰密码。"
   Pop $0
@@ -454,6 +533,8 @@ FunctionEnd
 
 Function BrowseUpdateRoot
   Pop $0
+  StrCmp $BoundUpdateRoot "" +2
+  Return
   nsDialogs::SelectFolderDialog "选择已有易辰安装目录" "$UpdateRoot"
   Pop $0
   StrCmp $0 "error" +2
@@ -462,6 +543,12 @@ FunctionEnd
 
 Function UpdateTargetsPageLeave
   ${NSD_GetText} $TargetInput $UpdateRoot
+  StrCmp $BoundUpdateRoot "" target_scope_checked
+  StrCmpS $UpdateRoot $BoundUpdateRoot target_scope_checked
+  StrCpy $UpdateRoot $BoundUpdateRoot
+  Call ClearUpdateApproval
+  Abort
+target_scope_checked:
   StrCmp $UpdateRoot "" missing_target
   StrCmpS $UpdateRoot $PreviewInputRoot 0 changed_target
   Return
@@ -634,6 +721,7 @@ Function RefreshHelperProgress
   StrCmpS $HelperProgressStage "blocked" progress_blocked
   StrCmpS $HelperProgressStage "launching" progress_launching
   StrCmpS $HelperProgressStage "retiring_prior_backup" progress_retiring_prior
+  StrCmpS $HelperProgressStage "preserving_prior_backup" progress_preserving_prior
   StrCmpS $HelperProgressStage "completed" progress_completed helper_progress_render
 progress_preparing:
   StrCpy $HelperPhaseText "正在准备维护事务。"
@@ -715,6 +803,9 @@ progress_blocked:
   Goto helper_progress_render
 progress_launching:
   StrCpy $HelperPhaseText "正在交接启动新版本。"
+  Goto helper_progress_render
+progress_preserving_prior:
+  StrCpy $HelperPhaseText "正在核对要保留的旧备份和恢复记录。"
   Goto helper_progress_render
 progress_retiring_prior:
   StrCpy $HelperPhaseText "正在替换已确认的旧备份；本次恢复点已保留。"
@@ -1134,6 +1225,8 @@ update_source_ready:
   StrCmp $BackupRoot "" update_backup_ready
   StrCpy $HelperCommand '$HelperCommand --backup-root "$QuotedBackupRoot"'
 update_backup_ready:
+  StrCmp $BoundUpdateRoot "" +2
+  StrCpy $HelperCommand '$HelperCommand --bound-installation "$QuotedBoundUpdateRoot"'
 FunctionEnd
 
 Function IsPreviewedUpdateCommandBounded
@@ -1190,6 +1283,10 @@ preview_payload_ready:
   StrCmp $ResultExplicit "1" +2
   StrCpy $ResultPath "$PLUGINSDIR\installer-result-$0-$1-$PreviewNumber.json"
   !insertmacro QuoteTransportPath $UpdateRoot $QuotedUpdateRoot preview_command_invalid
+  StrCmp $BoundUpdateRoot "" preview_scope_ready
+  StrCmpS $BoundUpdateRoot $UpdateRoot 0 preview_command_invalid
+  !insertmacro QuoteTransportPath $BoundUpdateRoot $QuotedBoundUpdateRoot preview_command_invalid
+preview_scope_ready:
   !insertmacro QuoteTransportPath $ReceiptPath $QuotedReceiptPath preview_command_invalid
   !insertmacro QuoteTransportPath $ResultPath $QuotedResultPath preview_command_invalid
   StrCpy $HelperCommand '"$PLUGINSDIR\payload\runtime\maintenance\yichen-updater.exe" installer-preview --installation-root "$QuotedUpdateRoot" --candidate-root "$PLUGINSDIR\payload" --receipt "$QuotedReceiptPath" --ui-output "$PreviewUI"'
@@ -1202,6 +1299,8 @@ preview_external_source:
   !insertmacro QuoteTransportPath $BackupRoot $QuotedBackupRoot preview_command_invalid
   StrCpy $HelperCommand '$HelperCommand --backup-root "$QuotedBackupRoot"'
 preview_backup_ready:
+  StrCmp $BoundUpdateRoot "" +2
+  StrCpy $HelperCommand '$HelperCommand --bound-installation "$QuotedBoundUpdateRoot"'
   Call IsBoundedCommand
   Pop $0
   StrCmpS $0 "true" 0 preview_command_invalid
@@ -1271,12 +1370,23 @@ preview_update_command_invalid:
   Return
 preview_helper_failed:
   StrCmpS $DiagnosticCodeSource "helper" 0 preview_failed
+!ifdef INSTALLER_PENDING_RECOVERY
+  StrCmpS $DiagnosticCode "maintenance.previous_update_unresolved" preview_unresolved_update
+  StrCmpS $DiagnosticCode "maintenance.pending_startup_blocked_use_independent_helper" preview_unresolved_update
+!endif
   StrCmpS $DiagnosticCode "maintenance.local_021_to_022_contract_not_reviewed" 0 preview_failed
   DetailPrint "更新预检未通过：$DiagnosticCode"
   StrCpy $ResultTitle "此包不能从 0.2.1 升级"
   StrCpy $ResultText "此包未通过从 0.2.1 升级所需的数据兼容性审核，原安装未进入更新。请保留原安装和数据，使用已通过该审核的更新包。更换目录不能解决此问题。"
   StrCpy $ResultDetailText $R8 640
   Return
+!ifdef INSTALLER_PENDING_RECOVERY
+preview_unresolved_update:
+  StrCpy $ResultTitle "发现未结清的切换"
+  StrCpy $ResultText "请保留现有安装和 Data，不要重新执行更新。仅使用开始该次切换的同一套完整 Setup，选择「恢复中断更新」并核实。"
+  StrCpy $ResultDetailText $R8 640
+  Return
+!endif
 preview_command_invalid:
   !insertmacro DiagnosticEvent "update_preview_command" "failed" "" "installer.preview_command_invalid" "wrapper"
   Goto preview_invalid_message
@@ -1310,12 +1420,24 @@ Function UpdateConfirmationPage
   nsDialogs::CreateControl EDIT ${DEFAULT_STYLES}|${WS_VSCROLL}|${ES_MULTILINE}|${ES_READONLY}|${ES_AUTOVSCROLL} ${WS_EX_CLIENTEDGE} 0 0 100% 108u ""
   Pop $Summary
   SendMessage $Summary ${EM_SETLIMITTEXT} 16384 0
+  StrCmpS $CandidateVersion "0.2.6" 0 notebook_notice_done
+  SendMessage $Summary ${EM_REPLACESEL} 0 "STR:笔记格式升级：安装时不转换笔记。升级后首次访问旧笔记时，会先备份并核验，再转换格式。旧版无法读取新格式，请保留备份。$\r$\nSetup does not convert notes. When you first access an old notebook, the new app backs it up and verifies the backup before conversion. Keep your backups. Older versions cannot read the new format.$\r$\n$\r$\n"
+notebook_notice_done:
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:这里先核对版本和更新范围。正式执行更新时，安装器会在易辰停止后检查现有数据能否保留。$\r$\nThis preview confirms the version and update scope. Setup checks the existing data during the update, after YiChen stops.$\r$\n$\r$\n"
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:本次升级替换易辰随发行版提供的程序文件，你对这些文件的手动修改不会沿用到新版。$\r$\nThis replaces YiChen's shipped program files. Manual changes to those files will not carry over.$\r$\n"
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:通过易辰添加的组件、工具和个人数据不在替换范围。直接放入程序目录的自定义文件不属于受保护的用户数据，请先备份。$\r$\nComponents, tools, and personal data added through YiChen are not replaced. Back up custom files placed directly in the program folder; they are not protected user data.$\r$\n$\r$\n"
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:本次更新不执行单独的内置模型修复。$\r$\nThis update does not run the separate built-in model repair.$\r$\n$\r$\n"
   StrCmpS $PreviewRetentionRequired "1" 0 retention_summary_done
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:旧恢复备份（须另行确认） / Prior backup (separate approval)$\r$\n"
+  StrCmpS $PreviewPreservesBackup "1" 0 retention_regular_summary
+  StrCmpS $PreviewPreservesWarning "1" 0 retention_local_summary
+  SendMessage $Summary ${EM_REPLACESEL} 0 "STR:上次备份清理未确认完成。保留旧备份、原告警记录和相关文件，不重试旧清理。本次只转存非活动程序。$\r$\nPrior backup cleanup was not confirmed complete. The old backup, warning record and related files will be kept. Setup only archives the inactive program and does not retry cleanup.$\r$\n"
+retention_local_summary:
+  StrCmpS $PreviewPreservesLocalRecovery "1" 0 retention_preserved_path
+  SendMessage $Summary ${EM_REPLACESEL} 0 "STR:保留 0.2.3 到 0.2.4 的专项恢复备份及本次恢复点，仅将下方非活动旧程序转存到该备份内。不删除旧数据，不提供直接降级。$\r$\nThe protected 0.2.3 to 0.2.4 recovery backup and the new recovery point are kept. Only the listed inactive program moves into that backup. No old data is deleted. This is not a downgrade option.$\r$\n"
+retention_preserved_path:
+  SendMessage $Summary ${EM_REPLACESEL} 0 "STR:转存位置 / Preserved program: $PreviewPreservedProgramPath$\r$\n"
+retention_regular_summary:
   StrCmpS $PreviewP17RecoveryRisk "1" 0 +2
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:替换后，本安装的恢复点不能再回到所列旧版本或旧数据库格式。$\r$\nReplacing this point removes this installation's rollback path to the listed old version and database format.$\r$\n"
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:旧备份版本 / Backup version: $PreviewRetentionVersion$\r$\n"
@@ -1365,6 +1487,7 @@ retained_browser_v2_summary:
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:本次为新版浏览器模块的后续更新；旧资料继续原位保留，不重放历史清理许可。$\r$\nThis later update keeps legacy data in place and never replays a historical cleanup approval.$\r$\n"
 backup_format_summary_done:
   StrCmpS $PreviewBackupMode "installation_temporary" 0 backup_summary_done
+  StrCmpS $PreviewPreservesBackup "1" backup_summary_done
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:先建立、校验并保留本次恢复点，再处理获准的旧备份。$\r$\nSetup verifies and keeps the new recovery point before replacing any approved prior backup.$\r$\n"
 backup_summary_done:
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:当前版本：$CurrentVersion$\r$\n当前 build：$CurrentBuild$\r$\n候选版本：$CandidateVersion$\r$\n候选 build：$CandidateBuild$\r$\n"
@@ -1393,6 +1516,24 @@ Function UpdateConfirmationPageLeave
 confirm_retention_if_needed:
   StrCmpS $PreviewRetentionRequired "0" update_scope_confirmed
   StrCmpS $PreviewRetentionRequired "1" 0 retention_declined
+  StrCmpS $PreviewPreservesBackup "0" retention_regular_approval
+  StrCmpS $PreviewPreservesBackup "1" 0 retention_declined
+  StrCmpS $PreviewPreservesLocalRecovery "1" retention_local_approval
+  StrCmpS $PreviewPreservesLocalRecovery "0" 0 retention_declined
+  StrCmpS $PreviewPreservesWarning "1" 0 retention_declined
+  MessageBox MB_YESNOCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "上次清理结果未确认。本次会保留相关文件和记录，不重试清理。确认当前版本和数据正常，同意只转存预览所列旧程序后升级？$\r$\n选择「否」或「取消」不更新、不转存。$\r$\n$\r$\nPrior cleanup is unconfirmed. Its files and records will remain intact. Confirm the current version and data work and archive only the listed old program before updating? No or Cancel leaves everything unchanged." /SD IDCANCEL IDYES retention_confirmed
+  Goto retention_declined
+retention_local_approval:
+  StrCpy $1 ""
+  StrCpy $2 ""
+  StrCmpS $PreviewPreservesWarning "0" retention_local_prompt
+  StrCmpS $PreviewPreservesWarning "1" 0 retention_declined
+  StrCpy $1 "$\r$\n上次备份清理未确认完成。保留原告警记录和相关文件，不重试清理。"
+  StrCpy $2 "$\r$\nPrior backup cleanup was not confirmed complete. Its warning record and related files are kept; cleanup is not retried."
+retention_local_prompt:
+  MessageBox MB_YESNOCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "我已确认当前版本和数据正常，同意只把预览所列非活动旧程序转存到 0.2.3 到 0.2.4 的专项恢复备份。专项备份与本次恢复点均保留，不提供直接降级。$1$\r$\n选择「否」或「取消」不更新、不转存。$\r$\n$\r$\nYes: I verified my current version and data and approve moving only the listed inactive program into the protected 0.2.3 to 0.2.4 recovery backup. Both recovery points are kept. This does not enable a downgrade.$2$\r$\nNo or Cancel leaves the installation and backups unchanged." /SD IDCANCEL IDYES retention_confirmed
+  Goto retention_declined
+retention_regular_approval:
   MessageBox MB_YESNOCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "选择「是」表示：我已确认当前版本可用、原有数据正常，同意在建立、校验并保留本次恢复点后，仅替换预览所列旧备份与关联旧程序。$\r$\n选择「否」或「取消」不会更新或替换。若当前版本或数据异常，请退出并保留备份。$\r$\n$\r$\nYes means: I verified the current version and my existing data work. I approve replacing only the prior backup and any old program slot listed in the preview, after Setup verifies and keeps the new recovery point.$\r$\nNo or Cancel leaves the installation and backups unchanged. If anything is wrong, exit Setup and keep the backups." /SD IDCANCEL IDYES retention_confirmed
 retention_declined:
   ${NSD_Uncheck} $ConfirmInput
@@ -1481,7 +1622,9 @@ Function ResultPage
   StrCmp $ResultBackupCleanup "" +2
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:本次恢复点状态 / New recovery point status: $ResultBackupCleanup$\r$\n"
   StrCmp $ResultPriorBackupRetirement "" +2
-  SendMessage $Summary ${EM_REPLACESEL} 0 "STR:旧备份替换 / Prior backup replacement: $ResultPriorBackupRetirement$\r$\n"
+  SendMessage $Summary ${EM_REPLACESEL} 0 "STR:旧备份处理 / Prior backup status: $ResultPriorBackupRetirement$\r$\n"
+  StrCmpS $ResultPriorBackupRetirement "retained_protected" 0 +2
+  SendMessage $Summary ${EM_REPLACESEL} 0 "STR:旧程序转存位置 / Preserved program: $PreviewPreservedProgramPath$\r$\n"
   StrCmp $ResultRecoveryStatus "" +2
   SendMessage $Summary ${EM_REPLACESEL} 0 "STR:恢复状态：$ResultRecoveryStatus$\r$\n"
   StrCmp $ResultRetainedPath "" +2
@@ -1582,14 +1725,68 @@ repair_done:
 FunctionEnd
 !endif
 
+!ifdef INSTALLER_PENDING_RECOVERY
+Function RecoverInterruptedSetup
+  IfSilent recovery_no_console
+  StrCmp $BoundUpdateRoot "" 0 recovery_no_console
+  Call CheckTemporaryPayloadSpace
+  Pop $0
+  StrCmpS $0 "true" 0 recovery_setup_done
+  ; Keep the resume volumes independent of any previous normal-update preview.
+  SetOutPath "$PLUGINSDIR\setup-recovery"
+  ClearErrors
+  File /oname=yichen-updater.exe "${PAYLOAD_ROOT}\runtime\maintenance\yichen-updater.exe"
+  File /oname=installer-program.json "${PAYLOAD_PROGRAM_DESCRIPTOR}"
+  IfErrors recovery_transport_failed
+  SetOutPath "$PLUGINSDIR"
+  !insertmacro QuoteTransportPath $EXEDIR $QuotedArchiveAssetRoot recovery_transport_failed
+  !insertmacro QuoteTransportPath $UpdateRoot $QuotedUpdateRoot recovery_transport_failed
+  StrCpy $HelperCommand '"$PLUGINSDIR\setup-recovery\yichen-updater.exe" installer-recover --staging-root "$PLUGINSDIR\setup-recovery" --asset-root "$QuotedArchiveAssetRoot" --descriptor-sha256 "${PAYLOAD_PROGRAM_DESCRIPTOR_SHA256}" --target-root "$QuotedUpdateRoot"'
+  Call IsBoundedCommand
+  Pop $0
+  StrCmpS $0 "true" 0 recovery_transport_failed
+  StrCpy $StageText "正在等待中断恢复控制台。请核对显示的事务并确认或取消。"
+  Call ShowOperationStage
+  !insertmacro DiagnosticEvent "setup_recovery_helper" "started" "" "" "none"
+  ClearErrors
+  ExecWait "$HelperCommand" $HelperExit
+  IfErrors recovery_launch_failed
+  !insertmacro DiagnosticEvent "setup_recovery_helper" "observed" "$HelperExit" "" "none"
+  StrCpy $ResultDetailText "setup_recovery_helper_exit=$HelperExit"
+  Call RenderSetupRecoveryResult
+  Return
+recovery_transport_failed:
+  SetOutPath "$PLUGINSDIR"
+  !insertmacro DiagnosticEvent "setup_recovery_command" "failed" "" "installer.recovery_media_or_command_invalid" "wrapper"
+  Goto recovery_not_run
+recovery_launch_failed:
+  !insertmacro DiagnosticEvent "setup_recovery_helper" "failed" "" "installer.recovery_launch_failed" "wrapper"
+  Goto recovery_not_run
+recovery_no_console:
+  !insertmacro DiagnosticEvent "setup_recovery_command" "blocked" "" "installer.recovery_interactive_console_required" "wrapper"
+recovery_not_run:
+  StrCpy $ResultExit "2"
+  StrCpy $ResultTitle "未执行恢复"
+  StrCpy $ResultText "恢复需要交互控制台及本次切换所用的完整 Setup。请保留安装、数据与恢复材料。"
+recovery_setup_done:
+FunctionEnd
+!endif
+
 Section "安装或维护本机程序"
   ; File /r lives in a function, so NSIS does not infer this section's footprint.
   AddSize ${PAYLOAD_REQUIRED_KIB}
+  StrCmp $BoundUpdateRoot "" maintenance_scope_ready
+  StrCmpS $InstallMode "update" 0 update_transport_failed
+  StrCmpS $UpdateRoot $BoundUpdateRoot 0 update_transport_failed
+maintenance_scope_ready:
   ; Each InstFiles page starts this section once on NSIS's native worker thread.
   StrCmp $OperationStage "preview" prepare_update_preview
   StrCmp $OperationStarted "1" section_return
   StrCpy $OperationStarted "1"
   StrCpy $MaintenanceRunning "1"
+!ifdef INSTALLER_PENDING_RECOVERY
+  StrCmpS $InstallMode "recover" recover_existing
+!endif
 !if ${PAYLOAD_PROGRAM_ARCHIVE} == 1
   StrCmpS $InstallMode "repair" repair_existing
 !endif
@@ -1764,6 +1961,12 @@ update_retention_unconfirmed:
   !insertmacro DiagnosticEvent "update_retention_consent" "blocked" "" "$ResultError" "wrapper"
   StrCpy $ResultTitle "旧备份需要交互确认 / Backup approval required"
   StrCpy $ResultText "未更新，未替换旧备份。请交互打开安装器，检查当前版本和数据后再确认。$\r$\nNo update or replacement. Open Setup interactively to review and approve."
+  Goto operation_done
+!ifdef INSTALLER_PENDING_RECOVERY
+recover_existing:
+  Call RecoverInterruptedSetup
+  Goto operation_done
+!endif
 operation_done:
   DetailPrint "$ResultTitle：$ResultText"
   Call FinishOperationProgress

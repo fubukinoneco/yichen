@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use yichen_contracts::{ServerLicense, ServerSessionEstablished};
 use yichen_identity::{
@@ -15,7 +16,7 @@ use yichen_platform_windows::WindowsProtectedSecretStore;
 use yichen_postgres_runtime::{
     BootstrapCredential, ClusterState, DatabaseProvisionOutcome, DatabaseTarget, MigrationSet,
     PostgresBackupService, PostgresClusterInitializer, PostgresHealth, PostgresMaintenanceOutcome,
-    PostgresProcessManager, PostgresRuntimeErrorKind, WorkspaceDatabaseKey,
+    PostgresInstanceGeneration, PostgresProcessManager, PostgresRuntimeErrorKind, WorkspaceDatabaseKey,
 };
 use yichen_resource::external_collection::{
     PostgresExternalCollectionStore, external_collection_migration_set,
@@ -60,19 +61,58 @@ const LOCAL_OWNER_INTERACTION_RECORD_INTERVAL_MS: u64 = 60 * 1_000;
 
 pub(crate) struct PreparedServerListenerClients {
     clients: [postgres::Client; SERVER_LISTENER_DATABASE_CLIENT_COUNT],
+    instance: Option<PostgresInstanceGeneration>,
 }
 
 impl PreparedServerListenerClients {
+    #[cfg(test)]
     pub(crate) fn from_clients(clients: Vec<postgres::Client>) -> Result<Self, &'static str> {
+        Self::from_bound_clients(clients, None)
+    }
+
+    fn from_bound_clients(clients: Vec<postgres::Client>, instance: Option<PostgresInstanceGeneration>) -> Result<Self, &'static str> {
         Ok(Self {
             clients: clients
                 .try_into()
                 .map_err(|_| "server.database_connection_failed")?,
+            instance,
         })
     }
 
-    pub(crate) fn into_clients(self) -> [postgres::Client; SERVER_LISTENER_DATABASE_CLIENT_COUNT] {
-        self.clients
+    pub(crate) fn into_parts(self) -> ([postgres::Client; SERVER_LISTENER_DATABASE_CLIENT_COUNT], Option<PostgresInstanceGeneration>) {
+        (self.clients, self.instance)
+    }
+}
+
+/// Identifies one published set of native workspace stores, even across a
+/// same-account reactivation while the postmaster is still running.
+#[derive(Clone)]
+pub(crate) struct WorkspaceStorageGeneration {
+    instance: PostgresInstanceGeneration,
+    revision: u64,
+    current: Arc<AtomicBool>,
+}
+
+impl WorkspaceStorageGeneration {
+    fn new(instance: PostgresInstanceGeneration) -> Self {
+        static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+        Self { instance, revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed), current: Arc::new(AtomicBool::new(true)) }
+    }
+
+    pub(crate) fn id(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn instance_id(&self) -> u64 {
+        self.instance.id()
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        self.current.load(Ordering::Acquire) && self.instance.is_current()
+    }
+
+    fn retire(&self) {
+        self.current.store(false, Ordering::Release);
     }
 }
 
@@ -85,11 +125,13 @@ struct WorkspaceMigrationSet {
 struct PrimaryServerMigrationStamp {
     workspace_database_key: String,
     target_version: u32,
+    instance_id: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CachedLocalOwnerSession {
     license_signature: String,
+    instance_id: u64,
     session: ServerSessionEstablished,
     last_interaction_recorded_at_unix_ms: Option<u64>,
 }
@@ -111,6 +153,7 @@ pub struct DesktopPostgresState {
     secret_store: WindowsProtectedSecretStore,
     workspace_activation: Mutex<()>,
     active_workspace_key: Mutex<Option<String>>,
+    workspace_storage_generation: Mutex<Option<WorkspaceStorageGeneration>>,
     manager: Mutex<Option<PostgresProcessManager>>,
     primary_server_migration: Mutex<Option<PrimaryServerMigrationStamp>>,
     local_owner_session: Mutex<Option<CachedLocalOwnerSession>>,
@@ -145,6 +188,7 @@ impl DesktopPostgresState {
             secret_store: WindowsProtectedSecretStore::new(),
             workspace_activation: Mutex::new(()),
             active_workspace_key: Mutex::new(None),
+            workspace_storage_generation: Mutex::new(None),
             manager: Mutex::new(None),
             primary_server_migration: Mutex::new(None),
             local_owner_session: Mutex::new(None),
@@ -201,14 +245,13 @@ impl DesktopPostgresState {
             .workspace_activation
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *self
-            .active_workspace_key
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.reset_workspace_services_inner()?;
 
         match self.activate_workspace_inner(workspace_key.as_str()) {
-            Ok(()) => {
+            Ok(instance) => {
+                *self.workspace_storage_generation.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some(WorkspaceStorageGeneration::new(instance));
                 *self
                     .active_workspace_key
                     .lock()
@@ -223,7 +266,7 @@ impl DesktopPostgresState {
         }
     }
 
-    fn activate_workspace_inner(&self, database_key: &str) -> Result<(), &'static str> {
+    fn activate_workspace_inner(&self, database_key: &str) -> Result<PostgresInstanceGeneration, &'static str> {
         let workspace_key = WorkspaceDatabaseKey::new(database_key.to_owned())
             .map_err(|_| "postgres.workspace_database_key_invalid")?;
         let mut manager_slot = self
@@ -443,7 +486,7 @@ impl DesktopPostgresState {
             .mod_store
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(mod_store);
-        Ok(())
+        manager.instance_generation().ok_or("postgres.runtime_unavailable")
     }
 
     pub fn initialize_primary_server(
@@ -487,11 +530,12 @@ impl DesktopPostgresState {
         identity: &DesktopIdentityState,
         license: &ServerLicense,
     ) -> Result<PreparedServerListenerClients, &'static str> {
-        PreparedServerListenerClients::from_clients(self.prepare_primary_server_operation_clients(
+        let (clients, instance) = self.prepare_bound_primary_server_operation_clients(
             identity,
             license,
             1 + SERVER_LISTENER_ADDITIONAL_CLIENT_COUNT,
-        )?)
+        )?;
+        PreparedServerListenerClients::from_bound_clients(clients, Some(instance))
     }
 
     pub(crate) fn prepare_primary_server_operation_clients(
@@ -500,6 +544,16 @@ impl DesktopPostgresState {
         license: &ServerLicense,
         total_count: usize,
     ) -> Result<Vec<postgres::Client>, &'static str> {
+        self.prepare_bound_primary_server_operation_clients(identity, license, total_count)
+            .map(|(clients, _)| clients)
+    }
+
+    fn prepare_bound_primary_server_operation_clients(
+        &self,
+        identity: &DesktopIdentityState,
+        license: &ServerLicense,
+        total_count: usize,
+    ) -> Result<(Vec<postgres::Client>, PostgresInstanceGeneration), &'static str> {
         if total_count == 0 {
             return Err("server.database_connection_failed");
         }
@@ -508,25 +562,29 @@ impl DesktopPostgresState {
 
         // The pre-migration read is the authorization boundary that makes it safe to
         // apply schema changes to the descriptor-selected database.
-        let preflight = self.connect_workspace_database(&database_key)?;
+        let (preflight, preflight_instance) = self.connect_workspace_database_bound(&database_key)?;
         let preflight =
             verify_active_client_with_owner_binding(&owner_binding, preflight, license)?;
 
-        let verified = match self.ensure_primary_server_migrations(&database_key)? {
-            PrimaryServerMigrationOutcome::Unchanged => preflight,
-            PrimaryServerMigrationOutcome::Applied => {
+        let (verified, instance) = match self.ensure_primary_server_migrations(&database_key)? {
+            PrimaryServerMigrationOutcome::Unchanged if preflight_instance.is_current() =>
+                (preflight, preflight_instance),
+            _ => {
                 drop(preflight);
-                let postflight = self.connect_workspace_database(&database_key)?;
-                verify_active_client_with_owner_binding(&owner_binding, postflight, license)?
+                let (postflight, instance) = self.connect_workspace_database_bound(&database_key)?;
+                (verify_active_client_with_owner_binding(&owner_binding, postflight, license)?, instance)
             }
         };
 
+        let (additional, additional_instance) =
+            self.connect_workspace_database_batch_bound_if_running(&database_key, total_count - 1)?;
+        if additional_instance.id() != instance.id() || !instance.is_current() {
+            return Err("server.database_connection_failed");
+        }
         let mut clients = Vec::with_capacity(total_count);
         clients.push(verified);
-        clients.extend(
-            self.connect_workspace_database_batch_if_running(&database_key, total_count - 1)?,
-        );
-        Ok(clients)
+        clients.extend(additional);
+        Ok((clients, instance))
     }
 
     /// Explicit repair may need to open the last committed `.previous` license
@@ -592,6 +650,7 @@ impl DesktopPostgresState {
         now_unix_ms: u64,
         repair_principal: bool,
     ) -> Result<(ServerSessionEstablished, postgres::Client), &'static str> {
+        let instance = self.current_instance()?;
         let client = verify_active_client(identity, client, license)?;
         let (person_id, device_id) = identity
             .with_authenticated_owner_initialization_material(|person, device| {
@@ -606,6 +665,7 @@ impl DesktopPostgresState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(cached) = cached.as_ref()
+            && cached.instance_id == instance.id() && instance.is_current()
             && reusable_local_owner_session(cached, license, &person_id, &device_id, now_unix_ms)
         {
             return Ok((cached.session.clone(), client));
@@ -639,8 +699,12 @@ impl DesktopPostgresState {
         let client = sessions
             .into_client()
             .map_err(|_| "server.owner_session_unavailable")?;
+        if !instance.is_current() {
+            return Err("server.database_connection_failed");
+        }
         *cached = Some(CachedLocalOwnerSession {
             license_signature: license.signature.clone(),
+            instance_id: instance.id(),
             session: session.clone(),
             last_interaction_recorded_at_unix_ms: None,
         });
@@ -719,16 +783,27 @@ impl DesktopPostgresState {
         &self,
         scope: &crate::auth::AuthenticatedInterconnectScope,
     ) -> Result<(postgres::Client, postgres::Client), &'static str> {
+        self.connect_bound_local_file_owner_clients_for_scope(scope).map(|(intent, effect, _)| (intent, effect))
+    }
+
+    pub(crate) fn connect_bound_local_file_owner_clients_for_scope(
+        &self,
+        scope: &crate::auth::AuthenticatedInterconnectScope,
+    ) -> Result<(postgres::Client, postgres::Client, WorkspaceStorageGeneration), &'static str> {
         let _activation = self.workspace_activation.lock().map_err(|_| "postgres.runtime_state_unavailable")?;
         let key = scope.profile.workspace_database_key();
         if self.active_workspace_database_key()?.as_deref() != Some(key) {
             return Err("remote.request_context_changed");
         }
         let key = WorkspaceDatabaseKey::new(key.to_owned()).map_err(|_| "postgres.workspace_database_key_invalid")?;
-        let mut clients = self.connect_workspace_database_batch_if_running(&key, 2)?;
+        let generation = self.current_workspace_storage()?;
+        let (mut clients, instance) = self.connect_workspace_database_batch_bound_if_running(&key, 2)?;
+        if instance.id() != generation.instance_id() || !generation.is_current() {
+            return Err("postgres.runtime_unavailable");
+        }
         let effect = clients.pop().ok_or("postgres.runtime_state_unavailable")?;
         let intent = clients.pop().ok_or("postgres.runtime_state_unavailable")?;
-        Ok((intent, effect))
+        Ok((intent, effect, generation))
     }
 
     pub(crate) fn connect_xingshi_migration_clients_for_scope(
@@ -819,6 +894,13 @@ impl DesktopPostgresState {
         &self,
         database_key: &WorkspaceDatabaseKey,
     ) -> Result<postgres::Client, &'static str> {
+        self.connect_workspace_database_bound(database_key).map(|(client, _)| client)
+    }
+
+    fn connect_workspace_database_bound(
+        &self,
+        database_key: &WorkspaceDatabaseKey,
+    ) -> Result<(postgres::Client, PostgresInstanceGeneration), &'static str> {
         let mut manager_slot = self
             .manager
             .lock()
@@ -836,15 +918,18 @@ impl DesktopPostgresState {
                 .database_catalog()
                 .and_then(|catalog| catalog.connect(&DatabaseTarget::workspace(database_key)))
         {
-            return Ok(client);
+            return manager.instance_generation().map(|instance| (client, instance))
+                .ok_or("postgres.runtime_unavailable");
         }
         manager
             .start()
             .map_err(|_| "postgres.runtime_start_failed")?;
-        manager
+        let client = manager
             .database_catalog()
             .and_then(|catalog| catalog.connect(&DatabaseTarget::workspace(database_key)))
-            .map_err(|_| "server.database_connection_failed")
+            .map_err(|_| "server.database_connection_failed")?;
+        let instance = manager.instance_generation().ok_or("postgres.runtime_unavailable")?;
+        Ok((client, instance))
     }
 
     fn connect_workspace_database_batch_if_running(
@@ -852,6 +937,15 @@ impl DesktopPostgresState {
         database_key: &WorkspaceDatabaseKey,
         count: usize,
     ) -> Result<Vec<postgres::Client>, &'static str> {
+        self.connect_workspace_database_batch_bound_if_running(database_key, count)
+            .map(|(clients, _)| clients)
+    }
+
+    fn connect_workspace_database_batch_bound_if_running(
+        &self,
+        database_key: &WorkspaceDatabaseKey,
+        count: usize,
+    ) -> Result<(Vec<postgres::Client>, PostgresInstanceGeneration), &'static str> {
         let mut manager_slot = self
             .manager
             .lock()
@@ -877,7 +971,8 @@ impl DesktopPostgresState {
                     .map_err(|_| "server.database_connection_failed")?,
             );
         }
-        Ok(clients)
+        let instance = manager.instance_generation().ok_or("postgres.runtime_unavailable")?;
+        Ok((clients, instance))
     }
 
     #[cfg(test)]
@@ -951,14 +1046,6 @@ impl DesktopPostgresState {
             .primary_server_migration
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if primary_server_migration_is_current(
-            stamp.as_ref(),
-            database_key.as_str(),
-            target_version,
-        ) {
-            return Ok(PrimaryServerMigrationOutcome::Unchanged);
-        }
-
         let mut manager_slot = self
             .manager
             .lock()
@@ -976,6 +1063,12 @@ impl DesktopPostgresState {
             manager
                 .start()
                 .map_err(|_| "postgres.runtime_start_failed")?;
+        }
+        let instance = manager.instance_generation().ok_or("postgres.runtime_unavailable")?;
+        if primary_server_migration_is_current(stamp.as_ref(), database_key.as_str(), target_version)
+            && stamp.as_ref().is_some_and(|stamp| stamp.instance_id == instance.id())
+        {
+            return Ok(PrimaryServerMigrationOutcome::Unchanged);
         }
         let catalog = manager
             .database_catalog()
@@ -1010,6 +1103,7 @@ impl DesktopPostgresState {
         *stamp = Some(PrimaryServerMigrationStamp {
             workspace_database_key: database_key.as_str().to_owned(),
             target_version,
+            instance_id: instance.id(),
         });
         Ok(outcome)
     }
@@ -1056,6 +1150,13 @@ impl DesktopPostgresState {
         &self,
         database_key: &str,
     ) -> Result<Arc<PostgresTransferStore>, &'static str> {
+        self.transfer_storage_for_workspace(database_key).map(|(journal, _)| journal)
+    }
+
+    pub(crate) fn transfer_storage_for_workspace(
+        &self,
+        database_key: &str,
+    ) -> Result<(Arc<PostgresTransferStore>, WorkspaceStorageGeneration), &'static str> {
         let _activation = self.workspace_activation.lock()
             .map_err(|_| "transfer.storage_unavailable")?;
         let active = self.active_workspace_key.lock()
@@ -1067,8 +1168,33 @@ impl DesktopPostgresState {
         }
         // This is the existing host ledger, captured once under activation.
         // No current-login fallback or second canonical store is constructed.
-        self.transfers.lock().map_err(|_| "transfer.storage_unavailable")?
-            .clone().ok_or("transfer.storage_unavailable")
+        let generation = self.current_workspace_storage()?;
+        let journal = self.transfers.lock().map_err(|_| "transfer.storage_unavailable")?
+            .clone().ok_or("transfer.storage_unavailable")?;
+        Ok((journal, generation))
+    }
+
+    fn current_workspace_storage(&self) -> Result<WorkspaceStorageGeneration, &'static str> {
+        self.workspace_storage_generation.lock().map_err(|_| "transfer.storage_unavailable")?
+            .as_ref().filter(|binding| binding.is_current()).cloned()
+            .ok_or("transfer.storage_unavailable")
+    }
+
+    pub(crate) fn current_instance(&self) -> Result<PostgresInstanceGeneration, &'static str> {
+        let mut slot = self.manager.lock().map_err(|_| "postgres.runtime_unavailable")?;
+        let manager = slot.as_mut().ok_or("postgres.runtime_unavailable")?;
+        if !manager.owned_process_is_running().map_err(|_| "postgres.runtime_unavailable")? {
+            return Err("postgres.runtime_unavailable");
+        }
+        manager.instance_generation().ok_or("postgres.runtime_unavailable")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn restart_process_without_workspace_rebind_for_test(&self) {
+        let mut slot = self.manager.lock().unwrap();
+        let manager = slot.as_mut().expect("fixture owns a database manager");
+        manager.stop(StopReason::DependencyUnavailable).expect("stop owned fixture database");
+        manager.start().expect("restart the same cluster before workspace rebind");
     }
 
     pub fn jobs(&self) -> Result<Arc<PostgresJobQueue>, &'static str> {
@@ -1325,6 +1451,7 @@ impl DesktopPostgresState {
     }
 
     pub fn resources(&self) -> Result<Arc<PostgresResourceIdentityStore>, &'static str> {
+        self.current_workspace_storage().map_err(|_| "resource.not_initialized")?;
         self.resources
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1395,22 +1522,27 @@ impl DesktopPostgresState {
     /// left the workspace permanently unavailable. When the manager reports a
     /// restart, all cached clients are dropped so the next activation builds
     /// fresh connections.
-    pub fn maintain(&self) -> Result<(), &'static str> {
+    pub fn maintain(&self) -> Result<bool, &'static str> {
+        let _activation = self.workspace_activation.lock()
+            .map_err(|_| "postgres.runtime_state_unavailable")?;
         let mut manager_guard = self
             .manager
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(manager) = manager_guard.as_mut() else {
-            return Ok(());
+            return Ok(false);
         };
         let outcome = manager
             .maintain()
             .map_err(|_| "postgres.maintenance_failed")?;
-        if matches!(outcome, PostgresMaintenanceOutcome::Restarted { .. }) {
-            drop(manager_guard);
-            self.reset_workspace_services()?;
+        drop(manager_guard);
+        let retired = self.workspace_storage_generation.lock()
+            .map_err(|_| "postgres.runtime_state_unavailable")?
+            .as_ref().is_some_and(|binding| !binding.is_current());
+        if retired {
+            self.reset_workspace_services_inner()?;
         }
-        Ok(())
+        Ok(retired || matches!(outcome, PostgresMaintenanceOutcome::Restarted { .. }))
     }
 
     pub fn mod_store(&self) -> Result<Arc<PostgresModStore>, &'static str> {
@@ -1454,14 +1586,6 @@ impl DesktopPostgresState {
             .workspace_activation
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *self
-            .active_workspace_key
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        *self
-            .local_owner_session
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.reset_workspace_services_inner()
     }
 
@@ -1474,6 +1598,13 @@ impl DesktopPostgresState {
     }
 
     fn reset_workspace_services_inner(&self) -> Result<(), &'static str> {
+        if let Some(generation) = self.workspace_storage_generation.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()).take()
+        {
+            generation.retire();
+        }
+        *self.local_owner_session.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         *self
             .active_workspace_key
             .lock()
@@ -2054,6 +2185,7 @@ mod tests {
         let stamp = PrimaryServerMigrationStamp {
             workspace_database_key: "a".repeat(32),
             target_version: 9,
+            instance_id: 1,
         };
         assert!(primary_server_migration_is_current(
             Some(&stamp),
@@ -2107,6 +2239,7 @@ mod tests {
         };
         let cached = CachedLocalOwnerSession {
             license_signature: license.signature.clone(),
+            instance_id: 1,
             session: session.clone(),
             last_interaction_recorded_at_unix_ms: None,
         };

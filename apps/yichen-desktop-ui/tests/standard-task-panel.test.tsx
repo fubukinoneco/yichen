@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type {
+  JobRecord,
   ResourceTaskProjection,
   StandardTaskProjection,
 } from "../../../.tmp/yichen-contracts/index.js";
@@ -87,6 +88,59 @@ test("unknown original totals remain indeterminate and published resource state 
   assert.equal(published.terminal, null);
   assert.equal(standardTaskIsActive(published), false);
   assert.equal(standardTaskIsActive(task({ state: "interrupted" })), true);
+});
+
+test("an interrupted formal dispatch needs a receipt, not an indeterminate running bar", () => {
+  const progress = { completed_units: 0, total_units: null, message_key: null };
+  const job: JobRecord = {
+    job_id: "job:1",
+    job_type: "xingshi.formal.daily_event",
+    workspace_id: "business-workspace",
+    created_by: "owner",
+    trace: { trace_id: "a".repeat(32), span_id: "b".repeat(16), parent_span_id: null },
+    state: "interrupted",
+    current_step_id: "03-daily-event",
+    steps: [{
+      step_id: "03-daily-event",
+      operation: "xingshi.formal.daily_event",
+      state: "interrupted",
+      replay_policy: "non_replayable",
+      checkpoint_ref: "yichen.jobs.effect_dispatch.v1",
+      attempt: 1,
+      max_attempts: 3,
+      progress,
+      error: null,
+      started_at_unix_ms: 11,
+      finished_at_unix_ms: null,
+    }],
+    progress,
+    cancellation: null,
+    error: null,
+    created_at_unix_ms: 10,
+    updated_at_unix_ms: 20,
+    revision: 7,
+  };
+  const held = task({
+    state: job.state,
+    phase: job.current_step_id,
+    available_actions: [],
+    progress,
+    owner_detail: { kind: "framework", job },
+  });
+  assert.equal(standardTaskIsActive(held), true);
+  assert.equal(standardTaskStateLabel(held), "模型回执待核对");
+  const html = renderToStaticMarkup(<OriginalTaskProgress task={held} />);
+  assert.doesNotMatch(html, /<progress|已取消|已完成/);
+  assert.match(html, /已中断/);
+  for (const other of [
+    { ...job, job_type: "transfer.download" },
+    { ...job, current_step_id: "other-step" },
+    { ...job, steps: job.steps.map(step => ({ ...step, replay_policy: "idempotent" as const })) },
+  ]) {
+    assert.equal(standardTaskStateLabel({ ...held, owner_detail: { kind: "framework", job: other } }), "已中断");
+  }
+  const known = { ...held, progress: { completed_units: 3, total_units: 8 } };
+  assert.match(renderToStaticMarkup(<OriginalTaskProgress task={known} />), /value="3"/);
 });
 
 test("the standard panel displays healthy original tasks and failed sources without rendering or polling another owner", () => {

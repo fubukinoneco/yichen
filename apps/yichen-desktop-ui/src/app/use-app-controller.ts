@@ -192,7 +192,6 @@ import {
   type WindowAction,
   type WindowManagerState,
   windowReducer,
-  windowPresentation,
 } from "../windows/window-state";
 import { buildActivityContextEnvelope } from "./activity-projection.js";
 import {
@@ -3600,7 +3599,7 @@ function aiAttachmentPickerRequest(
     mode: "files",
     multiple: true,
     recursive: false,
-    title: "选择要发送给北辰的内容",
+    title: "选择要发送给北辰中枢（AI）的内容",
     filters,
     purpose: "ai.conversation_attachment",
   };

@@ -99,7 +99,12 @@ pub(super) fn run(core: Arc<Core>, lease: Arc<NativeDomainOwnerLease>, events: m
                 }
                 Ok(None) | Err(_) => {
                     let (lost, ready, heartbeat, connection) = {
-                        let state = core.state.lock().unwrap_or_else(|p| p.into_inner());
+                        let mut state = core.state.lock().unwrap_or_else(|p| p.into_inner());
+                        if state.generation.as_deref() == Some(&active.generation)
+                            && effect_progress::stall_detected(&mut state, Instant::now())
+                        {
+                            active.bootstrap_diagnostic = Some("native.file.effect_progress_timed_out");
+                        }
                         (
                             state.lost,
                             state.ready,
@@ -322,7 +327,7 @@ fn settled_exit(core: &Core, generation: &str, exit: ExitObservation) {
         pending
     };
     for (_, pending) in pending {
-        let _ = pending.reply.try_send(Err(if pending.effect {
+        let _ = pending.reply.try_send(Err(if pending.effect && pending.written {
             NativeError::EffectUncertain
         } else {
             NativeError::Unavailable

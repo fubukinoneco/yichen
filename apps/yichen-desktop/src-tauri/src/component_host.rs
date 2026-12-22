@@ -911,6 +911,41 @@ impl DesktopComponentState {
         operation()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn try_with_authorized_standard_tool_scope<T>(
+        &self,
+        component_id: &str,
+        instance_id: &str,
+        person_id: &str,
+        package_id: &str,
+        required_feature_slices: &[&str],
+        operation: impl FnOnce() -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let _component_operation = self.try_hold_standard_tool_scope(
+            component_id, instance_id, person_id, package_id, required_feature_slices,
+        )?;
+        operation()
+    }
+
+    /// Admit the final local file operation before the original is locked.
+    /// The caller may keep this only across the bounded native transaction.
+    #[cfg(windows)]
+    pub(crate) fn try_hold_standard_tool_scope(
+        &self,
+        component_id: &str,
+        instance_id: &str,
+        person_id: &str,
+        package_id: &str,
+        required_feature_slices: &[&str],
+    ) -> Result<std::sync::RwLockReadGuard<'_, ()>, &'static str> {
+        let _component_operation = self.component_operation.try_read()
+            .map_err(|_| "component.operation_state_unavailable")?;
+        self.authorize_standard_tool_scope_locked(
+            component_id, instance_id, person_id, package_id, required_feature_slices,
+        )?;
+        Ok(_component_operation)
+    }
+
     pub(crate) fn with_authorized_standard_task_scope<T>(
         &self,
         component_id: &str,

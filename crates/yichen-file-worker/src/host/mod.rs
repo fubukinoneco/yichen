@@ -22,6 +22,7 @@ use yichen_runtime::{
     RestartPolicy,
 };
 
+mod effect_progress;
 mod pending;
 mod supervision;
 mod thread_ownership;
@@ -121,6 +122,7 @@ struct Connection {
 struct Pending {
     effect: bool,
     written: bool,
+    effect_progress: Option<effect_progress::Watchdog>,
     root: String,
     view: Option<Arc<ViewInner>>,
     reply: mpsc::SyncSender<Result<Reply, NativeError>>,
@@ -530,7 +532,7 @@ impl Core {
             process: state.process.clone(),
             generation: state.generation.clone(),
             active_reads: state.execution.active_reads,
-            active_write: state.execution.active_write,
+            active_write: state.execution.active_write.is_some(),
             queued_reads: state.execution.queued_reads,
             queued_writes: state.execution.queued_writes,
             retained_objects: state.execution.retained_objects,

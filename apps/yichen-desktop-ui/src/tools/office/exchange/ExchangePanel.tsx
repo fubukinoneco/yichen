@@ -1,5 +1,5 @@
 import { Download, FileInput, LoaderCircle, X } from "lucide-react";
-import React, { useEffect, useInsertionEffect, useRef, useState } from "react";
+import { useEffect, useInsertionEffect, useRef, useState } from "react";
 import { installComponentStyleSheet } from "../../../components/component-style-loader.js";
 import type { SafeRichDocument } from "../compat/document-io.js";
 import type {

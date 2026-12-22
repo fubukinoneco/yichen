@@ -8,7 +8,8 @@
     "B": [
       "node_modules", ".pnpm-store", "var/build-tools", "var/vendor", "target/release",
       "build/model-assets", "build/ocr-runtime-source", "build/ocr-cuda-runtime-source",
-      "build/runtime", "build/s21l11/build", "tts-inference-study-20261008",
+      "build/runtime", "build/s21l11/build", "build/q1/build", "build/a25/build", "tts-inference-study-20261008",
+      "build/yichen-0.2.2-w22t06", "build/yichen-0.2.3-w23t03",
       ".validation/b22/.cache", ".validation/r13-20261016/nsis-tool",
       ".validation/update-manager-20261105/7zip", ".validation/r4-20261012/sovits-native-source-a04",
       ".validation/rel17/reviewed-model-source", ".validation/rel021-export-local-a13",
@@ -18,6 +19,24 @@
       ".tmp/managed-runs/*/evidence", ".tmp/managed-runs/*/result.json",
       ".validation/r22r", ".validation/u22-owner-review-plan-20261125",
       ".validation/w22t02-desktop-01", ".validation/t21-a13-w22t01-newdata-01",
+      ".validation/rel025-rehearse", ".validation/rel025-source/gh", ".validation/lq18a1/receipt.json",
+      ".validation/windows-026-cleanup-20261220", ".validation/windows-026-review",
+      ".validation/r3u-r01", ".validation/r3u-s01", ".validation/r3u-s02",
+      ".validation/r4u-r01", ".validation/r4u-s01", ".validation/r5u-r01", ".validation/r5u-s01",
+      ".validation/r7u-r01", ".validation/r7u-s01", ".validation/b19s-a02", ".validation/b19r-a05",
+      ".validation/ds-3f1d0865487b", "build/n1/build", "build/p1/build", "build/q1-stopped-preflight",
+      ".validation/resource-shell", ".work/resource-shell-*",
+      ".work/content-index-review-qa", ".work/resource-index-review-book-20261208",
+      ".work/resource-fields-a52aaa529a7641c7a12ac63aecc91dfc",
+      ".work/resource-fields-c27d13e68a644125ba23a1ff15191eab",
+      ".work/resource-fields-dbcfb76a6b8d47359a0f6d41e0c93f9a",
+      ".work/j07", ".work/qa023-b-chart-live", ".work/qa023-b-short-correction-01",
+      ".work/qa023-b-textarea", ".work/qa023-b-multifile",
+      ".work/qa023-integrate-1203a", ".work/qa023-integrate-1203b", ".work/qa023-integrate-1203c",
+      ".work/qa023-integrate-1203d", ".work/qa023-integrate-1204e", ".work/qa023-integrate-1204f",
+      ".work/u24-e6ce283d", ".work/u24-01a282a4", ".work/u24-0f14ea62", ".work/u25local", ".work/u25net",
+      ".work/qa023-delta-proof-w23t03", ".work/qa023-desktop-1202", ".work/note-conversion-20261207",
+      ".work/qa023-prompt-nav-stage", ".work/qa023-reviewer-1202", ".work/ugproof-*",
       ".validation/*.json", ".validation/*.md", ".validation/*.jsonl"
     ],
     "D": {
@@ -28,7 +47,8 @@
     }
   },
   "protected_builds": [
-    "s21l11",
+    "q1", "a25",
+    "s21l11", "yichen-0.2.2-w22t06", "yichen-0.2.3-w23t03",
     "model-assets", "runtime", "ocr-runtime-source", "ocr-cuda-runtime-source"
   ],
   "retired_install_volumes": {
@@ -37,6 +57,21 @@
     "v019d01": "c4a0c09230d498fda3f62c07f2d2e17e03fdd9cc4037be6450f02f1f498084b4"
   },
   "completed_explicit_retirements": [
+    {
+      "receipt": ".validation/rel025-ops/volume-retirement.jsonl",
+      "descriptor_sha256_by_build": {
+        "r1211s3": "126b8df70a13d9abf4c30058c8e2be7e1c2e78489f53dddc5a94294a9e93aef8",
+        "r1212t1": "9ec73fd7334d816173460a9d0b449024ace2a161fcc6cae9ddb034b8b820db03",
+        "r1212t3": "4a17d5a0d4bab32940079ff3eff03a27e158982fc6cfae2429c7323841b75599",
+        "r1213u1": "f6e75cf3ca5ccd145eff9942d77f9944233cb1f46d581e8bbff64d42fb2f6218",
+        "r1213u2": "0001040be8ca086b692f2d0dc37ab798f84b2cfecdf5dc9ae5f75c6f75ac3766",
+        "r1214v2": "7d18a0177d83aefd34edba538e3cb59380b935a8429cbc6d146d96440892a08c",
+        "r1215v2": "918b288240834f371a51d54f462ba4a16b840b84d96dc27b2e1166df43cecd17",
+        "r1216kv1": "ce971a196c21c0975ed960fc8394ee568ebf562c9084aee84a124fd3742d472a",
+        "r1216lv1": "3e52e87282780517a2bec830fb625fb19477d58b887978681a9f1c9026dd9a77",
+        "r1216mv1": "f018f7256c3d5fe82f41a7f1c6609a3df73f6e497e7168e232a74fd1b9a9a0b9"
+      }
+    },
     {
       "receipt": ".validation/qa1214-retire/retire-qa14-remainder-apply.jsonl",
       "descriptor_sha256_by_build": {

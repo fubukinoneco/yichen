@@ -1,5 +1,4 @@
-import React from 'react';
-import { AlertCircle, FileText } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
 import type { DocumentCapabilities } from '../../tools/document-capabilities/index.js';
 import type { NotebookDocument } from '../../tools/document-core/contracts.js';
 

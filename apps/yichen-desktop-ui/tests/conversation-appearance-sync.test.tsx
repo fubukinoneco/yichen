@@ -12,6 +12,7 @@ import { nativeConversationDirectory, type ConversationSessionSummary } from "..
 import {
   createPersonalConversationRuntime,
   type PersonalConversationContact,
+  type PersonalConversationIntent,
   type PersonalConversationProfile,
   type PersonalConversationRuntimePort,
 } from "../src/platform/personal-conversation-runtime.js";
@@ -278,7 +279,7 @@ test("native Beichen copies only the displayed message's exact request number, i
     await click('button[aria-label="显示已关闭会话"]');
     assert.equal(fixture.host.querySelector('textarea[aria-label="对话输入"]'), null);
     await click('[data-message-id="one:user"] ' + action);
-    await click('button[aria-label="显示已关闭会话"]');
+    await click('button[aria-label="返回开放会话"]');
 
     const started = aiFloatingReducer(base, { type: "ai.request_started", requestId: failureId,
       sessionId, text: "Restored fixture draft", attachments: [] });
@@ -305,13 +306,91 @@ test("native Beichen copies only the displayed message's exact request number, i
     noNativeCopy();
     assert.match(fixture.host.textContent ?? "", /Private fixture text/u);
     await render({ presentation: "split" });
-    await click('.conversation-module__contact[title="北辰中枢"]');
+    await click('.conversation-module__contact[title="北辰中枢 · 本机"]');
     await click('[data-message-id="two:assistant"] ' + action);
     assert.deepEqual(writes, [firstId, secondId, firstId, failureId, secondId]);
   } finally {
     await fixture.close();
   }
 });
+
+for (const scenario of ["unchanged", "edited-back", "old-retry", "restored-intent"] as const) {
+  test(`Personal receipt owns only its original submission: ${scenario}`, async () => {
+    const fixture = await mountedFixture();
+    const id = "9".repeat(32);
+    const source = runtimeFixture(() => []);
+    const { native_author: author } = await source.context(workspaceId);
+    assert.ok(author);
+    let pending: PersonalConversationIntent | undefined;
+    let ready = false;
+    const sent: string[] = [];
+    const runtime: PersonalConversationRuntimePort = {
+      ...source,
+      async history() { return { messages: [], next_cursor: null }; },
+      async fileCapabilities() { return null; },
+      async contentCapabilities() { return null; },
+      async presentationCapabilities() { return null; },
+      async pending() { return pending ? [pending] : []; },
+      async receipt(_workspace, key) {
+        assert.equal(key, pending?.request.mutation_id);
+        if (!ready || !pending) return { status: "not_found", mutation_id: key };
+        const { request } = pending;
+        pending = undefined;
+        return { status: "published", mutation_id: key,
+          message: { ...request, message_id: "a".repeat(32), created_at_ms: 100 } };
+      },
+      async publish(_workspace, intent) {
+        sent.push(intent.mutation_id);
+        if (!pending) pending = { request: { ...intent, author }, created_at_ms: 99 };
+        if (!ready) throw new Error("lost response");
+        return runtime.receipt(workspaceId, intent.mutation_id);
+      },
+    };
+    const authority = conversationThreadAuthority(runtime, workspaceId, `personal:${id}`);
+    const edit = async (draft: string) => act(async () => authority.setDraft(draft));
+    try {
+      await act(async () => fixture.root.render(<PersonalConversationSurface active localHost
+        workspaceId={workspaceId} workspaceName="Personal fixture" runtime={runtime} />));
+      const area = fixture.host.querySelector<HTMLTextAreaElement>(".conversation-module__composer textarea");
+      assert.ok(area?.form);
+      const submit = async () => act(async () => area.form?.requestSubmit());
+      await edit("A");
+      if (scenario === "restored-intent") {
+        pending = { request: { conversation_id: id, body: "A", mutation_id: "b".repeat(32), author }, created_at_ms: 99 };
+      } else {
+        await submit();
+        assert.equal(sent.length, 1);
+        assert.equal(area.value, "A", "the first outcome was unknown");
+        if (scenario !== "unchanged") {
+          await edit("B");
+          await edit("A");
+        }
+      }
+      const originalKey = pending?.request.mutation_id;
+      assert.ok(originalKey);
+      ready = true;
+      if (scenario === "old-retry") {
+        const retry = fixture.host.querySelector<HTMLButtonElement>('button[aria-label="重试原消息"]');
+        assert.ok(retry);
+        await act(async () => retry.click());
+        assert.deepEqual(sent, [originalKey, originalKey]);
+      } else {
+        await fixture.refresh();
+        assert.equal(sent.length, scenario === "restored-intent" ? 0 : 1);
+      }
+      assert.equal(pending, undefined, "the original receipt was found");
+      assert.equal(area.value, scenario === "unchanged" ? "" : "A");
+      if (scenario === "edited-back") {
+        await submit();
+        assert.equal(sent.length, 2);
+        assert.notEqual(sent[1], originalKey, "a confirmed operation cannot absorb a later explicit submission");
+        assert.equal(area.value, "");
+      }
+    } finally {
+      await fixture.close();
+    }
+  });
+}
 
 test("unselected Personal contacts refresh by source revision, clear avatars and reject superseded source responses", async () => {
   const fixture = await mountedFixture();
@@ -428,9 +507,10 @@ test("normal Personal AI contacts open only their explicit sessions and keep a p
       aiActivityContext={{ projection: { schema_version: 1, surface: { kind: "desktop", surface_id: "fixture", title: "Fixture" },
         workspace: null, component: null, selection: null, available_capabilities: [], fields: [] }, authorized_objects: [] }} />));
     const sidebar = fixture.host.querySelector(".conversation-module__contacts");
-    const chat = fixture.host.querySelector(".conversation-module__chat");
-    assert.ok(sidebar && chat);
+    assert.ok(sidebar);
     await act(async () => button(sidebar, contact.display_name).click());
+    const chat = fixture.host.querySelector(".unified-conversation[data-embedded='true']");
+    assert.ok(chat);
     assert.match(chat.textContent ?? "", /Directory AI session/u);
     assert.doesNotMatch(chat.textContent ?? "", /Other AI session/u);
     assert.equal(reads.includes(contact.conversation_id), false);
@@ -438,12 +518,18 @@ test("normal Personal AI contacts open only their explicit sessions and keep a p
     assert.equal(reads.includes(selectedId), true);
     assert.equal(projections.at(-1)?.conversationId, selectedId);
     await act(async () => conversationThreadAuthority(runtime, workspaceId, `personal:${selectedId}`).setDraft("Kept on this thread"));
-    await act(async () => button(chat, "返回会话列表").click());
-    assert.equal(chat.querySelector("textarea"), null);
-    assert.equal(projections.at(-1), null);
-    assert.equal(fixture.host.querySelector(".conversation-module__contacts"), sidebar);
-    await act(async () => button(chat, session.title).click());
-    const composer = chat.querySelector<HTMLTextAreaElement>("textarea");
+    const back = chat.querySelector<HTMLButtonElement>('button[aria-label="返回个人工作区对话"]');
+    assert.ok(back);
+    const beforeBack = projections.length;
+    await act(async () => back.click());
+    assert.equal(fixture.host.querySelector(".unified-conversation[data-embedded='true']"), null);
+    assert.ok(projections.slice(beforeBack).includes(null), "the session projection is released");
+    assert.deepEqual(projections.at(-1), { kind: "personal-thread", workspaceId, runtime, conversationId: "9".repeat(32) });
+    const restored = fixture.host.querySelector(".conversation-module__contacts");
+    assert.ok(restored);
+    await act(async () => button(restored, contact.display_name).click());
+    await act(async () => button(fixture.host, session.title).click());
+    const composer = fixture.host.querySelector<HTMLTextAreaElement>(".unified-conversation__main textarea");
     assert.equal(composer?.value, "Kept on this thread");
     assert.ok(composer?.form);
     const Event = composer.ownerDocument.defaultView?.Event;

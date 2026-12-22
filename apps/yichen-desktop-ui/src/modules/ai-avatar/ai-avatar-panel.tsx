@@ -143,7 +143,6 @@ export function Live2dPanel({
   );
   const [value, setValue] = useState(committed);
   const [sourceChanged, setSourceChanged] = useState(false);
-  const mouthPreviewTimer = useRef<number | null>(null);
   const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus>({
     status: "ready",
   });
@@ -298,15 +297,6 @@ export function Live2dPanel({
     };
   }, [full, personId]);
 
-  useEffect(
-    () => () => {
-      if (mouthPreviewTimer.current !== null) {
-        clearTimeout(mouthPreviewTimer.current);
-      }
-    },
-    [],
-  );
-
   const runCommand = (command: Promise<void>) => {
     void command.catch((error: unknown) => {
       setRuntimeStatus({
@@ -368,18 +358,6 @@ export function Live2dPanel({
         open: true,
       }),
     );
-    if (mouthPreviewTimer.current !== null) {
-      clearTimeout(mouthPreviewTimer.current);
-    }
-    mouthPreviewTimer.current = window.setTimeout(() => {
-      mouthPreviewTimer.current = null;
-      runCommand(
-        publishLive2dControl({
-          kind: "fixedMouth",
-          open: false,
-        }),
-      );
-    }, 500);
   };
 
   return (

@@ -36,7 +36,6 @@ import {
   authorizationOperationId,
   canSelectAuthorizationGroup,
   copyAuthorization,
-  hasAuthorizationModify,
   memberIsProtected,
   newAuthorizationId,
   permissionIsConfigurable,
@@ -1485,7 +1484,7 @@ export function ServerAuthorizationPanel({
                         })
                       }
                     />
-                    {folderMode ? "确认覆盖上述用户全部权限" : "确认完整覆盖上述用户"}
+                    {folderMode ? "确认覆盖以上成员的全部权限" : "确认覆盖以上成员的权限"}
                   </label>
                   <button
                     type="button"
@@ -1505,7 +1504,7 @@ export function ServerAuthorizationPanel({
                     }
                   >
                     <Check size={15} />
-                    {folderMode ? "确认覆盖全部权限" : "确认覆盖"}
+                    {folderMode ? "确认覆盖全部权限" : "确认覆盖权限"}
                   </button>
                 </section>
               )}

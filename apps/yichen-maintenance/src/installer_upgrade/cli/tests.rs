@@ -94,6 +94,29 @@ fn cli_accepts_only_the_installer_selection_not_data_session_or_request_json() {
 }
 
 #[test]
+fn a_bound_invocation_only_restricts_the_selected_archive_and_never_grants_consent() {
+    for operation in ["installer-preview", "installer-update"] {
+        let mut values = args(operation);
+        if operation == "installer-update" {
+            values.extend([OsString::from("--result"), OsString::from("I:/control/result.json")]);
+        }
+        values.extend([OsString::from("--bound-installation"), OsString::from("I:/program")]);
+        assert!(parse(&values).is_err());
+        values.extend([OsString::from("--archive-staging-root"), OsString::from("I:/stage"),
+            OsString::from("--archive-asset-root"), OsString::from("I:/assets"),
+            OsString::from("--archive-descriptor-sha256"), OsString::from("b".repeat(64))]);
+        assert!(parse(&values).is_err(), "cannot redirect backup");
+        let index = values.iter().position(|value| value == "--backup-root").unwrap();
+        values.drain(index..index + 2);
+        let parsed = parse(&values).unwrap();
+        assert_eq!(parsed.bound_installation.as_ref(), Some(&parsed.selection.installation_root));
+        assert!(parsed.approval().unwrap().is_none());
+        values[2] = OsString::from("I:/different");
+        assert_eq!(parse(&values).err().as_deref(), Some("installer.bound_installation_changed"));
+    }
+}
+
+#[test]
 fn archive_scope_and_p17_waiver_require_complete_distinct_arguments() {
     let mut values = args("installer-update");
     values.extend([OsString::from("--result"), OsString::from("I:/control/result.json"),
@@ -311,6 +334,43 @@ fn preview_ini_distinguishes_first_switch_from_retention_for_either_backup_forma
     }
     let receipt = serde_json::to_value(&plan).unwrap();
     assert!(receipt.get("browser_data_disposition").is_none());
+}
+
+#[test]
+fn protected_retention_ini_keeps_ordinary_backup_transport_compatible() {
+    let fixture = Fixture::new();
+    let mut plan = fixture.plan();
+    let offer = BackupRetentionOffer { backup_session: plan.backup_root.join("older"), backup_version: "0.2.3".into(),
+        backup_build_id: "b".repeat(64), inactive_slot: Some(plan.installation_root.join(".r").join("b".repeat(16))),
+        removes_p17_recovery: false, preserves_local_023_to_024_recovery: false, preserves_unresolved_cleanup: false,
+        confirmation_sha256: "d".repeat(64) };
+    let decode = |bytes: Vec<u8>| String::from_utf16(&bytes[2..].chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect::<Vec<_>>()).unwrap();
+    assert!(serde_json::to_value(&offer).unwrap().get("preserves_local_023_to_024_recovery").is_none());
+    assert!(serde_json::to_value(&offer).unwrap().get("preserves_unresolved_cleanup").is_none());
+    let path = offer.backup_session.join("old-program").join(".r").join("b".repeat(16));
+    plan.retention_offer = Some(offer);
+    for (local, warning) in [(false, false), (true, false), (false, true), (true, true)] {
+        let offer = plan.retention_offer.as_mut().unwrap();
+        offer.preserves_local_023_to_024_recovery = local;
+        offer.preserves_unresolved_cleanup = warning;
+        let text = decode(preview_ini(&plan, ProgramOnlyTransition::SameContract).unwrap());
+        let destination = if local || warning { path.display().to_string() } else { String::new() };
+        for field in [
+            format!("retention_preserves_local_023_to_024_recovery={}", u8::from(local)),
+            format!("retention_preserves_unresolved_cleanup={}", u8::from(warning)),
+            format!("retention_preserved_program_path={destination}"),
+            format!("retention_confirmation_sha256={}", "d".repeat(64)),
+        ] {
+            assert!(text.lines().any(|line| line == field.as_str()), "missing {field}");
+        }
+        assert!(text.lines().any(|line| line == "retention_removes_p17_recovery=0"));
+    }
+    let mut report = InstallerUpgradeResult::rejected("maintenance.fixture".into());
+    report.prior_backup_retirement = PriorBackupRetirement::RetainedProtected;
+    let text = decode(result_ini(&report).unwrap());
+    assert!(text.lines().any(|line| line == "prior_backup_retirement=retained_protected"));
+    assert!(text.lines().any(|line| line == "prior_backup_retirement_error_code="));
 }
 
 #[test]

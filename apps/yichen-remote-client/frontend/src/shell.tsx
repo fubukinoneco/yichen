@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AppWindow, ArrowDownUp, Download, Folder, House, LockKeyhole, MessageSquare, MessagesSquare, RotateCcw, Users } from "lucide-react";
 import { IdentityView } from "./identity-view.js";
@@ -47,7 +47,8 @@ export function ClientApp() {
     const unlisten = listen("client-shutdown-pending", () => setError("仍有请求正在结束，请稍后再次关闭。"));
     return () => { alive.current = false; pendingSnapshot.current += 1; clearInterval(timer); pixelViews.dispose(); void unlisten.then((stop) => stop()); };
   }, [refresh, pixelViews]);
-  useEffect(() => {
+  // Install the new selection before a newly mounted view's passive open effect.
+  useLayoutEffect(() => {
     const selections = snapshot?.identity ? snapshot.sources.map((source) => selection(snapshot, source)) : [];
     intents.select(selections); pixelViews.select(selections);
   }, [snapshot, intents, pixelViews]);

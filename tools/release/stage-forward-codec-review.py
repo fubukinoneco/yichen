@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+import release_local_026 as local
 from release_source_inputs import _decode_json, plain
 
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -134,6 +135,10 @@ def catalog_delta(before, after):
     return changes, added_sources, added_leaves
 
 
+def required_checks(target_version):
+    return CHECKS | local.EXTRA_CHECKS if target_version == local.VERSION else CHECKS
+
+
 def prepare(folder, source, target_version, revision, target_catalog, target_profile="internal"):
     previous_raw = raw_file(folder / "source-manifest.json", 64 << 20)
     previous = _decode_json(previous_raw)
@@ -144,24 +149,37 @@ def prepare(folder, source, target_version, revision, target_catalog, target_pro
             and inputs["target_version"] == target_version and inputs["target_source_revision"] == revision
             and 0 < len(revision) <= 160 and revision.isascii()
             and target_profile in {"internal", "official"}, "edge identity mismatch")
-    require(inputs["disposition"] == "reviewed_program_only_no_migration"
+    setup = target_version == local.VERSION
+    disposition = local.DISPOSITION if setup else "reviewed_program_only_no_migration"
+    require(inputs["disposition"] == disposition
             and re.fullmatch(r"[A-Za-z0-9_.-]{1,48}", inputs["reviewer"]), "explicit review required")
     old_catalog = previous["maintenance"]["persistent_owner_catalog"]
-    changes, added_sources, added_leaves = catalog_delta(old_catalog, target_catalog)
-    v2 = target_profile == "official" or added_sources or added_leaves
     extension = {}
+    if setup:
+        # This is not a program-only codec extension. The exact old/new typed
+        # contracts, including every leaf and source digest, are pinned as a whole.
+        require(target_profile == "internal" and re.fullmatch(r"[!-~]{1,160}", revision), local.ERROR)
+        new = local.expected_support(previous["maintenance"], target_catalog)
+        extension = local.validate(previous, inputs["source_manifest_sha256"], new)
+        require(set(inputs) == (EXACT_FIELDS - {"changes"}) | set(extension)
+                and all(inputs[k] == v for k, v in extension.items()), local.ERROR)
+        v2 = False
+    else:
+        changes, added_sources, added_leaves = catalog_delta(old_catalog, target_catalog)
+        v2 = target_profile == "official" or bool(added_sources or added_leaves)
     if v2:
         require(version(target_version) >= (0, 2, 3) and version(previous["version"]) >= (0, 2, 2)
                 and re.fullmatch(r"[!-~]{1,160}", revision), "unsupported additive edge")
         check_new_data_paths(old_catalog, target_catalog, added_leaves)
         extension = dict(target_package_profile=target_profile, target_catalog_sha256=catalog_digest(target_catalog),
                          added_sources=added_sources, added_leaves=[[o, key] for o, key, _ in added_leaves])
-    require(set(inputs) == EXACT_FIELDS | set(extension), "unexpected approval fields")
-    require(len(changes) + len(added_sources) + len(added_leaves) <= MAX_DELTA
-            and (v2 or changes) and inputs["changes"] == changes
-            and all(inputs[key] == value for key, value in extension.items()), "unreviewed source or leaf change set")
+    if not setup:
+        require(set(inputs) == EXACT_FIELDS | set(extension), "unexpected approval fields")
+        require(len(changes) + len(added_sources) + len(added_leaves) <= MAX_DELTA
+                and (v2 or changes) and inputs["changes"] == changes
+                and all(inputs[key] == value for key, value in extension.items()), "unreviewed source or leaf change set")
     checks = inputs["checks"]
-    require(isinstance(checks, dict) and set(checks) == CHECKS, "four independent check results required")
+    require(isinstance(checks, dict) and set(checks) == required_checks(target_version), "independent check results required")
     # The reviewed originals stay with engineering; only their hashes and a bounded disposition ship.
     for check, expected in checks.items():
         receipt = raw_file(folder / (check + ".json"), 32 << 20)
@@ -172,15 +190,18 @@ def prepare(folder, source, target_version, revision, target_catalog, target_pro
                 and checked.get("check") == check and checked.get("target_version") == target_version
                 and checked.get("target_source_revision") == revision
                 and checked.get("source_manifest_sha256") == inputs["source_manifest_sha256"]
+                and (not setup or all(checked.get(k) == v for k, v in extension.items()))
                 and (not v2 or all(checked.get(key) == extension[key]
                                     for key in ("target_package_profile", "target_catalog_sha256"))),
                 "missing, unbound or failed check: " + check)
     evidence = canonical(dict(reviewer=inputs["reviewer"], disposition=inputs["disposition"],
                               checks={k: checks[k] for k in sorted(checks)}))
-    review = canonical(dict(kind="yichen.program-only-codec-review." + ("v2" if v2 else "v1"), source_version=previous["version"],
+    kind = local.KIND if setup else "yichen.program-only-codec-review." + ("v2" if v2 else "v1")
+    review = canonical(dict(kind=kind, source_version=previous["version"],
                             source_build_id=source, source_manifest_sha256=inputs["source_manifest_sha256"],
                             target_version=target_version, target_source_revision=revision,
-                            evidence_sha256=hashlib.sha256(evidence).hexdigest(), changes=changes, **extension))
+                            evidence_sha256=hashlib.sha256(evidence).hexdigest(),
+                            **({} if setup else {"changes": changes}), **extension))
     return {"review.json": review, "evidence.json": evidence}
 
 
@@ -196,6 +217,9 @@ def main():
     require(all(HEX.fullmatch(b) for b in allowed), "invalid source build ID")
     folders = list(plain(args.reviews.absolute()).iterdir())
     require(folders and all(plain(f).is_dir() and f.name in allowed for f in folders), "undeclared source directory")
+    if args.target_version == local.VERSION:
+        require(len(args.from_build) == 2 and {f.name for f in folders} == allowed
+                == {s["build_id"] for s in local.policy()["predecessors"]}, local.ERROR)
     catalog = _decode_json(raw_file(args.catalog, 16 << 20))
     header = _decode_json(raw_file(args.candidate / "yichen-release-manifest.json", 64 << 20))
     profile = (header.get("package_profile"), header.get("release_channel"), header.get("release_role"))

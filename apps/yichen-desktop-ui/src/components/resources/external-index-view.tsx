@@ -28,6 +28,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -70,6 +71,7 @@ const EXTERNAL_TABLE_PAGE_SIZE = 100;
 const EXTERNAL_CANDIDATE_PAGE_SIZE = 50;
 const EXTERNAL_IMPORT_BATCH_SIZE = 512;
 const EXTERNAL_SEARCH_AUTO_EXPAND_LIMIT = 12;
+const EMPTY_MODULE_STATUS: readonly ExternalIndexV2ModuleStatus[] = [];
 
 export type ExternalComponentOpenPort = (
   componentId: string,
@@ -119,13 +121,17 @@ function moduleErrorText(status: ExternalIndexV2ModuleStatus): string {
   if (status.status === "degraded") {
     return `${moduleLabel(status.module_id)}子模块已隔离损坏资源项${code}${detail}`;
   }
+  if (status.status === "unknown") {
+    return `未取得${moduleLabel(status.module_id)}子模块状态${code}`;
+  }
   return `${moduleLabel(status.module_id)}子模块的表发生错误，请查修${code}${detail}`;
 }
 
 function moduleStatusSuffix(status: ExternalIndexV2ModuleStatus): string {
+  if (status.status === "unknown") return "；已读取的资源仍可使用。";
   return status.status === "degraded"
-    ? "；其余资源仍可正常使用，修复该资源项后会自动恢复。"
-    : "；该模块数据已暂时隐藏，修复后会自动恢复。";
+    ? "；其他可读取的资源不受影响。"
+    : "；总表暂不显示该模块的资源。修复来源后需重建总表。";
 }
 
 class ExternalModuleBoundary extends Component<
@@ -160,6 +166,18 @@ class ExternalModuleBoundary extends Component<
 function errorText(cause: unknown, fallback: string): string {
   return runtimeErrorText(cause, fallback);
 }
+
+const REBUILD_OUTCOME_UNKNOWN = "未能确认重建结果，请核对最新模块状态，不要重复提交。";
+const REBUILD_ERRORS: Readonly<Record<string, string>> = {
+  "resource.external_index.rebuild_local_required": "仅可在本机个人工作区重建总表。",
+  "resource.external_index.rebuild_account_changed": "未能核实当前账号和工作区，请查看最新模块状态。",
+  "resource.external_index.rebuild_state_changed": "模块状态已变化，本次未重建。",
+  "resource.external_index.rebuild_sources_missing": "没有找到该模块的原始记录，未重建总表。",
+  "resource.external_index.rebuild_sources_invalid": "来源记录损坏、缺失关联或仍有隔离项，未重建总表。",
+  "resource.external_index.rebuild_verification_failed": "重建结果与原始记录不符，本次未生效。",
+  "resource.external_index.rebuild_storage_unavailable": "暂时无法读取来源或更新总表，本次未生效。",
+  "resource.external_index.rebuild_commit_unknown": REBUILD_OUTCOME_UNKNOWN,
+};
 
 const EXTERNAL_LOGIN_CAUSE_CODE_LIMIT = 128;
 const EXTERNAL_LOGIN_CAUSE_CODE_PATTERN = /^[a-z0-9][a-z0-9._-]*$/i;
@@ -208,8 +226,12 @@ export function entryKey(entry: ExternalIndexV2Entry): string {
 
 export function externalKnowledgeIndexMarker(
   entry: ExternalIndexV2Entry,
-): "√" | "×" {
-  return entry.knowledge_indexed ? "√" : "×";
+): "√" | "×" | "－" {
+  return entry.knowledge_indexed == null ? "－" : entry.knowledge_indexed ? "√" : "×";
+}
+
+export function externalKnowledgeIndexStatus(entry: ExternalIndexV2Entry): string {
+  return entry.knowledge_indexed == null ? "未核对" : entry.knowledge_indexed ? "已建立" : "未建立";
 }
 
 export function externalKnowledgeIndexSelections(
@@ -591,7 +613,9 @@ export function useExternalEntryPage({
     entries: loadedKey !== pageKey ? [] : entries,
     readAtUnixMs,
     sourceUpdatedAtUnixMs,
-    moduleStatus: sourceChanged ? [] : moduleStatus,
+    moduleStatus: sourceChanged ? EMPTY_MODULE_STATUS : moduleStatus,
+    incompletePage: effectiveNavigation.history.length > 0 || nextCursor !== null ||
+      moduleStatus.some((status) => status.status !== "healthy"),
     totalCount: sourceChanged ? null : totalCount,
     loading: loadedKey !== pageKey || loading,
     error,
@@ -1741,7 +1765,7 @@ function PackageItemsPage({
         </p>
       ) : page.entries.length === 0 ? (
         <p className="external-panel__empty">
-          该资源包没有资源项（单条资源可直接播放）
+          {page.incompletePage ? "本页没有可显示的资源项" : "该资源包没有资源项（单条资源可直接播放）"}
         </p>
       ) : (
         page.entries.map((item) => (
@@ -1778,6 +1802,12 @@ function PackageItemsPage({
   );
 }
 
+function samePackageVersion(left: ExternalIndexV2Entry | undefined, right: ExternalIndexV2Entry): boolean {
+  return left !== undefined && right.role === "package" && left.module_id === right.module_id &&
+    left.module_resource_id === right.module_resource_id && left.remote_id === right.remote_id &&
+    left.created_at_unix_ms === right.created_at_unix_ms && left.row_revision === right.row_revision;
+}
+
 function PackageManager({
   runtime,
   moduleId,
@@ -1791,9 +1821,11 @@ function PackageManager({
   onChanged: () => void;
   onOpenComponent?: ExternalComponentOpenPort;
 }>) {
-  const [selectedPackages, setSelectedPackages] = useState<ReadonlySet<number>>(
-    new Set(),
+  const [selectedPackages, setSelectedPackages] = useState<ReadonlyMap<number, ExternalIndexV2Entry>>(
+    new Map(),
   );
+  const [uncertainDelete, setUncertainDelete] = useState<ExternalIndexV2Entry | null>(null);
+  const deleteRun = useRef<object | null>(null);
   const [selectedItemsByPackage, setSelectedItemsByPackage] = useState<
     ReadonlyMap<number, ReadonlySet<number>>
   >(new Map());
@@ -1831,14 +1863,21 @@ function PackageManager({
   );
   const packageExpansion = useSearchExpansion<number>({ query: page.query });
 
+  useLayoutEffect(() => {
+    setSelectedPackages(new Map());
+    setUncertainDelete(null);
+    setBusy(false);
+    return () => { deleteRun.current = null; };
+  }, [runtime, moduleId, remoteProvider]);
+
   useEffect(() => {
     if (page.loading) return;
     setSelectedItemsByPackage(new Map());
   }, [page.loading]);
 
   async function mergeSelected() {
-    const ids = [...selectedPackages];
-    if (ids.length < 2) return;
+    const ids = [...selectedPackages.keys()];
+    if (ids.length < 2 || uncertainDelete) return;
     const newName = window.prompt("合并后的资源包名称：", "合并资源");
     if (newName === null || newName.trim() === "") return;
     setBusy(true);
@@ -1850,7 +1889,7 @@ function PackageManager({
         package_ids: ids,
         new_name: newName.trim(),
       });
-      setSelectedPackages(new Set());
+      setSelectedPackages(new Map());
       setNotice("合并成功");
       page.reload();
       onChanged();
@@ -1861,31 +1900,106 @@ function PackageManager({
     }
   }
 
+  async function packageState(entry: ExternalIndexV2Entry): Promise<"present" | "missing" | "changed"> {
+    try {
+      const { entry: actual } = await runtime.externalV2GetDetail({
+        module_id: entry.module_id, module_resource_id: entry.module_resource_id,
+      });
+      return samePackageVersion(entry, actual) ? "present" : "changed";
+    } catch (cause) {
+      if (cause instanceof DesktopRuntimeError && cause.code === "resource.external_index_not_found" &&
+          cause.category === "not_found") return "missing";
+      throw cause;
+    }
+  }
+
+  function consumeSelection(entry: ExternalIndexV2Entry) {
+    setSelectedPackages(current => {
+      if (current.get(entry.module_resource_id) !== entry) return current;
+      const next = new Map(current);
+      next.delete(entry.module_resource_id);
+      return next;
+    });
+  }
+
   async function deleteSelected() {
-    const ids = [...selectedPackages];
-    if (ids.length === 0) return;
-    if (
-      !window.confirm(`确定删除选中的 ${ids.length} 个资源包？删除后无法恢复。`)
-    )
-      return;
+    if (busy || deleteRun.current !== null) return;
+    const entries = [...selectedPackages.values()];
+    if (!uncertainDelete && (entries.length === 0 ||
+        !window.confirm(`确定删除选中的 ${entries.length} 个资源包？删除后无法恢复。`))) return;
+    const run = {};
+    deleteRun.current = run;
+    const current = () => deleteRun.current === run;
     setBusy(true);
     setError(null);
     setNotice(null);
+    let completed = 0;
+    let needsRefresh = false;
+    async function reconcile(entry: ExternalIndexV2Entry) {
+      const state = await packageState(entry);
+      if (!current()) return;
+      setUncertainDelete(null);
+      if (state !== "present") consumeSelection(entry);
+      return state;
+    }
     try {
-      for (const id of ids) {
-        await runtime.externalV2Delete({
-          module_id: moduleId,
-          module_resource_id: id,
-        });
+      if (uncertainDelete) {
+        needsRefresh = true;
+        const state = await reconcile(uncertainDelete);
+        if (current()) setNotice(state === "present" ? "已核对：原资源包仍在，可在确认后重试。" : "已核对：原资源包不再可见，未重发删除。");
+        return;
       }
-      setSelectedPackages(new Set());
-      setNotice("已删除");
-      page.reload();
-      onChanged();
+      let skipped = 0;
+      for (const entry of entries) {
+        const state = await packageState(entry);
+        if (!current()) return;
+        if (state !== "present") {
+          consumeSelection(entry);
+          needsRefresh = true;
+          skipped++;
+          continue;
+        }
+        needsRefresh = true;
+        try {
+          const receipt = await runtime.externalV2Delete({
+            module_id: entry.module_id,
+            module_resource_id: entry.module_resource_id,
+            expected_remote_id: entry.remote_id,
+            expected_created_at_unix_ms: entry.created_at_unix_ms,
+            expected_row_revision: entry.row_revision,
+          });
+          if (!Number.isSafeInteger(receipt?.deleted_count) || receipt.deleted_count < 1)
+            throw new Error("resource.external_index_delete_receipt_invalid");
+        } catch (cause) {
+          if (!current()) return;
+          setUncertainDelete(entry);
+          const after = await reconcile(entry).catch(() => undefined);
+          if (!current()) return;
+          setError(after === "present" ? errorText(cause, "删除未完成，原资源包仍在。")
+            : after === undefined ? "删除结果未确认。请先核对该资源包，不会自动重试。"
+            : "原资源包不再可见，但未取得该次删除回执。未重发删除。");
+          setNotice(`已确认删除 ${completed} 个；本次未确认删除 ${entries.length - completed} 个。`);
+          return;
+        }
+        if (!current()) return;
+        consumeSelection(entry);
+        completed++;
+      }
+      setNotice(`已确认删除 ${completed} 个。${skipped ? `另有 ${skipped} 个已变化或不可见，未发删除。` : ""}`);
     } catch (cause) {
-      setError(errorText(cause, "删除失败"));
+      if (current()) {
+        setError(errorText(cause, "无法核对资源包，已停止。"));
+        if (!uncertainDelete) setNotice(`已确认删除 ${completed} 个；本次未确认删除 ${entries.length - completed} 个。`);
+      }
     } finally {
-      setBusy(false);
+      if (current()) {
+        deleteRun.current = null;
+        setBusy(false);
+        if (needsRefresh) {
+          page.reload();
+          onChanged();
+        }
+      }
     }
   }
 
@@ -1958,11 +2072,14 @@ function PackageManager({
     }
   }
 
-  function togglePackage(id: number) {
-    const next = new Set(selectedPackages);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelectedPackages(next);
+  function togglePackage(entry: ExternalIndexV2Entry) {
+    setSelectedPackages(current => {
+      const next = new Map(current);
+      const selected = next.get(entry.module_resource_id);
+      if (selected && samePackageVersion(selected, entry)) next.delete(entry.module_resource_id);
+      else next.set(entry.module_resource_id, entry);
+      return next;
+    });
   }
 
   function toggleItem(packageId: number, id: number) {
@@ -1983,14 +2100,15 @@ function PackageManager({
   }
 
   function toggleSelectAllPackages() {
-    const ids = filteredPackages.map((entry) => entry.module_resource_id);
-    const allSelected =
-      ids.length > 0 && ids.every((id) => selectedPackages.has(id));
     setSelectedPackages((current) => {
-      const next = new Set(current);
-      for (const id of ids) {
-        if (allSelected) next.delete(id);
-        else next.add(id);
+      const allSelected = filteredPackages.length > 0 && filteredPackages.every(entry => {
+        const selected = current.get(entry.module_resource_id);
+        return selected !== undefined && samePackageVersion(selected, entry);
+      });
+      const next = new Map(current);
+      for (const entry of filteredPackages) {
+        if (allSelected) next.delete(entry.module_resource_id);
+        else next.set(entry.module_resource_id, entry);
       }
       return next;
     });
@@ -2066,7 +2184,7 @@ function PackageManager({
           </button>
           <button
             type="button"
-            disabled={busy || selectedPackages.size < 2}
+            disabled={busy || uncertainDelete !== null || selectedPackages.size < 2}
             onClick={() => void mergeSelected()}
             {...effectAttributes("press_feedback")}
           >
@@ -2074,12 +2192,12 @@ function PackageManager({
           </button>
           <button
             type="button"
-            disabled={busy || selectedPackages.size === 0}
+            disabled={busy || (uncertainDelete === null && selectedPackages.size === 0)}
             onClick={() => void deleteSelected()}
             {...effectAttributes("press_feedback")}
           >
             <Trash2 size={14} aria-hidden="true" />
-            删除选中
+            {uncertainDelete === null ? "删除选中" : "核对删除结果"}
           </button>
         </div>
       </header>
@@ -2110,7 +2228,8 @@ function PackageManager({
       ) : page.error !== null ? (
         <p className="external-panel__empty">未取得资源包结果</p>
       ) : filteredPackages.length === 0 ? (
-        <p className="external-panel__empty">{page.query === "" ? "尚未引入资源包" : "没有符合搜索条件的资源包"}</p>
+        <p className="external-panel__empty">{page.incompletePage ? "本页没有可显示的资源包" :
+          page.query === "" ? "尚未引入资源包" : "没有符合搜索条件的资源包"}</p>
       ) : (
         <div className="external-panel__package-list">
           {filteredPackages.map((entry) => {
@@ -2126,8 +2245,9 @@ function PackageManager({
                 <div className="external-panel__package-row">
                   <input
                     type="checkbox"
-                    checked={selectedPackages.has(entry.module_resource_id)}
-                    onChange={() => togglePackage(entry.module_resource_id)}
+                    checked={samePackageVersion(selectedPackages.get(entry.module_resource_id), entry)}
+                    disabled={busy}
+                    onChange={() => togglePackage(entry)}
                     aria-label={`选择 ${entryDisplayName(entry)}`}
                   />
                   <button
@@ -2270,7 +2390,7 @@ function AllResourcesItemsRow({
             {page.error}
           </p>
         ) : page.entries.length === 0 ? (
-          <p className="external-all__empty">该资源包没有资源项</p>
+          <p className="external-all__empty">{page.incompletePage ? "本页没有可显示的资源项" : "该资源包没有资源项"}</p>
         ) : (
           <ul className="external-all__item-list">
             {page.entries.map((item) => (
@@ -2328,6 +2448,7 @@ function AllResourcesPanel({
   revision,
   initialTarget,
   onModuleStatusChange,
+  onAggregateChanged,
   onOpenComponent,
   onKnowledgeSelectionChange,
 }: Readonly<{
@@ -2337,6 +2458,7 @@ function AllResourcesPanel({
   onModuleStatusChange?: (
     statuses: readonly ExternalIndexV2ModuleStatus[],
   ) => void;
+  onAggregateChanged: () => void;
   onOpenComponent?: ExternalComponentOpenPort;
   onKnowledgeSelectionChange: (
     selections: readonly ResourceStage3KnowledgeBatchSelection[],
@@ -2359,6 +2481,8 @@ function AllResourcesPanel({
   >(new Map());
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [rebuildingModule, setRebuildingModule] = useState<string | null>(null);
+  const rebuildInFlight = useRef(false);
   const resourceUse = useMemo(
     () => createResourceUseCoordinator(onOpenComponent),
     [onOpenComponent],
@@ -2450,6 +2574,33 @@ function AllResourcesPanel({
     }
   }
 
+  async function rebuildModule(status: ExternalIndexV2ModuleStatus) {
+    if (
+      status.status !== "error" || page.loading || rebuildInFlight.current ||
+      runtime.externalV2Rebuild === undefined
+    ) return;
+    rebuildInFlight.current = true;
+    setRebuildingModule(status.module_id);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await runtime.externalV2Rebuild({ module_id: status.module_id });
+      if (result === null) return;
+      if (
+        result.module_id !== status.module_id || result.status !== "healthy" ||
+        !Number.isSafeInteger(result.entry_count) || result.entry_count <= 0
+      ) setError(REBUILD_OUTCOME_UNKNOWN);
+      else setNotice(`已从现存原始记录重建${moduleLabel(status.module_id)}总表，共 ${result.entry_count} 条记录。`);
+      onAggregateChanged();
+    } catch (cause) {
+      setError((cause instanceof DesktopRuntimeError ? REBUILD_ERRORS[cause.code] : undefined) ?? errorText(cause, REBUILD_OUTCOME_UNKNOWN));
+      onAggregateChanged();
+    } finally {
+      rebuildInFlight.current = false;
+      setRebuildingModule(null);
+    }
+  }
+
   return (
     <div className="external-panel">
       <section className="external-all__toolbar" aria-label="全部外部资源操作">
@@ -2534,8 +2685,25 @@ function AllResourcesPanel({
             key={status.module_id}
           >
             <CircleAlert size={13} aria-hidden="true" />
-            {moduleErrorText(status)}
-            {moduleStatusSuffix(status)}
+            <span>{moduleErrorText(status)}{moduleStatusSuffix(status)}</span>
+            {status.status === "error" && runtime.externalV2Rebuild !== undefined ? (
+              <button
+                className="external-index__rebuild"
+                type="button"
+                aria-label={`重建${moduleLabel(status.module_id)}总表`}
+                disabled={page.loading || rebuildingModule !== null}
+                aria-busy={rebuildingModule === status.module_id}
+                onClick={() => void rebuildModule(status)}
+                {...effectAttributes("press_feedback")}
+              >
+                {rebuildingModule === status.module_id ? (
+                  <LoaderCircle className="external-index__spinner" size={14} aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={14} aria-hidden="true" />
+                )}
+                重建总表
+              </button>
+            ) : null}
           </div>
         ))}
       <ResourceTable
@@ -2575,7 +2743,7 @@ function AllResourcesPanel({
               <tr>
                 <td className="external-all__empty" colSpan={ALL_RESOURCE_COLUMN_COUNT}>
                   {page.loading ? "正在读取外部资源" : page.error !== null ? "未取得外部资源结果" :
-                    page.moduleStatus.some((status) => status.status !== "healthy") ? "可用来源中没有可显示的资源" :
+                    page.incompletePage ? "本页没有可显示的资源" :
                     activeTarget !== null ? `未找到目标资源 ${activeTarget.moduleId}:${activeTarget.externalResourceId}` :
                     page.query !== "" ? "没有符合搜索条件的外部资源" : "尚未引入外部资源"}
                 </td>
@@ -3227,7 +3395,14 @@ function WebPagePanel({
     displayName: string;
     code: string;
   } | null>(null);
-  const pairingCancelRef = useRef(false);
+  type CaptureRun = { phase: "waiting" | "submitting" };
+  const captureRun = useRef<CaptureRun | null>(null);
+
+  useLayoutEffect(() => {
+    setBrowserBusy(null);
+    setPairing(null);
+    return () => { captureRun.current = null; };
+  }, [runtime]);
 
   useEffect(() => {
     let cancelled = false;
@@ -3336,16 +3511,6 @@ function WebPagePanel({
     setBusy(false);
   }
 
-  async function createCapturedPage(url: string, title: string | null) {
-    if (!confirmExplicitSourceImport("添加捕获到的当前页面")) return;
-    const display_name =
-      (title ?? "").trim() === "" ? null : (title ?? "").trim();
-    const result = await runtime.externalV2CreateWebPage({ url, display_name });
-    setBrowserNotice(`已添加当前页面：${result.entry.mechanical_name}`);
-    setListRevision((value) => value + 1);
-    onAggregateChanged?.();
-  }
-
   async function importBookmarks(
     entry: ExternalIndexV2BrowserDetectEntry,
     profileId: string,
@@ -3401,16 +3566,30 @@ function WebPagePanel({
   }
 
   async function captureTab(entry: ExternalIndexV2BrowserDetectEntry) {
+    if (captureRun.current !== null) return;
+    const run: CaptureRun = { phase: "waiting" };
+    captureRun.current = run;
+    const current = () => captureRun.current === run;
+    const poll = () => runtime.externalV2BrowserCaptureActiveTab({ browser: entry.browser });
+    async function accept(captured: { url: string; title: string | null }) {
+      if (!current() || !confirmExplicitSourceImport("添加捕获到的当前页面")) return;
+      if (!current()) return;
+      run.phase = "submitting";
+      setPairing(null);
+      const result = await runtime.externalV2CreateWebPage({ url: captured.url, display_name: captured.title?.trim() || null });
+      if (!current()) return;
+      setBrowserNotice(`已添加当前页面：${result.entry.mechanical_name}`);
+      setListRevision(value => value + 1);
+      onAggregateChanged?.();
+    }
     setBrowserBusy(entry.browser);
     setBrowserError(null);
     setBrowserNotice(null);
-    pairingCancelRef.current = false;
     try {
-      const first = await runtime.externalV2BrowserCaptureActiveTab({
-        browser: entry.browser,
-      });
+      const first = await poll();
+      if (!current()) return;
       if (first.status === "captured") {
-        await createCapturedPage(first.url, first.title);
+        await accept(first);
         return;
       }
       if (first.status === "bridge_unavailable") {
@@ -3424,18 +3603,21 @@ function WebPagePanel({
       });
       for (let attempt = 0; attempt < 80; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 1500));
-        if (pairingCancelRef.current) return;
+        if (!current()) return;
+        let next: Awaited<ReturnType<typeof poll>>;
         try {
-          const next = await runtime.externalV2BrowserCaptureActiveTab({
-            browser: entry.browser,
-          });
-          if (next.status === "captured") {
-            setPairing(null);
-            await createCapturedPage(next.url, next.title);
-            return;
-          }
+          next = await poll();
         } catch {
-          // 继续等待配对
+          continue; // Only the read step may be retried automatically.
+        }
+        if (!current()) return;
+        if (next.status === "captured") {
+          await accept(next);
+          return;
+        }
+        if (next.status === "bridge_unavailable") {
+          setBrowserError(`${entry.display_name}：${next.message}`);
+          return;
         }
       }
       setPairing(null);
@@ -3443,15 +3625,28 @@ function WebPagePanel({
         `${entry.display_name}：等待配对超时，请重新点击“同步打开页面”`,
       );
     } catch (cause) {
-      setBrowserError(errorText(cause, `${entry.display_name} 捕获当前页失败`));
+      if (current()) setBrowserError(errorText(cause, run.phase === "submitting"
+        ? `${entry.display_name} 网页添加结果未确认，请核对资源列表`
+        : `${entry.display_name} 捕获当前页失败`));
+      if (current() && run.phase === "submitting") {
+        setListRevision(value => value + 1);
+        onAggregateChanged?.();
+      }
     } finally {
-      setBrowserBusy(null);
+      if (current()) {
+        captureRun.current = null;
+        setPairing(null);
+        setBrowserBusy(null);
+      }
     }
   }
 
   function cancelPairing() {
-    pairingCancelRef.current = true;
+    if (captureRun.current?.phase !== "waiting") return;
+    captureRun.current = null;
     setPairing(null);
+    setBrowserBusy(null);
+    setBrowserNotice("已取消等待");
   }
 
   return (
@@ -3722,7 +3917,7 @@ function ExternalIndexSettingsDialog({
                           .join("、") || "未注册"}
                       </td>
                       <td>
-                        {status === undefined
+                        {status === undefined || status.status === "unknown"
                           ? "未取得索引表状态"
                           : status.status === "healthy"
                             ? `正常 · ${status.entry_count} 项`
@@ -3845,6 +4040,7 @@ function ExternalIndexContent({
               revision={aggregateRevision}
               initialTarget={initialTarget}
               onModuleStatusChange={setModuleStatus}
+              onAggregateChanged={onAggregateChanged}
               onKnowledgeSelectionChange={onKnowledgeSelectionChange}
               {...(onOpenComponent === undefined ? {} : { onOpenComponent })}
             />

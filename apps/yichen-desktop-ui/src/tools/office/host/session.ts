@@ -120,6 +120,11 @@ export function createOfficeSession<K extends OfficeDocumentKind>(
         pendingOperationId: null,
         error: "office.save_conflict",
       });
+    } else if (result.status === "rejected") {
+      // Only the original-file owner currently supplies a proven no-effect rejection.
+      if (durableCheckpoint) throw new Error("office.rejection_recovery_unavailable");
+      pending = undefined;
+      publish({ status: "failed", pendingOperationId: null, error: result.code });
     } else {
       publish({
         status: "uncertain",

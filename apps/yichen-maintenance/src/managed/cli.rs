@@ -110,12 +110,17 @@ pub fn run(args: &[OsString]) -> MaintenanceResult<()> {
             download::transfer_heading(format_args!("检查更新 / Checking for updates"));
             println!("正在检查在线更新。只获取变化或无法复用的文件；确认前不会替换当前程序。\n\
                 Checking for an online update. Only changed or unusable files will be downloaded. The current program will not be replaced before you confirm.");
-            match crate::updates::github::prepare_latest(&context)? {
-                crate::updates::github::LatestUpdate::AlreadyCurrent => {
+            match crate::updates::github::prepare_latest(&context) {
+                Ok(crate::updates::github::LatestUpdate::AlreadyCurrent) => {
                     println!("已是当前发布版本；未下载更新包，也未替换程序。\nAlready on the current release. No update package was downloaded and no program files were replaced.");
                     Ok(())
                 }
-                crate::updates::github::LatestUpdate::Prepared(mut prepared) => apply_prompt(&context, &mut prepared),
+                Ok(crate::updates::github::LatestUpdate::Prepared(mut prepared)) => apply_prompt(&context, &mut prepared),
+                Err(error) if error == crate::updates::github::NO_SIGNED_SUCCESSOR => {
+                    println!("未发现适用的签名升级包；未下载更新包，也未替换程序。\nNo applicable signed update was found. No update package was downloaded and no program files were replaced.");
+                    Ok(())
+                }
+                Err(error) => Err(error),
             }
         }
         Some("update-offline") if args.len() == 3 => {
@@ -220,8 +225,22 @@ fn apply_prompt(context: &ManagedContext, prepared: &mut crate::updates::package
         println!("检测到上一份自动升级备份 / Previous automatic upgrade backup:\n版本 / Version: {}\n构建 / Build: {}\n备份位置 / Backup: {:?}",
             offer.backup_version, offer.backup_build_id, offer.backup_session);
         if let Some(slot) = &offer.inactive_slot { println!("旧程序槽 / Inactive program slot: {slot:?}"); }
-        "请先确认当前版本可以正常使用，且数据未损坏。是否应用更新，并允许在完整校验新的恢复点后替换上述旧备份？\n\
-         First confirm that the current version works and its data is intact. Apply the update and allow replacement of the backup shown above only after the new recovery point is fully verified?"
+        if let Some(path) = offer.preserved_program_path() {
+            println!("转存位置 / Preserved program: {path:?}");
+            if offer.preserves_local_023_to_024_recovery && offer.preserves_unresolved_cleanup {
+                "上次清理未确认。将保留专项冷备、恢复工具、旧文件和记录，不重试清理。请确认当前版本和数据正常，是否只转存所列旧程序并升级？提交后不能直接降级。\n\
+                 Prior cleanup is unconfirmed and will not be retried. The protected backup, recovery tool, old files and records will stay. Confirm your version and data work. Archive only the listed program and update? No direct downgrade after commit."
+            } else if offer.preserves_unresolved_cleanup {
+                "旧备份的清理结果未确认，本次不重试清理。确认当前版本和数据正常，仅转存旧程序并保留旧记录后升级？\n\
+                 Prior cleanup is unconfirmed and will not be retried. Confirm that the current version and data work. Archive the old program, preserve the earlier records and update?"
+            } else {
+            "请先确认当前版本可用、数据完整。旧冷备和恢复工具不会删除。是否将旧程序移出活动槽并升级？提交后不提供任意降级。\n\
+             Confirm that the current version and data work. Move only the old program out of the live slots and apply the update? The old cold backup and recovery tool will stay; commit does not allow arbitrary downgrades."
+            }
+        } else {
+            "请先确认当前版本可以正常使用，且数据未损坏。是否应用更新，并允许在完整校验新的恢复点后替换上述旧备份？\n\
+             First confirm that the current version works and its data is intact. Apply the update and allow replacement of the backup shown above only after the new recovery point is fully verified?"
+        }
     } else { "是否应用此次整包更新？\nApply this complete program update?" };
     if !confirm(prompt, ConfirmationCase::Exact)? {
         println!("已取消，保留已校验的更新包；当前安装未更改。\n\
@@ -260,6 +279,7 @@ fn apply_prompt(context: &ManagedContext, prepared: &mut crate::updates::package
     let (retirement, error, diagnostic) = crate::transaction::prior_backup_retirement_status(&journal);
     match retirement {
         crate::PriorBackupRetirement::Retired => println!("旧备份已按确认替换，新恢复点保留。\nThe approved previous backup was replaced. The new recovery point was retained."),
+        crate::PriorBackupRetirement::RetainedProtected => println!("本次恢复点和预览所列的旧备份、记录均已保留。\nThe new recovery point and the listed older backup and records were retained."),
         crate::PriorBackupRetirement::RetainedWarning => eprintln!("更新已提交，新恢复点保留，但未能确认旧备份清理完成。请先检查记录，不要重试更新。\nThe update was committed and the new recovery point retained, but cleanup of the previous backup was not confirmed. Check the record before trying another update.\n{}",
             error.as_deref().unwrap_or("maintenance.retention_reconciliation_required")),
         crate::PriorBackupRetirement::NotRequested => {}

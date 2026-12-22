@@ -270,7 +270,7 @@ configureNotebookRuntimePorts({
       if (command === "notebook.inspect")
         result = {
           scope_token: token,
-          store_version: 2,
+          store_version: 3,
           max_document_bytes: 32 * 1024 * 1024,
         };
       else if (command === "notebook.list")

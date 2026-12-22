@@ -2,7 +2,9 @@ use super::*;
 use super::super::{receiver_capacity::remaining_verified_bytes, receiver_retirement::receiver_fixture,
     recovery::Event};
 use yichen_contracts::{AuthenticatedTransferContext, TransferChecksumAlgorithm, TransferDirection,
-    TransferEnqueueRequest, TransferResourceRequest, VerifiedTransferChunk};
+    TransferEnqueueRequest, TransferObjectRef, TransferResourceRequest, VerifiedTransferChunk};
+
+const FILE_BYTES: u64 = 65_540;
 
 fn state(facts: &Recovery) -> State {
     State { record_id: facts.preparation.as_ref().unwrap().record_id.clone(), paused: false,
@@ -10,11 +12,19 @@ fn state(facts: &Recovery) -> State {
 }
 
 fn enqueued() -> Recovery {
-    let prepared = receiver_fixture();
-    let source = prepared.source.as_ref().unwrap().clone();
-    let request = TransferEnqueueRequest { operation_id: prepared.operation_id.clone(), chunk_bytes: 4,
-        resource: TransferResourceRequest::FileDownload { entry_ref: source.object_id,
-            expected_revision: source.version, receiver: prepared.receiver.clone() } };
+    let mut prepared = receiver_fixture();
+    let entry_ref = "b".repeat(64);
+    let expected_revision = "published-revision".to_owned();
+    // The retirement fixture's generic source is not a published File Manager selector.
+    prepared.source = None;
+    prepared.total_bytes = Some(FILE_BYTES);
+    prepared.published_source = Some(PublishedSourceExpectation::File {
+        entry_ref: entry_ref.clone(), expected_revision: expected_revision.clone(), total_bytes: FILE_BYTES,
+    });
+    let request = TransferEnqueueRequest { operation_id: prepared.operation_id.clone(),
+        chunk_bytes: yichen_transfer::select_new_transfer_chunk_bytes(FILE_BYTES, Default::default()).unwrap(),
+        resource: TransferResourceRequest::FileDownload { entry_ref, expected_revision, receiver: prepared.receiver.clone() } };
+    request.validate().unwrap();
     let mut facts = Recovery::default();
     facts.apply(Event::Prepared { preparation: prepared }).unwrap();
     facts.apply(Event::EnqueueIntent { request }).unwrap();
@@ -24,15 +34,32 @@ fn enqueued() -> Recovery {
 fn bound() -> Recovery {
     let mut facts = enqueued();
     let prepared = facts.preparation.as_ref().unwrap();
+    let enqueue = facts.enqueue_request.as_ref().unwrap();
+    let TransferResourceRequest::FileDownload { entry_ref, expected_revision, .. } = &enqueue.resource else {
+        panic!("published file enqueue fixture");
+    };
     let descriptor = UnifiedTransferDescriptor { identity: canonical_transfer_identity(&prepared.source_id,
         &prepared.actor, &prepared.operation_id).unwrap(), direction: TransferDirection::Download,
-        source: prepared.source.as_ref().unwrap().clone(), sink: prepared.receiver.destination.clone(),
-        total_bytes: 8, chunk_bytes: 4, checksum_algorithm: TransferChecksumAlgorithm::Sha256,
+        source: TransferObjectRef { domain: "system.local_file_manager".into(), object_id: entry_ref.clone(),
+            version: expected_revision.clone(), binding_generation: 7 }, sink: prepared.receiver.destination.clone(),
+        total_bytes: FILE_BYTES, chunk_bytes: enqueue.chunk_bytes, checksum_algorithm: TransferChecksumAlgorithm::Sha256,
         expected_sha256: None };
     let context = AuthenticatedTransferContext { source_id: prepared.source_id.clone(), actor: prepared.actor.clone(),
         session_binding: "original-authenticated-session".into(), connection_epoch: 1 };
     facts.apply(Event::Bound { descriptor, context, userdata_prepared_fingerprint: None }).unwrap();
     facts
+}
+
+fn verify_original_body(facts: &mut Recovery) -> String {
+    let data = vec![7; FILE_BYTES as usize];
+    let chunk_bytes = facts.descriptor.as_ref().unwrap().chunk_bytes as usize;
+    assert_eq!(data.chunks(chunk_bytes).len(), 2, "full original chunk and short tail");
+    for (index, bytes) in data.chunks(chunk_bytes).enumerate() {
+        let chunk = VerifiedTransferChunk { offset: (index * chunk_bytes) as u64, length: bytes.len() as u32,
+            sha256: yichen_transfer::integrity::sha256(bytes) };
+        facts.apply(Event::Verified { chunk }).unwrap();
+    }
+    yichen_transfer::integrity::sha256(&data)
 }
 
 #[test]
@@ -46,6 +73,10 @@ fn enqueue_ack_loss_uses_the_original_shared_identity_without_a_new_enqueue() {
     assert_eq!(original.prepared, *prepared);
     assert_eq!(facts.enqueue_request.as_ref().unwrap().operation_id, prepared.operation_id);
     assert!(facts.descriptor.is_none(), "discovery is correlation only; only a real ticket can bind a descriptor");
+    let mut bad_request = facts.enqueue_request.as_ref().unwrap().clone();
+    let TransferResourceRequest::FileDownload { entry_ref, .. } = &mut bad_request.resource else { unreachable!() };
+    *entry_ref = "source-object".into();
+    assert!(bad_request.validate().is_err(), "legacy generic fixture id is not an opaque file reference");
     let mut another_actor = prepared.actor.clone();
     let TransferActor::ServerMember { member_id, .. } = &mut another_actor else { unreachable!() };
     *member_id = "another-member".into();
@@ -76,15 +107,12 @@ fn original_selector_replay_does_not_reinterpret_the_later_published_binding_as_
 #[test]
 fn all_verified_without_commit_intent_still_gets_one_original_recovery_turn() {
     let mut facts = bound();
-    for (offset, bytes) in [(0, b"abcd".as_slice()), (4, b"efgh".as_slice())] {
-        facts.apply(Event::Verified { chunk: VerifiedTransferChunk { offset, length: 4,
-            sha256: yichen_transfer::integrity::sha256(bytes) } }).unwrap();
-    }
+    let sha256 = verify_original_body(&mut facts);
     assert_eq!(remaining_verified_bytes(facts.descriptor.as_ref().unwrap(), &facts.chunks), Ok(0));
     assert!(facts.commit_sha256.is_none());
     let original = OriginalReceiverResume::from_original(&facts, &state(&facts)).unwrap().unwrap();
     assert!(!original.query_only, "the no-commit crash gap must not be permanently excluded as already complete");
-    facts.apply(Event::CommitIntent { sha256: yichen_transfer::integrity::sha256(b"abcdefgh") }).unwrap();
+    facts.apply(Event::CommitIntent { sha256 }).unwrap();
     let original = OriginalReceiverResume::from_original(&facts, &state(&facts)).unwrap().unwrap();
     assert!(original.query_only, "a known original intent does not authorize another body or new operation");
 }
@@ -100,11 +128,8 @@ fn session_retry_suppression_never_erases_original_effect_or_pause_facts() {
     side.paused = true;
     assert!(OriginalReceiverResume::from_original(&facts, &side).unwrap().is_none());
     side.paused = false;
-    for (offset, bytes) in [(0, b"abcd".as_slice()), (4, b"efgh".as_slice())] {
-        facts.apply(Event::Verified { chunk: VerifiedTransferChunk { offset, length: 4,
-            sha256: yichen_transfer::integrity::sha256(bytes) } }).unwrap();
-    }
-    facts.apply(Event::CommitIntent { sha256: yichen_transfer::integrity::sha256(b"abcdefgh") }).unwrap();
+    let sha256 = verify_original_body(&mut facts);
+    facts.apply(Event::CommitIntent { sha256 }).unwrap();
     assert!(OriginalReceiverResume::from_original(&facts, &side).unwrap().unwrap().query_only);
     assert!(facts.commit_sha256.is_some() && !facts.dispatched && facts.receipt.is_none());
     assert!(!automatic_body_suppressed(&side, "actual-session-two", false));

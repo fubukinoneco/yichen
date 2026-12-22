@@ -35,7 +35,7 @@ let sourceWrites = 0, exports = 0;
 configureNotebookRuntimePorts({
   native: { async invoke<T>(command: string, payload: unknown): Promise<T> {
     const input = payload as Record<string, unknown>;
-    if (command === "notebook.inspect") return { scope_token: { owner_person_id: "a".repeat(64), workspace_id: "b".repeat(32), auth_epoch: "browser-test" }, store_version: 2, max_document_bytes: 33_554_432 } as T;
+    if (command === "notebook.inspect") return { scope_token: { owner_person_id: "a".repeat(64), workspace_id: "b".repeat(32), auth_epoch: "browser-test" }, store_version: 3, max_document_bytes: 33_554_432 } as T;
     if (command === "notebook.list") return { documents: [...documents.values()].map(row => ({ id: row.id, title: row.title, kind: row.kind ?? "paged", revision: row.revision, updated_at: row.updatedAt })), next_after_id: null } as T;
     if (command === "notebook.get") return structuredClone(documents.get(String(input.document_id)) ?? null) as T;
     if (command === "notebook.templates_list") return [] as T;

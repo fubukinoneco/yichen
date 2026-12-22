@@ -40,6 +40,9 @@ pub(crate) mod fast_program;
 pub(crate) mod local_020_to_021;
 mod local_021_to_022;
 mod local_023_to_024;
+mod local_026;
+#[cfg(all(test, windows))]
+pub(crate) use local_026::rolling_fixture::with_rolling_setup_review;
 mod managed_reviewed;
 pub(crate) mod p17_bootstrap;
 pub(crate) mod short_reviewed;
@@ -57,13 +60,14 @@ pub(crate) enum ProgramOnlyTransition {
     ReviewedLocal020To021,
     ReviewedLocal021To022,
     ReviewedLocal023To024,
+    ReviewedLocal026,
     ReviewedP17DeferredServerMigration,
 }
 
 impl ProgramOnlyTransition {
     pub(crate) fn uses_browser_module_v2_scope(self) -> bool {
         self.is_browser_module_v2_first_switch() || matches!(self, Self::SameBrowserModuleV2Contract
-            | Self::ReviewedLocal020To021 | Self::ReviewedLocal021To022 | Self::ReviewedLocal023To024)
+            | Self::ReviewedLocal020To021 | Self::ReviewedLocal021To022 | Self::ReviewedLocal023To024 | Self::ReviewedLocal026)
     }
 
     pub(crate) fn is_browser_module_v2_first_switch(self) -> bool {
@@ -71,10 +75,18 @@ impl ProgramOnlyTransition {
     }
 }
 
+// Read-only release gate. This does not grant a transaction classification,
+// and never participates in online forward admission.
+pub(crate) fn check_local_setup_metadata(target: &PortableRelease, current: &PortableRelease) -> MaintenanceResult<()> {
+    local_026::classify_bound_pair(target, current).map(|_| ())
+}
+
 // Only callers that have established the archive binding or authenticated its
 // retained data-only recovery point may use the local Setup review edges.
 pub(crate) fn classify_verified_setup_transition(target: &PortableRelease, current: &PortableRelease) -> MaintenanceResult<ProgramOnlyTransition> {
-    if local_023_to_024::targets(target) {
+    if local_026::targets(target) {
+        local_026::classify_bound_pair(target, current)
+    } else if local_023_to_024::targets(target) {
         local_023_to_024::classify_bound_pair(target, current)
     } else if local_021_to_022::reserves(current, target) {
         local_021_to_022::classify_bound_pair(target, current)
@@ -732,7 +744,8 @@ impl PortableRelease {
     }
 
     fn validate_previous_support(&self, support: &MaintenanceSupport) -> MaintenanceResult<()> {
-        if local_020_to_021::validate_archived_source(self, support)?
+        if local_026::validate_archived_source(self, support)?
+            || local_020_to_021::validate_archived_source(self, support)?
             || local_021_to_022::validate_archived_source(self, support)?
             || p17_bootstrap::validate_previous_source_support(self, support)? {
             return Ok(());
@@ -1072,6 +1085,9 @@ impl PortableRelease {
     }
 
     pub(crate) fn classify_program_only_transition(&self, current: &Self) -> MaintenanceResult<ProgramOnlyTransition> {
+        if local_026::targets(self) {
+            return Err(local_026::REQUIRED.into());
+        }
         if local_023_to_024::reserves(current, self) {
             return Err(local_023_to_024::VERIFIED_SETUP_REQUIRED.into());
         }

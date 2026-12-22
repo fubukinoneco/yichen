@@ -178,6 +178,7 @@ fn returned_release_ready(handle: &HostedTaskHandle) -> bool {
 
 impl HostTransferRuntime {
     fn maintenance_due(&self, now: u64) -> bool {
+        if !self.database_binding_is_current() { return false; }
         match self.maintenance.due_kind(now) {
             None => false,
             Some(true) => true,

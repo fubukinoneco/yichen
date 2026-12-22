@@ -25,6 +25,10 @@ Var PreviewRetentionBuild
 Var PreviewRetentionPath
 Var PreviewRetentionSlot
 Var PreviewP17RecoveryRisk
+Var PreviewPreservesLocalRecovery
+Var PreviewPreservesWarning
+Var PreviewPreservesBackup
+Var PreviewPreservedProgramPath
 Var ConfirmedRetentionDigest
 Var ResultBackupCleanup
 Var ResultBackupCleanupError
@@ -378,6 +382,8 @@ Function RecordDiagnosticEvent
   StrCpy $0 "update"
   StrCmpS $InstallMode "repair" 0 +2
   StrCpy $0 "repair"
+  StrCmpS $InstallMode "recover" 0 +2
+  StrCpy $0 "recover"
   StrCpy $DiagnosticText "[event_$DiagnosticNumber]$\r$\nstage=$DiagnosticStage$\r$\nstatus=$DiagnosticStatus$\r$\nmode=$0$\r$\nhelper_exit=$DiagnosticExit$\r$\nerror_code=$DiagnosticCode$\r$\ncode_source=$DiagnosticCodeSource$\r$\n"
   Call WriteDiagnosticText
   Goto diagnostic_event_done
@@ -570,6 +576,30 @@ Function ReadRetentionOffer
   StrCmpS $PreviewP17RecoveryRisk "1" 0 retention_offer_invalid
   StrCmpS $PreviewRetentionRequired "1" 0 retention_offer_invalid
 retention_risk_valid:
+  ReadINIStr $PreviewPreservesLocalRecovery "$PreviewUI" "preview" "retention_preserves_local_023_to_024_recovery"
+  ReadINIStr $PreviewPreservesWarning "$PreviewUI" "preview" "retention_preserves_unresolved_cleanup"
+  ReadINIStr $PreviewPreservedProgramPath "$PreviewUI" "preview" "retention_preserved_program_path"
+  StrCpy $PreviewPreservesBackup "0"
+  StrCmpS $PreviewPreservesLocalRecovery "0" retention_check_cleanup_warning
+  StrCmpS $PreviewPreservesLocalRecovery "1" 0 retention_offer_invalid
+retention_check_cleanup_warning:
+  StrCmpS $PreviewPreservesWarning "1" retention_protected_offer
+  StrCmpS $PreviewPreservesWarning "0" 0 retention_offer_invalid
+  StrCmpS $PreviewPreservesLocalRecovery "0" retention_no_preservation
+retention_protected_offer:
+  StrCpy $PreviewPreservesBackup "1"
+  StrCmpS $PreviewRetentionRequired "1" 0 retention_offer_invalid
+  StrCmpS $PreviewP17RecoveryRisk "0" 0 retention_offer_invalid
+  StrCmp $PreviewRetentionSlot "" retention_offer_invalid
+  StrCmp $PreviewPreservedProgramPath $PreviewRetentionSlot retention_offer_invalid
+  StrCmp $PreviewPreservedProgramPath $PreviewRetentionPath retention_offer_invalid
+  Push $PreviewPreservedProgramPath
+  Call IsTransportPath
+  Pop $0
+  StrCmpS $0 "true" retention_preservation_valid retention_offer_invalid
+retention_no_preservation:
+  StrCmp $PreviewPreservedProgramPath "" 0 retention_offer_invalid
+retention_preservation_valid:
   StrCmpS $PreviewRetentionRequired "0" retention_offer_absent
   StrCmpS $PreviewRetentionRequired "1" 0 retention_offer_invalid
   StrCmpS $PreviewBackupMode "installation_temporary" 0 retention_offer_invalid
@@ -787,6 +817,7 @@ Function ReadUpdateResult
   ReadINIStr $0 "$ResultUI" "result" "prior_backup_retirement"
   StrCmpS $0 "not_requested" result_retirement_known
   StrCmpS $0 "retired" result_retirement_known
+  StrCmpS $0 "retained_protected" result_retirement_known
   StrCmpS $0 "retained_warning" 0 result_done
 result_retirement_known:
   StrCpy $ResultPriorBackupRetirement $0
@@ -836,11 +867,16 @@ result_committed:
   Pop $0
   StrCmpS $0 "true" 0 result_done
   StrCmp $ConfirmedRetentionDigest "" result_commit_no_retirement
+  StrCmpS $ConfirmedRetentionDigest $PreviewRetentionDigest 0 result_done
+  StrCmpS $PreviewPreservesBackup "1" 0 result_commit_regular_retirement
+  StrCmpS $ResultPriorBackupRetirement "retained_protected" result_commit_no_retirement_error result_done
+result_commit_regular_retirement:
   StrCmpS $ResultPriorBackupRetirement "retired" result_commit_no_retirement_error
   StrCmpS $ResultPriorBackupRetirement "retained_warning" 0 result_done
   StrCmpS $ResultOutcome "committed_warning" 0 result_done
   Goto result_commit_retirement_valid
 result_commit_no_retirement:
+  StrCmpS $PreviewPreservesBackup "1" result_done
   StrCmpS $ResultPriorBackupRetirement "not_requested" 0 result_done
 result_commit_no_retirement_error:
   StrCmp $ResultPriorBackupRetirementError "" 0 result_done
@@ -863,6 +899,10 @@ result_commit_accepted:
   StrCpy $ResultText "已保留受保护的数据。"
   StrCmpS $PreviewBackupMode "installation_temporary" 0 result_done
   StrCpy $ResultText "受保护的数据与本次恢复点已保留。$\r$\nProtected data and the new recovery point were kept."
+  StrCmpS $ResultPriorBackupRetirement "retained_protected" 0 result_commit_regular_text
+  StrCpy $ResultText "受保护的数据、本次恢复点和预览所列的旧备份、记录均已保留。$\r$\nProtected data, the new recovery point and the listed older backup and records were kept."
+  Goto result_done
+result_commit_regular_text:
   StrCmpS $ResultPriorBackupRetirement "retired" 0 result_done
   StrCpy $ResultText "已替换获准的旧备份，受保护的数据与本次恢复点已保留。$\r$\nApproved prior backup replaced; protected data and the new recovery point were kept."
   Goto result_done
@@ -942,6 +982,42 @@ result_recovery_incomplete:
   StrCpy $ResultTitle "更新失败，未能完整恢复"
   StrCpy $ResultText "请保留安装目录与备份，并查看诊断详情。不要再次更新、覆盖或删除数据。"
 result_done:
+FunctionEnd
+
+Function RenderSetupRecoveryResult
+  StrCpy $ResultExit "30"
+  StrCpy $ResultTitle "未能确认本次恢复结果"
+  StrCpy $ResultText "请保留原安装、Data 和所有恢复材料。不要重跑更新、覆盖、降级或手工删除。"
+  StrCmpS $HelperExit "0" recovery_committed
+  StrCmpS $HelperExit "10" recovery_retained
+  StrCmpS $HelperExit "20" recovery_rolled_back
+  StrCmpS $HelperExit "3" recovery_declined
+  StrCmpS $HelperExit "2" recovery_refused
+  Return
+recovery_committed:
+  StrCpy $ResultExit "0"
+  StrCpy $ResultTitle "已完成已提交切换的收尾"
+  StrCpy $ResultText "保留已提交版本。未重新安装、启动程序或从旧备份覆盖 Data。"
+  Return
+recovery_retained:
+  StrCpy $ResultExit "10"
+  StrCpy $ResultTitle "已收尾，旧材料仍保留"
+  StrCpy $ResultText "保留已提交版本和恢复材料。没有继续处理旧备份；请保留维护控制台提示。"
+  Return
+recovery_rolled_back:
+  StrCpy $ResultExit "20"
+  StrCpy $ResultTitle "未提交的切换已恢复"
+  StrCpy $ResultText "已恢复原版程序选择，候选现场和恢复材料已保留。未重跑更新、启动程序或从备份覆盖 Data。"
+  Return
+recovery_declined:
+  StrCpy $ResultExit "3"
+  StrCpy $ResultTitle "已取消恢复"
+  StrCpy $ResultText "没有改动所选安装或其恢复点。"
+  Return
+recovery_refused:
+  StrCpy $ResultExit "2"
+  StrCpy $ResultTitle "未满足恢复条件"
+  StrCpy $ResultText "未执行恢复。请保留原安装、这次切换用的完整 Setup 和所有恢复材料，不要手工修改。"
 FunctionEnd
 
 !endif

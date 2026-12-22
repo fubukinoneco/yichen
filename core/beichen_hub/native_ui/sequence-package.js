@@ -5,12 +5,12 @@ window.addEventListener("xingshi-formal-display-scope", () => {
   if (sequencePackageFrameScope !== null && sequencePackageFrameScope !== sequencePackageScope()) {
     sequencePackageFrameRetired = true;
     if (typeof v3View !== "undefined" && v3View.startsWith("sequence-")) {
-      app.innerHTML = '<div class="emptyState">工作区已切换，请重新打开序轨页。</div>';
+      app.innerHTML = '<div class="emptyState">工作区已切换，请重新打开“工具与技能（序轨协议）”。</div>';
       return;
     }
     const detail = byId("sequenceDetailBody"), list = byId("sequenceDetailList");
     if (list) list.innerHTML = "";
-    if (detail) detail.innerHTML = '<div class="emptyState">工作区已切换，请重新打开序轨页。</div>';
+    if (detail) detail.innerHTML = '<div class="emptyState">工作区已切换，请重新打开“工具与技能（序轨协议）”。</div>';
   }
 });
 
@@ -19,7 +19,7 @@ async function sequencePackageReadyScope() {
     await xingshiFormalWaitForReady();
     if (!xingshiFormalDisplayScope) throw new Error("当前工作区尚未就绪");
   }
-  if (sequencePackageFrameRetired) throw new Error("工作区已切换，请重新打开序轨页");
+  if (sequencePackageFrameRetired) throw new Error("工作区已切换，请重新打开“工具与技能（序轨协议）”");
   const scope = sequencePackageScope();
   if (sequencePackageFrameScope === null) sequencePackageFrameScope = scope;
   return scope;
@@ -36,7 +36,7 @@ let sequenceSkillGraphSerial = 0;
 
 function sequenceSkillGraphMarkup(graph) {
   if (graph?.status !== "available") {
-    return `<div class="settings-empty">${graph?.status === "unavailable" ? "此包的可选图不可用" : "此 Skill 未附流程图"}</div>`;
+    return `<div class="settings-empty">${graph?.status === "unavailable" ? "此技能包的流程图当前无法使用" : "此技能包未附流程图"}</div>`;
   }
   const nodes = graph.nodes || [], edges = graph.edges || [];
   if (!nodes.length) return '<div class="settings-empty">流程图中没有节点</div>';
@@ -82,7 +82,7 @@ function sequenceSkillGraphMarkup(graph) {
     const label = `${byId.get(edge.from).title} → ${byId.get(edge.to).title}${edge.label ? ` · ${edge.label}` : ""}`;
     return `<path d="${path}" marker-end="url(#${arrow})"><title>${escapeHtml(label)}</title></path>`;
   }).join("");
-  return `<div class="sequenceSkillGraph"><div class="sequenceReadToolbar sequenceSkillGraphToolbar"><button type="button" class="secondary iconButton" aria-label="缩小" title="缩小" data-skill-zoom="out">−</button><button type="button" class="secondary" aria-label="适合窗口" title="适合窗口" data-skill-zoom="fit">100%</button><button type="button" class="secondary iconButton" aria-label="放大" title="放大" data-skill-zoom="in">+</button><span>${nodes.length} 个节点 · ${links.length} 条连线</span></div><div class="sequenceSkillGraphViewport" tabindex="0" role="region" aria-label="Skill 流程图画布"><div class="sequenceSkillGraphBoard" style="width:${width}px;height:${height}px"><svg aria-hidden="true" width="${width}" height="${height}"><defs><marker id="${arrow}" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z"></path></marker></defs>${wires}</svg>${nodes.map((node, index) => {
+  return `<div class="sequenceSkillGraph"><div class="sequenceReadToolbar sequenceSkillGraphToolbar"><button type="button" class="secondary iconButton" aria-label="缩小" title="缩小" data-skill-zoom="out">−</button><button type="button" class="secondary" aria-label="适合窗口" title="适合窗口" data-skill-zoom="fit">100%</button><button type="button" class="secondary iconButton" aria-label="放大" title="放大" data-skill-zoom="in">+</button><span>${nodes.length} 个节点 · ${links.length} 条连线</span></div><div class="sequenceSkillGraphViewport" tabindex="0" role="region" aria-label="技能流程图画布"><div class="sequenceSkillGraphBoard" style="width:${width}px;height:${height}px"><svg aria-hidden="true" width="${width}" height="${height}"><defs><marker id="${arrow}" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z"></path></marker></defs>${wires}</svg>${nodes.map((node, index) => {
     const point = positions.get(node.id);
     return `<button type="button" class="sequenceSkillGraphNode" style="left:${point.x}px;top:${point.y}px" data-skill-node="${index}" title="${escapeHtml(node.title)}" aria-pressed="false"><strong>${escapeHtml(node.title)}</strong><span>${escapeHtml(node.type)}</span></button>`;
   }).join("")}</div></div><div class="sequenceSkillGraphDetail" data-skill-node-detail hidden></div></div>`;
@@ -159,7 +159,7 @@ function mountSequenceSkillGraph(host, graph) {
 function mountSequenceSkillViews(host, detail, isCurrent) {
   const description = detail.description || {}, files = detail.files || [];
   let view = "description", pendingReveal = false;
-  host.innerHTML = `<header class="sequenceSkillHeader"><div><h3>${escapeHtml(description.name || detail.identity.ref_id)}</h3><span class="sequenceResourceIdentity">${escapeHtml(description.publisher_version || detail.identity.version || "")}</span></div>${files.length ? '<button type="button" class="secondary" data-skill-download>下载包</button>' : ""}</header><div class="sequenceSkillViews" role="group" aria-label="Skill 视图"><button type="button" data-skill-view="description" class="secondary">描述</button><button type="button" data-skill-view="files" class="secondary">文件</button><button type="button" data-skill-view="graph" class="secondary">流程图</button></div><p class="sequenceSkillStatus" data-skill-status role="status"></p><div data-skill-body></div>`;
+  host.innerHTML = `<header class="sequenceSkillHeader"><div><h3>${escapeHtml(description.name || detail.identity.ref_id)}</h3><span class="sequenceResourceIdentity">${escapeHtml(description.publisher_version || detail.identity.version || "")}</span></div>${files.length ? '<button type="button" class="secondary" data-skill-download>下载技能包</button>' : ""}</header><div class="sequenceSkillViews" role="group" aria-label="技能详情视图"><button type="button" data-skill-view="description" class="secondary">描述</button><button type="button" data-skill-view="files" class="secondary">文件</button><button type="button" data-skill-view="graph" class="secondary">流程图</button></div><p class="sequenceSkillStatus" data-skill-status role="status"></p><div data-skill-body></div>`;
   const body = host.querySelector("[data-skill-body]"), status = host.querySelector("[data-skill-status]");
   const desktop = embedded && window.parent !== window;
   async function reveal(file, button) {
@@ -217,7 +217,7 @@ function mountSequenceSkillViews(host, detail, isCurrent) {
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     } catch (_) {
-      if (isCurrent()) status.textContent = "此 Skill 包暂不可用。";
+      if (isCurrent()) status.textContent = "此技能包当前无法使用。";
     } finally {
       if (isCurrent()) download.disabled = false;
     }

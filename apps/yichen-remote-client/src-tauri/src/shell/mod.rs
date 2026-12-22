@@ -61,10 +61,10 @@ fn client_file_transfer_available(window: tauri::WebviewWindow) -> Result<bool, 
 fn request_exit(app: &tauri::AppHandle) {
     let state = app.state::<ShellState>();
     state.exit_requested.store(true, Ordering::Release);
-    if component_view::retire_all_on_ui(app).is_err() {
-        let _ = app.emit("client-shutdown-pending", ());
-        return;
-    }
+    let ids = match component_view::retire_all_on_ui(app, true) {
+        Ok(ids) => ids,
+        Err(_) => { let _ = app.emit("client-shutdown-pending", ()); return; }
+    };
     if state.client.core.pixel_cache.sources.retire().is_err() {
         let _ = app.emit("client-shutdown-pending", ());
         return;
@@ -75,6 +75,10 @@ fn request_exit(app: &tauri::AppHandle) {
     let handle = app.clone();
     *owned = std::thread::Builder::new().name("remote-client-exit".into()).spawn(move || {
         let state = handle.state::<ShellState>();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        if let Err(error) = state.components.close_retired_until(&ids, Some(deadline)) {
+            state.client.core.diagnostics.record(crate::FeedbackStage::Component, Err(error.code()), 0);
+        }
         if state.client.retire().is_err() {
             let _ = handle.emit("client-shutdown-pending", ());
             return;
@@ -140,9 +144,12 @@ pub fn run() {
             let navigation_app = app.handle().clone();
             let main_window = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
                 .title("易辰远程客户端").inner_size(1080.0, 740.0).min_inner_size(620.0, 480.0)
-                .on_navigation(move |url| local_url(url)
-                    && component_view::retire_all_on_ui(&navigation_app).is_ok()
-                    && navigation_app.state::<ShellState>().client.core.pixel_cache.sources.retire().is_ok()).build()?;
+                .on_navigation(move |url| {
+                    if !local_url(url) { return false; }
+                    let Ok(ids) = component_view::retire_all_on_ui(&navigation_app, false) else { return false; };
+                    component_view::close_after_drop(&navigation_app, ids);
+                    navigation_app.state::<ShellState>().client.core.pixel_cache.sources.retire().is_ok()
+                }).build()?;
             webview_runtime::check_window(&main_window)?;
             Ok(())
         })

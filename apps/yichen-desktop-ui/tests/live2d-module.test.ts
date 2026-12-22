@@ -18,6 +18,7 @@ import {
 import { Live2dSettingsPanel } from "../src/modules/live2d/live2d-panel.js";
 import {
   LIVE2D_EXPLICIT_MOTION_PRIORITY,
+  Live2dRuntime,
   playLive2dCueMotion,
   resolveLive2dFixedMouthTarget,
   resolveLive2dPackageMotion,
@@ -496,7 +497,16 @@ test("Live2D drops stale ready replays without coupling reply and status lanes",
   assert.deepEqual(olderReplyOnIndependentLane.cursor, {
     reply: 3,
     status: 20,
+    fixedMouth: 0,
   });
+  const preview = acceptLive2dControlMessage(olderReplyOnIndependentLane.cursor, {
+    sequence: 4, control: { kind: "fixedMouth", open: true },
+  });
+  assert.notEqual(preview.control, null);
+  for (const event of [{ sequence: 3, open: false }, { sequence: 4, open: true }])
+    assert.equal(acceptLive2dControlMessage(preview.cursor, {
+      sequence: event.sequence, control: { kind: "fixedMouth", open: event.open },
+    }).control, null);
 });
 
 test("Live2D thinking, tool and reply cues interrupt consecutive Hiyori loops", async () => {
@@ -526,18 +536,49 @@ test("fixed mouth is inactive by absence and never acts as audio lip sync", () =
     textLipSync: true,
     lipSyncStrength: 0.72,
   };
-  assert.equal(resolveLive2dFixedMouthTarget(settings, false, 0, 100), null);
-  assert.equal(resolveLive2dFixedMouthTarget(settings, false, 200, 100), 0.72);
-  assert.equal(resolveLive2dFixedMouthTarget(settings, true, 0, 100), 0.72);
+  assert.equal(resolveLive2dFixedMouthTarget(settings, 0, 0, 100), null);
+  assert.equal(resolveLive2dFixedMouthTarget(settings, 0, 200, 100), 0.72);
+  assert.equal(resolveLive2dFixedMouthTarget(settings, 200, 0, 100), 0.72);
   assert.equal(
     resolveLive2dFixedMouthTarget(
       { ...settings, textLipSync: false },
-      true,
+      200,
       200,
       100,
     ),
     null,
   );
+});
+
+test("cross-window fixed mouth expires when the settings sender unmounts, without cancelling a real reply", async (context) => {
+  let now = 1_000;
+  context.mock.method(performance, "now", () => now);
+  const runtime = new Live2dRuntime();
+  const rendering = runtime as unknown as { mouthLevel: number };
+  let frames = 0;
+  const settings = { ...defaultLive2dSettings, runtimeSessionOwner: "fixture", runtimeGeneration: 1, textLipSync: true, lipSyncStrength: 0.72 };
+  Object.assign(runtime, { model: { setEffect: () => undefined }, view: { advance: () => { frames += 1; } },
+    gl: { isContextLost: () => false }, settings });
+  const render = (at: number, count: number) => {
+    now = at;
+    for (let i = 0; i < count; i += 1) assert.equal(runtime.renderOnce(), true);
+    return rendering.mouthLevel;
+  };
+  runtime.setFixedMouth(true);
+  assert.ok(render(1_000, 12) > 0.7);
+  // No close event follows: only the sender went away, and the renderer continues.
+  assert.ok(render(1_499, 12) > 0.7);
+  assert.equal(render(1_500, 24), 0);
+  runtime.setFixedMouth(true);
+  now = 1_600;
+  await runtime.respond("Actual reply", false);
+  runtime.setFixedMouth(false);
+  assert.ok(render(2_100, 12) > 0.7);
+  assert.equal(render(2_800, 24), 0);
+  runtime.setFixedMouth(true);
+  runtime.applySettings({ ...settings, runtimeGeneration: 2 });
+  assert.equal(render(2_801, 24), 0);
+  assert.ok(frames > 24);
 });
 
 test("Optional Hiyori compatibility matches actual t11 motion filenames rather than old slots", () => {

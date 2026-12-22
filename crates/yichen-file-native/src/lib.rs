@@ -136,6 +136,7 @@ pub use windows::DiagnosticDisplayRecord;
 pub use windows::{
     ConnectedRoot, LogicalDrive, NativeConnectedRootIdentityEvidence, NativeDirectory, NativeDomainOwnerLease,
     NativeEntry, NativeFile, NativePrivateDirectory, NativePrivateLibraryTarget, NativePrivateControlSecurity,
+    NativePrivateCopyDirectory,
     NativeOwnedStaging, NativeStagedFileWriter, PrivateStagingFile, WindowsApiEvidence, WindowsContinuityProfile,
     WindowsDirectoryIdentityProof, WindowsHandleIdentityEvidence, WindowsObjectMetadata,
     WindowsAvailableSpace, WindowsCapacityNamespace,

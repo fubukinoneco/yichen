@@ -553,7 +553,7 @@ export function Live2dOverlay() {
             {...effectAttributes("press_feedback")}
           >
             <RotateCw size={15} aria-hidden="true" />
-            热重载模型
+            重新加载模型（热重载）
           </button>
           <button
             type="button"

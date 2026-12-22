@@ -77,12 +77,12 @@ function renderXingshiChannelRow(value) {
 
 function renderXingshiPersonEdges(value) {
   const edges = Array.isArray(value) ? value : [];
-  return `<div class="xStructuredField" data-x-structured-field="person_relationships" data-x-structured-kind="person-edges"><div class="settings-table-scroll xStructuredTableScroll"><table class="v3Table xStructuredTable"><thead><tr><th>目标人物 PID</th><th>关系标签</th><th>来源记忆</th><th></th></tr></thead><tbody data-x-edge-rows>${edges.map(renderXingshiPersonEdgeRow).join("")}</tbody></table></div><button type="button" class="secondary iconButton settings-icon-button xStructuredAdd" data-x-add="edge" aria-label="新增人物关系" title="新增人物关系">+</button></div>`;
+  return `<div class="xStructuredField" data-x-structured-field="person_relationships" data-x-structured-kind="person-edges"><div class="settings-table-scroll xStructuredTableScroll"><table class="v3Table xStructuredTable"><thead><tr><th>目标人物编号（PID）</th><th>关系标签</th><th>来源记忆</th><th></th></tr></thead><tbody data-x-edge-rows>${edges.map(renderXingshiPersonEdgeRow).join("")}</tbody></table></div><button type="button" class="secondary iconButton settings-icon-button xStructuredAdd" data-x-add="edge" aria-label="新增人物关系" title="新增人物关系">+</button></div>`;
 }
 
 function renderXingshiPersonEdgeRow(value) {
   const edge = value && typeof value === "object" ? value : {};
-  return `<tr data-x-edge-row><td><input data-x-target-person value="${escapeHtml(edge.target_person_id || "")}" aria-label="目标人物 PID"></td><td><textarea data-x-relation-labels aria-label="关系标签，每行或逗号分隔">${escapeHtml(xingshiStringList(edge.relation_labels).join("\n"))}</textarea></td><td><textarea data-x-edge-source-refs aria-label="来源记忆，每行一项">${escapeHtml(xingshiStringList(edge.source_refs).join("\n"))}</textarea></td><td>${xingshiRemoveButton("移除人物关系")}</td></tr>`;
+  return `<tr data-x-edge-row><td><input data-x-target-person value="${escapeHtml(edge.target_person_id || "")}" aria-label="目标人物编号（PID）"></td><td><textarea data-x-relation-labels aria-label="关系标签，每行或逗号分隔">${escapeHtml(xingshiStringList(edge.relation_labels).join("\n"))}</textarea></td><td><textarea data-x-edge-source-refs aria-label="来源记忆，每行一项">${escapeHtml(xingshiStringList(edge.source_refs).join("\n"))}</textarea></td><td>${xingshiRemoveButton("移除人物关系")}</td></tr>`;
 }
 
 function xingshiRemoveButton(label) {
@@ -280,7 +280,7 @@ function bindXingshiStructuredFields(scope) {
 
 function renderXingshiRelationshipStructuredEditor(record) {
   const exact = record && typeof record === "object" ? record : {};
-  return `<div class="xStructuredEditor" data-x-relationship-editor><section class="xStructuredSection"><h4>客观身份</h4>${renderXingshiIdentityMap(exact.objective_identity_attributes)}</section><section class="xStructuredSection"><h4>渠道身份</h4>${renderXingshiChannelPatches([], exact.channel_identity_index, exact.channel_identities)}</section><section class="xStructuredSection"><h4>客观关系</h4>${renderXingshiStringList("objective_relationships", exact.objective_relationships, "客观关系")}</section><section class="xStructuredSection"><h4>主观关系</h4>${renderXingshiStringList("subjective_relationships", exact.subjective_relationships, "主观关系")}</section><section class="xStructuredSection"><h4>共同经历</h4>${renderXingshiStringList("knowledge_and_experiences", exact.knowledge_and_experiences, "共同经历")}</section><section class="xStructuredSection"><h4>人物有向关系</h4>${renderXingshiPersonEdges(exact.person_relationships)}</section></div>`;
+  return `<div class="xStructuredEditor" data-x-relationship-editor><section class="xStructuredSection"><h4>客观身份</h4>${renderXingshiIdentityMap(exact.objective_identity_attributes)}</section><section class="xStructuredSection"><h4>关联账号</h4>${renderXingshiChannelPatches([], exact.channel_identity_index, exact.channel_identities)}</section><section class="xStructuredSection"><h4>客观关系</h4>${renderXingshiStringList("objective_relationships", exact.objective_relationships, "客观关系")}</section><section class="xStructuredSection"><h4>主观关系</h4>${renderXingshiStringList("subjective_relationships", exact.subjective_relationships, "主观关系")}</section><section class="xStructuredSection"><h4>共同经历</h4>${renderXingshiStringList("knowledge_and_experiences", exact.knowledge_and_experiences, "共同经历")}</section><section class="xStructuredSection"><h4>人物关系（区分方向）</h4>${renderXingshiPersonEdges(exact.person_relationships)}</section></div>`;
 }
 
 const XINGSHI_BEICHEN_SELF_PID = "PID_00000000000000000000000000";

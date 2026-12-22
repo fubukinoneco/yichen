@@ -12,14 +12,15 @@ export function planningOccurrenceCalendarId(
 }
 export function planningCalendarProjection(
   items: ReadonlyArray<PlanningReadonly<PlanningItemSummary>>,
-  series: ReadonlyArray<PlanningReadonly<PlanningRecurrenceSeries>>,
+  series: ReadonlyArray<PlanningReadonly<PlanningRecurrenceSeries>> | null,
   occurrences: ReadonlyArray<PlanningReadonly<PlanningOccurrence>>,
   showCompleted: boolean,
   kind: "all" | "event" | "task",
 ): ReadonlyArray<PlanningReadonly<PlanningItemSummary>> {
-  const recurring = new Set(series.map((value) => value.item_id));
+  const recurring = new Set(series?.map((value) => value.item_id));
   const base = items.filter(
     (item) =>
+      (series !== null || item.kind !== "event") &&
       !recurring.has(item.item_id) &&
       (showCompleted || item.task_status !== "completed") &&
       (kind === "all" || item.kind === kind),

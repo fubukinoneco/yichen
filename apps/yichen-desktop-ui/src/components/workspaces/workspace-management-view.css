@@ -4,9 +4,9 @@
   min-width: 0;
   flex-direction: column;
   gap: 20px;
-  container-type: inline-size;
+  container: workspace-directory / inline-size;
   color: var(--color-text-secondary);
-  font-size: 14px;
+  font-size: var(--ui-body-size, 14px);
   line-height: 1.5;
 }
 
@@ -31,20 +31,26 @@
 }
 
 .workspace-management h1 {
-  font-size: 20px;
+  font-size: var(--ui-title-size, 20px);
+  font-weight: 600;
+  line-height: 1.4;
 }
 .workspace-management h2 {
-  font-size: 15px;
+  font-size: var(--ui-section-size, 16px);
+  font-weight: 600;
 }
 .workspace-management h3 {
-  font-size: 17px;
+  font-size: var(--ui-section-size, 16px);
+  font-weight: 600;
 }
 
 .workspace-management-heading p {
   margin-top: 4px;
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--ui-label-size, 13px);
 }
+
+.workspace-management-heading > div { min-width: 0; }
 
 .workspace-heading-commands,
 .workspace-detail-commands,
@@ -58,53 +64,67 @@
 
 .workspace-management button {
   font: inherit;
-  font-size: 13px;
+  font-size: var(--ui-label-size, 13px);
   cursor: pointer;
+}
+.workspace-management :is(button, summary, input, select, textarea):focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: 2px;
 }
 .workspace-management button:disabled {
   cursor: not-allowed;
 }
 .workspace-management .icon-command {
-  width: 34px;
-  height: 34px;
-  flex: 0 0 34px;
+  width: var(--ui-action-height, 34px);
+  height: var(--ui-action-height, 34px);
+  flex: 0 0 var(--ui-action-height, 34px);
 }
 .workspace-management-section {
   min-width: 0;
 }
 
 .workspace-management-section > header {
-  min-height: 38px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--color-border-default);
+  min-height: var(--ui-action-height, 34px);
+  margin-bottom: 8px;
+}
+
+.workspace-join-section {
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border-default);
 }
 
 .workspace-management-section > header > span,
 .workspace-detail-kind {
   color: var(--color-text-muted);
-  font-size: 12px;
+  font-size: var(--ui-meta-size, 12px);
 }
 
 .workspace-directory-layout {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(280px, 0.9fr) minmax(0, 1.2fr);
+  grid-template-columns: minmax(246px, 0.9fr) minmax(0, 1.2fr);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--ui-panel-radius, 6px);
+  background: var(--color-surface-content);
 }
 
 .workspace-directory-list {
   min-width: 0;
   max-height: 68dvh;
   margin: 0;
-  padding: 0 12px 0 0;
+  padding: 0;
   overflow-y: auto;
   border-right: 1px solid var(--color-border-subtle);
+  border-start-start-radius: inherit;
+  border-end-start-radius: inherit;
+  background: var(--color-surface-panel);
   list-style: none;
 }
 
 .workspace-directory-row {
   display: grid;
   min-width: 0;
-  min-height: 76px;
+  min-height: 68px;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
@@ -117,11 +137,17 @@
   background: color-mix(in srgb, var(--color-accent-fill) 9%, transparent);
 }
 
+.workspace-directory-row:not([data-selected="true"]):hover {
+  background: var(--color-surface-control-hover);
+}
+
+.workspace-directory-row:last-child { border-bottom: 0; }
+
 .workspace-directory-select {
   display: grid;
   width: 100%;
   min-width: 0;
-  min-height: 76px;
+  min-height: 68px;
   grid-template-columns: 20px minmax(0, 1fr);
   align-items: center;
   gap: 10px;
@@ -133,8 +159,7 @@
   text-align: left;
 }
 
-.workspace-directory-select:focus-visible {
-  outline: 2px solid var(--color-accent-fill);
+.workspace-management .workspace-directory-select:focus-visible {
   outline-offset: -2px;
 }
 
@@ -146,7 +171,8 @@
 }
 .workspace-directory-identity strong {
   color: var(--color-text-primary);
-  font-size: 14px;
+  font-size: var(--ui-body-size, 14px);
+  font-weight: 600;
 }
 .workspace-directory-meta {
   display: flex;
@@ -154,7 +180,7 @@
   gap: 4px 8px;
   flex-wrap: wrap;
   color: var(--color-text-muted);
-  font-size: 12px;
+  font-size: var(--ui-meta-size, 12px);
 }
 
 .workspace-directory-identity .workspace-directory-diagnostic {
@@ -167,7 +193,7 @@
   min-width: 0;
   align-items: center;
   gap: 6px;
-  padding-right: 6px;
+  padding-right: 9px;
 }
 
 .workspace-directory-state {
@@ -177,7 +203,7 @@
 }
 .workspace-detail-pane {
   min-width: 0;
-  padding: 18px 0 0 24px;
+  padding: 14px 18px;
 }
 .workspace-directory-detail {
   display: grid;
@@ -236,6 +262,8 @@
   border-top: 1px solid var(--color-border-subtle);
 }
 .workspace-detail-diagnostics summary {
+  min-height: var(--ui-tool-size, 28px);
+  padding-block: 3px;
   color: var(--color-text-muted);
   font-size: 13px;
   cursor: pointer;
@@ -248,7 +276,7 @@
 .workspace-account-settings > button,
 .workspace-account-password-form > button {
   display: inline-flex;
-  min-height: 34px;
+  min-height: var(--ui-action-height, 34px);
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
@@ -261,7 +289,7 @@
 .workspace-alias-editor {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(0, 1fr) 34px 34px;
+  grid-template-columns: minmax(0, 1fr) repeat(2, var(--ui-action-height, 34px));
   align-items: end;
   gap: 8px;
 }
@@ -300,6 +328,7 @@
 .workspace-checkbox-label {
   display: flex;
   min-width: 0;
+  min-height: var(--ui-tool-size, 28px);
   align-items: center;
   gap: 8px;
   font-size: 13px;
@@ -326,7 +355,7 @@
 }
 .workspace-join-target button {
   display: inline-flex;
-  min-height: 36px;
+  min-height: var(--ui-action-height, 34px);
   align-items: center;
   justify-content: center;
   gap: 6px;
@@ -371,9 +400,9 @@
 }
 .workspace-server-join-step {
   margin: 0;
-  padding: 14px 0 0 16px;
+  padding: 14px 0 0;
   border: 0;
-  border-left: 2px solid var(--color-border-default);
+  border-top: 1px solid var(--color-border-subtle);
 }
 .workspace-server-join-heading {
   display: flex;
@@ -388,6 +417,7 @@
   display: flex;
   min-width: 0;
   gap: 16px;
+  flex-wrap: wrap;
   margin: 0;
   padding: 0;
   border: 0;
@@ -399,7 +429,7 @@
   font-size: 12px;
 }
 .workspace-server-account-mode button {
-  min-height: 36px;
+  min-height: var(--ui-action-height, 34px);
   padding: 6px 0;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -453,7 +483,8 @@
 .workspace-join-form input,
 .workspace-account-password-form input,
 .workspace-alias-editor input {
-  height: 36px;
+  min-height: var(--ui-field-height, 32px);
+  padding-block: 4px;
 }
 .workspace-join-form textarea {
   min-height: 96px;
@@ -527,18 +558,20 @@
   color: var(--color-danger-text);
 }
 
-@container (max-width: 700px) {
+@container workspace-directory (max-width: 620px) {
   .workspace-directory-layout {
     grid-template-columns: minmax(0, 1fr);
   }
   .workspace-directory-list {
-    max-height: 320px;
+    max-height: min(42dvh, 320px);
     padding-right: 0;
     border-right: 0;
+    border-start-end-radius: inherit;
+    border-end-start-radius: 0;
     border-bottom: 1px solid var(--color-border-default);
   }
   .workspace-detail-pane {
-    padding: 18px 0 0;
+    padding: 14px 12px;
   }
   .workspace-join-form,
   .workspace-server-join-step,
@@ -547,7 +580,7 @@
   }
 }
 
-@container (max-width: 430px) {
+@container workspace-directory (max-width: 430px) {
   .workspace-management-heading {
     align-items: flex-start;
     flex-direction: column;

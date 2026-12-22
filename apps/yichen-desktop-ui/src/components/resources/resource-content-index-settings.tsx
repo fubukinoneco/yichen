@@ -391,7 +391,7 @@ export function ResourceContentIndexSettings({
           ) : null}
           {information && saveError ? (
             <p role="alert">
-              未确认偏好保存（<code>{saveError}</code>）
+              还不能确定偏好是否已保存，请先查看当前设置。（<code>{saveError}</code>）
             </p>
           ) : null}
           {disabledReason ? <p role="status">{disabledReason}</p> : null}
@@ -437,7 +437,7 @@ export function ResourceContentIndexSettings({
             ) : null}
           </div>
           {!port.settings ? (
-            <p role="status">当前宿主未提供业务提示预览。</p>
+            <p role="status">当前环境无法预览这项任务的提示词。</p>
           ) : null}
           {reading ? <p role="status">正在读取索引提示</p> : null}
           {readError ? (

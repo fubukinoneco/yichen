@@ -205,7 +205,7 @@ fn read_metadata_snapshot(probe: &PostgresFormalScheduleProbe, person_id: &str, 
 }
 
 fn persisted_job_state_matches(stored: Option<&str>, logical: &str) -> bool {
-    stored == Some(logical) || (stored == Some("running") && matches!(logical, "pause_requested" | "cancel_requested"))
+    stored == Some(logical) || (stored == Some("running") && matches!(logical, "pause_requested" | "cancel_requested" | "interrupted"))
 }
 
 fn lifecycle_active(status: &str, job_state: Option<&str>) -> Result<bool, &'static str> {
@@ -251,7 +251,7 @@ pub(crate) fn xingshi_external_access_status(app: AppHandle,
 
 #[cfg(test)]
 #[path = "xingshi_external_access_pg_tests.rs"]
-mod postgres_tests;
+pub(super) mod postgres_tests;
 
 #[cfg(test)]
 mod tests {
@@ -310,6 +310,8 @@ mod tests {
         }
         assert!(persisted_job_state_matches(Some("running"), "pause_requested"));
         assert!(persisted_job_state_matches(Some("running"), "cancel_requested"));
+        assert!(persisted_job_state_matches(Some("running"), "interrupted"));
+        assert!(!persisted_job_state_matches(Some("paused"), "interrupted"));
         assert!(!persisted_job_state_matches(Some("succeeded"), "running"));
     }
 }

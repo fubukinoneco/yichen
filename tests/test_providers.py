@@ -31,7 +31,7 @@ from core.llm_core.contracts import (
 )
 from core.llm_core.llm_manager import LLMManager
 from core.llm_core.remote_call.http_transport import HttpTransport
-from core.llm_core.remote_call.base import ProviderError
+from core.llm_core.remote_call.base import ProviderError, private_model_invocation
 from core.llm_core.remote_call.providers.deepseek.adapter import DeepSeekAdapter
 from core.llm_core.remote_call.providers.glm.adapter import GLMAdapter
 from core.llm_core.remote_call.providers.ollama.adapter import OllamaAdapter
@@ -924,6 +924,38 @@ def test_ollama_native_chat_and_json_lines_stream(tmp_path) -> None:
         assert events[-1].kind == "completed"
         assert events[-1].usage is not None
         assert events[-1].usage.total_tokens == 2
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("body", [
+    '{"message":{"content":"OK"},"done":true,"prompt_eval_count":2,"eval_count":1}',
+    '{"message":{"content":"O"}}\n{"message":{"content":"K"},"done":true,"prompt_eval_count":2,"eval_count":1}\n',
+])
+def test_private_ollama_assembles_chat_only_at_the_done_frame(tmp_path, body):
+    def handler(request):
+        assert json.loads(request.content)["stream"] is True
+        return httpx.Response(200, text=body)
+
+    adapter = adapter_with_mock(OllamaAdapter, "ollama", handler, tmp_path)
+    try:
+        with private_model_invocation(True):
+            result = adapter.execute(chat_request("ollama_new", "ollama_chat"))
+        assert result.data["text"] == "OK"
+        assert result.usage.total_tokens == 3
+    finally:
+        adapter.close()
+
+
+@pytest.mark.parametrize("body", [
+    '{"message":{"content":"incomplete"}}\n', "not-json\n", '{"done":true}\n{"done":true}\n',
+])
+def test_private_ollama_invalid_stream_never_delivers_partial_success(tmp_path, body):
+    adapter = adapter_with_mock(OllamaAdapter, "ollama", lambda _: httpx.Response(200, text=body), tmp_path)
+    try:
+        with private_model_invocation(True), pytest.raises(ProviderError) as failed:
+            adapter.execute(chat_request("ollama_new", "ollama_chat"))
+        assert failed.value.error.code == "REMOTE-006"
     finally:
         adapter.close()
 

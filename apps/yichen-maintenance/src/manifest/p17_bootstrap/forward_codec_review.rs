@@ -58,7 +58,7 @@ pub(super) fn is_official_forward_target(release: &PortableRelease) -> bool {
         && stable_version(release).is_some_and(|v| v >= semver::Version::new(0, 2, 3))
 }
 
-fn review_members<'a>(target: &'a PortableRelease, source: &str) ->
+pub(in crate::manifest) fn review_members<'a>(target: &'a PortableRelease, source: &str) ->
     Option<(&'a crate::manifest::ReleaseFile, &'a crate::manifest::ReleaseFile)> {
     let base = format!("docs/maintenance/forward/{source}");
     let path = |name| format!("{base}/{name}");

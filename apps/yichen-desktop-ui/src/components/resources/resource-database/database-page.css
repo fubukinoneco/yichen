@@ -4,6 +4,8 @@
   overflow: auto;
   scrollbar-gutter: stable;
   background: var(--color-surface-content);
+  font-size: var(--ui-body-size);
+  line-height: 1.5;
 }
 
 .resource-database__main {
@@ -23,13 +25,16 @@
   align-items: center;
   gap: 8px;
   margin-block-end: 12px;
-  font-size: 20px;
+  font-size: var(--ui-title-size);
+  line-height: 28px;
+  font-weight: 600;
 }
 .resource-database h1 > svg {
   color: var(--color-accent-text);
 }
 .resource-database h2 {
-  font-size: 15px;
+  font-size: var(--ui-section-size);
+  line-height: 24px;
   font-weight: 650;
 }
 .resource-database h3 {
@@ -69,7 +74,8 @@
 
 .resource-database__actions {
   min-block-size: 42px;
-  margin-block: 4px;
+  margin-block: 6px;
+  font-size: var(--ui-label-size);
 }
 .resource-database__counts {
   color: var(--color-text-secondary);
@@ -91,7 +97,9 @@
   button,
 .resource-database select {
   display: inline-flex;
-  min-block-size: 31px;
+  min-block-size: var(--ui-field-height);
+  font: inherit;
+  font-size: var(--ui-label-size);
   align-items: center;
   justify-content: center;
   gap: 5px;
@@ -126,11 +134,15 @@
 }
 .resource-database button.resource-database__icon-button,
 .resource-database-dialog button.resource-database__icon-button {
-  inline-size: 32px;
+  inline-size: var(--ui-field-height);
   padding-inline: 3px;
+}
+.resource-database .resource-database__actions button {
+  min-block-size: var(--ui-action-height);
 }
 .resource-database__actions button small {
   min-inline-size: 1.6em;
+  font-size: var(--ui-meta-size);
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
 }
@@ -156,19 +168,25 @@
 }
 
 .resource-database__table :is(th, td) {
-  padding: 7px 10px;
+  padding: 6px 10px;
   text-align: start;
   vertical-align: top;
 }
-.resource-database__table thead {
+.resource-database__table thead th {
   border-block-end: 1px solid var(--color-border-strong);
   background: var(--color-surface-title);
 }
 .resource-database__table :is(th, td) + :is(th, td) {
   border-inline-start: 1px solid var(--color-border-subtle);
 }
-.resource-database__table tbody tr + tr {
+.resource-database__table tbody tr + tr > :is(th, td) {
   border-block-start: 1px solid var(--color-border-subtle);
+}
+.resource-database__index tbody :is(td, th) {
+  vertical-align: middle;
+}
+.resource-database__table tbody tr:not([data-selected], [data-unsupported]):is(:hover, :focus-within) {
+  background: var(--color-surface-content);
 }
 .resource-database__table tbody th {
   font-weight: 550;
@@ -187,22 +205,8 @@
 .resource-database__index {
   min-inline-size: 46rem;
 }
-.resource-database__check-col {
-  inline-size: 36px;
-}
-.resource-database__format-col {
-  inline-size: 4.5rem;
-}
-.resource-database__method-col {
-  inline-size: 9.5rem;
-}
-.resource-database__step-col {
-  inline-size: 8rem;
-}
-.resource-database__view-col {
-  inline-size: 88px;
-}
 .resource-database__index-scroll {
+  container: index-table / inline-size;
   scroll-padding-inline-end: 88px;
 }
 .resource-database__index .resource-database__slice-action {
@@ -216,6 +220,12 @@
 .resource-database__index thead .resource-database__slice-action {
   z-index: 3;
   background: var(--color-surface-title);
+}
+@container index-table (max-width: 398px) {
+  .resource-database__index .resource-database__slice-action {
+    inset-inline-end: auto;
+    box-shadow: none;
+  }
 }
 .resource-database__index tr[data-selected] .resource-database__slice-action {
   background: var(--color-surface-selected);
@@ -236,6 +246,18 @@
 .resource-database input[type="checkbox"],
 .resource-database-dialog input[type="checkbox"] {
   accent-color: var(--color-accent-fill);
+}
+.resource-database__check label {
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--ui-tool-size);
+  block-size: var(--ui-tool-size);
+  vertical-align: middle;
+}
+.resource-database__check input {
+  margin: 0;
+  inline-size: 16px;
+  block-size: 16px;
 }
 .resource-database__compact-table {
   min-inline-size: 0;
@@ -262,6 +284,7 @@
   display: block;
 }
 .resource-database__state {
+  font-size: var(--ui-label-size);
   font-weight: 550;
   font-variant-numeric: tabular-nums;
 }

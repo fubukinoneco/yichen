@@ -287,6 +287,7 @@ PROJECTION_PATHS = (
     'apps/yichen-maintenance/tests/fixtures/reviewed-019-maintenance.json.gz',
     'apps/yichen-maintenance/tests/fixtures/reviewed-020-maintenance.json.gz',
     'apps/yichen-maintenance/tests/fixtures/reviewed-021-maintenance.json.gz',
+    'apps/yichen-maintenance/tests/fixtures/reviewed-022-maintenance.json.gz',
 )
 
 

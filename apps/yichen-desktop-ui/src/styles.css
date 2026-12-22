@@ -86,6 +86,7 @@ select:focus-visible {
 
 .system-state-page {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-height: calc(100vh - 44px);
   align-content: center;
   justify-items: center;
@@ -95,14 +96,18 @@ select:focus-visible {
 
 .system-state-page h1 {
   margin: 16px 0 0;
-  font-size: 22px;
+  font-size: var(--ui-title-size);
+  line-height: 28px;
+  font-weight: 600;
   letter-spacing: 0;
 }
 
 .system-state-page p {
   margin: 8px 0 0;
   color: var(--color-text-muted);
-  font-size: 13px;
+  font-size: var(--ui-body-size);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 .system-state-page button {
@@ -214,7 +219,7 @@ select:focus-visible {
   gap: 8px;
   margin: 0;
   overflow-wrap: anywhere;
-  font-size: 14px;
+  font-size: var(--ui-section-size);
   font-weight: 600;
 }
 
@@ -230,8 +235,8 @@ select:focus-visible {
 .desktop-startup-status-heading button {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: var(--ui-field-height);
+  height: var(--ui-field-height);
   padding: 0;
   border: 1px solid transparent;
   border-radius: 4px;
@@ -253,7 +258,7 @@ select:focus-visible {
 }
 
 .desktop-startup-configuration > button {
-  min-height: 30px;
+  min-height: var(--ui-action-height);
   padding: 4px 10px;
   color: var(--color-accent-text);
   border: 1px solid var(--color-border-control);
@@ -348,7 +353,7 @@ select:focus-visible {
 }
 
 .bootstrap-header strong {
-  font-size: 15px;
+  font-size: var(--ui-section-size);
   letter-spacing: 0;
 }
 
@@ -363,7 +368,7 @@ select:focus-visible {
 }
 
 .authenticated-identity button {
-  min-height: 28px;
+  min-height: var(--ui-field-height);
   border: 1px solid var(--color-border-strong);
   border-radius: 4px;
   background: var(--color-surface-control);
@@ -431,6 +436,7 @@ select:focus-visible {
 
 .identity-brand-mark {
   display: grid;
+  border-radius: var(--ui-panel-radius) var(--ui-panel-radius) 0 0;
   height: 88px;
   overflow: hidden;
   place-items: center;
@@ -475,6 +481,7 @@ select:focus-visible {
 .auth-tabs button[aria-pressed="true"] {
   background: var(--color-surface-selected);
   color: var(--color-accent-strong);
+  font-weight: 600;
   box-shadow: inset 0 -2px var(--color-accent-focus);
 }
 
@@ -516,6 +523,7 @@ select:focus-visible {
   border-color: var(--color-accent-border);
   background: var(--color-surface-selected);
   color: var(--color-accent-strong);
+  font-weight: 600;
 }
 
 .identity-panel form {
@@ -648,26 +656,39 @@ select:focus-visible {
 
 .path-control button {
   padding: 0 10px;
-}
-
-.path-control button,
-.primary-action {
   border: 1px solid var(--color-border-control);
   border-radius: 4px;
   background: var(--color-surface-control);
   color: var(--color-text-strong);
 }
 
-.primary-action {
+.identity-panel .primary-action {
   min-height: 40px;
-  border-color: var(--color-accent-border);
+  border: 1px solid var(--color-accent-border);
+  border-radius: var(--radius-control);
   background: var(--color-accent-fill);
+  color: var(--color-text-on-accent);
+  font-weight: 600;
+}
+
+.identity-panel .primary-action:hover:enabled {
+  background: var(--color-accent-strong);
+}
+
+.auth-shell :is(input, select, button):focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: 2px;
+}
+
+.auth-tabs button:focus-visible {
+  outline-offset: -4px;
 }
 
 .auth-error {
   margin: 0;
   color: var(--color-danger-text);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 
 .identity-backup-panel {
@@ -693,6 +714,7 @@ select:focus-visible {
   color: var(--color-text-strong);
   padding: 9px 10px;
   font-size: 13px;
+  line-height: 1.5;
 }
 
 .identity-backup-guide {
@@ -835,7 +857,7 @@ select:focus-visible {
 
 .auth-announcement-bubble small {
   color: var(--color-text-muted);
-  font-size: 11px;
+  font-size: var(--ui-meta-size);
 }
 
 .auth-announcement-bubble p {
@@ -843,6 +865,85 @@ select:focus-visible {
   color: var(--color-text-secondary);
   font-size: 13px;
   line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+
+/* When there is no usable side column the announcement gets its own scroll row. */
+@media (max-width: 680px) {
+  .auth-shell {
+    grid-template-rows: 44px auto minmax(0, 1fr) 32px;
+  }
+  .auth-shell > .auth-announcement-rail,
+  .auth-shell:has(> :is(.identity-gate--registration, .identity-gate--backup)) .auth-announcement-rail {
+    position: static;
+    justify-self: center;
+    width: min(520px, calc(100% - 32px));
+    max-height: var(--auth-rail-height, min(76px, 18dvh));
+    margin-top: 8px;
+    padding: 0;
+    border-radius: var(--ui-panel-radius);
+  }
+  .identity-gate {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    padding: 8px 16px;
+  }
+  .identity-gate--registration .identity-panel,
+  .identity-backup-panel {
+    grid-column: 1;
+  }
+  .auth-announcement-bubble {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: start;
+    gap: 12px;
+    padding: 7px 10px;
+  }
+  .auth-announcement-bubble header {
+    gap: 5px;
+  }
+  .auth-announcement-bubble p {
+    margin: 0;
+    line-height: 1.4;
+  }
+  .auth-announcement-bubble:only-child p {
+    max-height: 3lh;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .auth-shell .identity-guide-body {
+    max-height: min(166px, 32dvh);
+  }
+  .identity-gate--registration .identity-brand-mark {
+    height: 48px;
+  }
+  .identity-gate--registration .identity-brand-mark img {
+    width: 42px;
+    height: 42px;
+  }
+  .identity-gate--registration .identity-first-run-heading {
+    padding-block: 8px;
+  }
+  .identity-gate--registration .registration-tabs {
+    padding-top: 8px;
+  }
+  .identity-panel .identity-registration-form {
+    padding-block: 8px;
+    row-gap: 7px;
+  }
+  .identity-registration-form :is(.auth-form-field, label) {
+    gap: 4px;
+  }
+}
+
+@media (max-width: 540px) {
+  .auth-shell > .auth-announcement-rail {
+    --auth-rail-height: min(132px, 24dvh);
+    margin-bottom: 8px;
+  }
+  .auth-announcement-bubble:only-child p {
+    max-height: 5lh;
+  }
 }
 
 .mode-segments {
@@ -3585,6 +3686,20 @@ select:focus-visible {
   color: var(--color-text-primary);
 }
 
+.update-check-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-check-progress .spin {
+    animation: none;
+  }
+}
+
 .settings-diagnostic {
   margin-block: 8px;
   color: var(--color-text-secondary);
@@ -4312,140 +4427,6 @@ select:focus-visible {
 
 .mod-store-draft h2,
 .mod-store-draft p {
-  margin: 0;
-}
-
-.browser-panel {
-  display: grid;
-  min-width: 960px;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
-  gap: 14px;
-}
-
-.browser-panel-header {
-  display: flex;
-  min-height: 48px;
-  align-items: flex-start;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.browser-panel-header h1,
-.browser-panel-header p {
-  margin: 0;
-}
-
-.browser-panel-header p,
-.browser-instance-meta small,
-.browser-safe-shell,
-.browser-popup-notices {
-  color: var(--color-text-muted);
-}
-
-.browser-panel-header button,
-.browser-address-bar button,
-.browser-instance-actions button,
-.browser-status button {
-  display: inline-flex;
-  min-height: 32px;
-  align-items: center;
-  gap: 7px;
-  padding: 0 10px;
-  border: 1px solid var(--color-border-control);
-  border-radius: 4px;
-  background: var(--color-surface-control);
-  color: var(--color-text-strong);
-}
-
-.browser-address-bar,
-.browser-instance-actions {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.browser-address-bar input,
-.browser-instance-actions input {
-  min-width: 0;
-  height: 34px;
-  padding: 0 10px;
-  border: 1px solid var(--color-border-control);
-  border-radius: 4px;
-  background: var(--color-surface-panel);
-  color: var(--color-text-primary);
-}
-
-.browser-address-bar input {
-  width: 520px;
-}
-
-.browser-instance-list {
-  display: grid;
-  min-height: 0;
-  gap: 12px;
-  overflow: auto;
-}
-
-.browser-instance-row {
-  display: grid;
-  min-height: 146px;
-  grid-template-columns: 260px minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: 10px 14px;
-  padding: 14px;
-  border: 1px solid var(--color-border-subtle);
-  background: var(--color-surface-panel);
-}
-
-.browser-instance-meta {
-  display: grid;
-  align-content: start;
-  gap: 5px;
-}
-
-.browser-instance-meta strong {
-  color: var(--color-text-primary);
-}
-
-.browser-instance-meta span {
-  width: fit-content;
-  padding: 2px 7px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 4px;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-}
-
-.browser-instance-actions {
-  justify-content: end;
-}
-
-.browser-safe-shell {
-  grid-column: 1 / -1;
-  display: grid;
-  min-height: 62px;
-  align-items: center;
-  padding: 12px;
-  border: 1px dashed var(--color-border-control);
-  background: var(--color-desktop-base);
-}
-
-.browser-empty,
-.browser-status {
-  display: inline-flex;
-  min-height: 60px;
-  align-items: center;
-  gap: 10px;
-  color: var(--color-text-muted);
-}
-
-.browser-popup-notices {
-  display: grid;
-  gap: 4px;
-}
-
-.browser-popup-notices p {
   margin: 0;
 }
 

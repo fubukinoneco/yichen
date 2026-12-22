@@ -18,7 +18,7 @@ async function loadGovernance() {
         "xingshi-social-permissions": "权限组",
         "xingshi-social-members": "成员分组",
         "xingshi-social-admins": "核心管理员",
-        "xingshi-social-governance": "治理待办",
+        "xingshi-social-governance": "提案与投票",
       }[v3View] || "身份与权限";
     app.innerHTML = `<div class="pageShell"><section class="settings-group" aria-label="${escapeHtml(title)}"><div class="settings-group-body"><div class="governanceWarning"><strong>需要易辰桌面</strong><div>请在已登录的易辰桌面中打开此页面。</div></div></div></section></div>`;
     mountV3PageFrame();
@@ -58,7 +58,7 @@ async function loadGovernance() {
     ["groups", "权限组"],
     ["members", "成员分组"],
     ["core", "核心管理员"],
-    ["votes", "治理待办"],
+    ["votes", "提案与投票"],
     ["instances", "实例状态"],
   ];
   const v3GovernanceTabs = {
@@ -138,7 +138,7 @@ async function loadGovernance() {
     const groups = result.records;
     const currentGovernanceRevision = governanceRevision(groups);
     body.innerHTML = `<div class="governanceList"><section class="settings-group"><header class="settings-group-head"><div><h3>分组目录</h3>
-      <p>分组描述作为软提示；勾选项只控制需要强制授权的真实效果。</p></div></header>
+      <p>分组说明只供北辰中枢参考，不会授予权限。下方勾选项只控制需要明确授权的操作。</p></div></header>
       <div id="governanceGroupList" class="governanceList">${groups
         .map((group) => {
           const fixed =
@@ -290,7 +290,7 @@ async function loadGovernance() {
       throw new Error("beichen.governance.invalid_member_projection");
     const groups = groupResult.records;
     const currentGovernanceRevision = governanceRevision(groups);
-    body.innerHTML = `<section class="settings-group"><header class="settings-group-head"><div><h3>权限组归属</h3><p>人物权限组与组织成员关系分别维护；本页只修改权限组归属。</p></div></header><div class="settings-table-scroll"><table class="v3Table"><thead><tr><th>人物</th><th>当前权限组</th><th>目标权限组</th><th>关系 revision</th><th></th></tr></thead><tbody>${result.records.map((record) => `<tr data-person-id="${escapeHtml(record.person_id || "")}" data-relationship-revision="${escapeHtml(record.revision || 0)}"><td><strong>${escapeHtml(record.person_id || "-")}</strong><div class="mini">${escapeHtml(record.record_id || "")}</div></td><td>${escapeHtml(record.permission_group_id || "-")}</td><td><select data-target-group>${groups.map((group) => `<option value="${escapeHtml(group.group_id)}" ${group.group_id === record.permission_group_id ? "selected" : ""}>${escapeHtml(group.display_name)}</option>`).join("")}</select></td><td>${escapeHtml(record.revision || "-")}</td><td><button data-member-save>保存</button><div class="status" data-member-state></div></td></tr>`).join("") || '<tr><td colspan="5">当前页没有人物记录。</td></tr>'}</tbody></table></div><div id="memberPager"></div></section>`;
+    body.innerHTML = `<section class="settings-group"><header class="settings-group-head"><div><h3>权限组归属</h3><p>人物权限组与组织成员关系分别维护；本页只修改权限组归属。</p></div></header><div class="settings-table-scroll"><table class="v3Table"><thead><tr><th>人物</th><th>当前权限组</th><th>目标权限组</th><th>关系版本</th><th></th></tr></thead><tbody>${result.records.map((record) => `<tr data-person-id="${escapeHtml(record.person_id || "")}" data-relationship-revision="${escapeHtml(record.revision || 0)}"><td><strong>${escapeHtml(record.person_id || "-")}</strong><div class="mini">${escapeHtml(record.record_id || "")}</div></td><td>${escapeHtml(record.permission_group_id || "-")}</td><td><select data-target-group>${groups.map((group) => `<option value="${escapeHtml(group.group_id)}" ${group.group_id === record.permission_group_id ? "selected" : ""}>${escapeHtml(group.display_name)}</option>`).join("")}</select></td><td>${escapeHtml(record.revision || "-")}</td><td><button data-member-save>保存</button><div class="status" data-member-state></div></td></tr>`).join("") || '<tr><td colspan="5">当前页没有人物记录。</td></tr>'}</tbody></table></div><div id="memberPager"></div></section>`;
     trackDraft("[data-target-group]");
     body.querySelectorAll("[data-member-save]").forEach(
       (button) =>
@@ -358,7 +358,7 @@ async function loadGovernance() {
     const toolApproval = await hostRequest("tool_approval_settings", {});
     if (typeof toolApproval?.enabled !== "boolean")
       throw new Error("beichen.governance.invalid_tool_approval_settings");
-    body.innerHTML = `<div class="governanceList"><section class="settings-group"><header class="settings-group-head"><div><h3>管理员资格</h3><p>管理员资格与普通权限组分开；锁定凭据不会改变投票分母。</p></div></header>
+    body.innerHTML = `<div class="governanceList"><section class="settings-group"><header class="settings-group-head"><div><h3>管理员资格</h3><p>管理员资格与普通权限组分开设置。管理员的凭据被锁定后，这位管理员仍计入投票总人数。</p></div></header>
       <div class="settings-table-scroll"><table><thead><tr><th>人物</th><th>资格</th><th>凭据</th><th>revision</th></tr></thead><tbody>${
         records
           .map(
@@ -367,9 +367,9 @@ async function loadGovernance() {
           )
           .join("") || '<tr><td colspan="4">尚未建立核心管理员。</td></tr>'
       }</tbody></table></div></section>
-      <section class="settings-group"><header class="settings-group-head"><div><h3>新管理员登记凭据</h3><p>目标已有全票通过的新增提案时完成该提案；否则由安装根管理员超限直接指定。目标人物必须已经存在于社会关系库。</p></div></header>
-        <div class="governanceCredentialForm"><label class="settings-field"><span>安装根人物 ID</span><input id="rootAddVoterPid" placeholder="PID_..."></label>
-        <label class="settings-field"><span>安装根登录密码</span><input id="rootAddPassword" type="password" autocomplete="current-password"></label>
+      <section class="settings-group"><header class="settings-group-head"><div><h3>为新管理员登记凭据</h3><p>如果新增该人物的提案已全票通过，这里会完成该提案；否则由本套易辰的根管理员验证密码后直接指定，不等待投票。目标人物必须已经登记在人物与关系中。</p><p>这里要求的是本套易辰的根管理员，不是 Windows 管理员或任意核心管理员。</p></div></header>
+        <div class="governanceCredentialForm"><label class="settings-field"><span>根管理员的人物 ID</span><input id="rootAddVoterPid" placeholder="PID_..."></label>
+        <label class="settings-field"><span>根管理员的易辰登录密码</span><input id="rootAddPassword" type="password" autocomplete="current-password"></label>
         <label class="settings-field"><span>目标人物 ID</span><input id="rootAddTargetPid" placeholder="PID_..."></label>
         <label class="settings-field"><span>目标管理员密码</span><input id="rootAddTargetPassword" type="password" autocomplete="new-password"></label>
         <label class="settings-field"><span>指定理由</span><textarea id="rootAddReason" maxlength="2000"></textarea></label></div>
@@ -388,8 +388,8 @@ async function loadGovernance() {
         const authorization = await requestProtectedSave("保存工具自动批准设置", {
           includeActor: true,
           warning: enabled
-            ? "请使用当前登录的安装根管理员验证。开启后，符合条件的本机非沙盒命令申请也无需逐次确认，并按当前 Windows 用户权限执行。不绕过易辰的身份或工具授权；业务确认和补充信息仍需回答。"
-            : "请使用当前登录的安装根管理员验证。关闭后，非沙盒命令申请必须由本人逐次确认。",
+            ? "请使用已登录的本套易辰根管理员身份验证密码。开启后，符合条件的本机非沙盒命令申请也无需逐次确认，并按当前 Windows 用户的权限执行。易辰的身份和工具授权仍然有效；仍需回答业务确认和补充信息。"
+            : "请使用已登录的本套易辰根管理员身份验证密码。关闭后，非沙盒命令申请必须由本人逐次确认。",
         });
         state.textContent = "正在验证并保存工具审批设置...";
         submitted = true;
@@ -406,7 +406,7 @@ async function loadGovernance() {
         state.textContent = enabled ? "工具自动批准已开启" : "工具自动批准已关闭";
       } catch (error) {
         const detail = error.message || String(error);
-        state.textContent = (applied ? "已提交，回读验证失败；选择已保留：" : submitted ? "保存未确认，选择已保留：" : "未提交，选择已保留：") + detail;
+        state.textContent = (applied ? "已提交，但未能重新读取验证。请先刷新核对，当前选择已保留：" : submitted ? "还不能确认是否已保存。请先刷新核对，当前选择已保留：" : "未提交，当前选择已保留：") + detail;
       } finally {
         if (button.isConnected) button.disabled = false;
         if (input.isConnected) input.disabled = false;
@@ -477,7 +477,7 @@ async function loadGovernance() {
     const workModes = Array.isArray(hubSettings?.persona?.work_modes)
       ? hubSettings.persona.work_modes
       : [];
-    body.innerHTML = `<div class="governanceList"><section class="settings-group"><header class="settings-group-head"><div><h3>治理投票</h3><p>投票创建后冻结参与者和一周截止时间；达到规则后直接采用当时提交的内容。</p></div></header>
+    body.innerHTML = `<div class="governanceList"><section class="settings-group"><header class="settings-group-head"><div><h3>提案与投票</h3><p>发起后，投票人和一周的期限不再变更。满足通过条件后，系统将直接采纳提交时的内容。</p></div></header>
       <div id="proposalList" class="governanceList">${
         proposals
           .map(
@@ -490,7 +490,7 @@ async function loadGovernance() {
           )
           .join("") || '<div class="settings-empty">当前没有治理投票。</div>'
       }</div></section>
-      <section class="settings-group"><header class="settings-group-head"><div><h3>发起规定投票</h3><p>这里只提供新增管理员、移除管理员、修改人格和修改工作状态四种固定流程。</p></div></header>
+      <section class="settings-group"><header class="settings-group-head"><div><h3>发起提案</h3><p>这里只提供新增管理员、移除管理员、修改人格和修改工作状态四种固定流程。</p></div></header>
         <div class="settings-field-grid"><label class="settings-field"><span>提案类型</span><select id="proposalKind">${Object.entries(
           proposalKindLabels,
         )
@@ -501,7 +501,7 @@ async function loadGovernance() {
         <label id="proposalPersonalityField" class="settings-field"><span>完整人格提示词</span><textarea id="proposalPersonality"></textarea></label>
         <div id="proposalWorkModeField"><label class="settings-field"><span>工作状态</span><select id="proposalWorkModeId">${workModes.map((mode) => `<option value="${escapeHtml(mode.mode_id)}">${escapeHtml(mode.mode_id)} · ${escapeHtml(mode.title)}</option>`).join("")}</select></label>
         <label class="settings-field"><span>修改后的工作状态提示词</span><textarea id="proposalWorkModePrompt"></textarea></label></div></div>
-        <div class="governanceActions settings-actions"><button id="createProposal" type="button">创建提案</button><span id="createProposalState" class="governanceStatus settings-status"></span></div></section></div>`;
+        <div class="governanceActions settings-actions"><button id="createProposal" type="button">发起提案</button><span id="createProposalState" class="governanceStatus settings-status"></span></div></section></div>`;
     const votePager = document.createElement("div");
     votePager.id = "governanceVotePager";
     byId("proposalList").after(votePager);
@@ -513,7 +513,7 @@ async function loadGovernance() {
         Object.assign(votePage, next);
         return refreshVotes();
       },
-      { label: "治理待办" },
+      { label: "提案与投票" },
     );
     const kind = byId("proposalKind"),
       updateProposalFields = () => {
@@ -618,7 +618,7 @@ async function loadGovernance() {
           <div class="governanceCredentialForm"><label class="settings-field"><span>我的人物 ID</span><input class="votePid" placeholder="PID_..."></label>
           <label class="settings-field"><span>密码</span><input class="votePassword" type="password" autocomplete="current-password"></label>
           <div class="governanceActions settings-actions"><button class="voteYes" type="button">赞成</button><button class="voteNo secondary" type="button">反对</button></div></div>
-          <div class="governanceActions settings-actions">${proposal.state === "pending" && ["persona_update", "work_mode_update"].includes(proposal.kind) ? '<button class="proposalOverride" type="button">密码超限采用</button>' : ""}<span class="governanceStatus settings-status"></span></div>`;
+          <div class="governanceActions settings-actions">${proposal.state === "pending" && ["persona_update", "work_mode_update"].includes(proposal.kind) ? '<button class="proposalOverride" type="button">验证密码并直接采纳提案</button><small>有权限的管理员可直接采纳，无需等待常规投票。请在提交后查看应用结果。</small>' : ""}<span class="governanceStatus settings-status"></span></div>`;
         trackDraft(".votePid, .votePassword", detail);
         const castVote = submit(async (decision) => {
           const password = detail.querySelector(".votePassword"),
@@ -649,7 +649,7 @@ async function loadGovernance() {
               state = detail.querySelector(".governanceStatus");
             try {
               override.disabled = true;
-              state.textContent = "正在超限采用...";
+              state.textContent = "正在验证密码并直接采纳提案…";
               await hostRequest("credential_override_adopt", {
                 voter_person_id: detail.querySelector(".votePid").value.trim(),
                 password: password.value,
@@ -721,11 +721,11 @@ async function loadGovernance() {
     const frontend = health.frontend || {},
       hub = health.hub || {},
       server = onebot.onebot_server || {};
-    body.innerHTML = `<div class="governanceList"><section class="settings-group"><header class="settings-group-head"><div><h3>渠道实例状态</h3><p>这里展示当前 owner 已提供的真实运行状态；实例启停仍由各渠道自己的页面执行。</p></div></header>
-      <div class="governanceInstanceGrid"><article class="governanceInstance"><h3>北辰管理面</h3><strong>${escapeHtml(frontend.status || "unknown")}</strong><span>${escapeHtml(frontend.url || "")}</span></article>
-      <article class="governanceInstance"><h3>北辰运行</h3><strong>${hub.accepting_events ? "接收中" : "未接收"}</strong><span>${escapeHtml(hub.status || hub.runtime_status || "")}</span></article>
-      <article class="governanceInstance"><h3>QQ / OneBot</h3><strong>${escapeHtml(server.status || "unknown")}</strong><span>${escapeHtml(server.endpoint || server.url || "")}</span></article></div>
-      <div class="governanceActions settings-actions"><a href="/napcat">QQ 配置</a><a href="/onebot">OneBot 运行设置</a><a href="/channels">模型渠道</a></div></section></div>`;
+    body.innerHTML = `<div class="governanceList"><section class="settings-group"><header class="settings-group-head"><div><h3>渠道实例状态</h3><p>这里只显示各渠道报告的运行状态。请到对应渠道页面启动或停止服务。</p></div></header>
+      <div class="governanceInstanceGrid"><article class="governanceInstance"><h3>北辰中枢（AI）管理页面</h3><strong>${escapeHtml(frontend.status || "暂未收到状态")}</strong><span>${escapeHtml(frontend.url || "")}</span></article>
+      <article class="governanceInstance"><h3>北辰中枢（AI）运行状态</h3><strong>${hub.accepting_events ? "接收中" : "未接收"}</strong><span>${escapeHtml(hub.status || hub.runtime_status || "")}</span></article>
+      <article class="governanceInstance"><h3>QQ / OneBot</h3><strong>${escapeHtml(server.status || "暂未收到状态")}</strong><span>${escapeHtml(server.endpoint || server.url || "")}</span></article></div>
+      <div class="governanceActions settings-actions"><a href="/napcat">QQ 配置</a><a href="/onebot">易辰原生框架对话设置</a><a href="/channels">模型设置（星核熔炉）</a></div></section></div>`;
   };
   const loaders = {
     groups: refreshGroups,

@@ -211,6 +211,7 @@ test("external initial reads, list reload, and explicit import use distinct nati
       module_id: "netmusic_music",
       provider: "netease",
     });
+    await resourceManagerRuntime.externalV2Rebuild?.({ module_id: "bilibili" });
 
     assert.deepEqual(seen, [
       {
@@ -238,6 +239,11 @@ test("external initial reads, list reload, and explicit import use distinct nati
           module_id: "netmusic_music",
           provider: "netease",
         },
+      },
+      {
+        command: "resource_manager_external_v2_rebuild",
+        operation: "resource.manager_external_v2_rebuild",
+        payload: { module_id: "bilibili" },
       },
     ]);
   } finally {

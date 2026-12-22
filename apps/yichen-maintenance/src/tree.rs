@@ -440,22 +440,39 @@ fn checked_robocopy_root(path: &Path) -> MaintenanceResult<PathBuf> {
 }
 
 pub(crate) fn copy_tree(source: &Path, target: &Path, data: bool) -> MaintenanceResult<()> {
-    copy_tree_scoped(source, target, data, false, false, None).map(|_| ())
+    copy_tree_scoped(source, CopyTarget::Existing(target), data, false, false, None).map(|_| ())
 }
 
 pub(crate) fn copy_payload_tree(source: &Path, target: &Path) -> MaintenanceResult<()> {
-    copy_tree_scoped(source, target, false, true, false, None).map(|_| ())
+    copy_tree_scoped(source, CopyTarget::Existing(target), false, true, false, None).map(|_| ())
 }
 
 #[cfg(windows)]
-pub(crate) fn copy_cold_data_for_p17(source: &Path, target: &Path) -> MaintenanceResult<String> {
-    copy_tree_scoped(source, target, true, false, true, None)?
+pub(crate) use yichen_file_native::NativePrivateCopyDirectory;
+
+#[cfg(windows)]
+pub(crate) fn create_private_copy_target(path: &Path) -> MaintenanceResult<NativePrivateCopyDirectory> {
+    let name = path.file_name().and_then(std::ffi::OsStr::to_str).ok_or("maintenance.copy_member_invalid")?;
+    let parent = yichen_file_native::NativeDirectory::open_trusted(path.parent().ok_or("maintenance.copy_member_invalid")?)
+        .map_err(|error| format!("maintenance.copy_failed:private_parent:{error}"))?;
+    parent.create_private_copy_directory(name).map_err(|error| format!("maintenance.copy_failed:private_create:{error}"))
+}
+
+#[cfg(windows)]
+pub(crate) fn copy_cold_data(source: &Path, target: &Path, private: &NativePrivateCopyDirectory) -> MaintenanceResult<()> {
+    copy_tree_scoped(source, CopyTarget::NewPrivate(target, private), true, false, false, None).map(|_| ())
+}
+
+#[cfg(windows)]
+pub(crate) fn copy_cold_data_for_p17(source: &Path, target: &Path, private: &NativePrivateCopyDirectory) -> MaintenanceResult<String> {
+    copy_tree_scoped(source, CopyTarget::NewPrivate(target, private), true, false, true, None)?
         .ok_or_else(|| "maintenance.p17_recovery_dacl_unproved".into())
 }
 
 #[cfg(windows)]
-pub(crate) fn copy_scoped_cold_data(source: &Path, target: &Path, scope: BackupDataScope) -> MaintenanceResult<String> {
-    copy_tree_scoped(source, target, true, false, true, Some(scope))?
+pub(crate) fn copy_scoped_cold_data(source: &Path, target: &Path, private: &NativePrivateCopyDirectory,
+    scope: BackupDataScope) -> MaintenanceResult<String> {
+    copy_tree_scoped(source, CopyTarget::NewPrivate(target, private), true, false, true, Some(scope))?
         .ok_or_else(|| "maintenance.p17_recovery_dacl_unproved".into())
 }
 
@@ -520,9 +537,20 @@ fn copy_phase_finish(phase: &'static str, start: Option<std::time::Instant>) {
     });
 }
 
-fn copy_tree_scoped(source: &Path, target: &Path, data: bool, installed_payload: bool,
+enum CopyTarget<'a> {
+    Existing(&'a Path),
+    #[cfg(windows)]
+    NewPrivate(&'a Path, &'a NativePrivateCopyDirectory),
+}
+
+fn copy_tree_scoped(source: &Path, destination: CopyTarget<'_>, data: bool, installed_payload: bool,
     p17_durable_data: bool, live_data_scope: Option<BackupDataScope>) -> MaintenanceResult<Option<String>> {
     use crate::installer_upgrade::progress;
+    let target = match destination {
+        CopyTarget::Existing(path) => path,
+        #[cfg(windows)]
+        CopyTarget::NewPrivate(path, _) => path,
+    };
     progress::activity("counting");
     #[cfg(all(test, windows))]
     let source_inventory_started = copy_phase_start();
@@ -563,7 +591,9 @@ fn copy_tree_scoped(source: &Path, target: &Path, data: bool, installed_payload:
         copy_phase_finish("path_admission", admission_started);
         #[cfg(test)]
         let capture_started = copy_phase_start();
-        let security = crate::copy_security::CopySecurityPlan::capture(source, target, &contents)?;
+        let private = match destination { CopyTarget::NewPrivate(_, private) => Some(private), _ => None };
+        let mut security = crate::copy_security::CopySecurityPlan::capture(source,
+            if private.is_some() { &target_argument } else { target }, &contents)?;
         #[cfg(test)]
         copy_phase_finish("acl_capture", capture_started);
         let dacl_sha256 = p17_durable_data.then(|| security.member_dacl_sha256());
@@ -613,9 +643,20 @@ fn copy_tree_scoped(source: &Path, target: &Path, data: bool, installed_payload:
             }
         }
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
+        use std::process::Stdio;
+        // Even a quiet Robocopy writes CRLF. Only the maintenance process may
+        // consume confirmations or write protocol, progress and result records.
+        command.creation_flags(0x0800_0000)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         let program_target_was_empty = !data && fs::read_dir(target)
             .is_ok_and(|mut entries| entries.next().is_none());
+        if let Some(private) = private {
+            security.bind_private_target(private)?;
+            private.verify_for_inheritance().map_err(|error| format!("maintenance.copy_failed:dacl_private_root:{error}"))?;
+            if !fs::read_dir(&target_argument).is_ok_and(|mut entries| entries.next().is_none()) {
+                return Err("maintenance.copy_failed:dacl_private_target_not_empty".into());
+            }
+        }
         progress::activity("system_copy");
         #[cfg(test)]
         let dat_started = copy_phase_start();
@@ -646,8 +687,13 @@ fn copy_tree_scoped(source: &Path, target: &Path, data: bool, installed_payload:
         copy_phase_finish("inventory_match", match_started);
         #[cfg(test)]
         let apply_started = copy_phase_start();
-        if p17_durable_data { security.apply_and_verify_durable()?; }
-        else { security.apply_and_verify()?; }
+        if let Some(private) = private {
+            private.verify().map_err(|error| format!("maintenance.copy_failed:dacl_private_root:{error}"))?;
+        }
+        security.apply_and_verify(p17_durable_data, private)?;
+        if let Some(private) = private {
+            private.verify().map_err(|error| format!("maintenance.copy_failed:dacl_private_root:{error}"))?;
+        }
         #[cfg(test)]
         copy_phase_finish("acl_apply_verify", apply_started);
         dacl_sha256

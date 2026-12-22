@@ -72,6 +72,14 @@ FunctionEnd
 !macroend
 
 !macro RetentionFixture CASE REQUIRED DIGEST BUILD PATH SLOT P17_RISK EXPECTED
+  !insertmacro PreservationFixture "${CASE}" "${REQUIRED}" "${DIGEST}" "${BUILD}" "${PATH}" "${SLOT}" "${P17_RISK}" "0" "" "${EXPECTED}"
+!macroend
+
+!macro PreservationFixture CASE REQUIRED DIGEST BUILD PATH SLOT P17_RISK PRESERVE DEST EXPECTED
+  !insertmacro RetentionDetailedFixture "${CASE}" "${REQUIRED}" "${DIGEST}" "${BUILD}" "${PATH}" "${SLOT}" "${P17_RISK}" "${PRESERVE}" "0" "${DEST}" "${EXPECTED}"
+!macroend
+
+!macro RetentionDetailedFixture CASE REQUIRED DIGEST BUILD PATH SLOT P17_RISK PRESERVE PRESERVE_WARNING DEST EXPECTED
   StrCpy $TestCase "${CASE}"
   StrCpy $PreviewUI "${EVIDENCE_ROOT}\${CASE}.ini"
   IfFileExists "$PreviewUI" fixture_refuse
@@ -85,6 +93,9 @@ FunctionEnd
   WriteINIStr "$PreviewUI" "preview" "retention_backup_path" "${PATH}"
   WriteINIStr "$PreviewUI" "preview" "retention_inactive_slot" "${SLOT}"
   WriteINIStr "$PreviewUI" "preview" "retention_removes_p17_recovery" "${P17_RISK}"
+  WriteINIStr "$PreviewUI" "preview" "retention_preserves_local_023_to_024_recovery" "${PRESERVE}"
+  WriteINIStr "$PreviewUI" "preview" "retention_preserves_unresolved_cleanup" "${PRESERVE_WARNING}"
+  WriteINIStr "$PreviewUI" "preview" "retention_preserved_program_path" "${DEST}"
   Call ReadRetentionOffer
   Pop $0
   StrCmpS $0 "${EXPECTED}" +3
@@ -115,6 +126,18 @@ FunctionEnd
   StrCmpS $ResultTitle "${TITLE}" +3
   StrCpy $Failure "$TestCase: result title overstated cleanup or recovery: $ResultTitle"
   Goto fixture_failed
+!macroend
+
+!macro SetupRecoveryResult CASE INPUT EXPECTED TITLE
+  StrCpy $TestCase "${CASE}"
+  StrCpy $HelperExit "${INPUT}"
+  Call RenderSetupRecoveryResult
+  StrCmpS $ResultExit "${EXPECTED}" +3
+  StrCpy $Failure "$TestCase: expected ${EXPECTED}, observed $ResultExit"
+  Goto fixture_failed
+  !insertmacro AssertTitle "${TITLE}"
+  WriteINIStr "$Evidence" "setup_recovery" "$TestCase" "$ResultExit"
+  IntOp $Passed $Passed + 1
 !macroend
 
 !macro QuoteCase CASE VALUE
@@ -526,6 +549,46 @@ command_filled:
   !insertmacro RetentionFixture contradictory_offer 0 "${SESSION}" "${CURRENT}" "C:\fixture\backup" "" 0 false
   !insertmacro RetentionFixture bad_retention_digest 1 "not-a-digest" "${CURRENT}" "C:\fixture\backup" "" 0 false
   !insertmacro RetentionFixture missing_retention_path 1 "${SESSION}" "${CURRENT}" "" "" 0 false
+  !insertmacro PreservationFixture no_preservation_flag 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 "" "" false
+  !insertmacro PreservationFixture unexpected_destination 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 0 "C:\backup\.r\old" false
+  !insertmacro PreservationFixture missing_destination 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 1 "" false
+  !insertmacro PreservationFixture missing_protected_slot 1 "${SESSION}" "${CURRENT}" "C:\backup" "" 0 1 "C:\backup\.r\old" false
+  !insertmacro PreservationFixture conflicting_p17 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 1 1 "C:\backup\.r\old" false
+  !insertmacro PreservationFixture same_destination 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 1 "C:\OLD" false
+  !insertmacro RetentionDetailedFixture preserve_warning 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 0 1 "C:\backup\old-program\.r\old" true
+  !insertmacro RetentionDetailedFixture missing_warning_flag 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 0 "" "" false
+  !insertmacro PreservationFixture preserve_protected 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 1 "C:\backup\.r\old" true
+  !insertmacro RetentionDetailedFixture combined_p17_conflict 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 1 1 1 "C:\backup\old-program\.r\old" false
+  !insertmacro RetentionDetailedFixture combined_invalid_local_flag 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 2 1 "C:\backup\old-program\.r\old" false
+  !insertmacro RetentionDetailedFixture combined_invalid_warning_flag 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 1 2 "C:\backup\old-program\.r\old" false
+  !insertmacro RetentionDetailedFixture combined_no_retention_offer 0 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 1 1 "C:\backup\old-program\.r\old" false
+  !insertmacro RetentionDetailedFixture combined_missing_slot 1 "${SESSION}" "${CURRENT}" "C:\backup" "" 0 1 1 "C:\backup\old-program\.r\old" false
+  !insertmacro RetentionDetailedFixture combined_missing_destination 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 1 1 "" false
+  !insertmacro RetentionDetailedFixture preserve_local_and_warning 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 1 1 "C:\backup\old-program\.r\old" true
+  !insertmacro ResultFixture unapproved_preservation committed activated_without_data_migration 0 "${CANDIDATE}" ""
+  !insertmacro AutomaticResult retained committed true
+  WriteINIStr "$ResultUI" "result" "prior_backup_retirement" "retained_protected"
+  !insertmacro AssertResult 30
+  StrCpy $ConfirmedRetentionDigest "${CANDIDATE}"
+  !insertmacro ResultFixture stale_preservation_digest committed activated_without_data_migration 0 "${CANDIDATE}" ""
+  !insertmacro AutomaticResult retained committed true
+  WriteINIStr "$ResultUI" "result" "prior_backup_retirement" "retained_protected"
+  !insertmacro AssertResult 30
+  StrCpy $ConfirmedRetentionDigest "${SESSION}"
+  !insertmacro ResultFixture approved_preservation committed activated_without_data_migration 0 "${CANDIDATE}" ""
+  !insertmacro AutomaticResult retained committed true
+  WriteINIStr "$ResultUI" "result" "prior_backup_retirement" "retained_protected"
+  !insertmacro AssertResult 0
+  !insertmacro ResultFixture protected_retired committed activated_without_data_migration 0 "${CANDIDATE}" ""
+  !insertmacro AutomaticResult retained committed true
+  WriteINIStr "$ResultUI" "result" "prior_backup_retirement" "retired"
+  !insertmacro AssertResult 30
+  !insertmacro RetentionFixture ordinary_again 1 "${SESSION}" "${CURRENT}" "C:\backup" "C:\old" 0 true
+  !insertmacro ResultFixture unexpected_preservation committed activated_without_data_migration 0 "${CANDIDATE}" ""
+  !insertmacro AutomaticResult retained committed true
+  WriteINIStr "$ResultUI" "result" "prior_backup_retirement" "retained_protected"
+  !insertmacro AssertResult 30
+  StrCpy $ConfirmedRetentionDigest ""
 
   !insertmacro ResultFixture unapproved_retirement committed activated_without_data_migration 0 "${CANDIDATE}" ""
   !insertmacro AutomaticResult retained committed true
@@ -563,6 +626,14 @@ command_filled:
   !insertmacro AutomaticResult not_requested original_not_replaced false
   !insertmacro AssertResult 2
   !insertmacro AssertTitle "旧备份需重新确认 / Review backup again"
+
+  !insertmacro SetupRecoveryResult committed 0 0 "已完成已提交切换的收尾"
+  !insertmacro SetupRecoveryResult retained 10 10 "已收尾，旧材料仍保留"
+  !insertmacro SetupRecoveryResult rolled_back 20 20 "未提交的切换已恢复"
+  !insertmacro SetupRecoveryResult declined 3 3 "已取消恢复"
+  !insertmacro SetupRecoveryResult refused 2 2 "未满足恢复条件"
+  !insertmacro SetupRecoveryResult uncertain 30 30 "未能确认本次恢复结果"
+  !insertmacro SetupRecoveryResult unknown 87 30 "未能确认本次恢复结果"
 
   WriteINIStr "$Evidence" "fixture" "passed" "$Passed"
   WriteINIStr "$Evidence" "fixture" "status" "passed"

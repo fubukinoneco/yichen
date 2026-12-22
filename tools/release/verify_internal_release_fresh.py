@@ -27,12 +27,15 @@ class StepObservationFailure(ValueError):
 
 
 def read_installer_diagnostic(path: Path, *, expected_pid: int, expected_exit: int,
-                              expected_mode: str = "fresh") -> dict:
+                              expected_mode: str = "fresh", pinned_raw: bytes | None = None) -> dict:
     """Bounded, strict side evidence, never an installation verdict or receipt."""
     try:
-        path = plain(path.absolute())
-        with path.open("rb") as stream:
-            raw = stream.read(DIAGNOSTIC_LIMIT + 1)
+        if pinned_raw is None:
+            path = plain(path.absolute())
+            with path.open("rb") as stream:
+                raw = stream.read(DIAGNOSTIC_LIMIT + 1)
+        else:
+            raw = pinned_raw
         if not raw.startswith(b"\xff\xfe") or len(raw) > DIAGNOSTIC_LIMIT:
             raise ValueError("encoding_or_size")
         text = raw[2:].decode("utf-16-le")
@@ -58,10 +61,14 @@ def read_installer_diagnostic(path: Path, *, expected_pid: int, expected_exit: i
         events = []
         for section in sections[1:-1]:
             event = dict(parser[section])
+            declined_retention = event == {"stage": "update_retention_consent", "status": "cancelled", "mode": "update",
+                                           "helper_exit": "", "error_code": "installer.retention_confirmation_declined",
+                                           "code_source": "wrapper"}
             if (set(event) != {"stage", "status", "mode", "helper_exit", "error_code", "code_source"}
                     or any(DIAGNOSTIC_TOKEN.fullmatch(value) is None for value in event.values())
                     or not event["stage"] or event["mode"] not in {"fresh", "update"}
-                    or event["status"] not in {"started", "passed", "failed", "observed", "exists", "unproved"}
+                    or (event["status"] not in {"started", "passed", "failed", "observed", "exists", "unproved"}
+                        and not (expected_mode == "update" and declined_retention))
                     or event["code_source"] not in {"none", "wrapper", "helper", "unclassified"}
                     or (event["helper_exit"] and re.fullmatch(r"-?[0-9]{1,10}|error|timeout", event["helper_exit"]) is None)):
                 raise ValueError("event_fields")

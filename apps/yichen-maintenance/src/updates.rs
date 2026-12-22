@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::{MaintenanceResult, managed::ManagedContext};
 
 pub mod github;
+pub mod network;
 pub mod package;
 mod delta_plan;
 mod delta_acquire;
@@ -29,6 +30,8 @@ pub struct ForwardEdgeCheck {
     target_version: String,
     target_build_id: String,
     target_manifest_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target_updater_sha256: Option<String>,
 }
 
 /// Run from the retained source updater, not the candidate updater. This
@@ -39,6 +42,17 @@ pub fn check_forward_edge(source_root: &Path, target_root: &Path) -> Maintenance
 }
 
 fn check_forward_edge_with_updater(source_root: &Path, target_root: &Path, updater: &Path) -> MaintenanceResult<ForwardEdgeCheck> {
+    check_metadata(source_root, target_root, updater, false)
+}
+
+/// Only the new Setup reader can inspect this edge. No signing, installation
+/// selection, data access, pending transaction or update token is involved.
+pub fn check_local_setup_edge(source_root: &Path, target_root: &Path) -> MaintenanceResult<ForwardEdgeCheck> {
+    let updater = std::env::current_exe().map_err(|_| "maintenance.update.target_updater_unproved")?;
+    check_metadata(source_root, target_root, &updater, true)
+}
+
+fn check_metadata(source_root: &Path, target_root: &Path, updater: &Path, local_setup: bool) -> MaintenanceResult<ForwardEdgeCheck> {
     use crate::manifest::{HELPER_PATH, PortableRelease, sha256_file};
 
     let source = PortableRelease::read(source_root)?;
@@ -46,17 +60,28 @@ fn check_forward_edge_with_updater(source_root: &Path, target_root: &Path, updat
     source.validate_previous_package()?;
     let bound = source.program_files.iter().find(|row| row.path == HELPER_PATH)
         .ok_or("maintenance.update.source_updater_unproved")?;
-    if source.version != env!("CARGO_PKG_VERSION") || sha256_file(updater)? != bound.sha256 {
-        return Err("maintenance.update.source_updater_unproved".into());
-    }
-    target.validate_program_only_transition(&source)?;
+    let (status, target_updater_sha256) = if local_setup {
+        let reader = target.program_files.iter().find(|row| row.path == HELPER_PATH)
+            .ok_or("maintenance.update.target_updater_unproved")?;
+        if target.version != env!("CARGO_PKG_VERSION") || sha256_file(updater)? != reader.sha256 {
+            return Err("maintenance.update.target_updater_unproved".into());
+        }
+        crate::manifest::check_local_setup_metadata(&target, &source)?;
+        ("local_setup_target_reader_only", Some(reader.sha256.clone()))
+    } else {
+        if source.version != env!("CARGO_PKG_VERSION") || sha256_file(updater)? != bound.sha256 {
+            return Err("maintenance.update.source_updater_unproved".into());
+        }
+        target.validate_program_only_transition(&source)?;
+        ("metadata_compatible_only", None)
+    };
     let identity = |release: &PortableRelease| -> MaintenanceResult<(String, String)> {
         Ok((release.build_id.clone().ok_or("maintenance.update.build_unproved")?,
             release.manifest_sha256().ok_or("maintenance.update.build_unproved")?.into()))
     };
     let (source_build_id, source_manifest_sha256) = identity(&source)?;
     let (target_build_id, target_manifest_sha256) = identity(&target)?;
-    Ok(ForwardEdgeCheck { schema_version: 1, status: "metadata_compatible_only", source_build_id,
+    Ok(ForwardEdgeCheck { schema_version: 1, status, target_updater_sha256, source_build_id,
         source_manifest_sha256, source_updater_sha256: bound.sha256.clone(), source_version: source.version,
         target_version: target.version, target_build_id, target_manifest_sha256 })
 }

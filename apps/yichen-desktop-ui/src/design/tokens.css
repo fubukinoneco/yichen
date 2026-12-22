@@ -72,6 +72,15 @@
   --shadow-ai-layer: 0 16px 42px rgb(24 42 49 / 28%);
   --shadow-light-float: 0 8px 24px rgb(0 0 0 / 16%);
   --radius-control: 4px;
+  --ui-panel-radius: 6px;
+  --ui-title-size: 20px;
+  --ui-section-size: 16px;
+  --ui-body-size: 14px;
+  --ui-label-size: 13px;
+  --ui-meta-size: 12px;
+  --ui-action-height: 34px;
+  --ui-field-height: 32px;
+  --ui-tool-size: 28px;
   --window-frame-border: var(--color-border-strong);
   --window-frame-border-active: var(--color-accent-focus);
   --window-frame-radius: 4px;

@@ -93,8 +93,11 @@ function acquireService(
         initialize,
       }),
       dispose: async () => {
-        await durable.release().catch(() => undefined);
-        await stateStore.dispose();
+        try {
+          await stateStore.dispose();
+        } finally {
+          await durable.release().catch(() => undefined);
+        }
       },
       releasePolicy: "deferred",
     };

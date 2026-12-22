@@ -9,7 +9,11 @@ use yichen_transfer::core::{CoreError, SourceSnapshot, TransferSource};
 use crate::{component_projection::PortLease, native_files::NativeFiles};
 use crate::native_files::BulkPermit;
 use crate::native_files::platform::{self, NativeError, ObjectSnapshot, RemoteDirectory, RemoteFile, validate_new_name};
-use yichen_files::local_save::{LocalSaveOutcome, LocalSaveTarget, save_bytes};
+use yichen_files::local_save::{LocalSaveOutcome, LocalSaveTarget};
+#[cfg(not(windows))]
+use yichen_files::local_save::save_bytes;
+#[cfg(windows)]
+use yichen_files::local_save::{LocalOverwriteGate, LocalOverwriteStep, LocalSaveOwner, LocalSaveReadback};
 
 const SELECTION_TTL_MS: u64 = 600_000;
 const ENUMERATED_TTL_MS: u64 = 86_400_000;
@@ -21,6 +25,15 @@ const MAX_SCAN_ITEMS: usize = 20_000;
 pub(crate) trait NativeFileDialogs {
     fn select(&mut self, request: &SystemFilePickerRequest) -> Result<Option<Vec<PathBuf>>, &'static str>;
     fn save(&mut self, request: &super::LocalSaveRequest) -> Result<Option<PathBuf>, &'static str>;
+
+    #[cfg(windows)]
+    fn local_recovery_base(&self) -> Result<PathBuf, &'static str> { Err("file_picker.native_unavailable") }
+
+    #[cfg(windows)]
+    fn confirm_overwrite(&mut self, _path: &Path) -> bool { false }
+
+    #[cfg(windows)]
+    fn show_overwrite_readback(&mut self, _readback: &LocalSaveReadback) {}
 }
 
 struct Entry {
@@ -120,11 +133,67 @@ pub(crate) struct ComponentFileAssets {
 
 struct LocalSave {
     id: String,
+    state: LocalSaveState,
+}
+
+type LocalSaveResult = Result<SystemSaveFileResult, &'static str>;
+
+enum LocalSaveState {
+    Pending(PendingLocalSave),
+    Finishing,
+    Finished(LocalSaveResult),
+}
+
+struct PendingLocalSave {
     target: LocalSaveTarget,
+    #[cfg(windows)]
+    recovery: Option<LocalSaveOwner>,
     size_bytes: u32,
     bytes: Vec<u8>,
-    outcome: Option<Result<SystemSaveFileResult, &'static str>>,
-    _bulk: Option<BulkPermit>,
+    _bulk: BulkPermit,
+}
+
+enum LocalSaveFinish {
+    Publish(PendingLocalSave),
+    Recorded(LocalSaveResult),
+}
+
+impl LocalSave {
+    fn is_busy(&self) -> bool { !matches!(&self.state, LocalSaveState::Finished(_)) }
+}
+
+impl PendingLocalSave {
+    fn publish(self, #[cfg(windows)] operation: &str, #[cfg(windows)] gate: &mut dyn LocalOverwriteGate) -> LocalSaveResult {
+        #[cfg(windows)]
+        let outcome = if let Some(owner) = &self.recovery {
+            self.target.overwrite_with(owner, operation, u64::from(self.size_bytes),
+                |stage| stage.write_all(&self.bytes), gate)
+                .unwrap_or(LocalSaveOutcome::Failed(SystemSaveFileFailure::WriteFailed))
+        } else {
+            self.target.save_new_bytes(&self.bytes, gate)
+        };
+        #[cfg(not(windows))]
+        let outcome = save_bytes(&self.target, &self.bytes, platform::move_no_replace);
+        match outcome {
+            LocalSaveOutcome::Saved { .. } => Ok(SystemSaveFileResult { status: SystemSaveFileStatus::Saved,
+                display_name: Some(self.target.display_name().into()), size_bytes: Some(self.size_bytes), failure: None,
+                message_key: "system_file_picker.save_file.saved".into() }),
+            LocalSaveOutcome::Failed(failure) => Ok(failed_save(failure)),
+            LocalSaveOutcome::EffectUncertain => Err("file_picker.effect_uncertain"),
+        }
+    }
+}
+
+#[cfg(windows)]
+struct ThinSaveGate<'a>(&'a PortLease);
+
+#[cfg(windows)]
+impl LocalOverwriteGate for ThinSaveGate<'_> {
+    fn run(&mut self, _: Option<LocalOverwriteStep>, effect: &mut dyn FnMut() -> Result<(), NativeError>)
+        -> Result<(), NativeError>
+    {
+        self.0.try_with_local_save_effect(effect).map_err(|_| NativeError::AccessDenied)?
+    }
 }
 
 impl ComponentFileAssets {
@@ -386,28 +455,45 @@ impl ComponentFileAssets {
         let _dialog = client.core.native_file_picker.begin()?;
         {
             let save = self.save.lock().map_err(|_| "file_picker.state_unavailable")?;
-            if self.saving.load(Ordering::Acquire) || save.as_ref().is_some_and(|save| save.outcome.is_none()) {
+            if self.saving.load(Ordering::Acquire) || save.as_ref().is_some_and(LocalSave::is_busy) {
                 return Err("remote.control_busy".into());
             }
         }
         let Some(path) = dialogs.save(&request)? else {
             Self::current(port)?;
-            return Ok(super::LocalSaveBegin { save_id: None, result: Some(SystemSaveFileResult {
-                status: SystemSaveFileStatus::Cancelled, display_name: None, size_bytes: None, failure: None,
-                message_key: "system_file_picker.save_file.cancelled".into() }) });
+            return Ok(cancelled_save_begin());
         };
         Self::current(port)?;
         let target = match LocalSaveTarget::from_native_dialog(path, &request.format) {
             Ok(target) => target,
             Err(failure) => return Ok(super::LocalSaveBegin { save_id: None, result: Some(failed_save(failure)) }),
         };
+        #[cfg(windows)]
+        let (target, recovery) = if target.requires_overwrite_confirmation() {
+            let (_, scope, _) = port.native_file_context();
+            let person = scope.material.identity.identity().person_id().as_str();
+            let owner = LocalSaveOwner::bind(&dialogs.local_recovery_base()?, &scope.material.directory, person)
+                .map_err(native_error)?;
+            let Some(target) = confirm_existing_save(target, &owner, dialogs, || {
+                port.try_current()?.then_some(()).ok_or("remote.request_context_changed".into())
+            })? else {
+                return Ok(cancelled_save_begin());
+            };
+            (target, Some(owner))
+        } else {
+            (target, None)
+        };
         let id = random_hex::<24>()?;
         let mut save = self.save.lock().map_err(|_| "file_picker.state_unavailable")?;
-        if self.saving.load(Ordering::Acquire) || save.as_ref().is_some_and(|save| save.outcome.is_none()) {
+        if self.saving.load(Ordering::Acquire) || save.as_ref().is_some_and(LocalSave::is_busy) {
             return Err("remote.control_busy".into());
         }
-        *save = Some(LocalSave { id: id.clone(), target, size_bytes: request.size_bytes,
-            bytes: vec![], outcome: None, _bulk: Some(bulk) });
+        *save = Some(LocalSave { id: id.clone(), state: LocalSaveState::Pending(PendingLocalSave {
+            target,
+            #[cfg(windows)]
+            recovery,
+            size_bytes: request.size_bytes, bytes: vec![], _bulk: bulk,
+        }) });
         drop(save);
         Self::current(port)?;
         Ok(super::LocalSaveBegin { save_id: Some(id), result: None })
@@ -456,7 +542,8 @@ impl ComponentFileAssets {
         Self::current(port)?;
         let mut save = self.save.lock().map_err(|_| "file_picker.state_unavailable")?;
         let save = save.as_mut().filter(|save| save.id == id).ok_or("file_picker.save_invalid")?;
-        if save.outcome.is_some() || u64::from(offset) + bytes.len() as u64 > u64::from(save.size_bytes) {
+        let LocalSaveState::Pending(save) = &mut save.state else { return Err("file_picker.save_invalid".into()); };
+        if u64::from(offset) + bytes.len() as u64 > u64::from(save.size_bytes) {
             return Err("file_picker.save_invalid".into());
         }
         let offset = offset as usize;
@@ -476,34 +563,64 @@ impl ComponentFileAssets {
         struct Finishing<'a>(&'a AtomicBool);
         impl Drop for Finishing<'_> { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
         let _finishing = Finishing(&self.saving);
-        let mut save = {
-            let mut stored = self.save.lock().map_err(|_| "file_picker.state_unavailable")?;
-            let save = stored.as_ref().filter(|save| save.id == id).ok_or("file_picker.save_invalid")?;
-            if let Some(outcome) = &save.outcome { return outcome.clone().map_err(Into::into); }
-            if save.bytes.len() != save.size_bytes as usize { return Err("file_picker.save_invalid".into()); }
-            stored.take().expect("checked original local save")
-        };
         // No registry mutex spans the shared synchronous native transaction.
-        // Unknown remains the original outcome, never permission to save again.
-        let outcome = match save_bytes(&save.target, &save.bytes, |source, target| {
-            platform::move_no_replace(source, target)
-        }) {
-            LocalSaveOutcome::Saved { .. } => Ok(SystemSaveFileResult { status: SystemSaveFileStatus::Saved,
-                display_name: Some(save.target.display_name().into()), size_bytes: Some(save.size_bytes), failure: None,
-                message_key: "system_file_picker.save_file.saved".into() }),
-            LocalSaveOutcome::Failed(failure) => Ok(failed_save(failure)),
-            LocalSaveOutcome::EffectUncertain => Err("file_picker.effect_uncertain"),
+        let outcome = match self.claim_save_finish(id)? {
+            LocalSaveFinish::Publish(pending) => pending.publish(
+                #[cfg(windows)]
+                &format!("thin-component/{id}"),
+                #[cfg(windows)]
+                &mut ThinSaveGate(port),
+            ),
+            LocalSaveFinish::Recorded(outcome) => return outcome.map_err(Into::into),
         };
-        save.outcome = Some(outcome.clone());
-        save.bytes = vec![];
-        save._bulk.take();
-        let mut stored = self.save.lock().map_err(|_| "file_picker.effect_uncertain")?;
-        if stored.is_some() { return Err("file_picker.effect_uncertain".into()); }
-        *stored = Some(save);
-        drop(stored);
+        self.record_save_finish(id, outcome.clone())?;
         if Self::current(port).is_err() { return Err("file_picker.effect_uncertain".into()); }
         outcome.map_err(Into::into)
     }
+
+    fn claim_save_finish(&self, id: &str) -> Result<LocalSaveFinish, &'static str> {
+        let mut stored = self.save.lock().map_err(|_| "file_picker.state_unavailable")?;
+        let save = stored.as_mut().filter(|save| save.id == id).ok_or("file_picker.save_invalid")?;
+        match &save.state {
+            LocalSaveState::Finished(outcome) => return Ok(LocalSaveFinish::Recorded(outcome.clone())),
+            LocalSaveState::Pending(pending) if pending.bytes.len() == pending.size_bytes as usize => {}
+            _ => return Err("file_picker.save_invalid"),
+        }
+        let LocalSaveState::Pending(pending) = std::mem::replace(&mut save.state, LocalSaveState::Finishing)
+            else { unreachable!("only a complete pending save can be claimed") };
+        Ok(LocalSaveFinish::Publish(pending))
+    }
+
+    fn record_save_finish(&self, id: &str, outcome: LocalSaveResult) -> Result<(), &'static str> {
+        let mut stored = self.save.lock().map_err(|_| "file_picker.effect_uncertain")?;
+        let save = stored.as_mut().filter(|save| save.id == id && matches!(&save.state, LocalSaveState::Finishing))
+            .ok_or("file_picker.effect_uncertain")?;
+        // Pending owns the target and bulk permit; the receipt cannot retain either or replay an effect.
+        save.state = LocalSaveState::Finished(outcome);
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn confirm_existing_save(mut target: LocalSaveTarget, owner: &LocalSaveOwner, dialogs: &mut dyn NativeFileDialogs,
+    current: impl Fn() -> Result<(), ClientError>) -> Result<Option<LocalSaveTarget>, ClientError> {
+    current()?;
+    let prior = target.observe_prior_overwrite(owner).map_err(|_| "file_picker.effect_uncertain")?;
+    current()?;
+    if let Some(prior) = prior {
+        dialogs.show_overwrite_readback(&prior);
+        return Err("file_picker.effect_uncertain".into());
+    }
+    let confirmed = target.confirm_overwrite(owner, |path| dialogs.confirm_overwrite(path));
+    current()?;
+    Ok(confirmed.then_some(target))
+}
+
+fn cancelled_save_begin() -> super::LocalSaveBegin {
+    super::LocalSaveBegin { save_id: None, result: Some(SystemSaveFileResult {
+        status: SystemSaveFileStatus::Cancelled, display_name: None, size_bytes: None, failure: None,
+        message_key: "system_file_picker.save_file.cancelled".into(),
+    }) }
 }
 
 fn failed_save(failure: SystemSaveFileFailure) -> SystemSaveFileResult {
@@ -557,4 +674,163 @@ fn core_error(error: CoreError) -> ClientError {
         CoreError::Integrity => "transfer.integrity",
         _ => "file_picker.native_unavailable",
     }.into()
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::native_files::NativeOwner;
+
+    struct Permit;
+
+    impl LocalOverwriteGate for Permit {
+        fn run(&mut self, _: Option<LocalOverwriteStep>, effect: &mut dyn FnMut() -> Result<(), NativeError>)
+            -> Result<(), NativeError> { effect() }
+    }
+
+    fn save_root() -> PathBuf {
+        let root = std::env::temp_dir().join(format!("yichen-component-save-{}", random_hex::<16>().unwrap()));
+        fs::create_dir(&root).expect("fixture root");
+        root.canonicalize().expect("canonical fixture root")
+    }
+
+    fn select_save(files: &ComponentFileAssets, owner: &NativeOwner, id: &str, parent: &Path) {
+        fs::create_dir(parent).unwrap();
+        let target = LocalSaveTarget::from_native_dialog(parent.join("result.bin"), "bin").unwrap();
+        *files.save.lock().unwrap() = Some(LocalSave {
+            id: id.into(),
+            state: LocalSaveState::Pending(PendingLocalSave {
+                target,
+                recovery: None,
+                size_bytes: 4,
+                bytes: b"save".to_vec(),
+                _bulk: owner.begin_bulk().unwrap(),
+            }),
+        });
+    }
+
+    #[test]
+    fn component_save_terminal_releases_parent_and_replays_outcome() {
+        let root = save_root();
+        for competing_leaf in [false, true] {
+            let files = ComponentFileAssets::default();
+            let owner = NativeOwner::default();
+            let parent = root.join(format!("selected-{competing_leaf}"));
+            let moved = parent.with_extension("moved");
+            select_save(&files, &owner, "original", &parent);
+            let _other_permit = owner.begin_bulk().unwrap();
+            assert!(owner.begin_bulk().is_err(), "pending save owns part of the bulk budget");
+            assert!(fs::rename(&parent, &moved).is_err(), "pending save pins its parent");
+            if competing_leaf {
+                fs::write(parent.join("result.bin"), b"peer").unwrap();
+            }
+
+            let LocalSaveFinish::Publish(pending) = files.claim_save_finish("original").unwrap() else {
+                panic!("first finish must own the pending effect");
+            };
+            let outcome = pending.publish("original", &mut Permit);
+            assert_eq!(outcome.as_ref().unwrap().status, if competing_leaf {
+                SystemSaveFileStatus::Failed
+            } else {
+                SystemSaveFileStatus::Saved
+            });
+            files.record_save_finish("original", outcome.clone()).unwrap();
+            let _released_permit = owner.begin_bulk().expect("receipt has no bulk permit");
+            fs::rename(&parent, &moved).expect("active port's receipt must not pin the directory");
+            let LocalSaveFinish::Recorded(repeated) = files.claim_save_finish("original").unwrap() else {
+                panic!("receipt must not redispatch the effect");
+            };
+            assert_eq!(repeated, outcome);
+            assert_eq!(fs::read(moved.join("result.bin")).unwrap(), if competing_leaf { b"peer" } else { b"save" });
+            assert_eq!(fs::read_dir(&moved).unwrap().count(), 1);
+        }
+        fs::remove_dir_all(root).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn component_save_late_finish_cannot_replace_other_slot_and_unknown_cannot_replay() {
+        let root = save_root();
+        let files = ComponentFileAssets::default();
+        let owner = NativeOwner::default();
+        let original_parent = root.join("original");
+        select_save(&files, &owner, "original", &original_parent);
+        let LocalSaveFinish::Publish(original) = files.claim_save_finish("original").unwrap() else {
+            panic!("expected original pending save");
+        };
+        files.retire();
+        drop(original);
+        let unknown = Err("file_picker.effect_uncertain");
+        assert_eq!(files.record_save_finish("original", unknown.clone()), Err("file_picker.effect_uncertain"));
+        fs::rename(&original_parent, root.join("retired")).expect("retired in-flight target is released");
+
+        let next_parent = root.join("next");
+        select_save(&files, &owner, "next", &next_parent);
+        assert_eq!(files.record_save_finish("original", unknown.clone()), Err("file_picker.effect_uncertain"));
+        let LocalSaveFinish::Publish(next) = files.claim_save_finish("next").unwrap() else {
+            panic!("late original must not replace the next pending save");
+        };
+        drop(next);
+        files.record_save_finish("next", unknown).unwrap();
+        assert!(matches!(files.claim_save_finish("next"),
+            Ok(LocalSaveFinish::Recorded(Err("file_picker.effect_uncertain")))));
+        fs::rename(&next_parent, root.join("moved-next")).expect("unknown receipt does not pin the directory");
+        fs::remove_dir_all(root).expect("fixture cleanup");
+    }
+
+    #[test]
+    fn component_save_existing_requires_native_consent_and_the_original_context() {
+        struct Consent { answer: bool, called: bool }
+        impl NativeFileDialogs for Consent {
+            fn select(&mut self, _: &SystemFilePickerRequest) -> Result<Option<Vec<PathBuf>>, &'static str> { Ok(None) }
+            fn save(&mut self, _: &super::super::LocalSaveRequest) -> Result<Option<PathBuf>, &'static str> { Ok(None) }
+            fn confirm_overwrite(&mut self, path: &Path) -> bool {
+                assert_eq!(path.file_name().unwrap(), "existing.bin");
+                self.called = true;
+                self.answer
+            }
+        }
+        let root = save_root();
+        let local = root.join("local");
+        let person = "1".repeat(64);
+        let profile = root.join("roaming/identities").join(&person);
+        fs::create_dir(&local).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        let recovery = LocalSaveOwner::bind(&local, &profile, &person).unwrap();
+        let path = root.join("existing.bin");
+        fs::write(&path, b"original").unwrap();
+        let bind = || LocalSaveTarget::from_native_dialog(path.clone(), "bin").unwrap();
+
+        let mut no = Consent { answer: false, called: false };
+        assert!(confirm_existing_save(bind(), &recovery, &mut no, || Ok(())).unwrap().is_none());
+        assert!(no.called);
+        let steps = std::cell::Cell::new(0);
+        let mut yes = Consent { answer: true, called: false };
+        let stale = confirm_existing_save(bind(), &recovery, &mut yes, || {
+            steps.set(steps.get() + 1);
+            if steps.get() == 3 { Err("remote.request_context_changed".into()) } else { Ok(()) }
+        });
+        assert!(yes.called);
+        assert_eq!(stale.err().unwrap().code(), "remote.request_context_changed");
+        assert!(!local.join("local-save-recovery-v1").exists());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+
+        let target = confirm_existing_save(bind(), &recovery, &mut yes, || Ok(())).unwrap().unwrap();
+        let owner = NativeOwner::default();
+        let files = ComponentFileAssets::default();
+        *files.save.lock().unwrap() = Some(LocalSave { id: "approved".into(),
+            state: LocalSaveState::Pending(PendingLocalSave {
+                target, recovery: Some(recovery), size_bytes: 4, bytes: b"save".to_vec(), _bulk: owner.begin_bulk().unwrap(),
+            }),
+        });
+        let LocalSaveFinish::Publish(pending) = files.claim_save_finish("approved").unwrap() else { panic!("qualified pending save"); };
+        let outcome = pending.publish("thin-component/approved", &mut Permit);
+        assert_eq!(outcome.as_ref().unwrap().status, SystemSaveFileStatus::Saved);
+        files.record_save_finish("approved", outcome.clone()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"save");
+        let LocalSaveFinish::Recorded(repeated) = files.claim_save_finish("approved").unwrap() else { panic!("must not replay writes"); };
+        assert_eq!(repeated, outcome);
+        fs::remove_dir_all(root).expect("fixture cleanup");
+    }
 }

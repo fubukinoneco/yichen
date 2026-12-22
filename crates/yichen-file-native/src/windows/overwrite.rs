@@ -42,6 +42,32 @@ pub struct NativeOverwrite {
 }
 
 impl NativePrivateDirectory {
+    /// An explicit local Save As may use the authenticated owner's private
+    /// storage on another local NTFS volume. Unlike publication by rename, all
+    /// three streams are held and only the target's default stream is written.
+    pub fn begin_local_save_overwrite(
+        &self,
+        parent: &NativeDirectory,
+        name: &OsStr,
+        expected: ObjectSnapshot,
+        expected_original: [u8; 32],
+        stage: &NativeFile,
+        expected_new: [u8; 32],
+        backup_name: &str,
+        max_bytes: u64,
+    ) -> Result<NativeOverwrite, NativeError> {
+        parent.require_local_save_volume()?;
+        self.0.require_local_save_volume()?;
+        if expected.attributes & FILE_ATTRIBUTE_READONLY != 0 {
+            return Err(NativeError::AccessDenied);
+        }
+        let stage_name = stage.private_stage.as_deref().ok_or(NativeError::UnsafeObject)?;
+        let snapshot = stage.snapshot()?;
+        self.qualify_live_owned_staging(stage_name, stage, snapshot, max_bytes)?;
+        self.begin_overwrite_checked(parent, name, expected, expected_original, snapshot,
+            expected_new, backup_name, max_bytes, false)
+    }
+
     /// Acquire only after the caller's original effect reaches its FIFO turn.
     /// Backup bytes have a separate durable reservation before this call.
     pub fn begin_overwrite(
@@ -54,6 +80,22 @@ impl NativePrivateDirectory {
         expected_new: [u8; 32],
         backup_name: &str,
         max_backup_bytes: u64,
+    ) -> Result<NativeOverwrite, NativeError> {
+        self.begin_overwrite_checked(parent, name, expected, expected_original, stage,
+            expected_new, backup_name, max_backup_bytes, true)
+    }
+
+    fn begin_overwrite_checked(
+        &self,
+        parent: &NativeDirectory,
+        name: &OsStr,
+        expected: ObjectSnapshot,
+        expected_original: [u8; 32],
+        stage: ObjectSnapshot,
+        expected_new: [u8; 32],
+        backup_name: &str,
+        max_backup_bytes: u64,
+        require_shared_volume: bool,
     ) -> Result<NativeOverwrite, NativeError> {
         self.0.require_strict()?;
         parent.require_strict()?;
@@ -70,7 +112,7 @@ impl NativePrivateDirectory {
         let private = self.snapshot()?;
         if self.0.0.provider != parent.0.provider
             || private.identity.scheme() != expected.identity.scheme()
-            || private.identity.volume() != expected.identity.volume()
+            || (require_shared_volume && private.identity.volume() != expected.identity.volume())
             || parent.snapshot()?.identity.volume() != expected.identity.volume()
         { return Err(NativeError::Unavailable); }
         let file = nt_open_with_access(Some(parent.handle()?), &existing_name(name)?,
@@ -87,6 +129,36 @@ impl NativePrivateDirectory {
             offset: 0, digest: Sha256::new(), write_started: false,
             #[cfg(test)] fail_next_write: false,
         })
+    }
+}
+
+impl NativeDirectory {
+    /// This special write flow never falls back to a remote or unqualified
+    /// provider, even when it can provide a file ID of the same width.
+    pub fn require_local_save_volume(&self) -> Result<(), NativeError> {
+        super::move_file_streams::require_local_ntfs(self)
+    }
+
+    /// Pre-consent snapshot only. Unlike an ordinary controlled read this
+    /// does not reserve writes, deletes or renames of the unconfirmed file.
+    pub fn open_local_save_observation(&self, name: &OsStr) -> Result<NativeFile, NativeError> {
+        self.require_local_save_volume()?;
+        let file = nt_open_with_access(Some(self.handle()?), &existing_name(name)?, FILE_OPEN,
+            false, FILE_READ_ATTRIBUTES | READ_CONTROL | FILE_READ_DATA | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, null_mut())?;
+        let file = NativeFile { file, _parent: self.clone(), movable: false, private_stage: None, read_only: true };
+        if file.snapshot()?.directory { return Err(NativeError::UnsafeObject); }
+        Ok(file)
+    }
+
+    /// The strict chain retains each opened directory, not its DOS spelling.
+    pub fn has_held_ancestor(&self, identity: ObjectIdentity) -> Result<bool, NativeError> {
+        let mut entry = Some(self);
+        while let Some(directory) = entry {
+            if directory.snapshot()?.identity == identity { return Ok(true); }
+            entry = directory.0._parent.as_ref();
+        }
+        Ok(false)
     }
 }
 

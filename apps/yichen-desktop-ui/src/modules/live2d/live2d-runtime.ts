@@ -16,6 +16,7 @@ import { requireLive2dHardwareWebGlRendererIdentity } from "./webgl-renderer-ide
 
 const RENDERER_PATH = "live2d/mochi2d/mochi2d.min.js";
 const FIXED_MOUTH_HOLD_MS = 1_200;
+const FIXED_MOUTH_PREVIEW_MS = 500;
 const MIB = 1024 * 1024;
 
 // The pinned upstream browser bundle is served locally; this is the narrow
@@ -148,15 +149,15 @@ export function resolveLive2dPackageMotion(
 
 export function resolveLive2dFixedMouthTarget(
   settings: Pick<Live2dSettings, "textLipSync" | "lipSyncStrength"> | null,
-  manuallyOpen: boolean,
-  openUntilMs: number,
+  previewUntilMs: number,
+  replyUntilMs: number,
   nowMs: number,
 ): number | null {
   if (
     settings === null ||
     !settings.textLipSync ||
     !Number.isFinite(nowMs) ||
-    (!manuallyOpen && nowMs >= openUntilMs)
+    nowMs >= Math.max(previewUntilMs, replyUntilMs)
   ) {
     return null;
   }
@@ -185,8 +186,8 @@ export class Live2dRuntime implements Live2dMotionPort {
   private settings: Live2dSettings | null = null;
   private installedHiyori = false;
   private mouthLevel = 0;
-  private fixedMouthOpen = false;
-  private fixedMouthUntil = 0;
+  private fixedMouthPreviewUntil = 0;
+  private fixedMouthReplyUntil = 0;
   private lastReplyMotionAt = -Infinity;
   private presentationActive = true;
   private frame: number | null = null;
@@ -340,7 +341,7 @@ export class Live2dRuntime implements Live2dMotionPort {
     try {
       if (this.gl?.isContextLost() !== false) throw new Error("live2d.webgl_context_lost");
       const target = resolveLive2dFixedMouthTarget(
-        this.settings, this.fixedMouthOpen, this.fixedMouthUntil, performance.now(),
+        this.settings, this.fixedMouthPreviewUntil, this.fixedMouthReplyUntil, performance.now(),
       ) ?? 0;
       this.mouthLevel += (target - this.mouthLevel) * 0.32;
       if (target === 0 && this.mouthLevel <= 0.01) this.mouthLevel = 0;
@@ -354,6 +355,8 @@ export class Live2dRuntime implements Live2dMotionPort {
 
   applySettings(settings: Live2dSettings): void {
     const previous = this.settings;
+    if (previous !== null && (previous.runtimeSessionOwner !== settings.runtimeSessionOwner
+      || previous.runtimeGeneration !== settings.runtimeGeneration)) this.fixedMouthPreviewUntil = 0;
     this.settings = settings;
     const model = this.model;
     if (model !== null) {
@@ -409,7 +412,7 @@ export class Live2dRuntime implements Live2dMotionPort {
     const settings = this.settings;
     if (settings === null) return;
     const now = performance.now();
-    if (settings.textLipSync) this.fixedMouthUntil = now + FIXED_MOUTH_HOLD_MS;
+    if (settings.textLipSync) this.fixedMouthReplyUntil = now + FIXED_MOUTH_HOLD_MS;
     if (animate && now - this.lastReplyMotionAt > 1_800) {
       this.lastReplyMotionAt = now;
       await this.performCue("reply", text);
@@ -417,12 +420,12 @@ export class Live2dRuntime implements Live2dMotionPort {
   }
 
   setFixedMouth(open: boolean): void {
-    this.fixedMouthOpen = open;
+    this.fixedMouthPreviewUntil = open ? performance.now() + FIXED_MOUTH_PREVIEW_MS : 0;
   }
 
   reset(): void {
-    this.fixedMouthOpen = false;
-    this.fixedMouthUntil = 0;
+    this.fixedMouthPreviewUntil = 0;
+    this.fixedMouthReplyUntil = 0;
   }
 
   destroy(): void {

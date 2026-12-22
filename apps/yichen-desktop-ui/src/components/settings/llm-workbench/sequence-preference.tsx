@@ -42,8 +42,8 @@ export function SequencePreferenceSettings({ runtime, onPending }: Readonly<{
       if (confirmed) onPending(false);
     }
   }
-  return <SettingsGroup title="北辰序轨协议">
-    <label className="settings-field"><span>允许使用北辰序轨能力</span>
+  return <SettingsGroup title="工具与技能（序轨协议）">
+    <label className="settings-field"><span>允许工作台使用北辰中枢的工具与技能</span>
       <input type="checkbox" checked={value?.enabled ?? false} disabled={busy || unknown || value === null}
         onChange={(event) => void change(event.currentTarget.checked)} /></label>
     {busy ? <p role="status">正在读取或保存</p> : null}

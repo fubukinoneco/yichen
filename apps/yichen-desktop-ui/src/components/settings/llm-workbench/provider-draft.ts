@@ -33,14 +33,14 @@ export type ProviderChannelDraft = Readonly<{
 }>;
 
 export const CHANNEL_ROLE_OPTIONS = [
-  ["chat", "对话"],
-  ["vision", "视觉"],
-  ["embedding", "嵌入"],
-  ["rerank", "重排"],
-  ["image_generation", "图像生成"],
-  ["video_generation", "视频生成"],
-  ["speech_to_text", "语音识别"],
-  ["text_to_speech", "语音合成"],
+  ["chat", "对话服务"],
+  ["vision", "图像理解服务"],
+  ["embedding", "向量化服务（Embedding）"],
+  ["rerank", "搜索结果重排服务（Rerank）"],
+  ["image_generation", "图像生成服务"],
+  ["video_generation", "视频生成服务"],
+  ["speech_to_text", "语音识别服务"],
+  ["text_to_speech", "语音合成服务"],
 ] as const;
 
 export type ProviderChannelRole = (typeof CHANNEL_ROLE_OPTIONS)[number][0] | "ocr";
@@ -48,7 +48,7 @@ export type ProviderProfile = "workbench" | "beichen";
 
 export const MODEL_OPERATION_OPTIONS = [
   ["chat", "对话"],
-  ["embedding", "嵌入"],
+  ["embedding", "向量化"],
   ["rerank", "重排"],
   ["image_generation", "图像生成"],
   ["video_generation", "视频生成"],
@@ -122,7 +122,7 @@ function applyBeichenContextWindows(options: Record<string, unknown>, models: re
   const { entries } = beichenContextWindowOptions(options);
   if (entries === null) {
     if (edits.some((model) => model.contextWindowText !== undefined)) {
-      throw new ProviderDraftValidationError("渠道 JSON 中的模型上下文窗口配置不是对象。");
+      throw new ProviderDraftValidationError("连接高级参数（JSON）中的模型上下文窗口配置不是对象。");
     }
     return;
   }
@@ -203,7 +203,7 @@ export function parseProviderJsonObject(
 function parseProviderHeaders(value: string): Record<string, string> {
   const parsed = parseProviderJsonObject(value, "Headers");
   if (Object.values(parsed).some((item) => typeof item !== "string")) {
-    throw new ProviderDraftValidationError("Headers 的名称和值都必须是字符串");
+    throw new ProviderDraftValidationError("请求头的名称和值都必须是字符串");
   }
   return parsed as Record<string, string>;
 }
@@ -224,7 +224,7 @@ export function parseProviderModelDefaultParameters(
   );
   if (ignoredOutputLimit !== undefined) {
     throw new ProviderDraftValidationError(
-      `${ignoredOutputLimit} 不属于工作台设置；请使用运行与并发中的上下文宽度`,
+      `${ignoredOutputLimit} 不属于工作台设置；上下文可在“运行与并发”中设置`,
     );
   }
   return parsed;
@@ -307,7 +307,7 @@ export function providerChannelPayload(
         ? parseProviderJsonObject(model.defaultParametersText, "模型默认参数")
         : parseProviderModelDefaultParameters(model.defaultParametersText),
     })),
-    options: parseProviderJsonObject(draft.optionsText, "渠道 options"),
+    options: parseProviderJsonObject(draft.optionsText, "连接高级参数"),
   };
   if (profile === "beichen") {
     if (channel.channel_role === "chat") applyBeichenContextWindows(channel.options, draft.models, previousModels);
@@ -336,8 +336,8 @@ export function validateProviderChannelInput(
   channel: LlmWorkbenchProviderChannel,
 ): void {
   for (const [value, label] of [
-    [channel.channel_id, "渠道 ID"],
-    [channel.provider_id, "提供商 ID"],
+    [channel.channel_id, "连接 ID"],
+    [channel.provider_id, "服务商 ID"],
   ] as const) {
     if (!value) throw new ProviderDraftValidationError(`请填写${label}。`);
     if (!/^[\x21-\x7e]{1,128}$/u.test(value)) {
@@ -350,7 +350,7 @@ export function validateProviderChannelInput(
     throw new ProviderDraftValidationError("请填写适配器。");
   }
   if (!channel.base_url) {
-    throw new ProviderDraftValidationError("请填写基础地址。");
+    throw new ProviderDraftValidationError("请填写 API 地址（Base URL）。");
   }
   let endpoint: URL;
   try {
@@ -410,11 +410,11 @@ export function validateProviderChannelInput(
       );
     }
     if (!model.provider_model) {
-      throw new ProviderDraftValidationError(`${label}没有填写提供商模型名。`);
+      throw new ProviderDraftValidationError(`${label}没有填写服务商模型名。`);
     }
     if (Array.from(model.provider_model).length > 256) {
       throw new ProviderDraftValidationError(
-        `${label}的提供商模型名不能超过 256 个字符。`,
+        `${label}的服务商模型名不能超过 256 个字符。`,
       );
     }
     if (model.operations.length === 0) {
@@ -438,13 +438,13 @@ export function providerErrorText(error: unknown): string {
       : "";
   if (error instanceof ProviderDraftValidationError) return error.message;
   switch (code) {
-    case "beichen.channels.revision_conflict": return "渠道目录已更新，请核对当前配置后重新载入。";
-    case "beichen.channels.credential_conflict": return "渠道密钥已更新，请核对当前配置后重新载入。";
-    case "beichen.channels.channel_operation_unsupported": return "适配器、模型操作或地址与当前渠道类型不匹配。";
-    case "beichen.channels.channel_invalid": return "渠道配置无效，请检查地址、适配器和模型参数。";
+    case "beichen.channels.revision_conflict": return "服务连接列表已更新，请核对当前配置后重新读取。";
+    case "beichen.channels.credential_conflict": return "连接密钥已更新，请核对当前配置后重新读取。";
+    case "beichen.channels.channel_operation_unsupported": return "适配器、模型操作或地址与当前服务类型不匹配。";
+    case "beichen.channels.channel_invalid": return "服务连接配置无效，请检查地址、适配器和模型参数。";
     case "beichen.channels.credential_invalid": return "密钥格式无效。";
-    case "beichen.channels.system_channel_read_only": return "系统渠道由本机引擎管理。";
-    case "beichen.channels.channel_not_found": return "渠道已不存在，请重新载入。";
+    case "beichen.channels.system_channel_read_only": return "系统连接由本机引擎管理。";
+    case "beichen.channels.channel_not_found": return "服务连接已不存在，请重新读取。";
   }
-  return llmWorkbenchErrorText(code, "渠道操作失败，请核对当前状态后重试。");
+  return llmWorkbenchErrorText(code, "服务连接操作失败，请核对当前状态后重试。");
 }

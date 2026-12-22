@@ -227,6 +227,7 @@ export class ResearchReaderController {
   private projectionGeneration = 0;
   private taskDocuments: ReaderTaskDocumentRegistry | null = null;
   private taskPreparationTail: Promise<void> = Promise.resolve();
+  private readonly submitting = new Set<"reading" | "question">();
   private privateTasks: ReaderPrivateTaskOwner | null = null;
   private pendingPublication: { kind: "history" | "correction"; plan: ReaderTaskHistoryPlan | null; candidate: ReaderSnapshot; bytes: Uint8Array; expectedRevision: number; changeVersion: number } | null = null;
 
@@ -465,32 +466,42 @@ export class ResearchReaderController {
     if (saved && !this.disposed) this.replace({ ...this.state, error: null, lastExportPath: saved.relativePath }, false);
   });
 
-  generate = async (spec: GenerateSpec): Promise<void> => {
-    if (!this.aiAvailability().generation) { if (!this.disposed) this.replace({ ...this.state, error: AI_UNAVAILABLE }, false); return; }
+  generate = (spec: GenerateSpec): Promise<void> => this.submitIntent("reading", () => {
     this.setTaskDraft(spec);
-    const prepared = await this.prepareReadingTask();
-    await this.submitPreparedTask(prepared.requestRef);
-  };
+    return this.prepareReadingTask();
+  });
 
-  ask = async (question: string): Promise<void> => {
-    if (!this.aiAvailability().generation) { if (!this.disposed) this.replace({ ...this.state, error: AI_UNAVAILABLE }, false); return; }
+  ask = (question: string): Promise<void> => this.submitIntent("question", () => {
     this.setQuestionDraft(question);
-    const prepared = await this.prepareQuestionTask();
-    await this.submitPreparedTask(prepared.requestRef);
-  };
+    return this.prepareQuestionTask();
+  });
+
+  private async submitIntent(kind: "reading" | "question", prepare: () => Promise<ManagedReaderTaskEntry>): Promise<void> {
+    if (!this.aiAvailability().generation) { if (!this.disposed) this.replace({ ...this.state, error: AI_UNAVAILABLE }, false); return; }
+    if (this.submitting.has(kind)) throw new Error("reader.task.already_submitting");
+    if (!this.acceptsInteraction()) throw new Error("reader.task.owner_inactive");
+    this.submitting.add(kind);
+    try {
+      const prepared = await prepare();
+      await this.submitPreparedTask(prepared.requestRef);
+    } finally {
+      this.submitting.delete(kind);
+    }
+  }
 
   readingDraftInput(grants: { externalResearch: boolean } = { externalResearch: false }) {
     return freezeTaskDraft(this.state.taskDraft, readerTaskSources(this.state), grants);
   }
 
-  prepareReadingTask(): Promise<ManagedReaderTaskEntry> {
+  async prepareReadingTask(): Promise<ManagedReaderTaskEntry> {
+    // Queue durable writes, not a deferred read of the next form or package.
+    const sources = structuredClone(readerTaskSources(this.state));
+    const frozen = freezeTaskDraft(this.state.taskDraft, sources);
+    const active = this.state.loaded ? { id: this.state.package.meta.id, revision: this.state.package.meta.revision } : null;
     return this.enqueueTaskPreparation(async () => {
-      const sources = structuredClone(readerTaskSources(this.state));
-      const frozen = freezeTaskDraft(this.state.taskDraft, sources);
-      const { identity, namespace, cancelIdempotencyKey } = this.newTaskIdentity("reading");
+      const { identity, namespace, cancelIdempotencyKey } = this.newTaskIdentity("reading", active?.revision ?? null);
       const input = { ...frozen, identity, assetBindings: [] };
-      const active = this.state.loaded ? this.state.package : null;
-      const candidate = { packageId: active?.meta.id ?? `reading.package:${namespace.slice(13)}`, packageRevision: active ? active.meta.revision + 1 : 1 };
+      const candidate = { packageId: active?.id ?? `reading.package:${namespace.slice(13)}`, packageRevision: active ? active.revision + 1 : 1 };
       const target = createReadingTaskTarget(input, sources, candidate);
       const request = buildReadingTask(input);
       const created = await this.taskDocumentRegistry().createTarget(namespace, identity, target);
@@ -501,12 +512,13 @@ export class ResearchReaderController {
     });
   }
 
-  prepareQuestionTask(): Promise<ManagedReaderTaskEntry> {
+  async prepareQuestionTask(): Promise<ManagedReaderTaskEntry> {
+    const frozen = this.questionDraftInput();
+    const questions = this.state.questions;
     return this.enqueueTaskPreparation(async () => {
-      const frozen = this.questionDraftInput();
-      const { identity, namespace, cancelIdempotencyKey } = this.newTaskIdentity("question");
+      const { identity, namespace, cancelIdempotencyKey } = this.newTaskIdentity("question", frozen.package.meta.revision);
       const built = buildQuestionTask({ ...frozen, identity, assetBindings: [] });
-      const selected = this.state.questions.flatMap(value => value.answer && built.snapshot.selectedPriorAnswerRefs.includes(value.answer.id)
+      const selected = questions.flatMap(value => value.answer && built.snapshot.selectedPriorAnswerRefs.includes(value.answer.id)
         ? [{ question: value.context, answer: value.answer }] : []);
       const prior = validateQuestionPriorAnswerInputs(built.snapshot, frozen.package, selected);
       const target = createQuestionTaskTarget(built.snapshot, frozen.package, prior.map(value => value.answer));
@@ -534,13 +546,13 @@ export class ResearchReaderController {
     return next;
   }
 
-  private newTaskIdentity(kind: "reading" | "question"): { identity: TaskIdentity; namespace: string; cancelIdempotencyKey: string } {
+  private newTaskIdentity(kind: "reading" | "question", expectedHeadRevision: number | null): { identity: TaskIdentity; namespace: string; cancelIdempotencyKey: string } {
     const token = this.host.requestId();
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(token)) throw new Error("reader.task.host_request_id_invalid");
     return { namespace: `reading-task-${token}`, cancelIdempotencyKey: `${kind}.cancel:${token}`, identity: {
       requestRef: `${kind}.request:${token}`, idempotencyKey: `${kind}.submit:${token}`, targetRef: `${kind}.target:${token}`,
       targetRevision: 1, scopeRef: `${kind}.scope:${token}`, publicationIntentRef: `${kind}.intent:${token}`,
-      expectedHeadRevision: this.state.loaded ? this.state.package.meta.revision : null,
+      expectedHeadRevision,
     } };
   }
 

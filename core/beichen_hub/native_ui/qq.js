@@ -28,7 +28,7 @@ function qqListenerSummary(health) {
       ? address(health.bound_host, health.bound_port, health.bound_path)
       : health.status === "stopped"
         ? "未监听"
-        : "未确认",
+        : "还不能确认",
   };
 }
 async function loadQQV3() {
@@ -283,20 +283,20 @@ async function loadQQV3() {
     return `<div class="v3QQSections"><div class="v3QQSplit"><section class="settings-group"><header class="settings-group-head"><div><h3>QQ 账号配置</h3>
         <p>用于 @ 识别的机器人 QQ 号。</p></div></header><div class="settings-group-body"><div class="settings-field-grid">
           <label class="settings-field"><span>机器人 QQ 号</span><input id="qqBotNumber" inputmode="numeric" aria-describedby="qqSelfIdentityHint" value="${escapeHtml(settings.bot_qq || "")}" placeholder="5 至 20 位 QQ 号"><small id="qqSelfIdentityHint">你可以将 AI 控制的 QQ 号告诉 AI，让它登记自己的 QQ 号；更换 QQ 号后，也请告知 AI 更新。此处不会自动登记到社会关系库。</small></label>
-          <div class="settings-field"><span>观测到的实际账号</span><strong class="${identity.status === "available" ? "" : "v3MissingValue"}">${escapeHtml(identity.status === "available" ? `${identity.nickname || "未命名"} / ${identity.user_id || "未知账号"}` : "尚未读取")}</strong><small>${escapeHtml(identity.observed_at || identity.error_code || "配置值不会回填为实际登录账号。")}</small></div>
+          <div class="settings-field"><span>当前连接的账号</span><strong class="${identity.status === "available" ? "" : "v3MissingValue"}">${escapeHtml(identity.status === "available" ? `${identity.nickname || "未命名"} / ${identity.user_id || "未知账号"}` : "尚未读取")}</strong><small>${escapeHtml(identity.observed_at || identity.error_code || "仅显示 OneBot 返回的账号，不用设置里的 QQ 号代替。")}</small></div>
         </div><div class="settings-actions"><button id="saveQQAccount" type="button">保存账号配置</button><div id="qqAccountState" class="status"></div></div></div></section>
-        <section class="settings-group"><header class="settings-group-head"><div><h3>当前连接</h3><p>由 OneBot 运行时回读。</p></div></header><div class="settings-group-body"><div class="summaryGrid">
+        <section class="settings-group"><header class="settings-group-head"><div><h3>当前连接</h3><p>由 OneBot 返回。</p></div></header><div class="settings-group-body"><div class="summaryGrid">
           <div class="summaryItem"><span>监听状态</span><strong class="statusPill ${statusClass(String(health.status || ""))}">${escapeHtml(listener.statusLabel || statusLabel(health.status))}</strong></div>
           <div class="summaryItem"><span>QQ 客户端</span><strong>${escapeHtml(listener.connectionLabel)}</strong></div>
-          <div class="summaryItem"><span>配置监听</span><strong>${escapeHtml(listener.configuredAddress)}</strong></div>
-          <div class="summaryItem"><span>实际监听</span><strong>${escapeHtml(listener.actualAddress)}</strong></div>
+          <div class="summaryItem"><span>设置的监听地址</span><strong>${escapeHtml(listener.configuredAddress)}</strong></div>
+          <div class="summaryItem"><span>实际监听地址</span><strong>${escapeHtml(listener.actualAddress)}</strong></div>
           <div class="summaryItem"><span>已连接客户端</span><strong>${escapeHtml(health.connected_clients ?? 0)}</strong></div>
           <div class="summaryItem"><span>已接收事件</span><strong>${escapeHtml(health.accepted_events ?? 0)}</strong></div>
           <div class="summaryItem"><span>当前运行错误</span><strong>${escapeHtml(health.last_error || "无")}</strong></div>
           <div class="summaryItem"><span>启动时绑定回退原因</span><strong>${escapeHtml(health.bind_fallback_error || "无")}</strong></div>
         </div><div class="settings-actions"><button id="readQQLoginIdentity" class="secondary" type="button">读取登录资料</button><div id="qqIdentityState" class="status"></div></div></div></section></div>
         <section class="settings-group"><header class="settings-group-head"><div><h3>OneBot 监听设置</h3></div></header><div class="settings-group-body"><div class="settings-field-grid">
-          <label class="settings-field"><span>监听 Host</span><input id="qqWsHost" value="${escapeHtml(ws.host || "")}"></label>
+          <label class="settings-field"><span>监听地址（Host）</span><input id="qqWsHost" value="${escapeHtml(ws.host || "")}"></label>
           <label class="settings-field"><span>端口</span><input id="qqWsPort" type="number" min="1" max="65535" value="${escapeHtml(ws.port ?? "")}"></label>
           <label class="settings-field"><span>连接路径</span><input id="qqWsPath" value="${escapeHtml(ws.path || "")}"></label>
           <label class="settings-field"><span>心跳间隔（毫秒）</span><input id="qqWsHeartbeat" type="number" min="100" step="100" value="${escapeHtml(ws.heartbeat_interval_ms ?? "")}"></label>
@@ -321,12 +321,12 @@ async function loadQQV3() {
         ? "none"
         : "fixed";
     return `<div class="v3QQSections">
-      <section class="settings-group"><header class="settings-group-head"><div><h3>触发与工作状态</h3><p>QQ 对话统一使用北辰人格模型。</p></div></header><div class="settings-group-body">
+      <section class="settings-group"><header class="settings-group-head"><div><h3>触发与工作状态</h3><p>QQ 对话统一使用北辰中枢（AI）的对话模型。</p></div></header><div class="settings-group-body">
         <div class="settings-field-grid"><label class="settings-field"><span>默认工作状态 ID</span><input id="qqWorkMode" type="number" min="1" value="${escapeHtml(settings.work_mode_id ?? 1)}"></label>
           <label class="settings-field"><span>文本前缀</span><input id="qqTextPrefix" value="${escapeHtml(reply.text_prefix || "")}"></label>
           <label class="settings-field"><span>群随机回复概率</span><input id="qqRandomRate" type="number" min="0" max="1" step="0.01" value="${escapeHtml(reply.group_random_reply_rate ?? 0)}"></label>
           <label class="settings-field"><span>唤醒词 <small>用 ; 分隔</small></span><input id="qqWakeWords" value="${escapeHtml((reply.wake_words || []).join(";"))}"></label>
-          <label class="settings-field"><span>群正则触发 <small>每行一个</small></span><textarea id="qqRegex">${escapeHtml((reply.group_regex_triggers || []).join("\n"))}</textarea></label></div>
+          <label class="settings-field"><span>群聊触发规则（正则表达式） <small>每行一个</small></span><textarea id="qqRegex">${escapeHtml((reply.group_regex_triggers || []).join("\n"))}</textarea></label></div>
         <div class="toggleGrid"><label class="toggleOption"><input id="qqPrivateReply" type="checkbox" ${reply.private_always_reply ? "checked" : ""}>私聊始终回复</label>
           <label class="toggleOption"><input id="qqGroupMention" type="checkbox" ${reply.group_reply_on_mention ? "checked" : ""}>群聊 @ 机器人时回复</label>
           <label class="toggleOption"><input id="qqIgnoreAtAll" type="checkbox" ${reply.ignore_at_all !== false ? "checked" : ""}>忽略 @全员</label>
@@ -365,10 +365,10 @@ async function loadQQV3() {
       rate = settings.rate_limit || {},
       safety = settings.content_safety || {};
     return `<div class="v3QQSections">
-      <section class="settings-group"><header class="settings-group-head"><div><h3>主动路由</h3><p>只决定北辰主动发送目标，不授予管理员资格。</p></div>
+      <section class="settings-group"><header class="settings-group-head"><div><h3>主动发送对象</h3><p>这份名单只决定北辰中枢（AI）可以主动向谁发送消息，不授予管理员资格。</p></div>
         <div class="settings-group-body"><table class="v3Table"><thead><tr><th>目标类型</th><th>QQ 号或群号</th><th>人工备注</th><th>启用</th><th>操作</th></tr></thead><tbody id="qqOutboundRows"></tbody></table>
         <div id="qqOutboundPager"></div><div class="v3TableActions"><button id="addQQOutbound" class="secondary" type="button">新增目标</button><span>保存前会校验号码、备注和重复目标。</span></div></div></section>
-      <section class="settings-group"><header class="settings-group-head"><div><h3>访问控制与工作状态覆盖</h3><p>拒收、白名单、速率和内容安全保持各自语义。</p></div></header><div class="settings-group-body">
+      <section class="settings-group"><header class="settings-group-head"><div><h3>访问控制与工作状态覆盖</h3><p>分别设置拒收名单、白名单、速率和内容安全规则，以及指定对象的工作状态。</p></div></header><div class="settings-group-body">
         <div class="settings-field-grid"><label class="settings-field"><span>控制模式</span><select id="qqControlMode"><option value="project" ${settings.control_mode === "project" ? "selected" : ""}>项目范围</option><option value="workspace" ${settings.control_mode === "workspace" ? "selected" : ""}>工作区范围</option><option value="full_system" ${settings.control_mode === "full_system" ? "selected" : ""}>完整系统范围</option></select></label>
           <label class="settings-field"><span>QQ 拒收名单 <small>用 ; 分隔</small></span><input id="qqRefusedIds" value="${escapeHtml((reply.refused_qq_ids || []).join(";"))}"></label>
           <label class="settings-field"><span>白名单 ID <small>用 ; 分隔</small></span><input id="qqWhitelistIds" value="${escapeHtml((whitelist.allowed_ids || []).join(";"))}"></label>
@@ -380,7 +380,7 @@ async function loadQQV3() {
         <div class="toggleGrid"><label class="toggleOption"><input id="qqWhitelistEnabled" type="checkbox" ${whitelist.enabled ? "checked" : ""}>启用白名单</label>
           <label class="toggleOption"><input id="qqRateEnabled" type="checkbox" ${rate.enabled !== false ? "checked" : ""}>启用速率限制</label>
           <label class="toggleOption"><input id="qqSafetyEnabled" type="checkbox" ${safety.enabled ? "checked" : ""}>启用关键词正则检测</label></div>
-      </div></section><div class="settings-actions"><button id="saveQQRouting" type="button">保存路由控制</button><div id="qqRoutingState" class="status"></div></div>
+      </div></section><div class="settings-actions"><button id="saveQQRouting" type="button">保存路由（收发与访问）规则</button><div id="qqRoutingState" class="status"></div></div>
     </div>`;
   };
   const renderDiagnostics = () => {
@@ -391,13 +391,13 @@ async function loadQQV3() {
     return `<section class="settings-group"><div class="settings-group-body">
       <div class="summaryGrid"><div class="summaryItem"><span>OneBot 监听</span><strong class="statusPill ${statusClass(String(health.status || ""))}">${escapeHtml(listener.statusLabel || statusLabel(health.status))}</strong></div>
         <div class="summaryItem"><span>QQ 客户端</span><strong>${escapeHtml(listener.connectionLabel)}</strong></div>
-        <div class="summaryItem"><span>配置监听</span><strong>${escapeHtml(listener.configuredAddress)}</strong></div>
-        <div class="summaryItem"><span>实际监听</span><strong>${escapeHtml(listener.actualAddress)}</strong></div>
+        <div class="summaryItem"><span>设置的监听地址</span><strong>${escapeHtml(listener.configuredAddress)}</strong></div>
+        <div class="summaryItem"><span>实际监听地址</span><strong>${escapeHtml(listener.actualAddress)}</strong></div>
         <div class="summaryItem"><span>已连接客户端</span><strong>${escapeHtml(health.connected_clients ?? 0)}</strong></div>
         <div class="summaryItem"><span>已交付回复</span><strong>${escapeHtml(health.delivered_responses ?? 0)}</strong></div>
         <div class="summaryItem"><span>交付失败</span><strong>${escapeHtml(health.failed_deliveries ?? 0)}</strong></div>
         <div class="summaryItem"><span>语音状态</span><strong class="statusPill ${statusClass(String(speech.status || ""))}">${escapeHtml(statusLabel(speech.status))}</strong></div>
-        <div class="summaryItem"><span>角色路由</span><strong>${settings.selected_route_valid ? "可用" : "未确认"}</strong></div>
+        <div class="summaryItem"><span>角色路由</span><strong>${settings.selected_route_valid ? "可用" : "还不能确认"}</strong></div>
         <div class="summaryItem"><span>可用路由数</span><strong>${escapeHtml((napcat.routes || []).length)}</strong></div>
         <div class="summaryItem"><span>设置 revision</span><strong>${escapeHtml(napcat.revision || "unknown")}</strong></div></div>
       <section class="v3ReadonlyBlock"><strong>当前运行错误</strong><span>${escapeHtml(health.last_error || "当前端口未报告错误。")}</span></section>
@@ -470,7 +470,7 @@ async function loadQQV3() {
         Object.assign(outboundPage, next);
         renderOutboundPage();
       },
-      { label: "主动路由" },
+      { label: "主动发送对象" },
     );
   };
   const readWorkOverrides = (id) =>
@@ -567,7 +567,7 @@ async function loadQQV3() {
         const heartbeat_interval_ms = Number(byId("qqWsHeartbeat").value),
           existing = onebot.settings?.reverse_websocket || {};
         if (!host || /\s/.test(host))
-          throw new Error("监听 Host 不能为空或包含空白");
+          throw new Error("监听地址（Host）不能为空，也不能包含空白字符");
         if (!Number.isInteger(port) || port < 1 || port > 65535)
           throw new Error("端口必须在 1 至 65535 之间");
         if (!pathValue.startsWith("/") || /[\s?#]/.test(pathValue))
@@ -767,7 +767,7 @@ async function loadQQV3() {
           work_mode_overrides: readWorkOverrides("qqWorkOverrides"),
         };
         button.disabled = true;
-        await saveNapcat(payload, "qqRoutingState", "路由控制已保存并回读");
+        await saveNapcat(payload, "qqRoutingState", "路由（收发与访问）规则已保存，并已重新读取确认");
       } catch (error) {
         state.textContent = "保存失败：" + (error.message || String(error));
         state.className = "status bad";

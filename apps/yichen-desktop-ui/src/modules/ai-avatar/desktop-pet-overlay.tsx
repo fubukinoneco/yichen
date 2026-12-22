@@ -395,7 +395,7 @@ export function DesktopPetOverlay({ state, onClose }: DesktopPetOverlayProps) {
             {...effectAttributes("press_feedback")}
           >
             <RotateCw size={15} aria-hidden="true" />
-            热重载桌宠
+            重新加载桌宠（热重载）
           </button>
           <button
             type="button"

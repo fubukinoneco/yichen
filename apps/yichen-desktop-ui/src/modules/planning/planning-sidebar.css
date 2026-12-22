@@ -1,9 +1,12 @@
 .planning-sidebar .planning-sidebar-section {
   display: grid;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
   border-bottom: 1px solid var(--color-border-subtle);
-  padding: 14px 0;
+  padding: 16px 0;
+}
+.planning-sidebar .planning-sidebar-section:last-child {
+  border-bottom: 0;
 }
 .planning-sidebar-section-heading,
 .planning-sidebar-section-heading h3,
@@ -23,8 +26,9 @@
   justify-content: space-between;
 }
 .planning-sidebar-section-heading h3 {
-  font-size: 13px;
+  font-size: var(--ui-body-size, 14px);
   margin: 0;
+  overflow-wrap: anywhere;
 }
 .planning-sidebar-section-heading > time,
 .planning-sidebar-tile-heading small,
@@ -32,12 +36,12 @@
 .planning-sidebar-money-heading,
 .planning-sidebar-budget-period {
   color: var(--color-text-secondary);
-  font-size: 11px;
+  font-size: var(--ui-meta-size, 12px);
   overflow-wrap: anywhere;
 }
 .planning-sidebar-tiles {
   display: grid;
-  gap: 7px;
+  gap: 4px;
   min-width: 0;
 }
 .planning-sidebar .planning-sidebar-tile {
@@ -47,15 +51,12 @@
   min-width: 0;
   flex-direction: column;
   gap: 6px;
-  border: 1px solid var(--color-border-subtle);
-  border-left: 3px solid var(--planning-tile-color);
-  border-radius: 6px;
-  padding: 9px 10px;
-  background: var(--color-surface-panel);
+  border: 0;
+  border-inline-start: 2px solid var(--planning-tile-color);
+  padding: 8px 10px;
+  background: transparent;
   text-align: left;
-  transition:
-    border-color 120ms ease,
-    background-color 120ms ease;
+  transition: background-color 120ms ease;
 }
 .planning-sidebar .planning-sidebar-tile.is-task {
   --planning-tile-color: var(--planning-task-color, #5b8663);
@@ -66,7 +67,6 @@
   --planning-tile-color: var(--planning-finance-color, #aa7441);
 }
 .planning-sidebar .planning-sidebar-tile:hover {
-  border-color: var(--planning-tile-color);
   background: color-mix(
     in srgb,
     var(--planning-tile-color) 5%,
@@ -76,18 +76,23 @@
 .planning-sidebar-tile-heading {
   width: 100%;
   align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 3px 8px;
 }
 .planning-sidebar-tile-heading strong,
 .planning-sidebar-item-title {
-  font-size: 12px;
+  font-size: var(--ui-label-size, 13px);
   font-weight: 600;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 .planning-sidebar-tile-heading b {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--planning-tile-color);
-  font-size: 11px;
+  font-size: var(--ui-body-size, 14px);
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .planning-sidebar-note {
@@ -118,11 +123,12 @@
   width: 100%;
   flex-wrap: wrap;
   gap: 2px 6px;
-  font-size: 11px;
+  font-size: var(--ui-meta-size, 12px);
   font-variant-numeric: tabular-nums;
 }
 .planning-sidebar-money-row b {
-  font-weight: 500;
+  font-size: var(--ui-body-size, 14px);
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 .planning-sidebar-money-row.is-income,
@@ -140,12 +146,13 @@
 }
 .planning-sidebar .planning-sidebar-day-link {
   width: 100%;
+  min-height: var(--ui-tool-size, 28px);
   border: 0;
   padding: 2px 0;
   background: transparent;
   color: var(--color-text-secondary);
   text-align: left;
-  font-size: 11px;
+  font-size: var(--ui-meta-size, 12px);
 }
 .planning-sidebar-day-link svg {
   flex: 0 0 auto;
@@ -155,13 +162,13 @@
   align-items: center;
   gap: 4px;
   color: var(--color-text-secondary);
-  font-size: 11px;
+  font-size: var(--ui-meta-size, 12px);
 }
 .planning-sidebar-horizon input {
-  width: 49px;
-  height: 27px;
+  width: 54px;
+  min-height: var(--ui-field-height, 32px);
   border: 1px solid var(--color-border-default);
-  border-radius: 4px;
+  border-radius: var(--radius-control, 4px);
   padding: 2px 4px;
   background: var(--color-surface-input);
 }
@@ -171,7 +178,7 @@
 }
 .planning-sidebar .planning-sidebar-section .planning-muted {
   margin: 2px 0;
-  font-size: 11px;
+  font-size: var(--ui-meta-size, 12px);
 }
 .planning-sidebar .planning-quick-capture {
   margin: 3px 0 0;

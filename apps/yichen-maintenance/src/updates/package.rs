@@ -337,8 +337,16 @@ pub(crate) fn apply_confirmed_deferred(context: &ManagedContext, prepared: &mut 
 
 #[cfg(all(test, windows))]
 pub(super) fn apply_rehearsal(context: &ManagedContext, prepared: &mut PreparedUpdate) -> MaintenanceResult<crate::MaintenanceJournal> {
-    apply_verified(context, prepared, None, |request, _, archive, authorization| {
-        crate::transaction::apply_signed_fixture(request, archive, authorization.expect("publisher-bound desktop offer"))
+    apply_confirmed_rehearsal(context, prepared, None, |_| Ok(()))
+}
+
+#[cfg(all(test, windows))]
+pub(super) fn apply_confirmed_rehearsal(context: &ManagedContext, prepared: &mut PreparedUpdate,
+    confirmation: Option<BackupRetentionApproval<'_>>,
+    before_commit: impl FnOnce(&MaintenanceRequest) -> MaintenanceResult<()>) -> MaintenanceResult<crate::MaintenanceJournal> {
+    apply_verified(context, prepared, confirmation, |request, confirmation, archive, authorization| {
+        crate::transaction::apply_signed_fixture(request, confirmation, archive,
+            authorization.expect("publisher-bound desktop offer"), before_commit)
     })
 }
 

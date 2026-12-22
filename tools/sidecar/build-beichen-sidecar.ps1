@@ -72,18 +72,26 @@ if (-not $SkipInstall) {
 }
 
 $pyInstallerExitCode = 1
+$nativeInputs = Join-Path $PSScriptRoot 'windows_native_inputs.py'
+$freezerPath = & $python -I -B $nativeInputs path beichen-sidecar
+if ($LASTEXITCODE -ne 0 -or $freezerPath -isnot [string] -or !$freezerPath) {
+    throw "Could not isolate Beichen native library search."
+}
+$previousPath = $env:PATH
 $previousRuntimeLayout = [Environment]::GetEnvironmentVariable('YICHEN_LOCAL_RUNTIME_LAYOUT', 'Process') ?? [NullString]::Value
 Push-Location $root
 try {
     # The Furnace owns the bundled reviewer independently of the workbench layout.
     $env:YICHEN_LOCAL_RUNTIME_LAYOUT = 'bundled'
-    & $python -m PyInstaller `
+    $env:PATH = $freezerPath
+    & $python -E -s -m PyInstaller `
         --noconfirm `
         --workpath $work `
         --distpath $dist `
         $spec
     $pyInstallerExitCode = $LASTEXITCODE
 } finally {
+    $env:PATH = $previousPath
     [Environment]::SetEnvironmentVariable('YICHEN_LOCAL_RUNTIME_LAYOUT', $previousRuntimeLayout, 'Process')
     Pop-Location
 }
@@ -92,6 +100,8 @@ if ($pyInstallerExitCode -ne 0) {
 }
 
 $bundle = Join-Path $dist "beichen-sidecar"
+& $python -I -B $nativeInputs verify beichen-sidecar --work $work
+if ($LASTEXITCODE -ne 0) { throw "Beichen native input verification failed." }
 $manifestPath = Join-Path $dist "beichen-sidecar-manifest.json"
 $files = Get-ChildItem -LiteralPath $bundle -File -Recurse | Sort-Object FullName
 $manifestFiles = foreach ($file in $files) {

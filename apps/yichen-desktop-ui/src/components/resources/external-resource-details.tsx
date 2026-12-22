@@ -521,7 +521,7 @@ function ExternalResourceDetailsDialog({
                   状态: entry.remote_status,
                   使用管道: sourceValue(entry.usage_pipeline),
                   版本: entry.row_revision,
-                  数据库: entry.knowledge_indexed ? "已建立" : "未建立",
+                  数据库: entry.knowledge_indexed == null ? "未核对" : entry.knowledge_indexed ? "已建立" : "未建立",
                   创建时间: new Date(entry.created_at_unix_ms).toLocaleString(),
                   修改时间: new Date(entry.updated_at_unix_ms).toLocaleString(),
                 }).map(([label, value]) => (

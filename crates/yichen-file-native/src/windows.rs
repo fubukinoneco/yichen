@@ -45,6 +45,8 @@ mod staged_file_writer;
 pub use staged_file_writer::NativeStagedFileWriter;
 mod private_control_security;
 pub use private_control_security::NativePrivateControlSecurity;
+mod private_copy_directory;
+pub use private_copy_directory::NativePrivateCopyDirectory;
 mod private_library_io;
 pub use private_library_io::NativePrivateLibraryTarget;
 mod identity_binding;

@@ -65,7 +65,6 @@ pub(crate) struct PortLease {
     active: AtomicBool,
     pending: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     pub(super) tool_state: super::tool_port::ToolPortState,
-    close_state: super::close_port::ClosePortState,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub(crate) file_assets: crate::component_file_assets::ComponentFileAssets,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -126,7 +125,6 @@ impl PortLease {
             active: AtomicBool::new(true),
             pending: Mutex::new(BTreeMap::new()),
             tool_state: Default::default(),
-            close_state: Default::default(),
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             file_assets: Default::default(),
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -143,15 +141,6 @@ impl PortLease {
         self.file_assets.retire();
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         self.media_sources.retire();
-    }
-
-    pub(super) fn host_close_confirmed(&self) -> bool {
-        self.close_state.confirmed()
-    }
-
-    pub(super) fn close_original_instance(&self) -> Result<(), ClientError> {
-        if self.close_state.confirmed() { return Ok(()); }
-        self.close_state.close(&self.route, &self.instance.instance_id)
     }
 
     pub fn is_current(&self) -> bool {
@@ -174,6 +163,22 @@ impl PortLease {
             return Ok(false);
         }
         current_after_check(&self.active, self.route.try_check())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn try_with_local_save_effect<T>(&self, effect: impl FnOnce() -> T) -> Result<T, &'static str> {
+        if !self.locally_live() { return Err("remote.request_context_changed"); }
+        let inner = self.route.client.core.inner.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => "remote.control_busy",
+            std::sync::TryLockError::Poisoned(_) => "client.state_unavailable",
+        })?;
+        if !current_after_check(&self.active, self.route.check_inner(&inner, true))? || !self.locally_live() {
+            return Err("remote.request_context_changed");
+        }
+        // Keep logout/source changes out of this bounded native step only.
+        let result = effect();
+        drop(inner);
+        Ok(result)
     }
 
     pub fn locally_live(&self) -> bool {

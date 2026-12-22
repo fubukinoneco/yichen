@@ -102,7 +102,7 @@ impl Drop for OwnedReadViewWorker {
 #[test]
 #[ignore = "exact owned matching-ABI fixture; two workers and one restart, no PG or user files"]
 fn native_worker_owned_read_view_rebinding_and_generation_retirement() {
-    assert_eq!(FILE_WORKER_PROTOCOL_VERSION, 15);
+    assert_eq!(FILE_WORKER_PROTOCOL_VERSION, 16);
     let executable = std::path::PathBuf::from(
         std::env::var_os("YICHEN_TEST_FILE_WORKER").expect("exact prepared matching-ABI executable"));
     assert!(executable.is_absolute() && executable.is_file());

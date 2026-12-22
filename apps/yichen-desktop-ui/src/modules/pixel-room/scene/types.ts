@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 export type Point = { x: number; y: number };
 export type Direction = "down" | "left" | "up" | "right";
 export type TileKind =
@@ -247,6 +249,7 @@ export interface EditorState {
 }
 export interface RoomToolsProps {
   paused?: boolean | undefined;
+  characterGuide?: ReactNode;
   document: SceneDocument;
   map: RoomMap;
   actors: Actor[];

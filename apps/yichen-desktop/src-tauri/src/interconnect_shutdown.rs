@@ -9,10 +9,16 @@ use crate::auth::{AuthenticatedInterconnectScope, AuthenticatedNativeIdentityCon
 use yichen_contracts::{TransferManagementRequest, TransferReceiverCommitAcceptance, UnifiedTransferIdentity};
 
 pub(super) struct RegisteredSourceWork {
+    // If submission fails before a worker is registered, field drop order
+    // still retains admission until the original tail has been released.
+    tail: Option<Box<dyn Send + Sync>>,
+    continuation: Arc<ContinuationState>,
+    admission: SourceWorkAdmission,
+}
+
+struct SourceWorkAdmission {
     activity: Arc<(Mutex<usize>, Condvar)>,
     maintenance_slot: Option<Arc<AtomicBool>>,
-    continuation: Arc<ContinuationState>,
-    tail: Option<Box<dyn Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -88,11 +94,49 @@ impl SourceWorkContinuation {
 pub(super) struct OwnedSourceWorker {
     pub(super) worker: JoinHandle<()>,
     activity: RegisteredSourceWork,
+    releasing_tail: bool,
+}
+
+impl OwnedSourceWorker {
+    fn new(worker: JoinHandle<()>, activity: RegisteredSourceWork) -> Self {
+        Self { worker, activity, releasing_tail: false }
+    }
+
+    fn start_tail_release(&mut self) -> std::io::Result<()> {
+        self.start_tail_release_with(super::create_listener_thread)
+    }
+
+    fn start_tail_release_with(&mut self, factory: super::ListenerThreadFactory) -> std::io::Result<()> {
+        type TailJob = (JoinHandle<()>, Box<dyn Send + Sync>);
+        let handoff = Arc::new((Mutex::new(None::<TailJob>), Condvar::new()));
+        let input = Arc::clone(&handoff);
+        // Do not capture the tail in spawn itself: on spawn failure, destruction
+        // of the rejected closure would run the tail on the deadline caller.
+        let release_worker = factory("transfer-source-release", Box::new(move || {
+            let job = input.0.lock().unwrap_or_else(|error| error.into_inner());
+            let (worker, tail) = input.1.wait_while(job, |job| job.is_none())
+                .unwrap_or_else(|error| error.into_inner()).take().expect("source tail handoff");
+            join_source_worker(worker);
+            drop(tail);
+        }))?;
+        let worker = std::mem::replace(&mut self.worker, release_worker);
+        let tail = self.activity.tail.take().expect("pending registered source tail");
+        self.releasing_tail = true;
+        *handoff.0.lock().unwrap_or_else(|error| error.into_inner()) = Some((worker, tail));
+        handoff.1.notify_one();
+        Ok(())
+    }
+}
+
+fn join_source_worker(worker: JoinHandle<()>) {
+    if worker.join().is_err() {
+        crate::interconnect_debug::record("interconnect.source_worker", Some("interconnect.background_worker_failed"), 0, None, None);
+    }
 }
 
 impl RegisteredSourceWork {
     pub(super) fn belongs_to(&self, runtime: &DesktopInterconnectState) -> bool {
-        Arc::ptr_eq(&self.activity, &runtime.owned_source_activity)
+        Arc::ptr_eq(&self.admission.activity, &runtime.owned_source_activity)
     }
     pub(super) fn continuation(&self, scope: &AuthenticatedInterconnectScope, identity: &UnifiedTransferIdentity)
         -> Result<SourceWorkContinuation, &'static str> {
@@ -103,7 +147,7 @@ impl RegisteredSourceWork {
     pub(super) fn continuation_witness(&self) -> SourceWorkContinuation {
         // An unbound witness permits nothing. Trusted composition binds only
         // the verified original task, before using any terminal continuation.
-        SourceWorkContinuation { activity: Arc::downgrade(&self.activity), state: Arc::downgrade(&self.continuation) }
+        SourceWorkContinuation { activity: Arc::downgrade(&self.admission.activity), state: Arc::downgrade(&self.continuation) }
     }
     pub(super) fn hold_tail(mut self, tail: impl Send + Sync + 'static) -> Self {
         self.tail = Some(Box::new(tail));
@@ -111,7 +155,7 @@ impl RegisteredSourceWork {
     }
 }
 
-impl Drop for RegisteredSourceWork {
+impl Drop for SourceWorkAdmission {
     fn drop(&mut self) {
         let mut count = self.activity.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         *count = count.saturating_sub(1);
@@ -144,15 +188,21 @@ impl DesktopInterconnectState {
         loop {
             self.join_finished_background_workers()?;
             Self::join_finished_source_workers(&self.owned_source_workers)?;
-            let Some(pending_stage) = self.stop_terminal_listeners_if_finished()? else { break; };
-            if Instant::now() >= deadline {
+            let pending_stage = if control_pool_adapter::join_stopped_reaper_if_finished(self)? {
+                self.stop_terminal_listeners_if_finished()?
+            } else {
+                Some("interconnect.shutdown.wait.control_pool_reaper")
+            };
+            let Some(pending_stage) = pending_stage else { break; };
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 crate::interconnect_debug::record(pending_stage, Some("interconnect.background_shutdown_pending"),
                     started.elapsed().as_millis() as u64, None, None);
                 return Err("interconnect.background_shutdown_pending");
             }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(remaining.min(Duration::from_millis(10)));
         }
-        self.drain_owned_source_work(deadline.saturating_duration_since(Instant::now()))?;
+        self.drain_owned_source_work_before(deadline)?;
         let cleared_pdi = self.pdi_client.clear();
         self.app_handle.lock().map_err(|_| "interconnect.runtime_unavailable")?.take();
         cleared_pdi
@@ -217,8 +267,8 @@ impl DesktopInterconnectState {
         let mut count = self.owned_source_activity.0.lock().map_err(|_| "interconnect.runtime_unavailable")?;
         if self.keepalive_stopped.load(Ordering::Acquire) { return Err("interconnect.runtime_stopped"); }
         *count = count.checked_add(1).ok_or("interconnect.runtime_unavailable")?;
-        Ok(RegisteredSourceWork { activity: self.owned_source_activity.clone(), maintenance_slot: None,
-            continuation: Arc::new(ContinuationState::default()), tail: None })
+        Ok(RegisteredSourceWork { tail: None, continuation: Arc::new(ContinuationState::default()),
+            admission: SourceWorkAdmission { activity: self.owned_source_activity.clone(), maintenance_slot: None } })
     }
 
     pub(super) fn try_register_transfer_maintenance(&self) -> Result<Option<RegisteredSourceWork>, &'static str> {
@@ -236,13 +286,17 @@ impl DesktopInterconnectState {
             return Err("interconnect.runtime_unavailable");
         };
         *count = next;
-        Ok(Some(RegisteredSourceWork { activity: self.owned_source_activity.clone(),
-            maintenance_slot: Some(self.transfer_maintenance_active.clone()),
-            continuation: Arc::new(ContinuationState::default()), tail: None }))
+        Ok(Some(RegisteredSourceWork { tail: None, continuation: Arc::new(ContinuationState::default()),
+            admission: SourceWorkAdmission { activity: self.owned_source_activity.clone(),
+                maintenance_slot: Some(self.transfer_maintenance_active.clone()) } }))
     }
 
+    #[cfg(test)]
     pub(super) fn drain_owned_source_work(&self, timeout: Duration) -> Result<(), &'static str> {
-        let deadline = Instant::now() + timeout;
+        self.drain_owned_source_work_before(Instant::now() + timeout)
+    }
+
+    fn drain_owned_source_work_before(&self, deadline: Instant) -> Result<(), &'static str> {
         loop {
             Self::join_finished_source_workers(&self.owned_source_workers)?;
             let count = self.owned_source_activity.0.lock().map_err(|_| "interconnect.runtime_unavailable")?;
@@ -262,7 +316,7 @@ impl DesktopInterconnectState {
         let mut workers = self.owned_source_workers.lock().map_err(|_| "interconnect.runtime_unavailable")?;
         let worker = thread::Builder::new().name("transfer-verify-commit".into()).spawn(operation)
             .map_err(|_| "interconnect.runtime_unavailable")?;
-        workers.push(OwnedSourceWorker { worker, activity });
+        workers.push(OwnedSourceWorker::new(worker, activity));
         Ok(())
     }
 
@@ -273,7 +327,7 @@ impl DesktopInterconnectState {
 
     fn try_spawn_transfer_maintenance_with(&self, activity: RegisteredSourceWork,
         operation: impl FnOnce() + Send + 'static, factory: super::ListenerThreadFactory) -> Result<(), &'static str> {
-        if !activity.belongs_to(self) || activity.maintenance_slot.as_ref()
+        if !activity.belongs_to(self) || activity.admission.maintenance_slot.as_ref()
             .is_none_or(|slot| !Arc::ptr_eq(slot, &self.transfer_maintenance_active)) {
             return Err("interconnect.runtime_unavailable");
         }
@@ -281,31 +335,50 @@ impl DesktopInterconnectState {
         let worker = factory("transfer-maintenance", Box::new(operation)).map_err(|_| "interconnect.runtime_unavailable")?;
         // The slot lives in the registry, not the closure. Only an actual join
         // (or a spawn failure with no worker) releases this admission token.
-        workers.push(OwnedSourceWorker { worker, activity });
+        workers.push(OwnedSourceWorker::new(worker, activity));
         Ok(())
     }
 
     pub(super) fn join_finished_source_workers(workers: &Mutex<Vec<OwnedSourceWorker>>) -> Result<bool, &'static str> {
-        let (completed, drained) = {
+        let (completed, drained, release_spawn_failed) = {
             let mut workers = match workers.try_lock() {
                 Ok(guard) => guard,
                 Err(std::sync::TryLockError::WouldBlock) => return Ok(false),
                 Err(_) => return Err("interconnect.runtime_unavailable"),
             };
             let mut completed = Vec::new();
+            // Preserve one release lane per App. Another blocked PostgreSQL tail
+            // cannot create an unbounded number of helper threads in this owner.
+            let mut releasing = workers.iter().any(|entry| entry.releasing_tail);
+            let mut release_spawn_failed = false;
             let mut index = 0;
             while index < workers.len() {
-                if workers[index].worker.is_finished() { completed.push(workers.swap_remove(index)); }
-                else { index += 1; }
+                let entry = &mut workers[index];
+                if !entry.worker.is_finished() {
+                    index += 1;
+                } else if entry.activity.tail.is_some() {
+                    if !releasing && !release_spawn_failed {
+                        match entry.start_tail_release() {
+                            Ok(()) => releasing = true,
+                            Err(_) => release_spawn_failed = true,
+                        }
+                    }
+                    index += 1;
+                } else {
+                    releasing &= !entry.releasing_tail;
+                    completed.push(workers.swap_remove(index));
+                }
             }
-            (completed, workers.is_empty())
+            (completed, workers.is_empty(), release_spawn_failed)
         };
-        for OwnedSourceWorker { worker, activity } in completed {
-            if worker.join().is_err() {
-                crate::interconnect_debug::record("interconnect.source_worker", Some("interconnect.background_worker_failed"), 0, None, None);
-            }
-            // The actual thread, PG lease and all result processing have ended.
+        for OwnedSourceWorker { worker, activity, .. } in completed {
+            join_source_worker(worker);
+            // Tail-bearing entries reach this point only after the original
+            // thread was joined and its release thread itself has finished.
             drop(activity);
+        }
+        if release_spawn_failed {
+            crate::interconnect_debug::record("interconnect.source_worker.release_pending", Some("interconnect.background_worker_failed"), 0, None, None);
         }
         Ok(drained)
     }
@@ -452,6 +525,89 @@ mod tests {
         release.send(()).unwrap();
         state.shutdown().unwrap();
         assert!(state.owned_source_workers.lock().unwrap().is_empty());
+        assert_eq!(*state.owned_source_activity.0.lock().unwrap(), 0);
+    }
+
+    #[test]
+    fn terminal_shutdown_deadline_retains_blocked_registered_source_tail() {
+        struct BlockingTail {
+            entered: std::sync::mpsc::Sender<()>,
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+        impl Drop for BlockingTail {
+            fn drop(&mut self) {
+                let _ = self.entered.send(());
+                let _ = self.release.get_mut().unwrap().recv_timeout(Duration::from_secs(4));
+            }
+        }
+
+        let state = Arc::new(DesktopInterconnectState::default());
+        let another = DesktopInterconnectState::default();
+        let (entered, tail_running) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let activity = state.try_register_transfer_maintenance().unwrap().unwrap().hold_tail(BlockingTail {
+            entered, release: Mutex::new(blocked),
+        });
+        state.try_spawn_transfer_maintenance(activity, || {}).unwrap();
+        let ready = Instant::now() + Duration::from_secs(2);
+        while !state.owned_source_workers.lock().unwrap()[0].worker.is_finished() {
+            assert!(Instant::now() < ready, "the source operation must finish before shutdown");
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        let (done, result) = std::sync::mpsc::channel();
+        let terminal = Arc::clone(&state);
+        let caller = thread::spawn(move || {
+            let _ = done.send(terminal.shutdown_before(Instant::now() + Duration::from_millis(40)));
+        });
+        tail_running.recv_timeout(Duration::from_secs(2)).unwrap();
+        let before_release = result.recv_timeout(Duration::from_secs(1));
+        let original_count = *state.owned_source_activity.0.lock().unwrap();
+        let original_slot = state.transfer_maintenance_active.load(Ordering::Acquire);
+        let original_handle_retained = !state.owned_source_workers.lock().unwrap().is_empty();
+        let drain_while_blocked = state.drain_owned_source_work(Duration::from_millis(20));
+        let another_activity = another.try_register_transfer_maintenance().unwrap().unwrap();
+        release.send(()).unwrap();
+        caller.join().unwrap();
+        state.shutdown().unwrap();
+
+        assert_eq!(before_release, Ok(Err("interconnect.background_shutdown_pending")));
+        assert_eq!(drain_while_blocked, Err("interconnect.background_shutdown_pending"));
+        assert_eq!(original_count, 1);
+        assert!(original_slot && original_handle_retained);
+        assert!(!state.transfer_maintenance_active.load(Ordering::Acquire));
+        assert!(state.owned_source_workers.lock().unwrap().is_empty());
+        assert_eq!(*state.owned_source_activity.0.lock().unwrap(), 0);
+        assert_eq!(state.register_owned_source_work().err(), Some("interconnect.runtime_stopped"));
+        assert!(another_activity.belongs_to(&another));
+        assert!(!another.keepalive_stopped.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn source_tail_release_spawn_failure_retains_original_join_and_lease() {
+        struct ReleaseSignal(Arc<AtomicBool>);
+        impl Drop for ReleaseSignal {
+            fn drop(&mut self) { self.0.store(true, Ordering::Release); }
+        }
+        fn fail(_: &'static str, _: Box<dyn FnOnce() + Send>) -> std::io::Result<JoinHandle<()>> {
+            Err(std::io::Error::other("synthetic release thread creation refusal"))
+        }
+
+        let state = DesktopInterconnectState::default();
+        let released = Arc::new(AtomicBool::new(false));
+        let activity = state.register_owned_source_work().unwrap().hold_tail(ReleaseSignal(Arc::clone(&released)));
+        state.spawn_owned_source_worker(activity, || {}).unwrap();
+        let mut workers = state.owned_source_workers.lock().unwrap();
+        let entry = &mut workers[0];
+        let original = entry.worker.thread().id();
+        assert!(entry.start_tail_release_with(fail).is_err());
+        assert_eq!(entry.worker.thread().id(), original);
+        assert!(entry.activity.tail.is_some() && !entry.releasing_tail);
+        assert!(!released.load(Ordering::Acquire));
+        drop(workers);
+        assert_eq!(*state.owned_source_activity.0.lock().unwrap(), 1);
+        state.shutdown().unwrap();
+        assert!(released.load(Ordering::Acquire));
         assert_eq!(*state.owned_source_activity.0.lock().unwrap(), 0);
     }
 

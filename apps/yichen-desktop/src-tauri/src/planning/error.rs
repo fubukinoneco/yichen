@@ -60,6 +60,7 @@ pub(super) fn domain(trace_id: &str, failure: PlanningError) -> ErrorEnvelope {
         | PlanningErrorKind::ItemNotArchived
         | PlanningErrorKind::ReferenceArchived
         | PlanningErrorKind::StateConflict
+        | PlanningErrorKind::RecurrenceWindowIncomplete
         | PlanningErrorKind::CursorExpired => {
             (ErrorCategory::Conflict, Retryability::AfterCondition)
         }

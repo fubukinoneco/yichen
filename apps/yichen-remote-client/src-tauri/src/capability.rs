@@ -54,7 +54,7 @@ impl RemoteClient {
 
     fn record_capability<T>(&self, scope: &Scope, module: &Module, started: std::time::Instant,
         result: &Result<T, ClientError>) {
-        if let Err(error) = result && !is_verified_mutation_conflict(error) { self.record_failure(scope, error.code()); }
+        if let Err(error) = result && !is_verified_mutation_conflict(error) { self.record_failure(scope, error); }
         self.core.diagnostics.record(module.stage(), result.as_ref().map(|_| ()).map_err(|error| error.code()),
             started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
     }

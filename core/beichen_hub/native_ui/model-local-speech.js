@@ -29,7 +29,7 @@ function createLocalSpeechEditors(modelState, renderRoleChannelList) {
         <div class="settings-field-grid"><label class="settings-field"><span>音色编号（0–173）</span><input id="vitsVoiceNumber" type="number" min="0" max="173" step="1"></label>
         <div class="settings-actions"><button id="vitsVoiceLocate" class="secondary" type="button">定位编号</button><button id="vitsVoiceRetry" class="secondary" type="button">重新加载</button></div></div>
         <div id="vitsVoiceState" class="status" role="status"></div><div id="vitsVoiceList" class="settings-field-grid"></div><div id="vitsVoicePager"></div>
-      </details><div class="settings-actions"><button id="vitsSave" type="button">保存并热重载</button><span id="vitsState" class="status" role="status"></span></div></div>`;
+      </details><div class="settings-actions"><button id="vitsSave" type="button">保存并重新加载配置（热重载）</button><span id="vitsState" class="status" role="status"></span></div></div>`;
     bindModelConnectionTests(box, channel);
     const selector = byId("vitsVoiceSelector");
     const voicePage = { page: 1, pageSize: DEFAULT_PAGE_SIZE };
@@ -234,7 +234,7 @@ function createLocalSpeechEditors(modelState, renderRoleChannelList) {
     showModeAvailability();
     const prepareMessages = {
       "model.dependency_check_required": "请先检查 SoVITS 依赖。",
-      "model.inference_runtime_missing": "推理环境未安装或不可用。请在易辰设置的“依赖”页补全，重启后复查。",
+      "model.inference_runtime_missing": "推理环境未安装或当前无法使用。请在易辰设置的“运行环境（依赖）”页安装缺少的组件，重启后复查。",
       "model.import_path_invalid": "受管运行时或准备路径异常，未改用其他解释器。",
       "model.local_desktop_required": "请在本机易辰桌面设置中选择并导入双权重。",
       "model.import_file_invalid": "请选择符合格式和大小限制的完整文件。",
@@ -251,7 +251,7 @@ function createLocalSpeechEditors(modelState, renderRoleChannelList) {
       "model.native_pair_incompatible": "两权重不是当前支持的 v2ProPlus 配对，未安装音色。",
       "model.weights_required": "请选择 GPT .ckpt 与 SoVITS .pth 两个文件。",
       "model.reference_text_required": "请为参考音频填写逐字对应的文本。",
-      "model.selection_unavailable": "权重已安装，但目标渠道不可用；未确认选中，请刷新模型设置。",
+      "model.selection_unavailable": "权重已安装，但目标服务连接当前无法使用，尚不能确认是否选中。请刷新模型设置。",
       "model.selection_readback_failed": "权重已安装，但选中回读未确认；请刷新模型设置。",
       "model.import_space_insufficient": "本机可用空间不足；没有安装或替换声库。",
       "model.prepare_recovery_required": "上次导入被中断，需要先恢复本机导入任务；未擦除旧文件或启动新任务。",
@@ -609,7 +609,7 @@ function createLocalSpeechEditors(modelState, renderRoleChannelList) {
       const missing = dependencyCheck?.missing.map(item => Object.hasOwn(names, item) ? names[item] : item).join("、");
       const remedy = dependencyCheck?.code === "runtime_program_invalid"
         ? "请用对应版本的安装程序修复随包文件；设置页的补全操作只处理推理环境。"
-        : "请在易辰设置的“依赖”页补全，完成后重启易辰并手动复查。";
+        : "请在易辰设置的“运行环境（依赖）”页安装缺少的组件，完成后重启易辰并手动复查。";
       issue.textContent = [dependencyError, !dependencyChecking && missing ? `缺少或不可用：${missing}。${remedy}` : ""].filter(Boolean).join(" ");
       issue.hidden = !issue.textContent;
       byId("sovitsTestControls").disabled = !dependenciesReady();
@@ -666,7 +666,7 @@ function createLocalSpeechEditors(modelState, renderRoleChannelList) {
         const fresh = await api("/api/llm/channels");
         if (!currentEditor()) return;
         const found = fresh.channels.find(c => c.channel_id === channel.channel_id);
-        if (!found) throw new Error("渠道已不存在");
+        if (!found) throw new Error("该服务连接已不存在");
         applyCatalog(fresh, observedDependencyGeneration);
         updateCatalog(found);
         if (preparePanel.open) await refreshPrepare();

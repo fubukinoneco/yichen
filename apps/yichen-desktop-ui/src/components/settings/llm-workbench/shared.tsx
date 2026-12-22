@@ -5,7 +5,7 @@ import { SettingsDiagnostic } from "../settings-diagnostic.js";
 
 export const permissionModeLabels = {
   full: "完全允许操作",
-  auto_review: "帮我审批",
+  auto_review: "按风险辅助审批",
   user_approval: "由我审批",
   custom: "自定义",
 } as const satisfies Readonly<Record<PermissionMode, string>>;
@@ -21,19 +21,19 @@ export const ROLE_DEFINITIONS = [
   },
   {
     key: "vision",
-    label: "视觉模型",
+    label: "图像理解模型",
     operation: "chat",
-    hint: "需要视觉输入能力",
+    hint: "需要读取图片的任务",
   },
   {
     key: "embedding",
-    label: "Embedding 模型",
+    label: "向量模型（Embedding）",
     operation: "embedding",
     hint: "向量化与检索",
   },
   {
     key: "rerank",
-    label: "Rerank 模型",
+    label: "重排模型（Rerank）",
     operation: "rerank",
     hint: "检索结果重排",
   },

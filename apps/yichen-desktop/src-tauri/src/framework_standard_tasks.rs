@@ -10,7 +10,7 @@ use yichen_contracts::{
 use yichen_jobs::{
     JobQueueError, JobQueueErrorKind, LocalTaskOwnerScope, PostgresJobQueue,
     StandardTaskOwnerAdapter, StandardTaskProviderError, StandardTaskProviderPage,
-    StandardTaskProviderRegistration,
+    StandardTaskProviderRegistration, can_resume_interrupted_pause,
 };
 
 use crate::auth::DesktopIdentityState;
@@ -164,6 +164,13 @@ impl StandardTaskOwnerAdapter for FrameworkTaskOwnerAdapter {
         let result = self.with_queue(scope, |queue, person_id| {
             let now = crate::ipc::unix_time_ms()
                 .map_err(|_| StandardTaskProviderError::OwnerUnavailable)?;
+            if request.action == StandardTaskAction::Cancel {
+                crate::xingshi_formal::require_formal_cancel_evidence(&self.app, queue, job_id, revision)
+                    .map_err(|code| match code {
+                        "xingshi.formal.model_cancellation_unconfirmed" => StandardTaskProviderError::ActionUnavailable,
+                        _ => StandardTaskProviderError::OwnerUnavailable,
+                    })?;
+            }
             let job = match request.action {
                 StandardTaskAction::Pause => queue.request_pause(job_id, revision, now),
                 StandardTaskAction::Resume => queue.resume(job_id, revision, now),
@@ -244,6 +251,9 @@ fn projection(
         JobState::Queued | JobState::PauseRequested => vec![StandardTaskAction::Cancel],
         JobState::Running => vec![StandardTaskAction::Pause, StandardTaskAction::Cancel],
         JobState::Paused => vec![StandardTaskAction::Resume, StandardTaskAction::Cancel],
+        JobState::Interrupted if can_resume_interrupted_pause(&job) => {
+            vec![StandardTaskAction::Resume]
+        }
         _ => Vec::new(),
     };
     let terminal = matches!(
@@ -380,7 +390,7 @@ mod tests {
             ),
             (JobState::PauseRequested, vec![StandardTaskAction::Cancel]),
             (JobState::CancelRequested, vec![]),
-            (JobState::Interrupted, vec![]),
+            (JobState::Interrupted, vec![StandardTaskAction::Resume]),
             (JobState::Succeeded, vec![]),
             (JobState::Failed, vec![]),
             (JobState::Cancelled, vec![]),
@@ -410,6 +420,25 @@ mod tests {
                 None
             );
             assert!(task.receipt.is_none() && task.owner_locator.is_none());
+        }
+    }
+
+    #[test]
+    fn interrupted_control_only_exposes_resume_for_a_replayable_pause() {
+        let scope = LocalTaskOwnerScope {
+            principal_id: "native-owner".to_owned(),
+            workspace_id: "personal-source".to_owned(),
+        };
+        let mut cancellation = original(JobState::Interrupted);
+        cancellation.cancellation = original(JobState::CancelRequested).cancellation;
+        let mut nonreplayable = original(JobState::Interrupted);
+        nonreplayable.steps[0].replay_policy = JobStepReplayPolicy::NonReplayable;
+        let mut exhausted = original(JobState::Interrupted);
+        exhausted.steps[0].max_attempts = exhausted.steps[0].attempt;
+        for held in [cancellation, nonreplayable, exhausted] {
+            let task = projection(&scope, held.clone()).expect("interrupted job is observable");
+            assert!(task.available_actions.is_empty());
+            assert_eq!(task.owner_detail, Some(StandardTaskOwnerDetail::Framework { job: held }));
         }
     }
 

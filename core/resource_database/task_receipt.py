@@ -29,6 +29,8 @@ def refused_submission(code):
         "resource_manager.database_slice_request_invalid",
         "resource_manager.database_slice_tool_route_unavailable",
         "resource_manager.database_slice_tool_prepare_unavailable",
+        "resource_manager.database_slice_runtime_changed",
+        "resource_manager.database_slice_capacity",
         "resource.database_index.ocr_port_unavailable",
         "resource.database_index.ocr_route_changed",
     }
@@ -64,13 +66,18 @@ class ModuleTaskReceipts:
 
     def submit(self, row, path, request, worksheet):
         try:
-            response = self._invoke(request, external_task_ref=row["external_task_ref"], worksheet=worksheet)
+            response = self._invoke(request, external_task_ref=row["external_task_ref"],
+                                    runtime_instance_ref=row["runtime_instance_ref"], worksheet=worksheet)
         except (RuntimeError, ValueError) as error:
             code = error_code(error, self._prefix + "submit_unconfirmed")
             refused = refused_submission(code) and not getattr(error, "outcome_unknown", False)
             self.save(path, row, phase="refused" if refused else "submit_unconfirmed", error_code=code)
             if refused:
-                raise self._error(code, "任务未被接纳。") from error
+                detail = {
+                    "resource_manager.database_slice_runtime_changed": "提交前工作台已切换，未发送任务。请重新发起。",
+                    "resource_manager.database_slice_capacity": "未确认的原任务已满，请先复核原任务。未发送新任务。",
+                }.get(code, "任务未被接纳。")
+                raise self._error(code, detail) from error
             return
         if (not isinstance(response, dict) or response.get("caller_idempotency_key") != row["external_task_ref"]
                 or response.get("task_port_ref") != PORT):

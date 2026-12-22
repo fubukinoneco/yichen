@@ -479,9 +479,10 @@
 .auth-ui-v2{color:#000;background:#e5eae7;background-image:none;font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif}
 .auth-ui-v2 .bootstrap-header{height:44px;border-bottom:1px solid #c7d1cd;background:#f8faf9;color:#000}
 .auth-ui-v2 .identity-panel{background:#fff;border:1px solid #bdc9c3;border-radius:7px;box-shadow:0 6px 20px #253b3212;color:#000;backdrop-filter:none}
-.auth-ui-v2 :is(button,input,select){font-size:14px;color:#000;border-radius:4px}
+.auth-ui-v2 :is(button,input,select){font-size:var(--ui-body-size);border-radius:var(--radius-control)}
+.auth-ui-v2 :is(input,select){color:var(--color-text-strong)}
+.auth-ui-v2 .auth-tabs button{border-radius:0}
 .auth-ui-v2 input,.auth-ui-v2 select{background:#fff;border-color:#b6c3bc}
-.auth-ui-v2 .auth-tabs button[aria-pressed=true],.auth-ui-v2 .registration-tabs button[aria-pressed=true]{background:#dceae3;color:#000;border-color:#8ca99a}
 .auth-ui-v2 .auth-runtime-status{background:#f8faf9;color:#000;border-top:1px solid #c7d1cd}
 .auth-ui-v2 .identity-panel{border:1px solid #000}
 .auth-ui-v2 :is(.bootstrap-header,.auth-runtime-status){border-color:#000}
@@ -533,7 +534,6 @@
 .ui-next.desktop-ui-v2 .mm-app .mm-module-rail{background:var(--mm-rail)}
 .ui-next.desktop-ui-v2 .mm-app :is(.mm-icon-button,.mm-mode-controls>button,.mm-rail-link):hover{background:var(--color-surface-control-hover)}
 .auth-ui-v2 :is(.bootstrap-header,.auth-runtime-status){background:#f3f4f6}
-.auth-ui-v2 .auth-tabs button[aria-pressed=true],.auth-ui-v2 .registration-tabs button[aria-pressed=true]{background:#d5dadd;color:#000;border-color:#000}
 
 /* extensions.css */
 .native-extensions-sidebar > .sidebar-heading {

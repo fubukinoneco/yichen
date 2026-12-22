@@ -10,13 +10,15 @@ import { createBuildOptions } from "../../../tools/frontend/config.mjs";
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const output = resolve(
   root,
-  ".validation/office-toolbar-20261027-a01/verified",
+  process.env.YICHEN_ARTIFACT_OUTPUT ?? ".validation/office-toolbar-20261027-a01/verified",
 );
+const evidenceOutput = process.env.YICHEN_ARTIFACT_EVIDENCE ?? output;
 
 test("two workbook ribbons keep sheet controls and independent cell text, format and history across focus changes", {
   timeout: 90_000,
 }, async () => {
   await mkdir(output, { recursive: true });
+  await mkdir(evidenceOutput, { recursive: true });
   const options = await createBuildOptions(output, {
     production: true,
     entryPointNames: [],
@@ -36,7 +38,7 @@ test("two workbook ribbons keep sheet controls and independent cell text, format
     ),
   ).app.security.csp;
   const html =
-    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;font:14px system-ui;background:#edf3f1}body>main{display:grid;gap:12px;padding:12px;min-width:0}body>main>section{height:420px;min-width:0;overflow:hidden;background:white}</style><main><section id="first"></section><section id="second"></section></main><script type="module" src="/assets/harness.js"></script>';
+    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;font:14px system-ui;background:#edf3f1}body>main{display:grid;gap:12px;padding:12px;min-width:0}body>main>section{height:420px;min-width:0;overflow:hidden;background:white}</style><main><section id="first"></section><section id="second"></section><div id="reader"></div></main><script type="module" src="/assets/harness.js"></script>';
   const server = createServer(async (request, response) => {
     response.setHeader("content-security-policy", csp);
     const pathname = new URL(request.url || "/", "http://localhost").pathname;
@@ -248,6 +250,53 @@ test("two workbook ribbons keep sheet controls and independent cell text, format
       path: resolve(output, "narrow.png"),
       fullPage: true,
     });
+    await page.setViewportSize({ width: 1280, height: 920 });
+    const beforePaste = await snapshot("first");
+    await assert.rejects(page.evaluate(() => window.workbookToolbar.paste("first", "A4", '=INDIRECT("A2")')), /INDIRECT/u);
+    const errorBar = page.locator("#first .office-workbook__error:visible");
+    await errorBar.waitFor();
+    assert.match(await errorBar.innerText(), /INDIRECT/u);
+    const afterPaste = await snapshot("first");
+    assert.equal(afterPaste.generation, beforePaste.generation);
+    assert.deepEqual(afterPaste.document, beforePaste.document);
+    assert.equal(await page.evaluate(() => window.workbookToolbar.begin("first", "A4")), true);
+    await page.keyboard.insertText('=INDIRECT("A2")');
+    const activeError = await page.evaluate(async () => {
+      try { await window.workbookToolbar.snapshot("first"); return null; }
+      catch (error) { return error.message; }
+    });
+    assert.match(activeError ?? "", /INDIRECT/u);
+    await page.keyboard.press("Escape");
+    assert.deepEqual((await snapshot("first")).document, beforePaste.document);
+    assert.equal(await page.evaluate(() => window.workbookToolbar.begin("first", "A4")), true);
+    await page.keyboard.insertText("=SUM(1,2");
+    const accepted = await page.evaluate(() => window.workbookToolbar.snapshot("first", 3));
+    assert.equal(accepted.cell.f, "=SUM(1,2)");
+    evidence.workbookRecovery = { ignoredPasteGeneration: afterPaste.generation, activeError, acceptedFormula: accepted.cell.f };
+
+    await page.evaluate(() => window.readerReview.mount());
+    const reader = page.locator("#reader");
+    await reader.getByRole("button", { name: "重新读取文件" }).click();
+    await reader.getByText("Fixture page 1").waitFor({ state: "attached" });
+    await reader.getByRole("button", { name: "下一页或章节" }).click();
+    const retryPage = reader.getByRole("button", { name: "重试当前页" });
+    await retryPage.waitFor();
+    assert.equal(await reader.getByRole("button", { name: "上一页或章节" }).isEnabled(), true);
+    assert.equal(await reader.getByRole("button", { name: "下一页或章节" }).isEnabled(), true);
+    assert.equal(await reader.getByRole("combobox", { name: "文档目录" }).inputValue(), "1");
+    await retryPage.click();
+    await page.waitForFunction(() => window.readerReview.state().failedPageAttempts === 2);
+    await reader.getByRole("spinbutton", { name: "当前页或章节" }).fill("3");
+    await reader.getByText("Fixture page 3").waitFor({ state: "attached" });
+    await page.evaluate(() => window.readerReview.release());
+    await page.waitForFunction(() => window.readerReview.state().abortedRetry);
+    assert.equal(await reader.getByText("Fixture page 2").count(), 0);
+    const pixel = await reader.locator("canvas:not([hidden])").evaluate(canvas => [...canvas.getContext("2d").getImageData(0, 0, 1, 1).data]);
+    assert.deepEqual(pixel, [0, 128, 0, 255]);
+    await reader.getByRole("combobox", { name: "文档目录" }).selectOption("1");
+    await reader.getByText("Fixture page 2").waitFor({ state: "attached" });
+    evidence.readerRecovery = await page.evaluate(() => window.readerReview.state());
+    assert.deepEqual(evidence.readerRecovery, { opens: 2, failedPageAttempts: 3, abortedRetry: true });
     assert.deepEqual(evidence.errors, []);
     assert.deepEqual(evidence.consoleErrors, []);
     assert.deepEqual(evidence.remote, []);
@@ -255,7 +304,7 @@ test("two workbook ribbons keep sheet controls and independent cell text, format
     evidence.passed = true;
   } finally {
     await writeFile(
-      resolve(output, "evidence.json"),
+      resolve(evidenceOutput, "evidence.json"),
       JSON.stringify(evidence, null, 2),
     );
     await browser?.close();

@@ -200,7 +200,7 @@ mod xingshi_task_boundary;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use annotation_store::DesktopAnnotationStoreState;
 use auth::{DesktopIdentityState, read_and_remove_dev_passphrase_file};
@@ -1024,46 +1024,57 @@ fn system_file_picker_register(
 #[tauri::command]
 async fn system_file_picker_save_file(
     app: AppHandle,
-    identity: State<'_, DesktopIdentityState>,
-    components: State<'_, DesktopComponentState>,
-    file_picker: State<'_, DesktopFilePickerState>,
+    window: tauri::Window,
     request: CommandEnvelope<SystemSaveFileCommandRequest>,
 ) -> Result<CommandResponseEnvelope<SystemSaveFileResult>, &'static str> {
-    let person_id = identity.authenticated_person_id()?;
+    #[cfg(windows)]
+    let scope = app.state::<DesktopIdentityState>().try_authenticated_interconnect_scope()?;
+    tauri::async_runtime::spawn_blocking(move || system_file_picker_save_file_blocking(
+        &app, &window, request,
+        #[cfg(windows)]
+        scope,
+    )).await.map_err(|_| "file_picker.effect_uncertain")?
+}
+
+fn system_file_picker_save_file_blocking(
+    app: &AppHandle,
+    window: &tauri::Window,
+    request: CommandEnvelope<SystemSaveFileCommandRequest>,
+    #[cfg(windows)] scope: Option<auth::AuthenticatedInterconnectScope>,
+) -> Result<CommandResponseEnvelope<SystemSaveFileResult>, &'static str> {
+    let identity = app.state::<DesktopIdentityState>();
+    let components = app.state::<DesktopComponentState>();
+    let file_picker = app.state::<DesktopFilePickerState>();
     let component_scope = request.payload.component_scope.clone();
-    let operation = || {
-        file_picker.handle_save_file(request, person_id.as_deref(), |payload| {
-            let extension = payload.format.as_str();
-            let target = app
-                .dialog()
-                .file()
-                .set_title("Save As")
-                .set_file_name(file_picker::suggested_save_name(payload))
-                .add_filter(extension.to_ascii_uppercase(), &[extension])
-                .blocking_save_file();
-            target
-                .map(|value| {
-                    value
-                        .into_path()
-                        .map_err(|_| SystemSaveFileFailure::TargetInvalid)
-                })
-                .transpose()
-        })
+    let select = |payload: &yichen_contracts::SystemSaveFileRequest| {
+        let extension = payload.format.as_str();
+        app.dialog().file().set_parent(window).set_title("Save As")
+            .set_file_name(file_picker::suggested_save_name(payload))
+            .add_filter(extension.to_ascii_uppercase(), &[extension])
+            .blocking_save_file().map(|value| value.into_path().map_err(|_| SystemSaveFileFailure::TargetInvalid))
+            .transpose()
     };
-    let Some(component_scope) = component_scope else {
-        return operation();
-    };
-    let person_id = person_id
-        .as_deref()
-        .ok_or("identity.authentication_required")?;
-    components.with_authorized_standard_tool_scope(
-        &component_scope.component_id,
-        &component_scope.instance_id,
-        person_id,
-        "yichen.system_file_picker",
-        &["file_picker.save_destination"],
-        operation,
-    )
+    #[cfg(windows)]
+    {
+        use file_picker::NativeLocalSaveAuthority;
+        if component_scope.is_some() && scope.is_none() { return Err("identity.authentication_required"); }
+        let authority = scope.as_ref().map(|scope| match component_scope.as_ref() {
+            Some(component) => NativeLocalSaveAuthority::component(&identity, scope, &components, component),
+            None => NativeLocalSaveAuthority::personal(&identity, scope),
+        });
+        file_picker.handle_native_save_file(request, window, authority, select)
+    }
+    #[cfg(not(windows))]
+    {
+        let person_id = identity.authenticated_person_id()?;
+        let operation = || file_picker.handle_save_file(request, person_id.as_deref(), select);
+        let Some(component_scope) = component_scope else { return operation(); };
+        components.with_authorized_standard_tool_scope(
+            &component_scope.component_id, &component_scope.instance_id,
+            person_id.as_deref().ok_or("identity.authentication_required")?,
+            "yichen.system_file_picker", &["file_picker.save_destination"], operation,
+        )
+    }
 }
 
 #[tauri::command]
@@ -2330,7 +2341,7 @@ async fn job_control(
         };
         let trace_id = request.trace.trace_id.clone();
         let started = std::time::Instant::now();
-        let result = jobs::handle_control(&postgres, request, person_id.as_deref());
+        let result = jobs::handle_control(&app, &postgres, request, person_id.as_deref());
         let error_code = match &result {
             Ok(response) => match &response.outcome {
                 yichen_contracts::CommandOutcome::Succeeded { .. } => None,
@@ -3607,21 +3618,35 @@ fn runtime_mode_change(
                 }
             }
             let interconnect = app.state::<DesktopInterconnectState>();
+            let revision = data.status.revision;
+            let mode_is_current = || {
+                if mode.listener_hosting_revision()?.0 != revision {
+                    return Err(interconnect_runtime::LISTENER_START_SUPERSEDED);
+                }
+                Ok(())
+            };
             if !data.status.capability_policy.personal_device_service {
-                interconnect.stop_personal_listener()?;
+                match interconnect.stop_personal_listener_checked(&mode_is_current) {
+                    Ok(()) | Err(interconnect_runtime::LISTENER_START_SUPERSEDED) => {}
+                    Err(error) => return Err(error),
+                }
             }
             if !data.status.capability_policy.circle_service {
-                interconnect.stop_server_listener()?;
+                match interconnect.stop_server_listener_checked(&mode_is_current) {
+                    Ok(()) | Err(interconnect_runtime::LISTENER_START_SUPERSEDED) => {}
+                    Err(error) => return Err(error),
+                }
             }
-            if data.status.capability_policy.personal_device_service {
+            if (data.status.capability_policy.personal_device_service
+                || data.status.capability_policy.circle_service)
+                && let Some(identity) = identity.authenticated_interconnect_scope()?
+            {
                 let restore_app = app.clone();
+                let scope = ListenerRestoreScope { identity, mode_revision: revision, startup_generation: None };
                 std::thread::spawn(move || {
-                    let _ = restore_personal_listener_for_current_identity(&restore_app);
+                    let _ = restore_personal_listener(&restore_app, &scope);
+                    let _ = restore_desired_server_listener_with_scope(&restore_app, &scope);
                 });
-            }
-            if data.status.capability_policy.circle_service {
-                let restore_app = app.clone();
-                std::thread::spawn(move || restore_desired_server_listener(&restore_app));
             }
         }
         Ok(response)
@@ -5420,7 +5445,7 @@ fn beichen_conversation_file_prepare(
     )
 }
 #[tauri::command]
-fn beichen_conversation_file_download(
+async fn beichen_conversation_file_download(
     app: AppHandle,
     caller: tauri::Webview,
     request: CommandEnvelope<interconnect_runtime::conversation_files_native::DesktopConversationFileDownloadRequest>,
@@ -5428,16 +5453,27 @@ fn beichen_conversation_file_download(
     CommandResponseEnvelope<yichen_contracts::NativeConversationFileDownloadResultV1>,
     &'static str,
 > {
-    authenticated_native_projection(
-        &app,
-        request,
-        interconnect_runtime::conversation_files_native::DOWNLOAD_COMMAND,
-        |scope, payload| {
-            interconnect_runtime::conversation_files_native::download_from_desktop(
-                &app, scope, payload, ipc_caller::is_main_renderer(&caller),
-            )
-        },
-    )
+    request.validate().map_err(|_| "desktop.invalid_command_envelope")?;
+    if request.command != interconnect_runtime::conversation_files_native::DOWNLOAD_COMMAND {
+        return Err("desktop.invalid_command_name");
+    }
+    let scope = app.state::<DesktopIdentityState>().try_authenticated_interconnect_scope()?
+        .ok_or("identity.authentication_required")?;
+    let main_renderer = ipc_caller::is_main_renderer(&caller);
+    let window = caller.window();
+    let trace = request.trace.child(ipc::random_hex(8)?).map_err(|_| "desktop.trace_unavailable")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let identity = app.state::<DesktopIdentityState>();
+        identity.check_interconnect_scope(&scope)?;
+        let result = interconnect_runtime::conversation_files_native::download_from_desktop(
+            &app, &window, &scope, request.payload, main_renderer, &request.command_id,
+        )?;
+        let saved = result.status == yichen_contracts::ConversationFileDownloadStatusV1::Saved;
+        identity.check_interconnect_scope(&scope)
+            .map_err(|code| if saved { "file_picker.effect_uncertain" } else { code })?;
+        CommandResponseEnvelope::succeeded(trace, request.command_id, result).map_err(|_|
+            if saved { "file_picker.effect_uncertain" } else { "desktop.response_envelope_unavailable" })
+    }).await.map_err(|_| "file_picker.effect_uncertain")?
 }
 
 #[tauri::command]
@@ -5921,13 +5957,30 @@ fn beichen_vision_control_cache_capture(
 }
 
 #[tauri::command]
-fn beichen_conversation_attachment_save_as(
+async fn beichen_conversation_attachment_save_as(
     app: AppHandle,
-    identity: State<'_, DesktopIdentityState>,
-    beichen: State<'_, DesktopBeichenState>,
-    attachments: State<'_, ConversationAttachmentStore>,
+    window: tauri::Window,
     request: CommandEnvelope<BeichenConversationAttachmentSaveAsRequest>,
 ) -> Result<CommandResponseEnvelope<BeichenConversationAttachmentSaveAsResult>, &'static str> {
+    #[cfg(windows)]
+    let scope = app.state::<DesktopIdentityState>().try_authenticated_interconnect_scope()?
+        .ok_or("identity.authentication_required")?;
+    tauri::async_runtime::spawn_blocking(move || beichen_attachment_save_blocking(
+        &app, &window, request,
+        #[cfg(windows)]
+        scope,
+    )).await.map_err(|_| "file_picker.effect_uncertain")?
+}
+
+fn beichen_attachment_save_blocking(
+    app: &AppHandle,
+    window: &tauri::Window,
+    request: CommandEnvelope<BeichenConversationAttachmentSaveAsRequest>,
+    #[cfg(windows)] scope: auth::AuthenticatedInterconnectScope,
+) -> Result<CommandResponseEnvelope<BeichenConversationAttachmentSaveAsResult>, &'static str> {
+    let identity = app.state::<DesktopIdentityState>();
+    let beichen = app.state::<DesktopBeichenState>();
+    let attachments = app.state::<ConversationAttachmentStore>();
     request
         .validate()
         .map_err(|_| "desktop.invalid_command_envelope")?;
@@ -5938,6 +5991,11 @@ fn beichen_conversation_attachment_save_as(
         .payload
         .validate()
         .map_err(|_| "beichen.attachment_request_invalid")?;
+    #[cfg(windows)]
+    identity.check_interconnect_scope(&scope)?;
+    #[cfg(windows)]
+    let person_id = scope.native.owner_person_id.clone();
+    #[cfg(not(windows))]
     let person_id = identity
         .authenticated_person_id()?
         .ok_or("identity.authentication_required")?;
@@ -5952,16 +6010,22 @@ fn beichen_conversation_attachment_save_as(
             .attachment(&person_id, &request.payload.attachment_id, now_unix_ms)
             .map_err(map_conversation_transfer_error)?
     };
+    #[cfg(windows)]
+    let picker = app.state::<DesktopFilePickerState>();
+    #[cfg(windows)]
+    let dialog_permit = picker.begin_native_save_dialog()?;
+    #[cfg(windows)]
+    identity.check_interconnect_scope(&scope)?;
     let target = app
         .dialog()
         .file()
-        .set_title("保存北辰传送的文件")
+        .set_parent(window)
+        .set_title("保存北辰中枢（AI）发来的文件")
         .set_file_name(&attachment.display_name)
         .blocking_save_file();
-    let Some(target) = target else {
-        return CommandResponseEnvelope::succeeded(
-            response_trace,
-            request.command_id,
+    let cancelled = || CommandResponseEnvelope::succeeded(
+            response_trace.clone(),
+            request.command_id.clone(),
             BeichenConversationAttachmentSaveAsResult {
                 status: BeichenConversationAttachmentSaveAsStatus::Cancelled,
                 transfer_id: None,
@@ -5970,10 +6034,29 @@ fn beichen_conversation_attachment_save_as(
             },
         )
         .map_err(|_| "desktop.response_envelope_unavailable");
-    };
+    let Some(target) = target else { return cancelled(); };
     let target_path = target
         .into_path()
         .map_err(|_| "beichen.attachment_target_invalid")?;
+    #[cfg(windows)]
+    let result = {
+        let mut authority = file_picker::NativeLocalSaveAuthority::beichen(&identity, &scope, &beichen);
+        let selected = yichen_files::local_save::LocalSaveTarget::from_native_file_dialog(target_path)
+            .map_err(|_| "beichen.attachment_target_invalid")?;
+        let Some(selected) = file_picker::NativeLocalSaveSelection::confirm(selected, window, &authority)? else {
+            return cancelled();
+        };
+        drop(dialog_permit);
+        let result = attachments.save_qualified_as(
+            &person_id, &request.payload.attachment_id, selected.target, selected.owner.as_ref(),
+            &format!("beichen-save/{}", request.command_id), ipc::unix_time_ms()?, &mut authority,
+        ).map_err(|error| {
+            if error.effect_uncertain() { "file_picker.effect_uncertain" } else { map_conversation_transfer_error(error) }
+        })?;
+        authority.check().map_err(|_| "file_picker.effect_uncertain")?;
+        result
+    };
+    #[cfg(not(windows))]
     let result = {
         let _profile = beichen.try_normal_profile_read(&person_id)?;
         attachments
@@ -9767,12 +9850,17 @@ fn schedule_authenticated_runtime_warmup_for_person(app: &AppHandle, person_id: 
 
     let runtime_app = app.clone();
     let runtime_person_id = person_id.clone();
+    let listener_scope = app.state::<DesktopModeState>().listener_hosting_revision().ok()
+        .map(|(revision, _, _)| ListenerRestoreScope {
+            identity: runtime_scope.clone(), mode_revision: revision, startup_generation: Some(generation),
+        });
     let _runtime_task = tauri::async_runtime::spawn_blocking(move || {
         if let Err(code) = warm_authenticated_postgres(
             runtime_app.clone(),
             generation,
             runtime_person_id.clone(),
             &runtime_scope,
+            listener_scope.as_ref(),
         ) {
             eprintln!("YICHEN-POSTGRES-WARMUP-FAILED:{code}");
         } else if runtime_app.state::<DesktopModeState>().personal_beichen_available() == Ok(true) {
@@ -9787,7 +9875,7 @@ fn schedule_authenticated_runtime_warmup_for_person(app: &AppHandle, person_id: 
                 }
             });
         }
-        for stage in [StartupStage::Postgres, StartupStage::ServerListener, StartupStage::WorkspaceServices] {
+        for stage in [StartupStage::Postgres, StartupStage::PersonalListener, StartupStage::ServerListener, StartupStage::WorkspaceServices] {
             // Stages skipped by the original dependency or scope check did not run.
             record_authenticated_startup(&runtime_app, generation, stage, StartupStatus::Unavailable);
         }
@@ -9826,10 +9914,6 @@ fn schedule_authenticated_runtime_warmup_for_person(app: &AppHandle, person_id: 
             record_authenticated_startup(&runtime_app, generation, StartupStage::Beichen, StartupStatus::Failed);
             record_authenticated_startup(&runtime_app, generation, StartupStage::Workbench, StartupStatus::Unavailable);
         }
-    });
-    let interconnect_app = app.clone();
-    let _interconnect_task = tauri::async_runtime::spawn_blocking(move || {
-        warm_authenticated_interconnect(interconnect_app, generation, person_id);
     });
 }
 
@@ -10355,6 +10439,7 @@ fn warm_authenticated_postgres(
     generation: u64,
     person_id: String,
     scope: &auth::AuthenticatedInterconnectScope,
+    listener_scope: Option<&ListenerRestoreScope>,
 ) -> Result<(), &'static str> {
     warm_authenticated_postgres_in_order(
         || {
@@ -10372,11 +10457,19 @@ fn warm_authenticated_postgres(
             result
         },
         || {
+            let Some(listener_scope) = listener_scope else { return; };
+            if listener_scope.hosting_policy(&app).is_err() { return; }
+            record_authenticated_startup(&app, generation, StartupStage::PersonalListener, StartupStatus::Loading);
+            let personal_status = restore_personal_listener(&app, listener_scope).unwrap_or(StartupStatus::Failed);
+            if listener_scope.hosting_policy(&app).is_err() { return; }
+            record_authenticated_startup(&app, generation, StartupStage::PersonalListener, personal_status);
             // Restore records its own failure in the existing recovery snapshot.
             record_authenticated_startup(&app, generation, StartupStage::ServerListener, StartupStatus::Loading);
-            let status = restore_desired_server_listener_with_scope(&app, Some(scope))
+            let status = restore_desired_server_listener_with_scope(&app, listener_scope)
                 .unwrap_or(StartupStatus::Failed);
-            record_authenticated_startup(&app, generation, StartupStage::ServerListener, status);
+            if listener_scope.hosting_policy(&app).is_ok() {
+                record_authenticated_startup(&app, generation, StartupStage::ServerListener, status);
+            }
         },
         || {
             record_authenticated_startup(&app, generation, StartupStage::WorkspaceServices, StartupStatus::Loading);
@@ -10850,68 +10943,70 @@ fn spawn_resource_index_worker_pool(
     }
 }
 
-fn warm_authenticated_interconnect(app: AppHandle, generation: u64, person_id: String) {
-    if !authenticated_runtime_generation_is_current(&app, generation, &person_id) {
-        return;
-    }
-    record_authenticated_startup(&app, generation, StartupStage::PersonalListener, StartupStatus::Loading);
-    let status = restore_personal_listener_for_current_identity(&app)
-        .unwrap_or(StartupStatus::Failed);
-    if !authenticated_runtime_generation_is_current(&app, generation, &person_id) {
-        let _ = app
-            .state::<DesktopInterconnectState>()
-            .stop_personal_listener();
-    } else {
-        record_authenticated_startup(&app, generation, StartupStage::PersonalListener, status);
+struct ListenerRestoreScope {
+    identity: auth::AuthenticatedInterconnectScope,
+    mode_revision: u64,
+    startup_generation: Option<u64>,
+}
+
+impl ListenerRestoreScope {
+    fn hosting_policy(&self, app: &AppHandle) -> Result<(bool, bool), &'static str> {
+        let (revision, personal, server) = app.state::<DesktopModeState>().listener_hosting_revision()?;
+        if revision != self.mode_revision
+            || self.startup_generation.is_some_and(|generation| {
+                !app.state::<DesktopAuthenticatedRuntimeWarmupState>().is_current(generation)
+            })
+            || app.state::<DesktopIdentityState>().check_interconnect_scope(&self.identity).is_err()
+        {
+            return Err(interconnect_runtime::LISTENER_START_SUPERSEDED);
+        }
+        Ok((personal, server))
     }
 }
 
-fn restore_personal_listener_for_current_identity(app: &AppHandle) -> Result<StartupStatus, &'static str> {
+fn restore_personal_listener(app: &AppHandle, scope: &ListenerRestoreScope) -> Result<StartupStatus, &'static str> {
     let identity = app.state::<DesktopIdentityState>();
-    let Some(profile) = identity.authenticated_interconnect_profile()? else {
-        return Ok(StartupStatus::Unavailable);
-    };
-    let mode = app.state::<DesktopModeState>();
-    if !mode.personal_device_service_available()?
-        || !interconnect_preferences::PersonalHostingPreferenceStore::load(&profile)?
+    if !scope.hosting_policy(app)?.0
+        || !interconnect_preferences::PersonalHostingPreferenceStore::load(&scope.identity.profile)?
     {
         return Ok(StartupStatus::NotApplicable);
     }
     app
         .state::<DesktopInterconnectState>()
-        .start_personal_listener(
+        .start_personal_listener_for_restore(
             &identity,
             &app.state::<DesktopComponentState>(),
             &app.state::<DesktopInterconnectNetworkState>(),
+            &scope.identity,
+            &|| scope.hosting_policy(app).map(|_| ()),
         )?;
     Ok(StartupStatus::Ready)
 }
 
 const SERVER_LISTENER_RECOVERY_CHANGED_CHANNEL: &str = "yichen://server-listener-recovery-changed";
 
-fn restore_desired_server_listener(app: &AppHandle) -> Result<(), &'static str> {
-    restore_desired_server_listener_with_scope(app, None).map(|_| ())
-}
-
 fn restore_desired_server_listener_with_scope(
     app: &AppHandle,
-    expected_scope: Option<&auth::AuthenticatedInterconnectScope>,
+    scope: &ListenerRestoreScope,
 ) -> Result<StartupStatus, &'static str> {
-    let result = restore_desired_server_listener_inner(app, expected_scope);
-    let _ = app.emit_to("main", SERVER_LISTENER_RECOVERY_CHANGED_CHANNEL, ());
+    let result = restore_desired_server_listener_inner(app, scope);
+    if scope.hosting_policy(app).is_ok() {
+        let _ = app.emit_to("main", SERVER_LISTENER_RECOVERY_CHANGED_CHANNEL, ());
+    }
     result
 }
 
 fn restore_desired_server_listener_inner(
     app: &AppHandle,
-    expected_scope: Option<&auth::AuthenticatedInterconnectScope>,
+    scope: &ListenerRestoreScope,
 ) -> Result<StartupStatus, &'static str> {
-    if !app.state::<DesktopModeState>().circle_service_available()? {
+    if !scope.hosting_policy(app)?.1 {
         return Ok(StartupStatus::NotApplicable);
     }
     let postgres = app.state::<DesktopPostgresState>();
     let root = postgres.primary_server_root();
     let runtime = app.state::<DesktopInterconnectState>();
+    let check = || scope.hosting_policy(app).map(|_| ());
     let now = ipc::unix_time_ms()?;
     let material = match server_runtime_material::DesktopServerRuntimeMaterial::load(&root, now) {
         Ok(material) => material,
@@ -10925,36 +11020,47 @@ fn restore_desired_server_listener_inner(
     ) {
         Ok(listener_desired) => listener_desired,
         Err(error) => {
-            runtime.record_server_listener_failure(error)?;
+            let generation = runtime.begin_server_listener_restore_checked(&check)?;
+            runtime.finish_server_listener_restore(generation, Some(error))?;
             return Err(error);
         }
     };
     if !listener_desired {
         return Ok(StartupStatus::NotApplicable);
     }
-    let restore_generation = runtime.begin_server_listener_restore()?;
+    let restore_generation = runtime.begin_server_listener_restore_checked(&check)?;
     let result = (|| {
         let identity = app.state::<DesktopIdentityState>();
-        let scope = match expected_scope {
-            Some(scope) => scope.clone(),
-            None => identity
-                .authenticated_interconnect_scope()?
-                .ok_or("identity.authentication_required")?,
-        };
-        identity.check_interconnect_scope(&scope)?;
+        check()?;
         let components = app.state::<DesktopComponentState>().catalog_snapshot()?;
         let catalog = workspace_page::server_content_catalog(components.components);
-        runtime.start_server_listener_for_restore(
-            &app.state::<DesktopIdentityState>(),
+        runtime.start_server_listener_for_restore_checked(
+            &identity,
             &postgres,
             catalog,
             &app.state::<DesktopInterconnectNetworkState>(),
             restore_generation,
-            &scope,
+            &scope.identity,
+            &check,
         )
     })();
-    runtime.finish_server_listener_restore(restore_generation, result.err())?;
+    runtime.finish_server_listener_restore(
+        restore_generation,
+        result.err().filter(|error| *error != interconnect_runtime::LISTENER_START_SUPERSEDED && check().is_ok()),
+    )?;
     result.map(|_| StartupStatus::Ready)
+}
+
+fn rebind_postgres_host_listeners(app: &AppHandle) -> Result<(), &'static str> {
+    let Some(identity) = app.state::<DesktopIdentityState>().authenticated_interconnect_scope()? else {
+        return Ok(());
+    };
+    let (mode_revision, _, _) = app.state::<DesktopModeState>().listener_hosting_revision()?;
+    let scope = ListenerRestoreScope { identity, mode_revision, startup_generation: None };
+    ensure_authenticated_resource_store(app, &scope.identity.native.owner_person_id)?;
+    let personal = restore_personal_listener(app, &scope);
+    let server = restore_desired_server_listener_with_scope(app, &scope);
+    personal.and(server).map(|_| ())
 }
 
 fn authenticated_runtime_generation_is_current(
@@ -12188,8 +12294,6 @@ fn main() {
                     .start_supervisor(app.handle().clone())
                     .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
             }
-            let server_restore_app = app.handle().clone();
-            std::thread::spawn(move || restore_desired_server_listener(&server_restore_app));
             let maintenance_app = app.handle().clone();
             std::thread::spawn(move || {
                 let mut last_recovered_normal_generation = None::<(String, u64)>;
@@ -12404,11 +12508,30 @@ fn main() {
             });
             let postgres_maintenance_app = app.handle().clone();
             std::thread::spawn(move || {
+                let mut rebind_after = None;
                 loop {
                     std::thread::sleep(std::time::Duration::from_millis(1000));
                     let state = postgres_maintenance_app.state::<DesktopPostgresState>();
-                    if let Err(error) = state.maintain() {
-                        eprintln!("YICHEN-POSTGRES-MAINTENANCE-FAILED {error}");
+                    let interconnect = postgres_maintenance_app.state::<DesktopInterconnectState>();
+                    if interconnect.is_stopped() { break; }
+                    match state.maintain() {
+                        Ok(true) => { rebind_after.get_or_insert(Instant::now()); }
+                        Ok(false) => {}
+                        Err(error) => eprintln!("YICHEN-POSTGRES-MAINTENANCE-FAILED {error}"),
+                    }
+                    if interconnect.retire_stale_database_listeners() == Ok(true) {
+                        rebind_after.get_or_insert(Instant::now());
+                    }
+                    if rebind_after.is_some_and(|deadline| Instant::now() >= deadline)
+                        && state.runtime_readiness_observation() == Ok(true)
+                    {
+                        rebind_after = match rebind_postgres_host_listeners(&postgres_maintenance_app) {
+                            Ok(()) => None,
+                            Err(error) => {
+                                eprintln!("YICHEN-POSTGRES-HOST-REBIND-FAILED {error}");
+                                Some(Instant::now() + Duration::from_secs(5))
+                            }
+                        };
                     }
                     postgres_maintenance_app.state::<DesktopDiagnosticsState>().support_log()
                         .maintain_retention();
@@ -12716,6 +12839,7 @@ fn main() {
             resource_manager::resource_manager_external_index_import,
             resource_manager::resource_manager_external_logic_package_move,
             resource_manager::resource_manager_external_v2_list,
+            resource_manager::resource_manager_external_v2_rebuild,
             resource_manager::resource_manager_external_v2_get_detail,
             resource_manager::resource_manager_external_v2_import,
             resource_manager::resource_manager_external_v2_merge,

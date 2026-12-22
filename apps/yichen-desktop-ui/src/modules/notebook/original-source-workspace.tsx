@@ -105,6 +105,8 @@ export function SourceCapabilityStatus({
           <dd>
             {snapshot.saving
               ? "正在写回原文件"
+              : snapshot.saveResultPending
+                ? "保存结果待确认"
               : snapshot.dirty
                 ? "草稿未写回"
                 : "与已确认基线一致"}
@@ -166,6 +168,8 @@ export function OriginalSourceWorkspace({
     !snapshot.saving;
   const saveLabel = snapshot.saving
     ? "保存中"
+    : snapshot.saveResultPending
+      ? "保存结果待确认"
     : snapshot.error
       ? "保存失败"
       : snapshot.dirty
@@ -302,10 +306,10 @@ export function OriginalSourceWorkspace({
       <button
         type="button"
         className="command-button primary"
-        aria-label="保存回原文件"
+        aria-label={snapshot.saveResultPending ? "确认原文件保存结果" : "保存回原文件"}
         title={
           canSave
-            ? "保存回原文件"
+            ? snapshot.saveResultPending ? "确认原文件保存结果" : "保存回原文件"
             : capabilityReasonLabel(snapshot.capabilities.actions.save.reason) || "当前呈现只读"
         }
         disabled={!canSave}
@@ -369,7 +373,7 @@ export function OriginalSourceWorkspace({
                   onClick={() => void save()}
                 >
                   <Save size={16} />
-                  重试保存
+                  {snapshot.saveResultPending ? "确认保存结果" : "重试保存"}
                 </button>
                 <button
                   type="button"
@@ -380,6 +384,12 @@ export function OriginalSourceWorkspace({
                   <Download size={16} />
                   另存当前草稿副本
                 </button>
+                {full && !snapshot.saveResultPending && book.source?.kind === "original_file" &&
+                  ["source_changed", "reference_expired", "permission_denied"].includes(snapshot.capabilities.actions.save.reason ?? "") && (
+                    <button type="button" className="command-button" disabled={book.openingOriginalSource} onClick={() => void openOriginal()}>
+                      <FileText size={16} /> 重新打开原文件
+                    </button>
+                  )}
               </section>
             )}
             <OriginalDocumentView

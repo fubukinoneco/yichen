@@ -63,7 +63,7 @@ const NORMAL_RESOURCE_INDEX_MESSAGES = [
   "正在恢复上次未完成的索引任务",
   "等待资源索引执行器继续任务",
   "等待可用模型渠道",
-  "等待 LLM 工作台模型目录",
+  "正在等待对话工作台返回模型列表",
   "正在到达安全暂停点",
   "正在安全取消",
   "正在验证并提交完整索引",
@@ -273,13 +273,13 @@ function beichenNotificationMessage(code: string): string {
   switch (code) {
     case "beichen.not_running":
     case "beichen.runtime_unavailable":
-      return "北辰服务尚未就绪";
+      return "北辰中枢（AI）还没准备好";
     case "beichen.request_timed_out":
-      return "等待北辰回复超时";
+      return "等待北辰中枢（AI）回复超时";
     case "beichen.conversation_busy":
       return "上一条消息仍在处理中";
     case "beichen.conversation_queue_full":
-      return "北辰消息队列已满，请稍后再试";
+      return "北辰中枢（AI）的消息队列已满，请稍后再试";
     case "beichen.request_cancelled":
       return "已停止生成";
     case "beichen.conversation_history_unavailable":

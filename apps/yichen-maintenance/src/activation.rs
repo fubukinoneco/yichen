@@ -70,10 +70,24 @@ impl StartupContext {
 }
 
 pub fn read_active_release(installation: &Path) -> MaintenanceResult<Option<ActiveRelease>> {
-    read_active_record(installation).map(|record| record.map(|(value, _)| value))
+    read_active_record(installation, None).map(|record| record.map(|(value, _)| value))
 }
 
-pub(crate) fn read_active_record(installation: &Path) -> MaintenanceResult<Option<(ActiveRelease, Vec<u8>)>> {
+pub(crate) fn read_active_record_in_scope(installation: &Path, required_data: Option<&Path>)
+    -> MaintenanceResult<Option<(ActiveRelease, Vec<u8>)>> {
+    read_active_record(installation, required_data.map(|data| (data, "installer.bound_installation_changed")))
+}
+
+pub(crate) fn read_active_record_for_data(installation: &Path, data: &Path) -> MaintenanceResult<Option<(ActiveRelease, Vec<u8>)>> {
+    read_active_record(installation, Some((data, "maintenance.activation_scope_mismatch")))
+}
+
+pub(crate) fn read_active_release_for_data(installation: &Path, data: &Path) -> MaintenanceResult<Option<ActiveRelease>> {
+    read_active_record_for_data(installation, data).map(|record| record.map(|(value, _)| value))
+}
+
+pub(crate) fn read_active_record(installation: &Path, required_data: Option<(&Path, &'static str)>)
+    -> MaintenanceResult<Option<(ActiveRelease, Vec<u8>)>> {
     let path = installation.join(ACTIVE_RELEASE_FILE);
     match fs::symlink_metadata(&path) {
         Ok(_) => {}
@@ -86,6 +100,10 @@ pub(crate) fn read_active_record(installation: &Path) -> MaintenanceResult<Optio
     }
     let bytes = fs::read(path).map_err(|_| "maintenance.activation_unreadable")?;
     let value = decode_descriptor(&bytes)?;
+    // A bound caller must not resolve a new locator discovered on reread.
+    if let Some((data, error)) = required_data {
+        if data != value.data_root { return Err(error.into()); }
+    }
     validate_descriptor(installation, &value)?;
     Ok(Some((value, bytes)))
 }
@@ -234,7 +252,7 @@ pub fn require_no_pending(data: &Path) -> MaintenanceResult<()> {
 }
 
 pub(crate) fn verify_resource_scope(installation: &Path, resource: &Path, data: &Path) -> MaintenanceResult<Option<ActiveRelease>> {
-    let active = read_active_release(installation)?;
+    let active = read_active_release_for_data(installation, data)?;
     match active.as_ref() {
         Some(value) => {
             if resource_for(installation, Some(value))? != resource || value.data_root != data {

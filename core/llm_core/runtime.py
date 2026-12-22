@@ -955,22 +955,7 @@ class LLMCoreRuntime:
                         self._log_error(record, exc.error)
                         self._emit(record, EventType.TASK_FAILED, error=exc.error)
                         return
-                    if record.request.stream and emitted_stream_content:
-                        self._emit(
-                            record,
-                            EventType.STREAM_RESET,
-                            data={"reason": exc.error.message},
-                        )
-                    if decision.reconnect:
-                        if version is not None:
-                            version.adapter.reconnect()
-                        else:
-                            manager.reconnect(record.request.route.channel_id)
-                    if self._wait_for_retry_or_cancellation(
-                        record.task_id, decision.delay_seconds
-                    ):
-                        return
-                    record.attempt += 1
+                    error = exc.error
                 except Exception as exc:
                     if abandoned():
                         return
@@ -996,22 +981,48 @@ class LLMCoreRuntime:
                         self._log_error(record, error)
                         self._emit(record, EventType.TASK_FAILED, error=error)
                         return
-                    if record.request.stream and emitted_stream_content:
-                        self._emit(
-                            record,
-                            EventType.STREAM_RESET,
-                            data={"reason": error.message},
-                        )
+                # Only ordinary, retryable failures reach this phase. Rebuilding
+                # a transport is fallible and does not constitute a new attempt.
+                if abandoned():
+                    return
+                if record.request.stream and emitted_stream_content:
+                    self._emit(
+                        record,
+                        EventType.STREAM_RESET,
+                        data={"reason": self._event_error(record, error).message},
+                    )
+                try:
+                    if abandoned():
+                        return
                     if decision.reconnect:
                         if version is not None:
                             version.adapter.reconnect()
                         else:
                             manager.reconnect(record.request.route.channel_id)
-                    if self._wait_for_retry_or_cancellation(
-                        record.task_id, decision.delay_seconds
-                    ):
+                    delay = decision.delay_seconds
+                    if provider_deadline is not None:
+                        delay = min(delay, max(0.0, provider_deadline - time.monotonic()))
+                    if abandoned() or self._wait_for_retry_or_cancellation(record.task_id, delay):
                         return
-                    record.attempt += 1
+                except Exception as retry_error:
+                    if abandoned():
+                        return
+                    # Transport constructors can include credentials or URLs in
+                    # their exception text. Keep the terminal diagnostic bounded.
+                    failure = ErrorInfo(code="REMOTE-005", module="REMOTE",
+                                        message="The provider connection could not be restored.")
+                    self._observe("provider.retry_failed", record=record, attempt=record.attempt,
+                                  exception_type=type(retry_error).__name__)
+                    self._emit(record, EventType.TASK_FAILED, error=failure)
+                    # A full or unavailable diagnostics disk cannot own completion.
+                    try:
+                        self._log_error(record, failure)
+                    except OSError:
+                        self._observe("provider.retry_log_unavailable", record=record)
+                    return
+                if provider_deadline is not None and time.monotonic() >= provider_deadline:
+                    continue
+                record.attempt += 1
         finally:
             if record.generation == self._generation:
                 terminal_owner = self._task_terminal_owner(record)

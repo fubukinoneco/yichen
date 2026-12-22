@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime, timedelta
 from typing import Any, Protocol
 
@@ -95,6 +95,7 @@ class ScheduleEventSource:
         self._submitted = 0
         self._coalesced = 0
         self._started_at: datetime | None = None
+        self._due_cursor: tuple[int, str, str] | None = None
         self._startup_reconciled = False
 
     def bind_result_observer(
@@ -150,6 +151,7 @@ class ScheduleEventSource:
                 self._execution_context_provider = execution_context_provider
             self._stop = threading.Event()
             self._started_at = utc_now()
+            self._due_cursor = None
             self._startup_reconciled = False
             self._thread = threading.Thread(
                 target=self._loop,
@@ -257,13 +259,7 @@ class ScheduleEventSource:
         self._reconcile(get_run)
         self._notify_pending()
         now = utc_now()
-        for task in self._repository.list_due(
-            now,
-            limit=self.config.due_batch_size,
-        ):
-            if not self._ready_for_registered_wakeup(task):
-                continue
-            active = self._run_active(task, get_run)
+        for task, active in self._due_work(now, get_run):
             occurrence: ScheduleOccurrence | None
             if task.pending_coalesced:
                 if active:
@@ -295,6 +291,39 @@ class ScheduleEventSource:
                 # that frozen definition once more before execution.
                 frozen_task = self._repository.get(occurrence.schedule_id)
                 self._execute_occurrence(frozen_task, occurrence)
+
+    def _due_work(
+        self, now: datetime, get_run: Callable[[str], HubRunState],
+    ) -> Iterator[tuple[ScheduledTask, bool]]:
+        # Readiness lives in the decoded plan and the live runtime. Bound the
+        # scan separately from the work quota, resuming after a blocked prefix.
+        budget = self.config.due_batch_size
+        seen: set[str] = set()
+        for page in range(4):
+            rows = self._repository.list_due(now, limit=self.config.due_batch_size, after=self._due_cursor)
+            if not rows:
+                wrap = page == 0 and self._due_cursor is not None
+                self._due_cursor = None
+                if wrap:
+                    continue
+                return
+            for task in rows:
+                self._due_cursor = (int(task.pending_coalesced), task.next_fire_at.isoformat(), task.schedule_id)
+                if task.schedule_id in seen:
+                    continue
+                seen.add(task.schedule_id)
+                if not self._ready_for_registered_wakeup(task):
+                    continue
+                active = self._run_active(task, get_run)
+                if task.pending_coalesced and active and task.next_fire_at > now:
+                    continue
+                yield task, active
+                budget -= 1
+                if not budget:
+                    return
+            if len(rows) < self.config.due_batch_size:
+                self._due_cursor = None
+                return
 
     def _skip_startup_missed(self) -> None:
         """Skip persisted no-make-up work that was already late at start.

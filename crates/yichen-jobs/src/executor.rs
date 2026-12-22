@@ -11,7 +11,8 @@ use yichen_contracts::{
     Retryability, TaskProgress,
 };
 
-use crate::{JobQueueError, JobQueueErrorKind, PostgresJobQueue};
+use crate::queue::EffectDispatchTransition;
+use crate::{JobQueueError, JobQueueErrorKind, PostgresJobQueue, has_pending_effect_dispatch};
 
 static WORKER_POOL_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
@@ -345,6 +346,85 @@ impl JobExecutionContext {
         self.lease_guard().lease_fence()
     }
 
+    /// Attaches an already durable recovery checkpoint to this owned attempt.
+    /// A different request binding cannot replace an existing binding.
+    pub fn bind_effect_checkpoint(&mut self, binding_sha256: &str) -> Result<(), JobQueueError> {
+        self.update_effect_dispatch(EffectDispatchTransition::Bind {
+            binding: binding_sha256,
+            minimum_revision: None,
+        })
+    }
+
+    /// Attaches an existing recovery checkpoint that already has a durable
+    /// reconciliation identity. It cannot raise or lower an existing binding.
+    pub fn bind_effect_checkpoint_at(
+        &mut self,
+        binding_sha256: &str,
+        checkpoint_revision: u64,
+    ) -> Result<(), JobQueueError> {
+        self.update_effect_dispatch(EffectDispatchTransition::Bind {
+            binding: binding_sha256,
+            minimum_revision: Some(checkpoint_revision),
+        })
+    }
+
+    /// Fences imminent external dispatch. Only call the external operation
+    /// after this succeeds.
+    pub fn begin_effect_dispatch(&mut self) -> Result<(), JobQueueError> {
+        self.update_effect_dispatch(EffectDispatchTransition::Begin)
+    }
+
+    /// Releases the dispatch fence only when the caller knows no effect was
+    /// sent, or (for an unbound dispatch) committed its reconciliation identity.
+    /// This does not acknowledge a concurrent pause or cancellation.
+    pub fn finish_effect_dispatch(&mut self) -> Result<(), JobQueueError> {
+        self.update_effect_dispatch(EffectDispatchTransition::Finish)
+    }
+
+    /// Publishes the new minimum recovery revision for a bound dispatch.
+    /// The caller must first durably store its reconciliation identity there.
+    pub fn finish_effect_dispatch_at(&mut self, checkpoint_revision: u64) -> Result<(), JobQueueError> {
+        self.update_effect_dispatch(EffectDispatchTransition::FinishAt(checkpoint_revision))
+    }
+
+    /// Revokes this execution lease without authorizing retry or claiming
+    /// that the effect was cancelled. A handler must return Stopped after this.
+    pub fn hold_for_reconciliation(&mut self) -> Result<(), JobQueueError> {
+        self.update_effect_dispatch(EffectDispatchTransition::Hold)
+    }
+
+    fn update_effect_dispatch(
+        &mut self,
+        transition: EffectDispatchTransition<'_>,
+    ) -> Result<(), JobQueueError> {
+        let rejected = || JobQueueError::from_kind(JobQueueErrorKind::LeaseRejected);
+        if !matches!(transition, EffectDispatchTransition::Hold) && self.execution_cancelled() {
+            return Err(rejected());
+        }
+        let (step_id, attempt) = self.owned_step_identity().ok_or_else(rejected)?;
+        self.job = self.queue.update_effect_dispatch(
+            &self.job.job_id,
+            &self.worker_id,
+            step_id,
+            attempt,
+            now_unix_ms().map_err(|_| storage_clock_error())?,
+            transition,
+        )?;
+        if matches!(transition, EffectDispatchTransition::Begin) && self.execution_cancelled() {
+            return Err(rejected());
+        }
+        Ok(())
+    }
+
+    fn owned_step_identity(&self) -> Option<(&str, u32)> {
+        if !matches!(self.job.state, JobState::Running | JobState::PauseRequested | JobState::CancelRequested) {
+            return None;
+        }
+        let step_id = self.job.current_step_id.as_deref()?;
+        self.job.steps.iter().find(|step| step.step_id == step_id)
+            .map(|step| (step_id, step.attempt))
+    }
+
     pub fn safe_point(
         &mut self,
         progress: TaskProgress,
@@ -353,13 +433,14 @@ impl JobExecutionContext {
         if self.execution_cancelled() {
             return Err(JobQueueError::from_kind(JobQueueErrorKind::LeaseRejected));
         }
-        self.job = self.queue.safe_point(
+        self.job = self.queue.safe_point_for_step(
             &self.job.job_id,
             &self.worker_id,
             now_unix_ms().map_err(|_| storage_clock_error())?,
             self.lease_duration_ms,
             progress,
             checkpoint_ref,
+            self.owned_step_identity(),
         )?;
         if self.execution_cancelled() {
             return Err(JobQueueError::from_kind(JobQueueErrorKind::LeaseRejected));
@@ -368,6 +449,9 @@ impl JobExecutionContext {
             JobState::Running => JobControl::Continue,
             JobState::Paused => JobControl::Paused,
             JobState::Cancelled => JobControl::Cancelled,
+            JobState::Interrupted if has_pending_effect_dispatch(&self.job) => {
+                return Err(JobQueueError::from_kind(JobQueueErrorKind::LeaseRejected));
+            }
             _ => return Err(storage_clock_error()),
         })
     }
@@ -588,6 +672,14 @@ impl JobExecutor {
         };
         let outcome = catch_unwind(AssertUnwindSafe(|| handler.execute(&mut context)));
         let lease_healthy = heartbeat.finish();
+        if has_pending_effect_dispatch(&context.job) {
+            // No handler outcome (including panic or ordinary failure cleanup)
+            // can acknowledge or reissue an effect still lacking durable proof.
+            if context.job.state != JobState::Interrupted {
+                context.hold_for_reconciliation().map_err(JobExecutorError::queue)?;
+            }
+            return Ok(true);
+        }
         if context.execution_cancelled() {
             context.trace_formal_boundary(
                 "cancelled_before_outcome",
@@ -603,10 +695,12 @@ impl JobExecutor {
                 Err(JobExecutorError::new(JobExecutorErrorKind::Queue))
             };
         }
-        let intentionally_stopped = matches!(
-            &outcome,
-            Ok(JobStepOutcome::Stopped) if !matches!(context.job.state, JobState::Running)
+        let has_live_lease_state = matches!(
+            context.job.state,
+            JobState::Running | JobState::PauseRequested | JobState::CancelRequested
         );
+        let intentionally_stopped = matches!(&outcome, Ok(JobStepOutcome::Stopped))
+            && !has_live_lease_state;
         if !lease_healthy && !intentionally_stopped {
             context.trace_formal_boundary("heartbeat_failed_before_outcome", "");
             return Err(JobExecutorError::new(JobExecutorErrorKind::Queue));
@@ -639,7 +733,7 @@ impl JobExecutor {
                     .map_err(JobExecutorError::queue)?;
             }
             Ok(JobStepOutcome::Stopped) => {
-                if matches!(context.job.state, JobState::Running) {
+                if has_live_lease_state {
                     context.trace_formal_boundary(
                         "stopped_with_running_lease",
                         "handler_protocol_violation",

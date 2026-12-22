@@ -25,6 +25,7 @@ export type OfficeSaveResult =
       operationId: string;
       actualRevision: OfficeRevision | null;
     }>
+  | Readonly<{ status: "rejected"; operationId: string; code: string }>
   | Readonly<{ status: "unknown"; operationId: string }>;
 
 export type OfficeOperationResult =

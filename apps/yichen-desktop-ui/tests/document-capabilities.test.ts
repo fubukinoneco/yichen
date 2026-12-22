@@ -107,18 +107,22 @@ test("native Office unknown versions and misleading suffixes never become source
 });
 
 test("original source saves exact encoding through injected CAS port and retains edits arriving during save", async () => {
-  let complete: ((value: { baselineId: string }) => void) | undefined;
+  let settleReceipt!: (value: { baselineId: string }) => void;
+  const receipt = new Promise<{ baselineId: string }>(resolve => { settleReceipt = resolve; });
+  let markStarted!: () => void;
+  const started = new Promise<void>(resolve => { markStarted = resolve; });
   const writes: Array<{ content: Uint8Array; baseline: string }> = [];
   const session = await openOriginalDocumentSession({ source: { sourceId: "source-session", displayName: "source.md", baselineId: "b1", writeSupported: true }, bytes: utf16("# a\r\n", false), write: async (content, baseline) => {
     writes.push({ content, baseline });
-    return new Promise((resolve) => { complete = resolve; });
+    markStarted();
+    return receipt;
   } });
   await session.setPresentation("full");
   session.replaceText("# A\n", { normalizedNewlines: true });
   const saving = session.save();
+  await started;
   session.replaceText("# B\n", { normalizedNewlines: true });
-  assert.ok(complete);
-  complete({ baselineId: "b2" });
+  settleReceipt({ baselineId: "b2" });
   await saving;
   assert.equal(writes[0]?.baseline, "b1");
   assert.equal(decodeSourceText(writes[0]!.content).text, "# A\r\n");

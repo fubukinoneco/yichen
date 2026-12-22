@@ -87,6 +87,8 @@ def _visible_error(error):
     code = getattr(error, "code", None)
     if code == SOURCE_CHANGED:
         return SOURCE_UPDATE
+    if code == "llm.workbench.module_task_interrupted_by_restart":
+        return "原工作台已中断。原任务结果未确认，未重发或发布。"
     if isinstance(error, DbOcrError):
         page = f"第 {error.page} 页 " if error.page is not None else ""
         if code == "resource_manager.database_ocr_original_unconfirmed":

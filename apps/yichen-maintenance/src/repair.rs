@@ -116,7 +116,7 @@ impl Scope {
     fn open(installation: &Path) -> MaintenanceResult<Self> {
         crate::install::local_windows_absolute_path(installation)?;
         let installation = tree::canonical_root(installation)?;
-        let active = activation::read_active_record(&installation)?;
+        let active = activation::read_active_record(&installation, None)?;
         let (resource, data) = if let Some((selected, _)) = active.as_ref() {
             let next = installation.join(activation::ACTIVE_RELEASE_FILE).with_extension("next.json");
             if exists(&next)? { return Err("maintenance.repair.activation_unresolved".into()); }

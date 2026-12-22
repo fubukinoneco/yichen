@@ -265,7 +265,7 @@ export function SearchSection({
         ) : snapshot === null || draft === null ? null : (
           <div className="llm-settings__search-form">
             <fieldset className="llm-settings__choice-fieldset">
-              <legend>搜索后端</legend>
+              <legend>搜索服务</legend>
               <div className="llm-settings__choice-grid">
                 <label className="llm-settings__choice">
                   <input
@@ -277,7 +277,7 @@ export function SearchSection({
                   />
                   <span>
                     <strong>360 搜索</strong>
-                    <small>免 API Key，默认渠道</small>
+                    <small>无需 API 密钥，默认使用</small>
                   </span>
                 </label>
                 <label className="llm-settings__choice">
@@ -361,7 +361,7 @@ export function SearchSection({
               <span>
                 设置版本 r{snapshot.revision} ·{" "}
                 {reconciliationRequired ? "设置待核对" : policyDirty
-                  ? draft.backend !== snapshot.backend ? "渠道待保存" : "搜索设置尚未保存"
+                  ? draft.backend !== snapshot.backend ? "搜索服务尚未保存" : "搜索设置尚未保存"
                   : snapshot.availability === "available"
                     ? "可用"
                     : "待配置 API Key"}
@@ -373,7 +373,7 @@ export function SearchSection({
                     setCredential("");
                     if (!reconciliationRequired) setNotice(null);
                     setRefreshRetainedDraft(false);
-                  }}>撤销修改</button>
+                  }}>放弃搜索设置修改</button>
               ) : null}
               {reconciliationRequired ? (
                 <button type="button" className="llm-settings__secondary-action" disabled={saving} onClick={() => void reconcile()}>

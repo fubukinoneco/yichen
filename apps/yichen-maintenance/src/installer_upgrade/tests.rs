@@ -16,6 +16,25 @@ fn execute_automatic(fixture: &Fixture, launch: impl FnOnce(&MaintenanceRequest)
 }
 
 #[test]
+fn bound_preview_rejects_external_data_and_does_not_override_its_authority() {
+    let managed = automatic_fixture(false);
+    let root = &managed.selection.installation_root;
+    let activation = fs::read(root.join(activation::ACTIVE_RELEASE_FILE)).unwrap();
+    assert_eq!(preview_with_archive(&managed.selection, &managed.helper(), None, false, Some(root)).err().as_deref(),
+        Some("installer.bound_installation_changed"));
+    assert_eq!(fs::read(root.join(activation::ACTIVE_RELEASE_FILE)).unwrap(), activation);
+    assert!(!root.join("data").exists());
+    assert_eq!(managed.plan().data_root, tree::canonical_root(&managed.root.join("authority")).unwrap());
+    let flat = automatic_fixture(true);
+    let bound = &flat.selection.installation_root;
+    assert_eq!(preview_with_archive(&flat.selection, &flat.helper(), None, false, Some(root)).err().as_deref(),
+        Some("installer.bound_installation_changed"));
+    let (plan, _, _) = preview_with_archive(&flat.selection, &flat.helper(), None, false, Some(bound)).unwrap();
+    assert_eq!(plan.data_root, tree::canonical_root(&bound.join("data")).unwrap());
+    assert!(!plan.backup_root.exists());
+}
+
+#[test]
 fn automatic_backup_preview_is_read_only_and_only_the_verified_namespace_is_excluded() {
     for flat in [true, false] {
         let fixture = automatic_fixture(flat);
@@ -262,6 +281,123 @@ fn automatic_backup_incomplete_pending_cleanup_never_reports_completed_rollback(
     assert!(data.join(crate::PENDING_FILE).exists());
 }
 
+fn short_flat_automatic_fixture() -> Fixture {
+    let root = Fixture::fresh_root();
+    let installation_root = root.join("program");
+    let candidate_root = root.join("nsis/payload");
+    let package = |path: &Path, version: &str, from| {
+        Fixture::package(path, version.as_bytes(), Vec::new());
+        let mut release = PortableRelease::read(path).unwrap();
+        release.version = version.into();
+        tree::write_json(&path.join(crate::manifest::RELEASE_MANIFEST), &release).unwrap();
+        for script in activation::ROOT_SCRIPTS { fs::write(path.join(script), script).unwrap(); }
+        PortableRelease::seal_with_startup_protocol(path, "2026-12-18T00:00:00Z".into(), None, from,
+            activation::SHORT_STARTUP_PROTOCOL).unwrap()
+    };
+    let current = package(&installation_root, "0.2.4", Vec::new()).build_id.unwrap();
+    package(&candidate_root, "0.2.16", vec![current.clone()]);
+    fs::create_dir_all(installation_root.join("data/system")).unwrap();
+    fs::write(installation_root.join("data/unknown-owner.bin"), b"synthetic short flat owner bytes").unwrap();
+    Fixture { root, current, selection: InstallerUpgradeSelection { installation_root, candidate_root, backup_root: PathBuf::new() } }
+}
+
+fn execute_flat_pre_selector_rollback(fixture: &Fixture, after_restore: impl FnOnce(&MaintenanceJournal))
+    -> InstallerUpgradeResult {
+    let prepared = fixture.prepared();
+    assert_eq!(prepared.plan.installation_layout, InstallerInstallationLayout::FlatDefaultData);
+    assert_eq!(prepared.plan.backup_format, BackupFormat::DataOnlyV2);
+    execute_with(prepared, Duration::ZERO, |request, expected, current, timeout| {
+        let path = request.journal_path();
+        let session = path.parent().unwrap();
+        let pending = request.data_root.join(crate::PENDING_FILE);
+        let selector = request.installation_root().join(activation::ACTIVE_RELEASE_FILE);
+        let stage = session.join("new-program");
+        let restored_with_pending = std::rc::Rc::new(std::cell::Cell::new(false));
+        let reached = restored_with_pending.clone();
+        let observer = progress::observe_stages({
+            let (stage, pending, selector) = (stage.clone(), pending.clone(), selector.clone());
+            move |name| match name {
+                // Refuse the first selector stage without interfering with pending publication.
+                "verifying_backup" => fs::write(&stage, b"fixture first-selector collision").unwrap(),
+                "restoring" => {
+                    assert!(pending.is_file() && !selector.exists());
+                    reached.set(true);
+                }
+                _ => {}
+            }
+        });
+        let restored = crate::transaction::apply_installer_update_with(request, expected, current, timeout,
+            |_, _, _| panic!("the candidate must not reach inspection"),
+            |_| panic!("the candidate must not reach dependency checks"),
+            |_| panic!("the fixture must never start an application")).unwrap();
+        drop(observer);
+        assert!(restored_with_pending.get());
+        assert_eq!(restored.phase, MaintenancePhase::RolledBack);
+        assert_eq!(restored.error_code.as_deref(), Some("maintenance.control_stage_unavailable"));
+        assert_eq!(fs::read(stage).unwrap(), b"fixture first-selector collision");
+        assert!(!pending.exists() && !selector.exists());
+        activation::reject_unowned_slots(request.installation_root()).unwrap();
+        assert_eq!(fs::read(request.data_root.join("unknown-owner.bin")).unwrap(), b"synthetic short flat owner bytes");
+        assert_eq!(fs::read(session.join("old-data/unknown-owner.bin")).unwrap(), b"synthetic short flat owner bytes");
+        after_restore(&restored);
+        Ok(restored)
+    })
+}
+
+#[test]
+fn internal_setup_confirms_pre_selector_data_only_flat_rollback() {
+    let fixture = short_flat_automatic_fixture();
+    let report = execute_flat_pre_selector_rollback(&fixture, |_| {});
+    assert_eq!(report.outcome, InstallerUpgradeOutcome::RolledBack);
+    assert_eq!(report.exit_code(), 20);
+    assert_eq!(report.phase, Some(MaintenancePhase::RolledBack));
+    assert_eq!(report.active_build_id.as_deref(), Some(fixture.current.as_str()));
+    assert_eq!(report.error_code.as_deref(), Some("maintenance.control_stage_unavailable"));
+    assert!(!report.application_started && !report.authenticated_owner_readback_performed);
+    assert!(report.result_preservation_error.is_none());
+    let persisted: InstallerUpgradeResult = serde_json::from_slice(&fs::read(report.retained_result_path.as_ref().unwrap()).unwrap()).unwrap();
+    assert_eq!(persisted.outcome, report.outcome);
+    assert_eq!(persisted.active_build_id, report.active_build_id);
+    assert_eq!(persisted.journal_path, report.journal_path);
+    assert_eq!(persisted.recovery_status, "rolled_back");
+    assert_eq!(persisted.backup_cleanup, "retained");
+}
+
+#[test]
+fn internal_setup_refuses_unproved_pre_selector_data_only_flat_rollback() {
+    for case in ["pending_next", "fallback_only", "changed_base"] {
+        let fixture = short_flat_automatic_fixture();
+        let report = execute_flat_pre_selector_rollback(&fixture, |restored| {
+            let request = &restored.request;
+            let path = request.journal_path();
+            match case {
+                "pending_next" => fs::write(request.data_root.join(crate::PENDING_FILE).with_extension("next.json"), b"unknown stage").unwrap(),
+                "fallback_only" => {
+                    fs::copy(&path, path.with_extension("previous.json")).unwrap();
+                    fs::rename(&path, path.with_extension("fixture-displaced.json")).unwrap();
+                    assert_eq!(read_journal(&path).unwrap().phase, MaintenancePhase::RolledBack);
+                }
+                "changed_base" => {
+                    let manifest = request.program_root.join(crate::manifest::RELEASE_MANIFEST);
+                    let mut bytes = fs::read(&manifest).unwrap();
+                    bytes.push(b'\n');
+                    fs::write(manifest, bytes).unwrap();
+                }
+                _ => unreachable!(),
+            }
+        });
+        assert_eq!(report.phase, Some(MaintenancePhase::RolledBack), "{case}");
+        assert_eq!(report.outcome, InstallerUpgradeOutcome::Uncertain, "{case}");
+        assert_eq!(report.exit_code(), 30, "{case}");
+        assert_eq!(report.recovery_status, "incomplete", "{case}");
+        assert!(report.active_build_id.is_none() && !report.application_started, "{case}");
+        if case == "pending_next" {
+            let next = fixture.selection.installation_root.join("data").join(crate::PENDING_FILE).with_extension("next.json");
+            assert_eq!(fs::read(next).unwrap(), b"unknown stage");
+        }
+    }
+}
+
 #[test]
 fn automatic_backup_blocked_projection_cannot_claim_original_state_for_a_retargeted_data_authority() {
     let fixture = Fixture::flat();
@@ -275,7 +411,8 @@ fn automatic_backup_blocked_projection_cannot_claim_original_state_for_a_retarge
         let journal = MaintenanceJournal { schema_version: 2, request: request.clone(), phase: MaintenancePhase::Blocked,
             updated_at_ms: 1, previous_version: "0.1.0".into(), candidate_version: "0.1.0".into(), inventory_sha256: None,
             read_only_inspection: None, owner_validation: None, error_code: Some("maintenance.synthetic_block".into()),
-            activation: None, program_only_validation: None, root_handoff: None, p17_bootstrap: None, recovery_point: None };
+            activation: None, program_only_validation: None, root_handoff: None, p17_bootstrap: None, recovery_point: None,
+            setup_archive_descriptor_sha256: None };
         tree::write_json(&request.journal_path(), &journal).unwrap(); Ok(journal)
     });
     assert_eq!(report.recovery_status, "incomplete");
@@ -476,7 +613,7 @@ fn reviewed_019_preview() {
         PortableRelease::seal_with_startup_protocol(candidate, "2026-11-15T00:00:00Z".into(),
             None, approved.clone(), SHORT_STARTUP_PROTOCOL).unwrap();
 
-        let (plan, transition, proof) = preview_with_archive(&fixture.selection, &fixture.helper(), None, false).unwrap();
+        let (plan, transition, proof) = preview_with_archive(&fixture.selection, &fixture.helper(), None, false, None).unwrap();
         assert_eq!(transition, ProgramOnlyTransition::ReviewedBrowserModuleV2OwnerForward);
         assert_eq!(plan.backup_format, BackupFormat::FullTreeV1);
         let request = request_for_plan(&plan);
@@ -485,7 +622,7 @@ fn reviewed_019_preview() {
         assert!(!request.journal_path().exists() && !data.join(crate::PENDING_FILE).exists());
 
         let automatic = InstallerUpgradeSelection { backup_root: PathBuf::new(), ..fixture.selection.clone() };
-        let (automatic, transition, _) = preview_with_archive(&automatic, &fixture.helper(), None, false).unwrap();
+        let (automatic, transition, _) = preview_with_archive(&automatic, &fixture.helper(), None, false, None).unwrap();
         assert_eq!(transition, ProgramOnlyTransition::ReviewedBrowserModuleV2OwnerForward);
         assert_eq!(automatic.backup_format, BackupFormat::DataOnlyV2);
         let mut spoof = plan.clone();
@@ -575,7 +712,7 @@ fn reviewed_short_slot_family_previews_all_retained_sources() {
             descriptor_sha256: "a".repeat(64),
         };
         fs::create_dir(&archive.asset_root).unwrap();
-        let preview = || preview_with_archive(&fixture.selection, &fixture.helper(), Some(archive.clone()), false);
+        let preview = || preview_with_archive(&fixture.selection, &fixture.helper(), Some(archive.clone()), false, None);
         let (plan, _, _) = preview().unwrap();
         assert_eq!(plan.current_version, version);
         assert_eq!(plan.candidate_version, env!("CARGO_PKG_VERSION"));
@@ -1057,6 +1194,7 @@ fn classified_with_pending(
             root_handoff: None,
             p17_bootstrap: None,
             recovery_point: None,
+            setup_archive_descriptor_sha256: None,
         };
         fs::create_dir(request.journal_path().parent().unwrap()).unwrap();
         tree::write_json(&request.journal_path(), &journal).unwrap();

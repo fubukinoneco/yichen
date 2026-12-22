@@ -109,7 +109,7 @@ export function PlanningSidebarOverview({
       planningEntriesByDate(
         planningCalendarProjection(
           calendar.data?.items ?? [],
-          recurrence.data?.series ?? [],
+          recurrence.data?.series ?? null,
           recurrence.data?.occurrences ?? [],
           false,
           "all",

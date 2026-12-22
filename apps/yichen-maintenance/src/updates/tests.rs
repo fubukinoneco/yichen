@@ -77,10 +77,19 @@ fn internal_forward_edge_check_requires_its_sealed_source_updater_and_leaves_no_
     let alternate = temp.directory("alternate");
     let version = env!("CARGO_PKG_VERSION");
     let next = semver::Version::parse(version).unwrap();
-    let next = format!("{}.{}.{}", next.major, next.minor, next.patch + 1);
-    let source = seal_update_fixture(&base, version, vec!["a".repeat(64)]);
-    let target = seal_update_fixture(&candidate, &next, vec![source.build_id.clone().unwrap()]);
+    // The forward reader must not admit the reserved local Setup edge.
     let helper = base.join(HELPER_PATH);
+    let source = seal_update_fixture(&base, version, vec!["a".repeat(64)]);
+    if version == "0.2.5" {
+        let local = temp.directory("local");
+        seal_update_fixture(&local, "0.2.6", vec![source.build_id.clone().unwrap()]);
+        assert_eq!(check_forward_edge_with_updater(&base, &local, &helper).unwrap_err(),
+            "maintenance.local_026_verified_setup_required");
+        assert!(!local.join("data").exists());
+    }
+    let step = if version == "0.2.5" { 2 } else { 1 };
+    let next = format!("{}.{}.{}", next.major, next.minor, next.patch + step);
+    let target = seal_update_fixture(&candidate, &next, vec![source.build_id.clone().unwrap()]);
     let receipt = check_forward_edge_with_updater(&base, &candidate, &helper).unwrap();
     assert_eq!(receipt.status, "metadata_compatible_only");
     assert_eq!(receipt.source_manifest_sha256, source.manifest_sha256().unwrap());

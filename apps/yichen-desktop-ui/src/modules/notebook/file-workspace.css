@@ -179,8 +179,8 @@
 .notebook-view .ribbon-tabs > button { min-width: 52px; min-height: 34px; padding: 6px 11px; font-size: 13px; color: #45596c; }
 .notebook-view .ribbon-tabs-actions { margin-left: auto; gap: 3px; }
 .notebook-view .ribbon-tabpanel { height: 91px; }
-.notebook-view .ribbon-group { padding-block: 6px 5px; border-color: #e1e6eb; }
-.notebook-view .ribbon-group-caption { color: #63717e; font-size: 11px; }
+.notebook-view .ribbon-group { padding-block: 4px; gap: 3px; border-color: #d2dbe3; }
+.notebook-view .ribbon-group-caption { color: #536779; }
 .notebook-view .ribbon-command-large { height: 54px; }
 .notebook-view .ribbon-command { color: #45596c; }
 .notebook-view .ribbon-command.is-active { color: #2467aa; background: #e5f0fc; border-color: #c6d9ed; }
@@ -246,7 +246,6 @@
   .notebook-view .notebook-file-bar { padding-inline: 6px; gap: 6px; }
   .notebook-view .notebook-file-title { font-size: 13px; }
   .notebook-view .notebook-file-status { gap: 2px; }
-  .notebook-view .notebook-file-bar .save-indicator { font-size: 11px; }
   .notebook-view .library-surface { grid-template-columns: 76px minmax(0, 1fr); }
   .notebook-view .library-rail { padding: 12px 5px; }
   .notebook-view .library-surface-tabs > button,
@@ -260,7 +259,7 @@
   .notebook-view .library-create-strip > button { flex-direction: column; text-align: center; font-size: 12px; gap: 8px; padding: 12px 4px; }
   .notebook-view .library-create-strip > button > .lucide-plus { display: none; }
   .notebook-view .library-surface-actions { gap: 3px; }
-  .notebook-view .library-surface-actions .library-surface-command { padding-inline: 4px; font-size: 11px; }
+  .notebook-view .library-surface-actions .library-surface-command { padding-inline: 4px; font-size: var(--ui-meta-size); }
   .notebook-view .library-surface-filter .library-surface-actions .library-surface-command { width: 32px; height: 32px; padding: 0; }
   .notebook-view .library-surface-filter .library-surface-actions .library-surface-command > span { display: none; }
   .notebook-view .library-surface-filter { flex-wrap: wrap; gap: 8px; }
@@ -275,7 +274,6 @@
   .notebook-view .ribbon-tabs { gap: 0; }
   .notebook-view .ribbon-tabs > button { min-width: 42px; padding-inline: 7px; font-size: 12px; }
   .notebook-view .ribbon-tabs-actions { gap: 0; }
-  .notebook-view .ribbon-tabs-actions .ribbon-command { width: 26px; }
   .notebook-view .ribbon-tabs-actions > [aria-label="文档属性"] { display: none; }
   .notebook-view .ribbon-group { padding-inline: 8px; }
   .notebook-view .office-workspace .document-stage { padding: 16px; }

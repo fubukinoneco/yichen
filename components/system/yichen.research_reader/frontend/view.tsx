@@ -1,4 +1,4 @@
-import { BookOpen, BookOpenCheck, Check, CircleHelp, FileText, FolderOpen, GraduationCap, LayoutDashboard, Library, Settings2, Sparkles, Download, AlertCircle, FileSearch, Save, X } from "lucide-react";
+import { BookOpen, BookOpenCheck, Check, FileText, FolderOpen, GraduationCap, LayoutDashboard, Library, Settings2, Sparkles, Download, AlertCircle, FileSearch, Save, X } from "lucide-react";
 import { getCoverage, getPlayerView, getSlideView, projectReadingPackage } from "./domain/index.js";
 import type { ReaderPage, ReadingProjection } from "./domain/types.js";
 import type { ResearchReaderViewProps } from "./views/contracts.js";

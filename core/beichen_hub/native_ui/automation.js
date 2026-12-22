@@ -40,7 +40,7 @@ async function loadAutomation() {
     dirty = false;
     app.innerHTML = `<div class="pageShell"><header class="settings-page-actions">${refreshToolbarMarkup()}</header>
       ${system ? renderXingshiAutomationControl(formalSettings) : ""}
-      <section class="settings-group"><header class="settings-group-head"><h3>${system ? "注册任务" : "计划目录"}</h3></header><div class="settings-group-body"><div class="settings-table-scroll"><table class="v3Table"><thead>${system ? "<tr><th>任务</th><th>领域</th><th>时间</th><th>模式</th><th>状态</th><th></th></tr>" : "<tr><th>计划</th><th>规划者</th><th>计划状态</th><th>最近执行</th><th>下次触发</th><th></th></tr>"}</thead><tbody>${value.items.map((item) => (system ? systemTaskRow(item) : freePlanRow(item))).join("") || `<tr><td colspan="6">当前没有${system ? "系统任务" : "自由计划"}。</td></tr>`}</tbody></table></div><div id="automationPager"></div><div id="automationDetail"></div><div id="automationState" class="status"></div></div></section></div>`;
+      <section class="settings-group"><header class="settings-group-head"><h3>${system ? "已登记的系统任务" : "自定义计划"}</h3></header><div class="settings-group-body"><div class="settings-table-scroll"><table class="v3Table"><thead>${system ? "<tr><th>任务</th><th>领域</th><th>时间</th><th>模式</th><th>状态</th><th></th></tr>" : "<tr><th>计划</th><th>规划者</th><th>计划状态</th><th>最近执行</th><th>下次触发</th><th></th></tr>"}</thead><tbody>${value.items.map((item) => (system ? systemTaskRow(item) : freePlanRow(item))).join("") || `<tr><td colspan="6">当前没有${system ? "已登记的系统任务" : "自定义计划"}。</td></tr>`}</tbody></table></div><div id="automationPager"></div><div id="automationDetail"></div><div id="automationState" class="status"></div></div></section></div>`;
     renderPager(
       byId("automationPager"),
       page,
@@ -49,7 +49,7 @@ async function loadAutomation() {
         Object.assign(page, next);
         return read();
       },
-      { label: system ? "系统任务" : "自由计划" },
+      { label: system ? "已登记的系统任务" : "自定义计划" },
     );
     app.querySelectorAll("[data-automation-detail]").forEach(
       (button) =>
@@ -112,9 +112,9 @@ async function loadAutomation() {
             )
             .join(
               "",
-            )}</div><div class="settings-actions"><button id="saveAutomationSettings">保存开放设置</button></div>`
-        : '<div class="v3ReadonlyBlock"><strong>无开放设置</strong><span>该任务当前只提供状态和执行回执。</span></div>'
-    }<div class="v3DefinitionGrid"><div><span>计划</span><pre>${escapeHtml(JSON.stringify(item.trigger || item.execution_time || null, null, 2))}</pre></div><div><span>健康</span><pre>${escapeHtml(JSON.stringify(item.health || null, null, 2))}</pre></div></div></section>`;
+            )}</div><div class="settings-actions"><button id="saveAutomationSettings">保存可修改项</button></div>`
+        : '<div class="v3ReadonlyBlock"><strong>此任务没有可修改的设置</strong><span>这里仅显示任务状态和执行结果。</span></div>'
+    }<div class="v3DefinitionGrid"><div><span>执行规则（原始数据）</span><pre>${escapeHtml(JSON.stringify(item.trigger || item.execution_time || null, null, 2))}</pre></div><div><span>运行状态（原始数据）</span><pre>${escapeHtml(JSON.stringify(item.health || null, null, 2))}</pre></div></div></section>`;
     byId("closeAutomationDetail").onclick = () => {
       if (writing || dirty && !confirm("关闭将放弃未保存的任务设置，是否继续？")) return;
       dirty = false;
@@ -271,7 +271,7 @@ async function loadAutomation() {
         state.textContent = "已保存并回读确认";
       } catch (error) {
         if (!viewScope.isCurrent()) return;
-      state.textContent = "变更结果未确认，请刷新状态后核对：" + (error.message || String(error));
+      state.textContent = "还不能确认是否已保存。请先刷新状态核对：" + (error.message || String(error));
       state.className = "status bad";
       } finally {
         writing = false;
@@ -289,27 +289,27 @@ const automationTime = (item) =>
   item.trigger?.trigger_type ||
   "未声明";
 const automationHealth = (item) =>
-  item.health?.status || item.health?.phase || item.status || "未报告";
+  item.health?.status || item.health?.phase || item.status || "暂未收到状态";
 const freePlanNotification = (item, includePrompt = false) => {
   if (item.notify_beichen !== true) return "关闭";
   const prompt = String(item.notification_prompt || "").trim();
-  return includePrompt && prompt ? `通知北辰\n${prompt}` : "通知北辰";
+  return includePrompt && prompt ? `通知北辰中枢（AI）\n${prompt}` : "通知北辰中枢（AI）";
 };
 const systemTaskRow = (item) =>
   `<tr><td><strong>${escapeHtml(item.name_zh || item.display_name || item.task_id)}</strong><div class="mini">${escapeHtml(item.task_id)}</div></td><td>${escapeHtml(item.module_name || item.module_id || "-")}</td><td>${escapeHtml(automationTime(item))}</td><td>${escapeHtml(item.execution_mode_label || item.execution_mode || "-")}</td><td>${escapeHtml(automationHealth(item))}</td><td><button class="secondary" data-automation-detail="${escapeHtml(item.task_id)}">查看详情</button></td></tr>`;
 const freePlanResult = (item) => {
   const result = item.last_result;
   if (!result) return "暂无记录";
-  if (result.receipt?.status === "effect_unknown") return "执行结果未确认";
+  if (result.receipt?.status === "effect_unknown") return "还不能确认执行结果";
   if (result.receipt?.status === "blocked") return "执行被阻止";
   if (result.status === "completed") {
     if (result.receipt?.receipt_type === "free_plan_script_operation") return "脚本已执行";
-    return result.run_id ? "北辰本轮已完成" : "本次已完成";
+    return result.run_id ? "北辰中枢（AI）已完成本轮任务" : "本次已完成";
   }
   return ({
     claimed: "已领取", submitted: "已提交", coalesced: "已合并",
     skipped: "已跳过", failed: "执行失败",
-  })[result.status] || "执行状态未报告";
+  })[result.status] || "暂未收到执行状态";
 };
 const freePlanRow = (item) => {
   const state = { active: "启用中", completed: "已结束", cancelled: "已停用", deleted: "已删除" };
@@ -317,7 +317,7 @@ const freePlanRow = (item) => {
   return `<tr>
     <td><strong>${escapeHtml(item.name_zh || item.title || item.schedule_id)}</strong><div class="mini">${escapeHtml(item.schedule_id)} · ${escapeHtml(freePlanNotification(item))}</div></td>
     <td>${escapeHtml(item.planner_display || item.planner?.display_name || item.planner || "北辰中枢")}</td>
-    <td>${escapeHtml(state[item.status] || "未报告")}</td>
+    <td>${escapeHtml(state[item.status] || "暂未收到状态")}</td>
     <td>${escapeHtml(freePlanResult(item))}</td>
     <td>${escapeHtml(next || "-")}</td>
     <td><button class="secondary" data-automation-detail="${escapeHtml(item.schedule_id)}">查看详情</button></td>
@@ -325,5 +325,5 @@ const freePlanRow = (item) => {
 };
 
 function renderXingshiAutomationControl(settings) {
-  return `<section class="settings-group"><header class="settings-group-head"><div><h3>星识云图自动整理</h3><p>关闭只停止尚未领取的定期整理，不影响获准的手动整理。</p></div><label class="toggleOption"><input id="xingshiAutomationEnabled" type="checkbox" ${settings?.enabled ? "checked" : ""} ${settings ? "" : "disabled"}>启用自动整理</label></header><div class="settings-group-body"><div id="xingshiAutomationState" class="status">${settings ? "" : "桌面身份桥不可用，未读取开关状态"}</div></div></section>`;
+  return `<section class="settings-group"><header class="settings-group-head"><div><h3>自动整理记忆与认知</h3><p>关闭后不再启动新的定期整理。后台已接手的任务会继续，已获准的手动整理不受影响。</p></div><label class="toggleOption"><input id="xingshiAutomationEnabled" type="checkbox" ${settings?.enabled ? "checked" : ""} ${settings ? "" : "disabled"}>启用自动整理</label></header><div class="settings-group-body"><div id="xingshiAutomationState" class="status">${settings ? "" : "当前无法读取开关状态。请在已登录的易辰桌面刷新。"}</div></div></section>`;
 }

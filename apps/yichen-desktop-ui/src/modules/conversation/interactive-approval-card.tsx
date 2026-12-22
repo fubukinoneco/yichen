@@ -55,14 +55,14 @@ export function InteractiveApprovalCard({ row, allowed, pending, onDecision, lan
   const explanation = shortText(approval.preview.model_explanation) ?? (directoryRequest ? shortText(approval.preview.reason) : undefined);
   const consumed = settlement === "consumed";
   const byBeichen = row.decisionSource === "beichen";
-  const approved = byBeichen ? t("北辰批准", "Approved by Beichen") : t("已批准", "Approved");
+  const approved = byBeichen ? t("北辰中枢（AI）批准", "Approved by Beichen") : t("已批准", "Approved");
   const expired = approval.expires_at_unix_ms <= Date.now();
   const status = feedbackPending ? approved + (row.turnEnded ? t("并附指示，未执行", " with instructions; not executed")
     : t("并附执行指示", " with instructions"))
     : settlement === "approved" ? (directoryRequest
-    ? (byBeichen ? t("北辰批准打开选择框（不代表目录已授权）", "Beichen approved opening the picker; this is not a folder grant")
+    ? (byBeichen ? t("北辰中枢（AI）批准打开选择框（不代表目录已授权）", "Beichen approved opening the picker; this is not a folder grant")
       : t("已批准打开选择框（不代表目录已授权）", "Opening the picker was approved; this is not a folder grant")) : approved)
-    : settlement === "denied" ? (byBeichen ? t("北辰拒绝", "Denied by Beichen") : t("已拒绝", "Denied"))
+    : settlement === "denied" ? (byBeichen ? t("北辰中枢（AI）拒绝", "Denied by Beichen") : t("已拒绝", "Denied"))
       : settlement === "expired" ? t("已过期", "Expired")
         : settlement === "invalidated" ? t("已失效", "Invalidated")
           : settlement === "stopped" ? t("轮次已停止", "Turn stopped")
@@ -474,7 +474,7 @@ function approvalFailureDetail(approval: InteractiveApproval, t: Translate): str
   switch (approval.review_failure_reason) {
     case "model_unavailable": return t("没有可用的审批模型。", "No approval model was available.");
     case "not_dispatched": return t("审批模型请求未发出。", "The approval model request was not sent.");
-    case "provider_failed": return t("审批模型供应商返回错误。", "The approval model provider returned an error.");
+    case "provider_failed": return t("审批模型服务商返回错误。", "The approval model provider returned an error.");
     case "outcome_unknown": return t("未能确认审批模型的原请求结果。", "The original approval model result could not be confirmed.");
     case "deadline_elapsed": return t("审批模型未在时限内返回可用决定。", "The approval model did not return a usable decision in time.");
     case "deadline_outcome_unknown": return t("自动审查已超时，原模型请求结果未确认。", "Automatic review timed out; the original model result is unconfirmed.");

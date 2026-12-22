@@ -2,12 +2,13 @@ import { createWorldAssetPortCore } from "../modules/pixel-room/world-assets-cor
 import type { RoomSessionComposition, RoomSessionViewState } from "../modules/pixel-room/use-room-session-core.js";
 import type { WorldMapSaveProgress, WorldRoomPersistence } from "../modules/pixel-room/world-ports.js";
 import type { World } from "../modules/pixel-room/world-model.js";
-import { ServerMapSaveError } from "./server-pixel-room-map-writer.js";
+import { isConfirmedMapSaveConflict, ServerMapSaveError } from "./server-pixel-room-map-writer.js";
 import type { ServerWorldRuntimeCore } from "./server-pixel-room-core.js";
 
 const MAX_RETAINED_VIEWS = 8;
-export type PixelViewStatus = "ready" | "saving" | "unknown" | "conflict";
-export type PixelViewSnapshot = Readonly<{ status: PixelViewStatus; error: string | null }>;
+export type PixelViewStatus = "ready" | "saving" | "unknown" | "conflict" | "reloading";
+export type PixelViewSnapshot = Readonly<{ status: PixelViewStatus; error: string | null; editorGeneration: number }>;
+export type PixelViewAccess = "edit" | "inspect";
 type Entry = {
   readonly key: string;
   readonly scope: string;
@@ -15,6 +16,7 @@ type Entry = {
   assets: ReturnType<typeof createWorldAssetPortCore>;
   state: RoomSessionViewState | null;
   snapshot: PixelViewSnapshot;
+  editorGeneration: number;
   memberId: string | null;
   attachment: symbol | null;
   closingAttachment: symbol | null;
@@ -29,6 +31,7 @@ export type PixelViewLease = Readonly<{
   snapshot(): PixelViewSnapshot | null;
   subscribe(listener: () => void): () => void;
   retryOriginal(signal: AbortSignal): Promise<void>;
+  discardConflict(signal: AbortSignal): Promise<void>;
   detach(): void;
 }>;
 
@@ -36,13 +39,18 @@ export type PixelViewLease = Readonly<{
 export class SessionPixelRoomViews<Selection extends object> {
   readonly #entries = new Map<string, Entry>();
   readonly #listeners = new Map<string, Set<() => void>>();
-  readonly #create: (selection: Selection) => ServerWorldRuntimeCore;
+  readonly #create: (selection: Selection, access: PixelViewAccess) => ServerWorldRuntimeCore;
   readonly #selectionKey: (selection: Selection) => string;
+  readonly #verifySelection: (selection: Selection, signal: AbortSignal) => Promise<void>;
+  readonly #connectionFailed?: (cause: unknown) => boolean;
   #scopes = new Set<string>();
 
-  constructor(create: (selection: Selection) => ServerWorldRuntimeCore, selectionKey: (selection: Selection) => string) {
+  constructor(create: (selection: Selection, access: PixelViewAccess) => ServerWorldRuntimeCore, selectionKey: (selection: Selection) => string,
+    verifySelection: (selection: Selection, signal: AbortSignal) => Promise<void>, connectionFailed?: (cause: unknown) => boolean) {
     this.#create = create;
     this.#selectionKey = selectionKey;
+    this.#verifySelection = verifySelection;
+    if (connectionFailed !== undefined) this.#connectionFailed = connectionFailed;
   }
 
   select(selections: readonly Selection[]): void {
@@ -51,19 +59,20 @@ export class SessionPixelRoomViews<Selection extends object> {
       if (!this.#scopes.has(entry.scope)) this.#release(entry);
   }
 
-  async open(selected: Selection, viewId: string, signal: AbortSignal): Promise<PixelViewLease> {
+  async open(selected: Selection, viewId: string, signal: AbortSignal, access: PixelViewAccess): Promise<PixelViewLease> {
     const selection = Object.freeze({ ...selected });
     const scope = this.#selectionKey(selection);
     if (!this.#scopes.has(scope) || !/^[A-Za-z0-9._:-]{1,128}$/.test(viewId))
       throw "remote.request_context_changed";
-    const key = JSON.stringify([scope, viewId]);
+    const key = JSON.stringify([scope, viewId, access]);
     let entry = this.#entries.get(key);
     const created = entry === undefined;
     if (!entry) {
       if (this.#entries.size >= MAX_RETAINED_VIEWS) throw "client.pixel_room_pending_limit";
-      const runtime = this.#create(selection);
+      const runtime = this.#create(selection, access);
       entry = { key, scope, runtime, assets: createWorldAssetPortCore({ mode: "server", backend: runtime.assetBackend }),
-        state: null, snapshot: Object.freeze({ status: "ready", error: null }), memberId: null,
+        state: null, snapshot: Object.freeze({ status: "ready", error: null, editorGeneration: 0 }),
+        editorGeneration: 0, memberId: null,
         attachment: null, closingAttachment: null, opening: false, mediaSuspended: false };
       this.#entries.set(key, entry);
     }
@@ -89,26 +98,36 @@ export class SessionPixelRoomViews<Selection extends object> {
       record.attachment = attachment;
       const displayAssets = record.assets;
       const active = () => this.#current(record) && record.attachment === attachment;
-      const save: WorldRoomPersistence["save"] = (world, revision, requestSignal, onProgress) => {
-        if (!active()) return Promise.reject("remote.request_context_changed");
-        return this.#save(record, world, revision, requestSignal, onProgress);
+      const createEditor = () => {
+        const generation = record.editorGeneration;
+        const currentEditor = () => record.editorGeneration === generation;
+        const save: WorldRoomPersistence["save"] = (world, revision, requestSignal, onProgress) => {
+          if (!active() || !currentEditor()) return Promise.reject("remote.request_context_changed");
+          if (access === "inspect") return Promise.reject("pixel_room.published_projection_read_only");
+          return this.#save(record, world, revision, requestSignal, onProgress);
+        };
+        return {
+          persistence: Object.freeze({ ...record.runtime.persistence, save,
+            ...(record.runtime.persistence.saveShared === undefined ? {} : { saveShared: save }) }),
+          composition: Object.freeze({
+            createAssets: () => displayAssets,
+            viewState: Object.freeze({
+              restore: () => active() && currentEditor() && record.state ? structuredClone(record.state) : null,
+              store: (state: RoomSessionViewState) => {
+                const closing = this.#current(record) && record.closingAttachment === attachment;
+                if (!currentEditor() || (!active() && !closing) || record.snapshot.status !== "ready") return;
+                if (record.state && state.committedWorld.revision !== record.state.committedWorld.revision) return;
+                record.state = state;
+              },
+            }),
+          }),
+        };
       };
+      let editor = createEditor();
       return Object.freeze({
         runtime: record.runtime, assets: displayAssets,
-        persistence: Object.freeze({ ...record.runtime.persistence, save,
-          ...(record.runtime.persistence.saveShared === undefined ? {} : { saveShared: save }) }),
-        composition: Object.freeze({
-          createAssets: () => displayAssets,
-          viewState: Object.freeze({
-            restore: () => active() && record.state ? structuredClone(record.state) : null,
-            store: (state: RoomSessionViewState) => {
-              const closing = this.#current(record) && record.closingAttachment === attachment;
-              if ((!active() && !closing) || record.snapshot.status !== "ready") return;
-              if (record.state && state.committedWorld.revision !== record.state.committedWorld.revision) return;
-              record.state = state;
-            },
-          }),
-        }),
+        get persistence() { return editor.persistence; },
+        get composition() { return editor.composition; },
         snapshot: () => active() ? record.snapshot : null,
         subscribe: (listener: () => void) => this.#subscribe(key, listener),
         retryOriginal: async (requestSignal: AbortSignal) => {
@@ -116,6 +135,33 @@ export class SessionPixelRoomViews<Selection extends object> {
           if (record.snapshot.status === "conflict") throw "remote.idempotency_conflict";
           if (record.snapshot.status !== "unknown") throw "remote.control_busy";
           await this.#save(record, record.state.world, record.state.committedWorld.revision, requestSignal);
+        },
+        discardConflict: async (requestSignal: AbortSignal) => {
+          if (!active() || !record.state) throw "remote.request_context_changed";
+          if (record.snapshot.status !== "conflict") throw "remote.control_busy";
+          const draft = record.state;
+          this.#assertCurrent(record, requestSignal);
+          this.#publish(record, "reloading", null);
+          try {
+            const fresh = await record.runtime.loadSnapshot(requestSignal);
+            await this.#verifySelection(selection, requestSignal);
+            this.#assertCurrent(record, requestSignal);
+            if (!active() || fresh.member.memberId !== record.memberId
+              || fresh.world.id !== draft.committedWorld.id || fresh.world.ownerId !== draft.committedWorld.ownerId
+              || fresh.world.revision < draft.committedWorld.revision) throw "remote.request_context_changed";
+            record.runtime.retireConflictedMapIntent(requestSignal);
+            record.state = { world: fresh.world, committedWorld: fresh.world, publishedRevision: fresh.world.revision,
+              dirty: false, editing: false, error: null };
+            // Even with an unchanged world revision, the previous editor has been retired.
+            record.editorGeneration += 1;
+            editor = createEditor();
+          } catch (cause) {
+            if (this.#current(record)) this.#publish(record, "conflict", this.#connectionFailed?.(cause)
+              ? "连接已断开，原草稿仍保留。请先重新连接此工作区。"
+              : "暂时无法重新读取同一房间，原草稿仍保留。");
+            throw cause;
+          }
+          this.#publish(record, "ready", null);
         },
         detach: () => {
           if (record.attachment !== attachment) return;
@@ -152,7 +198,7 @@ export class SessionPixelRoomViews<Selection extends object> {
   async #save(entry: Entry, world: World, revision: number, signal: AbortSignal,
     onProgress?: (progress: WorldMapSaveProgress) => void): Promise<World> {
     this.#assertCurrent(entry, signal);
-    if (entry.snapshot.status === "saving") throw "remote.control_busy";
+    if (entry.snapshot.status === "saving" || entry.snapshot.status === "reloading") throw "remote.control_busy";
     if (entry.snapshot.status === "conflict") throw "remote.idempotency_conflict";
     if (!entry.state) throw "remote.request_context_changed";
     if (entry.snapshot.status === "ready") entry.state = { ...entry.state, world, dirty: true, error: null };
@@ -171,8 +217,7 @@ export class SessionPixelRoomViews<Selection extends object> {
       return saved;
     } catch (error) {
       if (this.#current(entry) && entry.state) {
-        const conflict = error instanceof ServerMapSaveError &&
-          (error.code === "remote.idempotency_conflict" || error.code === "pixel_room.revision_conflict");
+        const conflict = error instanceof ServerMapSaveError && isConfirmedMapSaveConflict(error.code);
         const preflight = error instanceof ServerMapSaveError && ["pixel_room.world_invalid", "pixel_room.map_identity_changed",
           "pixel_room.map_edit_denied", "pixel_room.definition_conflict", "pixel_room.definition_unreferenced",
           "pixel_room.canonical_media_unavailable", "pixel_room.member_scope_unavailable"].includes(error.code);
@@ -209,7 +254,7 @@ export class SessionPixelRoomViews<Selection extends object> {
     this.#notify(entry.key);
   }
   #publish(entry: Entry, status: PixelViewStatus, error: string | null): void {
-    entry.snapshot = Object.freeze({ status, error });
+    entry.snapshot = Object.freeze({ status, error, editorGeneration: entry.editorGeneration });
     this.#notify(entry.key);
   }
   #subscribe(key: string, listener: () => void): () => void {

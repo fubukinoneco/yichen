@@ -490,7 +490,11 @@ export function createMultimediaModule(options: MultimediaModuleOptions): Multim
     return open(instance, ordered, true, { queue, context, round });
   }
 
-  async function restoreAccepted(instance: Instance, generation: number, desired: boolean): Promise<boolean> {
+  function rollbackPlaybackIntent(instance: Instance, fallback: Readonly<{ revision: number; playing: boolean }>): boolean {
+    return instance.intent === fallback.revision ? fallback.playing : instance.desiredPlaying;
+  }
+
+  async function restoreAccepted(instance: Instance, generation: number, fallback: Readonly<{ revision: number; playing: boolean }>): Promise<boolean> {
     const source = instance.source, lease = instance.lease, checkpoint = instance.acceptedMedia;
     if (!source || !lease || lease.released || !checkpoint || !alive(instance, generation)) return false;
     const activation = ++instance.activation;
@@ -504,7 +508,7 @@ export function createMultimediaModule(options: MultimediaModuleOptions): Multim
       instance.core.setMuted(checkpoint.muted);
       instance.core.setRate(checkpoint.rate);
       instance.decoderIsAccepted = true;
-      instance.desiredPlaying = desired && checkpoint.status !== "ended";
+      instance.desiredPlaying = rollbackPlaybackIntent(instance, fallback) && checkpoint.status !== "ended";
       if (instance.desiredPlaying) await playLoaded(instance, generation, false);
       else pause(instance);
       return true;
@@ -527,7 +531,7 @@ export function createMultimediaModule(options: MultimediaModuleOptions): Multim
     if (!instance.decoderIsAccepted && instance.source) {
       instance.loading = true;
       return acceptedAction(async () => {
-        const restored = await restoreAccepted(instance, generation, instance.desiredPlaying);
+        const restored = await restoreAccepted(instance, generation, { revision: instance.intent, playing: instance.desiredPlaying });
         if (alive(instance, generation)) { instance.loading = false; publish(); }
         return restored;
       });
@@ -549,6 +553,7 @@ export function createMultimediaModule(options: MultimediaModuleOptions): Multim
     const oldDesired = instance.desiredPlaying;
     const generation = stopCandidate(instance);
     const initialIntent = instance.intent;
+    const fallback = { revision: initialIntent, playing: oldDesired };
     instance.desiredPlaying = autoplay;
     instance.openFailure = null;
     instance.message = null;
@@ -558,7 +563,7 @@ export function createMultimediaModule(options: MultimediaModuleOptions): Multim
     publish();
     if (!instance.decoderIsAccepted && instance.source) {
       // Start recovery before resolving a replacement; a stale completion never loads a source.
-      void acceptedAction(async () => { await restoreAccepted(instance, generation, oldDesired); if (alive(instance, generation)) publish(); });
+      void acceptedAction(async () => { await restoreAccepted(instance, generation, fallback); if (alive(instance, generation)) publish(); });
     }
     for (const id of ids) {
       if (!alive(instance, generation)) return false;
@@ -627,6 +632,7 @@ export function createMultimediaModule(options: MultimediaModuleOptions): Multim
         if (instance.repeat === "shuffle") instance.shuffle.accepted(id);
         instance.loading = false;
         instance.controller = null;
+        if (instance.intent === initialIntent) instance.desiredPlaying = autoplay;
         instance.media = { ...instance.core.snapshot() };
         reflect(entry.ref, { ref: resource.ref, title: resource.title, subtitle: resource.subtitle,
           cover: resource.cover, resourceRevision: resource.revision, availability: "available", message: undefined });
@@ -641,7 +647,7 @@ export function createMultimediaModule(options: MultimediaModuleOptions): Multim
           const unknown = error !== null && typeof error === "object" && "resourceUseAcceptance" in error;
           if (!unknown) reflect(resource.ref, { availability: "unavailable", message: message(error) });
           fail(new Error(unknown ? "资源接受结果未知，未重放或改写该次结果" : `媒体载入失败：${message(error)}`), instance);
-          if (instance.source && await restoreAccepted(instance, generation, instance.intent === initialIntent ? oldDesired : instance.desiredPlaying)) {
+          if (instance.source && await restoreAccepted(instance, generation, fallback)) {
             instance.message = unknown ? "资源接受结果未知，已恢复原媒体；未重放或改写该次结果" : `新媒体未能载入，已恢复原媒体：${message(error)}`;
           }
         }
@@ -656,7 +662,7 @@ export function createMultimediaModule(options: MultimediaModuleOptions): Multim
     instance.loading = false;
     instance.controller = null;
     if (instance.current && instance.source && instance.lease) {
-      instance.desiredPlaying = (instance.intent === initialIntent ? oldDesired : instance.desiredPlaying) && instance.media.status !== "ended";
+      instance.desiredPlaying = rollbackPlaybackIntent(instance, fallback) && instance.media.status !== "ended";
       publish();
       return false;
     }

@@ -55,6 +55,7 @@ pub(super) fn call(
         Pending {
             effect,
             written: false,
+            effect_progress: effect_progress::Watchdog::for_command(&command),
             root: command.scope(),
             view: view.map(|v| v.inner.clone()),
             reply: tx,
@@ -175,14 +176,17 @@ pub(super) fn start_reader(
                     } if frame_generation == &generation
                         && frame.bytes.is_empty()
                         && status.active_reads <= 2
+                        && status.active_write != Some(0)
                         && status.queued_reads <= 4
                         && status.queued_writes <= 4
                         && status.retained_objects <= crate::protocol::CAP_LIMIT =>
                     {
                         let mut state = core.state.lock().unwrap_or_else(|p| p.into_inner());
                         if state.generation.as_deref() == Some(&generation) {
+                            let now = Instant::now();
+                            effect_progress::observe_activity(&mut state, status.active_write, now);
                             state.execution = status.clone();
-                            state.heartbeat = Instant::now();
+                            state.heartbeat = now;
                             if state.process.phase == ProcessPhase::Running {
                                 state.process.health = ProcessHealth::Healthy;
                             }
@@ -199,29 +203,23 @@ pub(super) fn start_reader(
                             core.lost(&generation);
                             return;
                         }
+                        let cap = result.as_ref().ok().and_then(|v| v.opened()).cloned();
                         let pending = {
                             let mut state = core.state.lock().unwrap_or_else(|p| p.into_inner());
                             if state.generation.as_deref() != Some(&generation) {
                                 continue;
                             }
+                            if cap.as_ref().is_some_and(|cap| {
+                                !cap.validate(&generation, &core.source)
+                                    || state.pending.get(id).is_some_and(|p| p.root != cap.root)
+                            }) {
+                                // An invalid reply never detaches the original effect waiter.
+                                drop(state);
+                                core.lost(&generation);
+                                return;
+                            }
                             state.pending.remove(id)
                         };
-                        let cap = result.as_ref().ok().and_then(|v| v.opened()).cloned();
-                        if cap.as_ref().is_some_and(|cap| {
-                            !cap.validate(&generation, &core.source)
-                                || pending.as_ref().is_some_and(|p| p.root != cap.root)
-                        }) {
-                            // Put the waiter back: effects still settle only at actual exit.
-                            if let Some(p) = pending {
-                                core.state
-                                    .lock()
-                                    .unwrap_or_else(|p| p.into_inner())
-                                    .pending
-                                    .insert(*id, p);
-                            }
-                            core.lost(&generation);
-                            return;
-                        }
                         if let Some(pending) = pending {
                             if pending
                                 .view

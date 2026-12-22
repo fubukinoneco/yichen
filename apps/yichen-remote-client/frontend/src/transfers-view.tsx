@@ -5,73 +5,78 @@ import { createFileTransferPort, type FileTransferPort } from "./file-transfer-p
 import { appendTransferRows, fileSize, transferRowKey, transferStateLabels } from "./file-transfer-view-model.js";
 import { native, errorText, type Selection } from "./native.js";
 import { selectionKey } from "./session-mutations.js";
+import { mergeTransferPage, mergeTransferRow } from "../../../yichen-desktop-ui/src/platform/transfer-projection.js";
 import "./file-transfer-views.css";
 
 export function TransfersView({ selection, connected, runtime }: { selection: Selection; connected: boolean; runtime?: FileTransferPort }) {
   const scope = selectionKey(selection);
   const port = useMemo(() => runtime ?? createFileTransferPort(selection, native), [scope, runtime]);
-  const alive = useRef(false), queueBusy = useRef(false), generation = useRef(0), pageCount = useRef(1);
+  const alive = useRef(false), queueFlight = useRef<symbol | null>(null), generation = useRef(0), pageCount = useRef(1);
   const [tasks, setTasks] = useState<TransferTaskStatus[]>([]);
   const [nextSequence, setNextSequence] = useState<number | null>(null);
   const [details, setDetails] = useState<Record<string, WorkspaceTransferTaskView>>({});
   const [busyRows, setBusyRows] = useState<ReadonlySet<string>>(new Set());
-  const busyRowsRef = useRef(new Set<string>());
+  const busyRowsRef = useRef(new Map<string, symbol>());
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string>();
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
 
   async function refresh(more = false) {
-    if (!alive.current || !connected || queueBusy.current) return;
-    queueBusy.current = true; setBusy(true); const current = generation.current;
+    if (!alive.current || !connected || queueFlight.current !== null) return;
+    const ticket = Symbol("transfer queue"), source = generation.current;
+    queueFlight.current = ticket; setBusy(true);
+    const current = () => alive.current && source === generation.current && queueFlight.current === ticket;
     try {
       let rows: TransferTaskStatus[] = [], cursor: number | null = 0;
       const count = pageCount.current + (more ? 1 : 0);
       for (let index = 0; index < count && cursor !== null; index += 1) {
         const page = await port.queue(cursor, 32);
-        if (!alive.current || current !== generation.current) return;
+        if (!current()) return;
         rows = appendTransferRows(rows, page.tasks);
         if (page.next_sequence !== null && page.next_sequence <= cursor) throw "remote.response_binding_invalid";
         cursor = page.next_sequence;
       }
-      if (!alive.current || current !== generation.current) return;
+      if (!current()) return;
       if (more) pageCount.current = count;
-      setTasks(rows); setNextSequence(cursor); setLoaded(true); setError(undefined);
+      setTasks((previous) => mergeTransferPage(previous, rows, false)); setNextSequence(cursor); setLoaded(true); setError(undefined);
       setDetails((previous) => Object.fromEntries(rows.flatMap((task) => {
         const key = transferRowKey(task.identity), detail = previous[key];
-        return detail?.task.revision === task.revision ? [[key, { ...detail, task }]] : [];
+        return detail && detail.task.revision >= task.revision ? [[key, detail]] : [];
       })));
     } catch (error) {
-      if (alive.current && current === generation.current) { setTasks([]); setDetails({}); setNextSequence(null); setError(errorText(error)); }
+      if (current()) { setTasks([]); setDetails({}); setNextSequence(null); setError(errorText(error)); }
     } finally {
-      if (current === generation.current) { queueBusy.current = false; if (alive.current) setBusy(false); }
+      if (current()) { queueFlight.current = null; setBusy(false); }
     }
   }
   async function taskAction(task: TransferTaskStatus, cancel: boolean) {
     const key = transferRowKey(task.identity);
     if (!alive.current || !connected || busyRowsRef.current.has(key)) return;
-    busyRowsRef.current.add(key); setBusyRows(new Set(busyRowsRef.current)); const current = generation.current;
+    const ticket = Symbol("transfer action"), source = generation.current;
+    busyRowsRef.current.set(key, ticket); setBusyRows(new Set(busyRowsRef.current.keys()));
+    const current = () => alive.current && source === generation.current && busyRowsRef.current.get(key) === ticket;
     setRowErrors((previous) => { const next = { ...previous }; delete next[key]; return next; });
     try {
       // The original task is queried before cancellation; an unknown reply is never resubmitted.
       let view = await port.query(task.identity);
-      if (!alive.current || current !== generation.current) return;
+      if (!current()) return;
       if (cancel) view = await port.cancelDownload(view);
-      if (!alive.current || current !== generation.current) return;
-      setDetails((previous) => ({ ...previous, [key]: view }));
-      setTasks((previous) => previous.map((row) => transferRowKey(row.identity) === key ? view.task : row));
-    } catch (error) { if (alive.current && current === generation.current) setRowErrors((previous) => ({ ...previous, [key]: errorText(error) })); }
+      if (!current()) return;
+      setDetails((previous) => previous[key] && previous[key].task.revision > view.task.revision ? previous : { ...previous, [key]: view });
+      setTasks((previous) => previous.map((row) => transferRowKey(row.identity) === key ? mergeTransferRow(row, view.task) : row));
+    } catch (error) { if (current()) setRowErrors((previous) => ({ ...previous, [key]: errorText(error) })); }
     finally {
-      if (current === generation.current) { busyRowsRef.current.delete(key); if (alive.current) setBusyRows(new Set(busyRowsRef.current)); }
+      if (current()) { busyRowsRef.current.delete(key); setBusyRows(new Set(busyRowsRef.current.keys())); }
     }
   }
   useEffect(() => {
-    alive.current = true; generation.current += 1; pageCount.current = 1; queueBusy.current = false; busyRowsRef.current.clear();
+    alive.current = true; generation.current += 1; pageCount.current = 1; queueFlight.current = null; busyRowsRef.current.clear();
     setTasks([]); setDetails({}); setBusyRows(new Set()); setRowErrors({}); setLoaded(false); setError(undefined); setBusy(false); setNextSequence(null);
     if (connected) void refresh();
     const timer = connected ? setInterval(() => void refresh(), 5000) : undefined;
     return () => { alive.current = false; generation.current += 1; if (timer !== undefined) clearInterval(timer); };
-  }, [port, connected]);
+  }, [scope, port, connected]);
   useEffect(() => () => port.dispose(), [port]);
 
   return <main className="transfers-view" aria-busy={busy}>

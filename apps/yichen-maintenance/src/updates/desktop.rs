@@ -179,6 +179,7 @@ fn stage_text(stage: &str) -> (&'static str, &'static str) {
         "verifying_backup" | "backup_complete" => "正在校验恢复点",
         "replacing_program" | "copying_program" => "正在部署新版程序",
         "preserving_builtin_models" => "正在保留本机内置模型",
+        "preserving_prior_backup" => "正在核对旧版专项恢复材料",
         "verifying_installation" | "activated_without_data_migration" => "正在验证升级结果",
         "preserving_failed_state" | "restoring" | "rolled_back" => "正在确认旧版已恢复",
         _ => "正在处理升级",
@@ -196,6 +197,9 @@ fn diagnostics(detail: &mut String, error: Option<&str>, journal: Option<&Path>)
     if let Some(code) = error.and_then(|error| error.split([':', ';', '\r', '\n']).next())
         .filter(|code| code.len() <= 128 && code.starts_with("maintenance.")
             && code.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))) {
+        if code == super::network::SYSTEM_PROXY_UNAVAILABLE {
+            detail.push_str("\r\n\r\n无法使用系统代理，未自动改为直连。请在易辰的网络设置中选择手动代理或直连。");
+        }
         detail.push_str(&format!("\r\n\r\n诊断：{code}"));
     }
     if let Some(journal) = journal { detail.push_str(&format!("\r\n\r\n记录：{}", journal.display())); }
@@ -234,12 +238,23 @@ fn confirm_message(prepared: &package::PreparedUpdate) -> Message {
     if prepared.has_detached_builtin_models() {
         detail.push_str("\r\n升级不会自动核对或恢复内置模型。同一路径的模型，已删除的不会补回，已修改的不会被还原。\r\n");
     }
-    if let Some(offer) = &prepared.retention_offer {
+    let primary = if let Some(offer) = &prepared.retention_offer {
         detail.push_str(&format!("\r\n上一份自动备份\r\n版本：{}\r\n构建：{}\r\n位置：{}",
             offer.backup_version, offer.backup_build_id, offer.backup_session.display()));
         if let Some(slot) = &offer.inactive_slot { detail.push_str(&format!("\r\n旧程序槽：{}", slot.display())); }
-        detail.push_str("\r\n\r\n请先确认当前版本可正常使用，数据完整。仅在新的恢复点完整校验后，才允许替换上面列出的旧备份。\r\n");
-    }
+        if let Some(path) = offer.preserved_program_path() {
+            let reason = if offer.preserves_local_023_to_024_recovery && offer.preserves_unresolved_cleanup {
+                "上次清理未确认。本次保留专项冷备、恢复工具、旧文件和记录，不重试清理"
+            } else if offer.preserves_unresolved_cleanup {
+                "旧备份的清理结果未确认。本次保留旧文件及记录，不重试清理"
+            } else { "本次保留旧版冷备和恢复工具" };
+            detail.push_str(&format!("\r\n转存位置：{}\r\n\r\n请先确认当前版本可正常使用，数据完整。{reason}，仅将上述旧程序转存，为新版腾出活动槽。升级后请勿直接启动转存程序；提交不提供任意降级。\r\n", path.display()));
+            "同意转存旧程序并升级"
+        } else {
+            detail.push_str("\r\n\r\n请先确认当前版本可正常使用，数据完整。仅在新的恢复点完整校验后，才允许替换上面列出的旧备份。\r\n");
+            "同意替换旧备份并升级"
+        }
+    } else { "应用升级" };
     detail.push_str("\r\n发布说明\r\n");
     detail.push_str(&prepared.notice.notice.lines().collect::<Vec<_>>().join("\r\n"));
     if !prepared.notice.known_risks.is_empty() {
@@ -248,8 +263,7 @@ fn confirm_message(prepared: &package::PreparedUpdate) -> Message {
             detail.push_str(&format!("- {}\r\n", risk.lines().collect::<Vec<_>>().join("\r\n")));
         }
     }
-    Message::Confirm { title: "确认升级程序", detail, action: Reply::Apply,
-        primary: if prepared.retention_offer.is_some() { "同意替换旧备份并升级" } else { "应用升级" }, cancel: CANCEL }
+    Message::Confirm { title: "确认升级程序", detail, action: Reply::Apply, primary, cancel: CANCEL }
 }
 
 fn review_and_apply(dialog: &Dialog, context: &ManagedContext, original: &Original, prepared: &mut package::PreparedUpdate)
@@ -290,6 +304,7 @@ fn review_and_apply(dialog: &Dialog, context: &ManagedContext, original: &Origin
             let (retirement, warning) = crate::prior_backup_retirement(&journal);
             let text = match retirement {
                 PriorBackupRetirement::Retired => "新版已提交，旧备份已按确认替换，新恢复点已保留。",
+                PriorBackupRetirement::RetainedProtected => "新版已提交，本次恢复点和预览所列的旧备份、记录均已保留。",
                 PriorBackupRetirement::RetainedWarning => "新版已提交，新恢复点已保留；未能确认旧备份清理完成。请检查记录，不要重试升级。",
                 PriorBackupRetirement::NotRequested => "新版已提交，恢复点已保留。",
             };
@@ -329,6 +344,14 @@ fn present_result(dialog: &Dialog, context: &ManagedContext, original: &Original
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_proxy_failure_explains_the_next_choice_without_disclosing_settings() {
+        let mut detail = String::new();
+        diagnostics(&mut detail, Some("maintenance.network.system_proxy_unavailable:private.example"), None);
+        assert!(detail.contains("未自动改为直连") && detail.contains("手动代理或直连"));
+        assert!(!detail.contains("private.example"));
+    }
 
     #[test]
     fn desktop_handoff_requires_actual_parent_permit_after_window_is_ready() {

@@ -47,6 +47,106 @@ function staticInputs(metafile, source) {
   return { inputs: [...inputs], css: entry[1].cssBundle };
 }
 
+test("DOCX codecs stay out of the initial converter and reopen from local chunks after a failed load", {
+  timeout: 60_000,
+}, async () => {
+  const destination = resolve(process.env.YICHEN_ARTIFACT_OUTPUT ?? output, "docx-splitting");
+  const options = await createBuildOptions(destination, {
+    production: true, entryPointNames: ["office-exchange-worker"], splitting: false, metafile: true,
+  });
+  const worker = await build({ ...options, write: false, logLevel: "silent" });
+  const codecs = await build({ ...options, write: false, splitting: true, logLevel: "silent", entryPoints: {
+    document: resolve(root, "apps/yichen-desktop-ui/src/tools/document-io/index.ts"),
+    exchange: resolve(root, "apps/yichen-desktop-ui/src/tools/office/exchange/docx.ts"),
+  } });
+  const heavyCodec = /node_modules\/(?:docx|mammoth|dingbat-to-unicode)\//u;
+  for (const entry of ["document-io/index.ts", "exchange/docx.ts"]) {
+    assert.deepEqual(staticInputs(codecs.metafile, entry).inputs.filter((path) => heavyCodec.test(path)), []);
+  }
+  const assets = new Map([...codecs.outputFiles, ...worker.outputFiles].map((file) =>
+    ["/" + relative(destination, file.path).replaceAll("\\", "/"), file.contents]));
+  const writer = [...assets.keys()].find((path) => /\/rich-document-docx-.*\.js$/u.test(path));
+  assert.ok(writer, "the rich writer must be delivered as a local chunk");
+  const config = JSON.parse(await readFile(resolve(root, "apps/yichen-desktop/src-tauri/tauri.conf.json"), "utf8"));
+  const server = createServer((request, response) => {
+    const direct = request.url === "/local-direct";
+    response.setHeader("content-security-policy", config.app.security.csp +
+      (direct ? "; worker-src 'self' blob: data:" : ""));
+    if (request.url === "/" || direct) {
+      response.setHeader("content-type", "text/html;charset=utf-8");
+      return response.end('<!doctype html><meta charset="utf-8"><link rel="icon" href="data:,">');
+    }
+    const file = assets.get(request.url);
+    if (!file) return response.writeHead(404).end();
+    response.setHeader("content-type", "text/javascript");
+    response.end(file);
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const outside = [];
+  let browser;
+  try {
+    const automation = process.env.YICHEN_PLAYWRIGHT_PACKAGE_ROOT;
+    const { chromium } = await import(automation ? pathToFileURL(resolve(automation, "index.mjs")).href : "playwright");
+    const executablePath = process.env.YICHEN_BROWSER_EXECUTABLE_PATH;
+    browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+    const createPage = async (missingWriter, path = "/") => {
+      const page = await browser.newPage();
+      await page.route("**/*", (route) => {
+        const url = new URL(route.request().url());
+        if (["blob:", "data:"].includes(url.protocol)) return route.continue();
+        if (url.origin !== origin) { outside.push(url.origin); return route.abort(); }
+        return missingWriter && url.pathname === writer ? route.abort() : route.continue();
+      });
+      await page.goto(origin + path);
+      return page;
+    };
+    const failed = await createPage(true);
+    assert.deepEqual(await failed.evaluate(async () => {
+      const { exportDocument, exportRichDocument, importDocumentBytes } = await import("/assets/document.js");
+      const doc = await importDocumentBytes({ name: "draft.txt", bytes: new TextEncoder().encode("Still editable") });
+      try { await exportDocument(doc, "docx"); }
+      catch (error) { return { code: error.code, recoverable: error.recoverable, text: new TextDecoder().decode(exportRichDocument(doc, "plain_text").bytes) }; }
+      return null;
+    }), { code: "environment_unavailable", recoverable: true, text: "Still editable" });
+    await failed.close();
+    const recovered = await createPage(false);
+    assert.deepEqual(await recovered.evaluate(async () => {
+      const { exportDocument, exportNativeDocument, importDocumentBytes, inspectNativeExport } = await import("/assets/document.js");
+      const { importDocx } = await import("/assets/exchange.js");
+      const doc = await importDocumentBytes({ name: "draft.html", bytes: new TextEncoder().encode("<h1>DOCX test</h1><p><strong>Portable body</strong></p>") });
+      const rich = await exportDocument(doc, "docx");
+      const warm = await exportDocument(doc, "docx");
+      const draft = { id: "native", title: "DOCX test", revision: 1, updatedAt: "2026-12-19T00:00:00.000Z",
+        content: { header: [], main: [{ value: "Detached native" }], footer: [] }, leaves: [],
+        page: { paper: "A4", landscape: false, margins: [17, 17, 17, 17] } };
+      const plan = inspectNativeExport(draft, "docx");
+      const native = exportNativeDocument(draft, "docx");
+      draft.content.main[0].value = "Later edit";
+      const read = async ({ bytes }) => {
+        const { document } = await importDocx("generated.docx", bytes);
+        const body = new DOMParser().parseFromString(document.html, "text/html").body;
+        return Array.from(body.children, (line) => line.textContent);
+      };
+      return { planIsSynchronous: plan.available === true, first: await read(rich), second: await read(warm), native: await read(await native) };
+    }), { planIsSynchronous: true, first: ["DOCX test", "Portable body"], second: ["DOCX test", "Portable body"],
+      native: ["Detached native"] });
+    await recovered.close();
+    // The direct package probe uses an inline ZIP worker unlike the isolated Office path.
+    const direct = await createPage(false, "/local-direct");
+    assert.equal(await direct.evaluate(async () => {
+      const { exportDocument, importDocumentBytes } = await import("/assets/document.js");
+      const doc = await importDocumentBytes({ name: "direct.txt", bytes: new TextEncoder().encode("Local reader") });
+      const { bytes } = await exportDocument(doc, "docx");
+      return (await importDocumentBytes({ name: "direct.docx", bytes })).text;
+    }), "Local reader");
+    assert.deepEqual(outside, []);
+  } finally {
+    await browser?.close();
+    await new Promise((done) => server.close(done));
+  }
+});
+
 test("production Office remains lazy, honors legacy component limits, and renders under the actual app CSP", {
   timeout: 120_000,
 }, async () => {

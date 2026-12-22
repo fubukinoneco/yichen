@@ -30,8 +30,8 @@ async function loadExternalCliSettings() {
     ? { kind: "confirm", message: "离开会放弃尚未保存的 CLI 设置，是否继续？" } : null);
   app.innerHTML = `<div class="pageShell v3ModelPage"><header class="settings-page-actions"><div class="v3RefreshToolbar">
     <button type="button" id="externalCliRefresh" class="secondary iconButton settings-icon-button" title="检查本机安装" aria-label="检查本机安装">${memeIcon("refresh")}</button>
-    </div></header><section class="settings-group channelWorkspace" aria-label="外部cli介入">
-      <header class="settings-group-head"><h3>外部cli介入</h3></header>
+    </div></header><section class="settings-group channelWorkspace" aria-label="接入命令行助手（CLI）">
+      <header class="settings-group-head"><h3>接入命令行助手（CLI）</h3></header>
       <div class="settings-group-body"><div class="status" role="status" aria-live="polite" id="externalCliNotice"></div><div id="externalCliAgents"></div></div>
     </section></div>`;
   const shell = byId("externalCliAgents"), refresh = byId("externalCliRefresh"), status = byId("externalCliNotice");
@@ -58,11 +58,11 @@ async function loadExternalCliSettings() {
       return `<section class="settings-group"><header class="settings-group-head"><h4>${escapeHtml(row.label)}</h4>
         <span class="settings-status">${row.installed ? "已检测到安装" : "未安装，请先安装官方 CLI"}</span></header>
         <form class="settings-group-body" data-external-cli-agent="${row.id}"><div class="settings-field-grid">
-          <label class="settings-field" data-wide="true"><span><input type="checkbox" name="enabled" ${setting.enabled ? "checked" : ""}> 允许介入</span></label>
+          <label class="settings-field" data-wide="true"><span><input type="checkbox" name="enabled" ${setting.enabled ? "checked" : ""}> 允许使用此助手</span></label>
           <label class="settings-field"><span>模型</span><input name="model" maxlength="96" value="${escapeHtml(setting.model)}" autocomplete="off" spellcheck="false" placeholder="官方默认"></label>
-          <label class="settings-field"><span>推理档位</span><select name="effort"><option value="">官方默认</option>
+          <label class="settings-field"><span>推理强度</span><select name="effort"><option value="">官方默认</option>
             ${row.efforts.map(effort => `<option value="${effort}" ${setting.effort === effort ? "selected" : ""}>${externalCliEffortText[effort]}</option>`).join("")}</select></label>
-        </div><div class="settings-actions"><button name="login" type="button" class="secondary settings-button">原厂登录</button>
+        </div><div class="settings-actions"><button name="login" type="button" class="secondary settings-button">登录官方账号</button>
           <button name="save" type="submit" class="settings-button">${memeIcon("save")}保存</button></div></form></section>`;
     }).join("") : "";
     for (const form of shell.querySelectorAll("[data-external-cli-agent]")) {
@@ -121,9 +121,9 @@ async function loadExternalCliSettings() {
       const code = failureCode(error);
       reconcile = !["external_cli_not_installed", "external_cli_invalid_settings", "external_cli_isolation_unavailable"].includes(code);
       setNotice(code === "external_cli_not_installed" ? "未找到官方 CLI，请先安装后重新检查。"
-        : code === "external_cli_invalid_settings" ? "设置未保存，请核对模型与档位。"
+        : code === "external_cli_invalid_settings" ? "设置未保存，请核对模型与推理强度。"
         : code === "external_cli_isolation_unavailable" ? "本机 CLI 配置目录无法安全隔离，未保存。"
-        : "保存未确认，请重新检查；不会自动重提。", true);
+        : "还不能确认是否已保存。请先重新读取设置，不会自动重复提交。", true);
     } finally {
       busy = false;
       if (scope.isCurrent()) render();
@@ -135,13 +135,13 @@ async function loadExternalCliSettings() {
     try {
       const result = await api(externalCliEndpoint + "/login", jsonBody({ cli_id: id }));
       if (result?.login_window_started !== true) throw new Error("external_cli_bad_receipt");
-      setNotice("已打开原厂授权窗口，登录状态未验证。");
+      setNotice("已打开官方登录窗口，尚未验证是否登录成功。");
     } catch (error) {
       const code = failureCode(error);
       setNotice(code === "external_cli_not_installed" ? "未找到官方 CLI，请先安装。"
-        : code === "external_cli_busy" ? "该原厂窗口或任务仍在运行。"
-        : code === "external_cli_isolation_unavailable" ? "本机 CLI 配置目录无法安全隔离，未打开原厂授权窗口。"
-        : code === "external_cli_login_not_started" ? "原厂授权窗口未启动。"
+        : code === "external_cli_busy" ? "此助手的登录窗口或任务仍在运行。"
+        : code === "external_cli_isolation_unavailable" ? "本机 CLI 配置目录无法安全隔离，未打开官方登录窗口。"
+        : code === "external_cli_login_not_started" ? "官方登录窗口未启动。"
         : "未收到启动回执，请核对本机窗口；不会自动重试。", true);
     } finally {
       busy = false;

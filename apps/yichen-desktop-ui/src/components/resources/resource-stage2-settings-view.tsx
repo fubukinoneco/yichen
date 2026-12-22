@@ -249,7 +249,7 @@ export function ResourceStage2SettingsView({
           <Settings2 size={18} aria-hidden="true" />
           <div>
             <strong>第二阶段索引设置</strong>
-            <span>第一阶段分类决定使用哪条第二阶段处理管道</span>
+            <span>系统会根据第一阶段的分类，选择第二阶段的处理流程。</span>
           </div>
         </div>
         <button
@@ -282,7 +282,7 @@ export function ResourceStage2SettingsView({
             size={18}
             aria-hidden="true"
           />
-          <span>正在读取第二阶段设置与分类管道</span>
+          <span>正在读取第二阶段设置与分类处理流程</span>
         </div>
       ) : (
         <>
@@ -294,7 +294,7 @@ export function ResourceStage2SettingsView({
               <strong id="resource-stage2-additional-prompt-title">
                 追加提示词
               </strong>
-              <span>可选；在每个节点自己的完整任务提示词之后追加一次</span>
+              <span>可选。会在每个节点的完整任务提示词末尾追加一次。</span>
             </div>
             <textarea
               value={additionalPromptDraft}
@@ -351,10 +351,10 @@ export function ResourceStage2SettingsView({
             <div>
               <strong>
                 {complete
-                  ? `${rows.length}/${rows.length} 分类已绑定`
-                  : "分类管道绑定不完整"}
+                  ? `${rows.length}/${rows.length} 个分类已设置处理流程`
+                  : "部分分类还没有可用的处理流程。"}
               </strong>
-              <span>每个第一阶段分类必须对应一条可读取的第二阶段管道。</span>
+              <span>第一阶段的每个分类都需要一个可用的第二阶段处理流程。</span>
             </div>
           </div>
 
@@ -365,12 +365,12 @@ export function ResourceStage2SettingsView({
             </div>
           ) : (
             <ResourceTable
-              label="分类管道绑定表格"
+              label="分类与处理流程对照表格"
               viewportClassName="resource-stage2-settings__binding-table-wrap"
               className="resource-stage2-settings__binding-table"
-              columns={resourceTableColumns([["第一阶段分类", 164, 86], ["第二阶段管道", 190, 98], ["节点", 67, 56], ["字段", 67, 56], ["状态", 84, 59]])}
+              columns={resourceTableColumns([["第一阶段分类", 164, 86], ["第二阶段处理流程", 190, 98], ["节点", 67, 56], ["字段", 67, 56], ["状态", 84, 59]])}
               scrollKey={page.pageKey}
-              pager={page.pager.total > page.pager.limit ? <WorkListPager {...page.pager} label="分类管道绑定分页" /> : null}
+              pager={page.pager.total > page.pager.limit ? <WorkListPager {...page.pager} label="分类与处理流程对照分页" /> : null}
             >
                 <tbody>
                   {page.rows.map(({ classification, binding, pipeline, ready }) => (
@@ -383,7 +383,7 @@ export function ResourceStage2SettingsView({
                         <code>{classification.classification_id}</code>
                       </th>
                       <td>
-                        {pipeline?.display_name ?? "未绑定"}
+                        {pipeline?.display_name ?? "未设置"}
                         {binding === undefined ? null : (
                           <code>{binding.pipeline_id}</code>
                         )}
@@ -399,7 +399,7 @@ export function ResourceStage2SettingsView({
                       </td>
                       <td>
                         <span data-ready={ready}>
-                          {ready ? "已绑定" : "未完成"}
+                          {ready ? "已设置" : "未完成"}
                         </span>
                       </td>
                     </tr>

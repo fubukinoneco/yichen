@@ -6,7 +6,7 @@ use yichen_identity::{DeviceRegistrationService, DeviceType, FormalIdentityPacka
     IdentityProfileService, LocalIdentityRecord, LocalIdentityRegistryService, SecretInput};
 use yichen_interconnect::client::random_hex;
 
-use crate::{FeedbackStage, metadata::Sources, state::{IdentityMaterial, RemoteClient}};
+use crate::{FeedbackStage, metadata::Sources, state::{BeforeScopeChange, IdentityMaterial, RemoteClient}};
 
 fn elapsed(started: Instant) -> u64 { started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64 }
 
@@ -14,6 +14,11 @@ impl RemoteClient {
     /// The path is supplied only by the trusted native picker, never a renderer path.
     pub fn import_identity(&self, expected_epoch: &str, selected: &Path, account: &str, passphrase: SecretInput,
         device_name: &str) -> Result<(), &'static str> {
+        self.import_identity_before(expected_epoch, selected, account, passphrase, device_name, &|_, _| {})
+    }
+
+    pub(crate) fn import_identity_before(&self, expected_epoch: &str, selected: &Path, account: &str, passphrase: SecretInput,
+        device_name: &str, before: BeforeScopeChange<'_>) -> Result<(), &'static str> {
         let _work = self.admit()?;
         let _admission = self.core.identity_admission.lock().map_err(|_| "client.state_unavailable")?;
         let epoch = self.core.inner.lock().map_err(|_| "client.state_unavailable")?.epoch.clone();
@@ -55,6 +60,7 @@ impl RemoteClient {
             .map_err(|error| { self.core.diagnostics.registry_error(true, error.kind(), elapsed(started)); "client.identity_registry_invalid" })?;
         let sources = Sources::load(&directory)?;
         let next_epoch = random_hex::<16>()?;
+        before(&epoch, None);
         let mut inner = self.core.inner.lock().map_err(|_| "client.state_unavailable")?;
         if inner.stopped || inner.epoch != epoch { return Err("remote.request_context_changed"); }
         registry.commit_prepared(&mut prepared)
@@ -75,6 +81,11 @@ impl RemoteClient {
     }
 
     pub fn unlock_identity(&self, expected_epoch: &str, person_id: &str, passphrase: SecretInput) -> Result<(), &'static str> {
+        self.unlock_identity_before(expected_epoch, person_id, passphrase, &|_, _| {})
+    }
+
+    pub(crate) fn unlock_identity_before(&self, expected_epoch: &str, person_id: &str, passphrase: SecretInput,
+        before: BeforeScopeChange<'_>) -> Result<(), &'static str> {
         let _work = self.admit()?;
         let _admission = self.core.identity_admission.lock().map_err(|_| "client.state_unavailable")?;
         let epoch = self.core.inner.lock().map_err(|_| "client.state_unavailable")?.epoch.clone();
@@ -102,9 +113,11 @@ impl RemoteClient {
             .map_err(|error| { self.core.diagnostics.device_error(false, error.kind(), elapsed(started)); "client.device_unavailable" })?;
         self.core.diagnostics.record(FeedbackStage::DeviceRegistrationRead, Ok(()), elapsed(started));
         let sources = Sources::load(&directory)?;
+        let next_epoch = random_hex::<16>()?;
+        before(&epoch, None);
         let mut inner = self.core.inner.lock().map_err(|_| "client.state_unavailable")?;
         if inner.stopped || inner.epoch != epoch { return Err("remote.request_context_changed"); }
-        inner.epoch = random_hex::<16>()?;
+        inner.epoch = next_epoch;
         inner.identity = Some(Arc::new(IdentityMaterial { identity: unlocked, device, directory }));
         inner.sources = sources;
         self.core.sessions.clear()?;
@@ -116,9 +129,19 @@ impl RemoteClient {
     }
 
     pub fn lock_identity(&self, expected_epoch: &str) -> Result<(), &'static str> {
+        self.lock_identity_before(expected_epoch, &|_, _| {})
+    }
+
+    pub(crate) fn lock_identity_before(&self, expected_epoch: &str, before: BeforeScopeChange<'_>) -> Result<(), &'static str> {
+        {
+            let inner = self.core.inner.lock().map_err(|_| "client.state_unavailable")?;
+            if inner.epoch != expected_epoch || inner.stopped { return Err("remote.request_context_changed"); }
+        }
+        let next_epoch = random_hex::<16>()?;
+        before(expected_epoch, None);
         let mut inner = self.core.inner.lock().map_err(|_| "client.state_unavailable")?;
         if inner.epoch != expected_epoch || inner.stopped { return Err("remote.request_context_changed"); }
-        inner.epoch = random_hex::<16>()?;
+        inner.epoch = next_epoch;
         inner.identity = None;
         inner.sources = Sources::default();
         self.core.sessions.clear()?;

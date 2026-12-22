@@ -1,4 +1,5 @@
 use std::sync::{Mutex, TryLockError};
+use std::time::Instant;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -12,6 +13,15 @@ use yichen_interconnect::client::{
 };
 
 use crate::{ConnectionStatus, RemoteClient, state::Scope};
+
+pub(super) fn create_was_refused(error: &ClientError) -> bool {
+    // Only correlated replies from the original pinned Host, and only errors
+    // which that Host returns before allocating this Create's instance.
+    matches!(error, ClientError::Remote(error) if matches!(error.code.as_str(),
+        "remote.capability_forbidden" | "remote.capability_arguments_invalid"
+        | "server.authorization_denied" | "component.catalog_stale"
+        | "remote.component_instance_capacity_reached"))
+}
 
 pub(super) struct Route {
     pub client: RemoteClient,
@@ -69,7 +79,7 @@ impl Route {
         self.check_inner(&inner, true)
     }
 
-    fn check_inner(
+    pub(super) fn check_inner(
         &self,
         inner: &crate::state::Inner,
         nonblocking: bool,
@@ -210,6 +220,15 @@ impl Route {
         &self,
         invocation: &WorkspaceRemoteCapabilityInvokeRequest,
     ) -> Result<T, ClientError> {
+        self.invoke_prepared_until(invocation, None, || Ok(()))
+    }
+
+    pub(super) fn invoke_prepared_until<T: DeserializeOwned>(
+        &self,
+        invocation: &WorkspaceRemoteCapabilityInvokeRequest,
+        deadline: Option<Instant>,
+        before_send: impl FnOnce() -> Result<(), ClientError>,
+    ) -> Result<T, ClientError> {
         self.check()?;
         if invocation.workspace_id != self.scope.workspace_id
             || invocation.content_id != self.component_id
@@ -225,8 +244,9 @@ impl Route {
         // The wire session capability is workspace.read; the Host separately enforces component:<id>:use.
         let envelope =
             capability_request(invocation, &self.session, "workspace.read", unix_time_ms()?)?;
-        let mut connection = self.client.checkout(&self.scope, &self.session)?;
+        let mut connection = self.client.checkout_until(&self.scope, &self.session, deadline)?;
         self.check()?;
+        before_send()?;
         let result = exchange(
             &mut connection,
             RemoteWireRequest::Session {
@@ -312,7 +332,9 @@ impl Route {
         }
         let verified_pending = matches!(&result, Err(ClientError::Remote(failure))
             if matches!(failure.code.as_str(), "remote.component_operation_pending" | "remote.operation_pending"));
-        let result = if mutation && !verified_pending {
+        let refused_create = invocation.action == "component.instance_create"
+            && result.as_ref().err().is_some_and(create_was_refused);
+        let result = if mutation && !verified_pending && !refused_create {
             crate::capability::mutation_result(result)
         } else {
             result

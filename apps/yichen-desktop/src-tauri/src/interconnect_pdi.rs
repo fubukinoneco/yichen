@@ -61,7 +61,9 @@ pub(crate) fn enter_server_pdi_projection(runtime: &DesktopInterconnectState)
     runtime.server_pdi_projection.read()
 }
 
-pub(crate) fn register_native_request(app: &AppHandle) -> Result<impl Drop, &'static str> {
+/// Keep the opaque guard alive for the full native call. Its admission field
+/// releases the slot after any registered tail, not via a wrapper destructor.
+pub(crate) fn register_native_request(app: &AppHandle) -> Result<impl Send + Sync + 'static, &'static str> {
     app.state::<DesktopInterconnectState>().register_owned_source_work()
 }
 
@@ -299,20 +301,10 @@ pub(crate) fn get_local_server_pdi_exposure(
 
 /// Host publication policy shared by Server-only roster, scene and byte readers.
 /// A broken Server remains an error; only an absent Server has no publication.
-pub(crate) fn server_pdi_projection_exposed(app:&AppHandle,scope:&AuthenticatedInterconnectScope)->Result<bool,&'static str>{
-    let runtime=app.state::<DesktopInterconnectState>();
-    let publication=enter_server_pdi_projection(&runtime)?;
-    server_pdi_projection_exposed_unfenced(app,scope,&publication)
-}
-
 pub(crate) fn server_pdi_projection_exposed_unfenced(app:&AppHandle,scope:&AuthenticatedInterconnectScope,
     _publication:&std::sync::RwLockReadGuard<'_, ()>)->Result<bool,&'static str>{
     let Some(owner)=current_server_owner(app,scope,false)? else{return Ok(false);};
     read_server_pdi_exposure(app,scope,&owner)
-}
-
-pub(crate) fn require_server_pdi_projection(app:&AppHandle,scope:&AuthenticatedInterconnectScope)->Result<(),&'static str>{
-    if server_pdi_projection_exposed(app,scope)? {Ok(())} else {Err("workspace.access_denied")}
 }
 
 pub(crate) fn require_server_pdi_projection_unfenced(app:&AppHandle,scope:&AuthenticatedInterconnectScope,

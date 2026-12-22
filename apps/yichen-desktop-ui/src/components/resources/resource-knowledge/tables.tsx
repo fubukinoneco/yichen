@@ -118,7 +118,7 @@ export function KnowledgeSourceList({
           scrollKey={pageKey}
           columns={[
             { id: "select", label: "选择", width: 36, min: 32, heading: null },
-            ...resourceTableColumns([["资源项", 300, 104], ["格式", 88, 56], ["学习状态", 102, 72]]),
+            ...resourceTableColumns([["资源项", 300, 104], ["格式", 88, 56], ["学习状态", 102, 82]]),
           ]}
           pager={<WorkListPager {...pager} label={`${sourceNames[kind]}分页`} />}
         >
@@ -134,12 +134,12 @@ export function KnowledgeSourceList({
                   >
                     <td className="resource-knowledge__check-cell">
                       {row.supported && (
-                        <input
+                        <label><input
                           type="checkbox"
                           checked={checked}
                           aria-label={`选择${kind === "local" ? "本地" : "外部"}资源项 ${row.title}`}
                           onChange={() => onToggle(kind, row.id)}
-                        />
+                        /></label>
                       )}
                     </td>
                     <th scope="row">

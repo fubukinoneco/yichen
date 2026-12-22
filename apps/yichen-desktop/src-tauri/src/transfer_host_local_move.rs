@@ -12,6 +12,7 @@ pub(crate) struct OwnerLocalCopyRuntime {
     domain: CapturedLocalFileDomain,
     context: AuthenticatedTransferContext,
     journal: Arc<PostgresTransferStore>,
+    storage_generation: WorkspaceStorageGeneration,
     scheduler: SharedTransferScheduler,
     tasks: Arc<intake::HostTaskRegistry>,
     maintenance: Arc<lifecycle::MaintenanceState>,
@@ -58,6 +59,7 @@ impl OwnerLocalCopyRuntime {
         domain: CapturedLocalFileDomain,
         context: AuthenticatedTransferContext,
         scheduler: SharedTransferScheduler,
+        (journal, storage_generation): (Arc<PostgresTransferStore>, WorkspaceStorageGeneration),
     ) -> Result<Arc<Self>, CoreError> {
         app.state::<DesktopIdentityState>()
             .check_interconnect_scope(&scope)
@@ -69,16 +71,13 @@ impl OwnerLocalCopyRuntime {
         {
             return Err(CoreError::AuthorizationDenied);
         }
-        let journal = app
-            .state::<DesktopPostgresState>()
-            .transfers_for_workspace(scope.profile.workspace_database_key())
-            .map_err(|_| CoreError::StorageUnavailable)?;
         let runtime = Arc::new(Self {
             app: app.clone(),
             scope,
             domain,
             context,
             journal,
+            storage_generation,
             scheduler,
             tasks: Arc::new(intake::HostTaskRegistry::default()),
             maintenance: Arc::new(lifecycle::MaintenanceState::default()),
@@ -92,6 +91,7 @@ impl OwnerLocalCopyRuntime {
             .state::<DesktopIdentityState>()
             .check_interconnect_scope(&self.scope)
             .map_err(|_| CoreError::Revoked)?;
+        if !self.storage_generation.is_current() { return Err(CoreError::StorageUnavailable); }
         self.domain.validate_current_scope().map_err(file_error)
     }
 

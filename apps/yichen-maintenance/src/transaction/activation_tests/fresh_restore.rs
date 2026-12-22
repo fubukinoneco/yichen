@@ -78,8 +78,9 @@ fn fresh_owners_cold_read_native_data_only_backup() {
         // Materialize for owner readback with the same checked NTFS copier,
         // never open the recovery point for writes or replace any live Data.
         let witness = fixture.0.join("witness/data");
-        fs::create_dir_all(&witness).unwrap();
-        tree::copy_scoped_cold_data(&session.join("old-data"), &witness, scope.snapshot_scope())
+        fs::create_dir(witness.parent().unwrap()).unwrap();
+        let private = tree::create_private_copy_target(&witness).unwrap();
+        tree::copy_scoped_cold_data(&session.join("old-data"), &witness, &private, scope.snapshot_scope())
             .expect("native snapshot materialization into a separate empty witness");
         verify_unchanged_data_against(&witness, &inventory, true).expect("match the original protected inventory");
         let snapshot = owner_process(&fixture.0, "snapshot-readback");
@@ -138,8 +139,9 @@ fn packaged_sidecars_read_legacy_then_reopen_distinct_data_after_cold_copy() {
         let changed = run("target-write");
         assert_ne!(changed["state"], cold["state"]);
         let witness = fixture.0.join("witness/data");
-        fs::create_dir_all(&witness).unwrap();
-        tree::copy_scoped_cold_data(&session.join("old-data"), &witness, scope.snapshot_scope()).unwrap();
+        fs::create_dir(witness.parent().unwrap()).unwrap();
+        let private = tree::create_private_copy_target(&witness).unwrap();
+        tree::copy_scoped_cold_data(&session.join("old-data"), &witness, &private, scope.snapshot_scope()).unwrap();
         verify_unchanged_data_against(&witness, &inventory, true).unwrap();
         let restored = run("legacy-witness");
         assert_eq!(restored["state"], cold["state"]);
@@ -217,8 +219,9 @@ fn stopped_knowledge_survives_native_data_only_materialization() {
         // satisfy the V6 witness. Verify the snapshot again after both reads.
         let migrated = run_owner("upgrade-v8");
         let witness = fixture.0.join("witness/data");
-        fs::create_dir_all(&witness).unwrap();
-        tree::copy_scoped_cold_data(&session.join("old-data"), &witness, scope.snapshot_scope()).unwrap();
+        fs::create_dir(witness.parent().unwrap()).unwrap();
+        let private = tree::create_private_copy_target(&witness).unwrap();
+        tree::copy_scoped_cold_data(&session.join("old-data"), &witness, &private, scope.snapshot_scope()).unwrap();
         verify_unchanged_data_against(&witness, &inventory, true).unwrap();
         let old = run_owner("read-witness-v6");
         let latest = run_owner("reopen-v8");

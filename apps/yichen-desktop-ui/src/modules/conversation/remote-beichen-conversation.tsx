@@ -265,7 +265,7 @@ function RemoteBeichenConversationSession({
         setError(null);
       } catch (cause) {
         if (mounted.current && !frameworkConversationReadDeferred(cause))
-          setError(frameworkConversationError(cause, "远端北辰暂时不可用"));
+          setError(frameworkConversationError(cause, "远端的北辰中枢（AI）暂时不可用"));
       }
     })().finally(() => {
       if (refreshInFlight.current === tracked) refreshInFlight.current = null;
@@ -403,7 +403,7 @@ function RemoteBeichenConversationSession({
     <section
       className="conversation-module conversation-module--remote conversation-module__chat"
       data-managed={conversationId !== undefined}
-      aria-label="远端北辰对话"
+      aria-label="远端的北辰中枢（AI）对话"
     >
       {conversationId === undefined && <header className="conversation-module__chat-header">
         <span className="conversation-module__avatar" aria-hidden="true">
@@ -417,7 +417,7 @@ function RemoteBeichenConversationSession({
             <Bot size={22} />
           )}
         </span>
-        <h2>{profile?.display_name ?? "北辰"}</h2>
+        <h2>{profile?.display_name ?? "北辰中枢（AI）"}</h2>
         <button
           type="button"
           aria-label="刷新远端对话"
@@ -431,7 +431,7 @@ function RemoteBeichenConversationSession({
         {error === null ? null : <p role="alert">{error}</p>}
         {conversationId !== undefined && profile === null && error === null ? <p role="status">正在读取会话</p> : null}
         {conversationId !== undefined && historyLoaded.current && messages.length === 0 ? <p>暂无消息</p> : null}
-        {profile?.enabled === false ? <p>此设备未开启北辰对话。</p> : null}
+        {profile?.enabled === false ? <p>此设备未开启北辰中枢（AI）对话。</p> : null}
         {historyLoaded.current && runs === undefined ? (
           <p role="status">远端版本尚未提供请求状态与交互回应。</p>
         ) : null}
@@ -457,7 +457,7 @@ function RemoteBeichenConversationSession({
           >
             <ConversationMessageAuthor
               identityKey={JSON.stringify(["framework", workspaceId, message.role])}
-              displayName={message.role === "user" ? "我" : (profile?.display_name ?? "北辰")}
+              displayName={message.role === "user" ? "我" : (profile?.display_name ?? "北辰中枢（AI）")}
               avatarDataUrl={message.role === "assistant" && profile?.enabled === true ? profile.avatar_data_url : null}
               createdAtMs={message.created_at_unix_ms}
             />
@@ -502,15 +502,15 @@ function RemoteBeichenConversationSession({
         <div className="conversation-module__composer-toolbar" role="toolbar" aria-label="消息工具">
           <ConversationMarkdownTools key={markdownInput.scopeKey} {...markdownInput.tools} />
           <button type="button" className="conversation-module__composer-button" disabled
-            aria-label="添加附件" title="此远端北辰对话暂不支持附件">
+            aria-label="添加附件" title="此远端的北辰中枢（AI）对话暂不支持附件">
             <Paperclip size={16} aria-hidden="true" />
           </button>
           <button type="button" className="conversation-module__composer-button" disabled
-            aria-label="表情包" title="此远端北辰对话暂不支持表情包">
+            aria-label="表情包" title="此远端的北辰中枢（AI）对话暂不支持表情包">
             <Smile size={16} aria-hidden="true" />
           </button>
           <button type="button" className="conversation-module__composer-button" disabled
-            aria-label="语音输入" title="语音仅支持本机北辰对话">
+            aria-label="语音输入" title="语音输入仅限与本机的北辰中枢（AI）对话">
             <Mic size={16} aria-hidden="true" />
           </button>
         </div>
@@ -518,7 +518,7 @@ function RemoteBeichenConversationSession({
           <textarea
             key={markdownInput.scopeKey}
             {...markdownInput.textarea}
-            aria-label="发送给远端北辰"
+            aria-label="发送给远端的北辰中枢（AI）"
             value={draft}
             maxLength={4000}
             rows={2}

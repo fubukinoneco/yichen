@@ -67,7 +67,7 @@ export async function watchBeichenSettingsFrontend(
         port.publish({
           kind: "status_failed",
           code,
-          message: `无法读取北辰运行状态（错误码：${code}）`,
+          message: `无法读取北辰中枢运行状态（错误码：${code}）`,
         });
       }
       await port.pause(failureDelayMs);

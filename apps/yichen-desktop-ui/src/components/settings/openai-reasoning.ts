@@ -28,11 +28,11 @@ export function readOpenAIReasoning(text: string) {
     const reasoning = parameters.reasoning as Record<string, unknown> | undefined;
     const nested = reasoning?.effort, legacy = parameters.reasoning_effort;
     if (nested !== undefined && legacy !== undefined && nested !== legacy) {
-      throw new Error("两处推理档位不一致，请检查模型高级参数。");
+      throw new Error("两处推理强度设置不一致，请检查模型高级参数。");
     }
     const effort = nested !== undefined ? nested : legacy;
     if (effort !== undefined && (typeof effort !== "string" || !effort)) {
-      throw new Error("推理档位必须是有效的档位名称。");
+      throw new Error("请填写有效的推理强度名称。");
     }
     return { parameters, enabled: effort !== undefined, effort: String(effort ?? "medium"), error: "" };
   } catch (error) {

@@ -69,14 +69,14 @@ export function CompactionPreferenceSettings({ runtime, refreshToken }: Readonly
         <header><h3>对话上下文与输出</h3></header>
         <div className="settings-field-grid llm-settings__form-grid">
           <label className="settings-field llm-settings__field">
-            <span>压缩后保留目标（%）</span>
+            <span>历史内容压缩后的目标占比（%）</span>
             <input type="number" min={1} max={100} step={1} value={draft ?? baseline?.retain_percent ?? ""}
               disabled={baseline === null || reading || saving || failure !== null}
               onChange={(event) => { setDraft(event.currentTarget.value); setSaved(false); }} />
-            <small>软目标，默认 15%。直接工作台对话按实际被替换的历史正文 UTF-8 字节数计算，不计 JSON 包装和转义开销；其他交互对话仍按压缩前的整包输入估算。新轮次生效。</small>
+            <small>默认目标为 15%，实际比例可能不同，从下一轮对话开始生效。计算说明：工作台直接对话按被替换的历史正文计算 UTF-8 字节，不计 JSON 包装和转义；其他交互对话按压缩前完整输入估算。</small>
           </label>
           <label className="settings-field llm-settings__field">
-            <span>单次模型输出上限（tokens）</span>
+            <span>单次模型输出上限（Token）</span>
             <input type="number" min={1} max={DEFAULT_INTERACTIVE_OUTPUT_TOKENS} step={1}
               value={outputDraft ?? baseline?.max_output_tokens ?? ""}
               disabled={baseline === null || reading || saving || failure !== null}
@@ -89,7 +89,7 @@ export function CompactionPreferenceSettings({ runtime, refreshToken }: Readonly
           {failure ? <button type="button" className="settings-button" disabled={reading || saving}
             onClick={() => { setSaved(false); setRetry((value) => value + 1); }}>核对当前设置</button> : null}
           {dirty ? <button type="button" className="settings-button" disabled={saving}
-            onClick={() => { setDraft(null); setOutputDraft(null); }}>放弃修改</button> : null}
+            onClick={() => { setDraft(null); setOutputDraft(null); }}>放弃对话运行设置修改</button> : null}
           <button type="submit" className="settings-button" disabled={!canSave}>
             <Save size={16} aria-hidden="true" />{saving ? "正在保存" : "保存对话运行设置"}
           </button>

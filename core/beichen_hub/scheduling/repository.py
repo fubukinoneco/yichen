@@ -192,16 +192,26 @@ class SQLiteScheduleRepository:
         now: datetime,
         *,
         limit: int,
+        after: tuple[int, str, str] | None = None,
     ) -> list[ScheduledTask]:
+        # Match the mixed DESC/ASC order. An OFFSET would skip the next
+        # occurrence when a claim removes a preceding row from the result.
+        seek = ""
+        cursor = ()
+        if after is not None:
+            pending, fire_at, schedule_id = after
+            seek = """AND (pending_coalesced < ? OR
+                (pending_coalesced = ? AND (next_fire_at, schedule_id) > (?, ?)))"""
+            cursor = (pending, pending, fire_at, schedule_id)
         rows = self._database.read_all(
-            """
+            f"""
             SELECT * FROM scheduled_tasks
-            WHERE (status = ? AND next_fire_at <= ?)
-               OR pending_coalesced = 1
+            WHERE ((status = ? AND next_fire_at <= ?) OR pending_coalesced = 1)
+            {seek}
             ORDER BY pending_coalesced DESC, next_fire_at, schedule_id
             LIMIT ?
             """,
-            (ScheduleStatus.ACTIVE.value, now.isoformat(), limit),
+            (ScheduleStatus.ACTIVE.value, now.isoformat(), *cursor, limit),
         )
         return [self._decode_task(row) for row in rows]
 

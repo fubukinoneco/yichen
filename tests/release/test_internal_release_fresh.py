@@ -79,6 +79,26 @@ def test_update_diagnostic_can_start_before_the_requested_mode_is_parsed(tmp_pat
     assert fresh.read_installer_diagnostic(path, expected_pid=71, expected_exit=2, expected_mode="update")["complete"]
 
 
+@pytest.mark.parametrize("change", [None, "stage", "mode", "code", "source", "helper_exit"])
+def test_only_actual_interactive_retention_decline_is_an_admitted_diagnostic(tmp_path, change):
+    path = tmp_path / "not_configured_as_a_file.ini"
+    text = (diagnostic(mode="update").replace("stage=synthetic_helper", "stage=update_retention_consent")
+            .replace("status=failed", "status=cancelled").replace("helper_exit=2", "helper_exit=")
+            .replace("error_code=maintenance.synthetic_failure", "error_code=installer.retention_confirmation_declined")
+            .replace("code_source=helper", "code_source=wrapper"))
+    replacements = {"stage": ("stage=update_retention_consent", "stage=another_step"), "mode": ("mode=update", "mode=fresh"),
+                    "code": ("installer.retention_confirmation_declined", "installer.another_reason"),
+                    "source": ("code_source=wrapper", "code_source=helper"), "helper_exit": ("helper_exit=", "helper_exit=2")}
+    if change is not None:
+        with pytest.raises(ValueError, match="installer_diagnostic_unproved"):
+            fresh.read_installer_diagnostic(path, expected_pid=71, expected_exit=2,
+                expected_mode="fresh" if change == "mode" else "update", pinned_raw=text.replace(*replacements[change]).encode("utf-16"))
+    else:
+        report = fresh.read_installer_diagnostic(path, expected_pid=71, expected_exit=2,
+                                                 expected_mode="update", pinned_raw=text.encode("utf-16"))
+        assert report["events"][0]["status"] == "cancelled"
+
+
 def synthetic_fresh(monkeypatch, tmp_path, *, supported=True, first_exit=0, malformed=False, unclassified_refusal=False):
     candidate, evidence = tmp_path / "candidate", tmp_path / "evidence"
     candidate.mkdir()
@@ -192,7 +212,7 @@ def test_exit_two_does_not_prove_the_existing_target_reason_when_diagnostics_are
 
 
 @pytest.fixture(scope="module")
-def real_nsis():
+def nsis_compiler():
     if os.name != "nt":
         pytest.skip("real NSIS fixtures require Windows")
     compiler = Path(os.environ.get("YICHEN_TEST_MAKENSIS", ROOT / ".validation/r13-20261016/nsis-tool/portable-a01/nsis-3.13/Bin/makensis.exe"))
@@ -209,10 +229,6 @@ def real_nsis():
     else:
         (ROOT / ".tmp").mkdir(exist_ok=True)
         root = Path(tempfile.mkdtemp(prefix="installer-diagnostics-", dir=ROOT / ".tmp"))
-    payload = root / "inert-payload"
-    payload.mkdir()
-    (payload / "synthetic.txt").write_text("inert fixture only; no helper, App or Data", encoding="ascii")
-
     def compile_script(name, script, defines):
         output = root / f"{name}.exe"
         command = [str(compiler), "/NOCONFIG", "/INPUTCHARSET", "UTF8", "/V2", f"/DOUTPUT_EXE={output}", *defines, str(script)]
@@ -223,6 +239,15 @@ def real_nsis():
         assert result.returncode == 0, f"synthetic NSIS compile failed; see {root / (name + '.compile.stdout.log')}"
         return output
 
+    return root, compile_script
+
+
+@pytest.fixture(scope="module")
+def real_nsis(nsis_compiler):
+    root, compile_script = nsis_compiler
+    payload = root / "inert-payload"
+    payload.mkdir()
+    (payload / "synthetic.txt").write_text("inert fixture only; no helper, App or Data", encoding="ascii")
     common = [f"/DPAYLOAD_ROOT={payload}", "/DPAYLOAD_BUILD_ID=" + "a" * 64,
               "/DPAYLOAD_REQUIRED_BYTES=67108864", "/DPAYLOAD_REQUIRED_KIB=65536", "/DPAYLOAD_VERSION=0.0.0-synthetic"]
     plain = compile_script("synthetic-wrapper", ROOT / "tools/release/windows-test-installer.nsi", common)
@@ -238,6 +263,73 @@ def real_nsis():
         [*report_common, f"/DPAYLOAD_ROOT={report_payload}", "/DPAYLOAD_CPU_DATA=1",
          "/DPAYLOAD_CPU_DATA_LENGTH=1", "/DPAYLOAD_CPU_DATA_SHA256=" + "b" * 64])
     return {"root": root, "plain": plain, "cpu": cpu, "no_report": no_report, "compile": compile_script}
+
+
+def test_real_nsis_parses_bound_update_as_a_restriction_not_consent(nsis_compiler):
+    # Compile the production option decoder with no payload, callbacks, pages
+    # or executable installer section. Only the process exit code is observable.
+    root, compile_script = nsis_compiler
+    source = (ROOT / "tools/release/windows-test-installer.nsi").read_text(encoding="utf-8")
+    decoder = source.split('!insertmacro DiagnosticEvent "options" "started" "" "" "none"\n', 1)[1]
+    decoder = decoder.split('!insertmacro DiagnosticEvent "options" "passed" "" "" "none"', 1)[0]
+    script = root / "read-options-only.nsi"
+    variables = ("InstallMode", "BoundUpdateRoot", "SilentConfirmed", "UpdateRoot", "BackupRoot",
+                 "ReceiptPath", "ResultPath", "ReceiptExplicit", "ResultExplicit")
+    script.write_text("""Unicode true
+RequestExecutionLevel user
+!include "FileFunc.nsh"
+!define PAYLOAD_PROGRAM_ARCHIVE 1
+!define PAYLOAD_FRESH_ONLY 0
+OutFile "${OUTPUT_EXE}"
+""" + "".join(f"Var {name}\n" for name in variables) + """Function .onInit
+  StrCpy $InstallMode "fresh"
+  StrCpy $SilentConfirmed "0"
+  ${GetParameters} $R0
+""" + decoder + """
+  StrCmpS $InstallMode "update" 0 invalid_options
+  StrCmpS $BoundUpdateRoot "" ordinary_update
+  StrCmpS $BoundUpdateRoot "no install" 0 invalid_options
+  StrCmpS $ReceiptPath "preview receipt" 0 invalid_options
+  StrCmpS $ResultPath "result file" 0 invalid_options
+  StrCmpS $UpdateRoot $BoundUpdateRoot 0 invalid_options
+  SetErrorLevel 41
+  Quit
+ordinary_update:
+  SetErrorLevel 42
+  Quit
+invalid_options:
+  SetErrorLevel 2
+  Quit
+FunctionEnd
+Section
+  SetErrorLevel 99
+SectionEnd
+""", encoding="utf-8")
+    executable = compile_script("read-options-only", script, [])
+    collector = importlib.import_module("collect-setup-rehearsal")
+    actual = collector._bound_command(executable, "no install", "preview receipt", "result file", "observation log")
+    paths = ['/TARGET="no install"', '/RECEIPT="preview receipt"', '/RESULT="result file"']
+    for flags, expected in [
+        (None, 41), (["/UPDATE", *paths], 42),
+        (["/S", "/UPDATE", *paths, "/CONFIRMUPDATE"], 42),
+        (["/S", "/UPDATEBOUND", *paths, "/CONFIRMUPDATE"], 2),
+        (["/UPDATEBOUND", *paths, "/CONFIRMUPDATE"], 2),
+        (["/UPDATEBOUND", *paths, "/BACKUP=other"], 2),
+        (["/UPDATEBOUND", *paths, "/REPAIR"], 2),
+        (["/UPDATEBOUND", *paths[1:]], 2), (["/UPDATEBOUND", *paths[:-1]], 2),
+        (["/UPDATEBOUND", paths[0], paths[2]], 2), (["/UPDATEOTHER", *paths], 2),
+        (["/UPDATE", *paths, "/RECOVER"], 2),
+        (["/S", "/UPDATE", *paths, "/CONFIRMUPDATE", "/RECOVER=existing"], 2),
+        (["/UPDATE", *paths, "/CONFIRMRECOVER"], 2),
+    ]:
+        command = actual if flags is None else f'"{executable}" ' + " ".join(flags)
+        result = subprocess.run(command, executable=executable, cwd=root, timeout=15,
+                                env=dict(os.environ, TEMP=str(root), TMP=str(root)),
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        assert result.returncode == expected, flags
+    for bad_target in ('no" /UPDATE', "no\r\n", "a" * 1024, "trailing\\"):
+        with pytest.raises(ValueError):
+            collector._bound_command(executable, bad_target, "p", "r", "d")
 
 
 def run_wrapper(real_nsis, name, *, cpu=False, existing=False, companion=False, update=False, diagnostic_path=None,
@@ -385,6 +477,18 @@ def test_real_shared_contract_first_plugin_unicode_safety_and_error_preservation
         parser = configparser.ConfigParser(interpolation=None)
         parser.read(case / "fixture-results.ini", encoding="utf-16")
         assert parser["fixture"]["status"] == "passed" and parser["fixture"]["first_plugin_probe"] == "exists"
+        assert dict(parser["setup_recovery"]) == {"committed": "0", "retained": "10", "rolled_back": "20",
+                                                   "declined": "3", "refused": "2", "uncertain": "30", "unknown": "30"}
+        previews = parser["retention_previews"]
+        for accepted in ("preserve_warning", "preserve_protected", "preserve_local_and_warning"):
+            assert previews[accepted] == "true"
+        for refused in ("combined_p17_conflict", "combined_invalid_local_flag", "combined_invalid_warning_flag",
+                        "combined_no_retention_offer", "combined_missing_slot", "combined_missing_destination"):
+            assert previews[refused] == "false"
+        retention_results = parser["results"]
+        assert retention_results["approved_preservation"] == "0"
+        for unproved in ("unapproved_preservation", "stale_preservation_digest", "protected_retired"):
+            assert retention_results[unproved] == "30"
         assert parser["diagnostic"]["registers_error_and_business_exit"] == "preserved"
         assert parser["diagnostic"]["existing_file"] == parser["diagnostic"]["reparse_parent"] == "refused"
         assert not list(redirect_target.iterdir()) and not (case / "missing-parent").exists()

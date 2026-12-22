@@ -65,6 +65,14 @@ function CalendarEntry({
   );
 }
 
+export type PlanningCalendarMoveRequest = Readonly<{
+  itemId: string;
+  revision: number;
+  fromDate: string;
+  toDate: string;
+  isOccurrence: boolean;
+}>;
+
 export function PlanningCalendarView({
   range,
   view,
@@ -90,24 +98,11 @@ export function PlanningCalendarView({
   onSelectDate: (date: string) => void;
   onSelectItem: (itemId: string) => void;
   onCreate: (date: string) => void;
-  onReschedule?:
-    | ((
-        request: Readonly<{
-          itemId: string;
-          revision: number;
-          fromDate: string;
-          toDate: string;
-        }>,
-      ) => void)
-    | undefined;
+  onReschedule?: ((request: PlanningCalendarMoveRequest) => void) | undefined;
   occurrenceStates?: ReadonlyMap<string, "pending" | "skipped" | "archived" | "deleted">;
   dayFooter?: (date: string) => ReactNode;
 }>) {
-  const dragged = useRef<Readonly<{
-    itemId: string;
-    revision: number;
-    fromDate: string;
-  }> | null>(null);
+  const dragged = useRef<Omit<PlanningCalendarMoveRequest, "toDate"> | null>(null);
   const [dropDate, setDropDate] = useState<string | null>(null);
   const calendarElement = useRef<HTMLElement>(null);
   const dragActive = useRef(false);
@@ -202,10 +197,21 @@ export function PlanningCalendarView({
         view === "month" ? "月日历" : view === "week" ? "周日历" : "日历"
       }
     >
+      {view === "month" ? (
+        <div className="planning-month-weekdays" aria-hidden="true">
+          {range.dates.slice(0, 7).map((date) => (
+            <span key={date}>{planningDayLabel(date).weekday}</span>
+          ))}
+        </div>
+      ) : null}
       {range.dates.map((date) => {
         const label = planningDayLabel(date);
         const lunar = planningLunarDateLabel(date);
         const entries = byDate.get(date) ?? [];
+        const gregorian = date.replaceAll("-", "/");
+        const fullDate = `${gregorian} ${label.weekday}`;
+        const hasEvent = entries.some((entry) => entry.item.kind === "event");
+        const dayLabel = `${fullDate}${lunar === null ? "" : ` · ${lunar}`}${hasEvent ? " · 有日程" : ""}`;
         return (
           <section
             key={date}
@@ -237,11 +243,25 @@ export function PlanningCalendarView({
               <button
                 type="button"
                 className="planning-day-heading"
+                aria-label={dayLabel}
+                aria-current={date === today ? "date" : undefined}
                 aria-pressed={date === selectedDate}
+                title={dayLabel}
+                onFocus={(event) => {
+                  if (view === "month" && event.currentTarget.matches(":focus-visible")) {
+                    event.currentTarget.closest("header")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+                  }
+                }}
                 onClick={() => onSelectDate(date)}
               >
-                <strong className="planning-day-gregorian">{date.replaceAll("-", "/")} {label.weekday}</strong>
-                {lunar !== null ? <span className="planning-day-lunar">{lunar}</span> : null}
+                <strong className="planning-day-gregorian">
+                  {view === "month" ? (
+                    <>
+                      <span className="planning-day-number">{label.day}</span>
+                      <span className="planning-day-focus-weekday">{label.weekday}</span>
+                    </>
+                  ) : fullDate}
+                </strong>
               </button>
               <button
                 type="button"
@@ -250,8 +270,13 @@ export function PlanningCalendarView({
                 aria-label={`${date} 新建`}
                 title="新建"
               >
-                <Plus size={14} aria-hidden="true" />
+                <Plus size={16} aria-hidden="true" />
               </button>
+              <div className="planning-day-context" aria-hidden="true">
+                {lunar !== null ? <span className="planning-day-lunar">{lunar}</span> : null}
+                {hasEvent ? <span className="planning-day-event-mark" /> : null}
+                {view === "month" ? <span className="planning-day-full-date">{gregorian}</span> : null}
+              </div>
             </header>
             <div className="planning-calendar-entries">
               {entries.map((entry) => (
@@ -269,6 +294,7 @@ export function PlanningCalendarView({
                             itemId: entry.item.item_id,
                             revision: entry.item.revision,
                             fromDate: date,
+                            isOccurrence: occurrenceStates?.has(entry.item.item_id) ?? false,
                           };
                         }
                   }

@@ -38,7 +38,7 @@ const folderStatusText: Record<FolderStatus, string> = {
   not_found: "日志根目录不存在",
   unsafe_path: "目录不符合安全要求",
   unavailable: "目录不可用",
-  write_failed: "快照写入失败（未打开）",
+  write_failed: "未能保存诊断副本，文件夹也没有打开",
   open_failed: "未能打开目录",
   scope_changed: "当前身份或窗口已变更",
 };
@@ -92,14 +92,14 @@ export function SupportLogsControl({ authenticated }: Readonly<{ authenticated: 
       </button>
     </div>
     {result === null ? null : <div className="settings-status" role="status">
-      <p>本地日期：{result.date}；快照目录：{folderStatusText[result.folder]}。</p>
-      <p>易辰框架：{copyStatusText[result.yichen]}；北辰中枢：{copyStatusText[result.beichen]}；LLM 工作台：{copyStatusText[result.workbench]}。</p>
+      <p>本地日期：{result.date}；诊断文件夹：{folderStatusText[result.folder]}。</p>
+      <p>易辰框架：{copyStatusText[result.yichen]}；北辰中枢：{copyStatusText[result.beichen]}；对话工作台：{copyStatusText[result.workbench]}。</p>
       {result.yichen_warning_code === null ? null : <>
         <p>易辰框架日志可能不完整。</p>
         <SettingsDiagnostic code={result.yichen_warning_code} />
       </>}
       {result.workbench_warning_code === null ? null : <>
-        <p>LLM 工作台日志可能不完整。</p>
+        <p>对话工作台日志可能不完整。</p>
         <SettingsDiagnostic code={result.workbench_warning_code} />
       </>}
     </div>}

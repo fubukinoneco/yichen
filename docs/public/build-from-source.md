@@ -17,7 +17,9 @@
 
 ## 2. 获取源码并做第一次构建
 
-在 PowerShell 7 中先切到你希望存放代码的目录。从本仓库的 **Code** 菜单取得 HTTPS 地址：
+本地 0.2.6 使用 `YiChen-0.2.6-Notices-and-Sources.zip` 内的 `yichen-source/`。解包到独立目录后，从该源码根开始配置 Node，跳过下面的 Git 检出。不要从旧版标签或主分支补文件。
+
+要构建公共主分支时，在 PowerShell 7 中先切到你希望存放代码的目录。从本仓库的 **Code** 菜单取得 HTTPS 地址：
 
 ```powershell
 $sourceUrl = Read-Host 'Source repository HTTPS URL'
@@ -78,12 +80,14 @@ python -I -B tools/sidecar/note_conversion_wheels.py prepare --fetch
 
 ### 北辰组合程序
 
-Windows 0.2.5 的 `beichen-sidecar.exe` 直接集成 PyMuPDF 1.26.7 和 MuPDF 1.26.12。易辰项目将这个组合程序整体按 [GNU AGPL 第 3 版](https://www.gnu.org/licenses/agpl-3.0.html) 提供，在适用法律允许的范围内不提供担保。易辰自有源码仍以 [Apache-2.0](../../LICENSE) 提供；独立程序和第三方组件保留各自的许可、例外和告知。
+Windows 0.2.6 和 0.2.5 的 `beichen-sidecar.exe` 直接集成 PyMuPDF 1.26.7 和 MuPDF 1.26.12。易辰项目将这个组合程序整体按 [GNU AGPL 第 3 版](https://www.gnu.org/licenses/agpl-3.0.html) 提供，在适用法律允许的范围内不提供担保。易辰自有源码仍以 [Apache-2.0](../../LICENSE) 提供；独立程序和第三方组件保留各自的许可、例外和告知。
 
-从 [0.2.5 发布页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.5)免费取得以下两份材料，它们共同提供对应源码：
+**本地 0.2.6**：使用同批告知与源码资料包。易辰源码与构建脚本在 `yichen-source/`，组合程序的许可与 PDF 库原件在 `pdf/`。请同时核对资料包附带的来源和适用范围。独立媒体工具、部分编译工具和第三方库的传递依赖仍需另备，资料包不是整套安装器的离线重建环境。
+
+以下两份材料共同提供原 Windows 0.2.5 对应源码。桌面 0.2.5 发行附件已撤下，源码标签保留。需要原资料包时，请在项目 Issues 中联系维护方，说明版本与资料包名称即可，无需上传安装、日志或个人文件。
 
 - [v0.2.5 源码归档](https://github.com/fubukinoneco/yichen/archive/refs/tags/v0.2.5.zip)：包括[北辰代码](../../core/beichen_hub)、[笔记转换](../../core/shared/note_conversion)、接口定义、[构建依赖锁](../../tools/sidecar/requirements-sidecar-build.lock)、[打包配方](../../tools/sidecar/beichen-sidecar.spec)及[转换器装配规则](../../tools/sidecar/pyinstaller_note_conversion.py)。
-- [YiChen-0.2.5-Notices-and-Sources.zip](https://github.com/fubukinoneco/yichen/releases/download/v0.2.5/YiChen-0.2.5-Notices-and-Sources.zip)：包含许可全文 `pdf/AGPL-3.0.txt`、`pdf/pymupdf-1.26.7.tar.gz` 和 `pdf/mupdf-1.26.12-source.tar.gz`。解包到独立目录，从其中的 `README.md` 和 `SHA256SUMS` 开始。
+- `YiChen-0.2.5-Notices-and-Sources.zip`（原发行附件）：包含许可全文 `pdf/AGPL-3.0.txt`、`pdf/pymupdf-1.26.7.tar.gz` 和 `pdf/mupdf-1.26.12-source.tar.gz`。解包到独立目录，从其中的 `README.md` 和 `SHA256SUMS` 开始。
 
 构建旧版 0.2.4 时，从 [0.2.4 发布页](https://github.com/fubukinoneco/yichen/releases/tag/v0.2.4)取得它自己的标签源码及资料包，不与 0.2.5 混用。
 

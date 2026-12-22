@@ -13,7 +13,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-block-size: 30px;
+  min-block-size: var(--ui-field-height);
   max-inline-size: 100%;
   padding: 0 10px;
   border: 1px solid transparent;
@@ -21,11 +21,21 @@
   background: transparent;
   color: var(--color-text-secondary);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--ui-label-size);
+}
+
+.resource-workspace-tabs button:focus-visible {
+  outline: 2px solid var(--color-accent-focus);
+  outline-offset: 1px;
+}
+
+.resource-workspace-tabs button:hover:not([aria-current="page"]) {
+  background: var(--color-surface-control-hover);
 }
 
 .resource-workspace-tabs button[aria-current="page"] {
-  border-color: var(--color-border-control);
-  background: var(--color-surface-control);
-  color: var(--color-text-strong);
+  border-color: var(--color-accent-border);
+  background: var(--color-surface-raised);
+  color: var(--color-accent-text);
+  font-weight: 600;
 }

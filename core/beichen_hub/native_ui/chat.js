@@ -2,7 +2,7 @@ async function loadChat() {
   const settings = await api("/api/settings");
   const selected = settings.selected;
   app.innerHTML = `<div class="pageShell"><header class="pageIntro"><div><h2>原生对话</h2>
-    <p>直接通过北辰当前主路由提交消息，并在本页领取结构化响应。</p></div></header>
+    <p>把消息发送给北辰中枢（AI），并在本页查看返回的响应。</p></div></header>
     <section class="surface chatSurface"><div class="chatRouteGrid">
       <div><label>当前路由</label><div id="routeState" class="status"></div></div>
       <div><label>会话 ID</label><input id="session" value="native-session"></div></div>

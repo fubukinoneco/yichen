@@ -882,7 +882,7 @@ function ServerControlViewContent({
             }
           : current,
       );
-      setNotice(next.exposed ? "北辰中枢暴露已开启" : "北辰中枢暴露已关闭");
+      setNotice(next.exposed ? "已开放北辰中枢（AI）访问" : "已关闭北辰中枢（AI）访问");
     } catch (cause) {
       if (!isCurrent()) return;
       setState((current) =>
@@ -897,7 +897,7 @@ function ServerControlViewContent({
       setError(
         serverControlErrorMessage(
           cause,
-          "无法确认北辰中枢暴露状态，请刷新后重试",
+          "还不能确认北辰中枢（AI）是否已开放访问，请刷新后重试",
         ),
       );
     } finally {
@@ -1262,8 +1262,7 @@ function ServerControlViewContent({
           <div className="server-management-page" data-page="personal-device">
             <header className="server-management-page-heading">
               <div>
-                <h2>个人设备连接</h2>
-                <p>本人设备</p>
+                <h2>本人设备</h2>
               </div>
               <span>{personalHostingStateLabel(personalHosting)}</span>
             </header>
@@ -1299,7 +1298,7 @@ function ServerControlViewContent({
                   copyDisabled={pendingNetworkUpdates > 0}
                 />
                 <label className="server-field server-feature-toggle">
-                  <span>允许个人设备访问本机北辰</span>
+                  <span>允许个人设备访问本机的北辰中枢（AI）</span>
                   <input
                     type="checkbox"
                     checked={
@@ -1317,7 +1316,7 @@ function ServerControlViewContent({
                   />
                 </label>
                 <small>
-                  如需本机北辰在互联会话中收信，请在「设置 → 北辰中枢 → 外部渠道 → 易辰框架」开启接收。
+                  要让本机的北辰中枢（AI）接收互联会话消息，请在「设置 → 北辰中枢 → 外部渠道 → 易辰原生框架对话设置」中开启接收。
                 </small>
                 {personalHosting.phase === "ready" ? (
                   <WorkspaceProfileForm
@@ -1362,12 +1361,11 @@ function ServerControlViewContent({
           <div className="server-management-page" data-page="server">
             <header className="server-management-page-heading">
               <div>
-                <h2>服务器管理</h2>
-                <p>
+                <h2>
                   {state.phase === "ready"
                     ? (state.value.display_name ?? "本机服务器")
                     : "本机服务器"}
-                </p>
+                </h2>
               </div>
               <span>{serverHostingStateLabel(state)}</span>
             </header>
@@ -1510,7 +1508,7 @@ function ServerControlViewContent({
                       }
                     />
                     <label className="server-field server-feature-toggle">
-                      <span>允许服务器成员与本机北辰对话</span>
+                      <span>允许服务器成员与本机的北辰中枢（AI）对话</span>
                       <input
                         type="checkbox"
                         checked={
@@ -1828,14 +1826,14 @@ export function ServerPdiExposureControl({
   return (
     <div className="server-listener-row">
       <div>
-        <strong>暴露个人设备互联中的所有北辰中枢</strong>
+        <strong>开放个人互联设备上所有北辰中枢（AI）的访问权限</strong>
         <small role="status">
           {exposed === null ? "当前状态不可用" : exposed ? "已开启" : "已关闭"}
         </small>
       </div>
       {exposed === null ? null : (
         <label className="switch-control">
-          <span className="visually-hidden">暴露个人设备互联中的所有北辰中枢</span>
+          <span className="visually-hidden">开放个人互联设备上所有北辰中枢（AI）的访问权限</span>
           <input
             type="checkbox"
             checked={exposed}

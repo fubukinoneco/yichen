@@ -199,6 +199,8 @@ fn native_host(root: &Path, runtime_path: PathBuf) -> (Host, RegisteredDevice) {
     let page = workspace_page::trusted_device_page(&scope.native.personal_workspace_id, "Synthetic PDI source", vec![]);
     page.validate().unwrap();
     let context = Arc::new(PeerHostContext {
+        // This handcrafted PDI witness activates its database after starting the test listener.
+        storage_generation: None,
         server_id: scope.native.device_id.clone(), workspace_id: scope.native.personal_workspace_id.clone(),
         host_device_id: scope.native.device_id.clone(), host_identity, host_workspace_descriptor: presentation.workspace_descriptor,
         personal_link_invitation: None, app_handle: Some(app.handle().clone()), host_scope: scope,

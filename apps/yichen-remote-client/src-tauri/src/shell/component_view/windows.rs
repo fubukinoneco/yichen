@@ -99,9 +99,12 @@ pub(super) fn create(
             Err(response) => responder.respond(response),
         }
     });
+    let webview_runtime = app.try_state::<crate::shell::webview_runtime::SelectedRuntime>()
+        .ok_or("component.view_create_failed")?;
     let view = WindowsRealm::create(
         parent,
         port.profile_root(),
+        webview_runtime.bundled_runtime(),
         realm_assets,
         bootstrap,
         realm_layout(layout),

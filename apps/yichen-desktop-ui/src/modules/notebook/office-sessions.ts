@@ -241,6 +241,7 @@ export class NotebookOfficeSessions {
           }
           const result = entry.session.getState().pendingOperationId ? await entry.session.recoverPending() : await entry.session.save();
           if (!result) throw new Error("notebook.office_pending_operation_missing");
+          if (result.status === "rejected") throw new Error(result.code);
           if (result.status !== "saved") throw new Error(result.status === "conflict" ? "notebook.revision_conflict" : "notebook.office_save_uncertain");
           if (entry.knownRevision !== null && result.revision !== String(entry.knownRevision)) {
             entry.conflict = true; throw new Error("notebook.recovery_conflict");

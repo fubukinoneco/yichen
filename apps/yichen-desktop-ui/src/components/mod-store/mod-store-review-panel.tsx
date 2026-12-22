@@ -227,7 +227,7 @@ export function ModStoreReviewPanel({
   return (
     <section
       className="mod-store-review"
-      aria-label="仓库审查"
+      aria-label="扩展仓库审查"
       aria-busy={busy !== null}
     >
       <div className="mod-store-review-heading">
@@ -251,7 +251,7 @@ export function ModStoreReviewPanel({
         <div className="mod-store-row" key={record.pending_id}>
           <div>
             <strong>{record.package.display_name}</strong>
-            <small>{record.package.package_kind === "component" ? "组件" : record.package.package_kind === "conversation_plugin" ? "对话插件" : "北辰序轨"} · {record.status}</small>
+            <small>{record.package.package_kind === "component" ? "组件" : record.package.package_kind === "conversation_plugin" ? "对话插件" : "北辰中枢（AI）工具包（序轨协议）"} · {record.status}</small>
           </div>
           {onExportPackage && (record.package.package_kind === "component" || record.package.package_kind === "conversation_plugin") &&
             <button type="button" aria-label={`导出分发 ZIP：${record.package.display_name}`} data-tooltip="导出分发 ZIP"
@@ -440,7 +440,7 @@ function OwnedArchiveInstallation({ records, onInstalled }: {
   }
 
   if (records.length === 0 && current === null) return null;
-  return <div className="mod-store-review-run" aria-label="对话插件和北辰序轨交付" aria-busy={busy}>
+  return <div className="mod-store-review-run" aria-label="对话插件和北辰中枢（AI）工具包（序轨协议）交付" aria-busy={busy}>
     {records.map((record) => <div key={record.pending_id} className="mod-store-row">
       <strong>{record.package.display_name}</strong>
       <button type="button" disabled={busy || (unknown !== null && unknown !== record.pending_id)}
@@ -491,6 +491,7 @@ function SavedReviewInstallation({
   const [activation, setActivation] = useState<ModStoreActivateRequest | null>(
     null,
   );
+  const [activationSubmitted, setActivationSubmitted] = useState(false);
   const [receipt, setReceipt] = useState<ModStoreActivationReceipt | null>(
     null,
   );
@@ -542,14 +543,30 @@ function SavedReviewInstallation({
       );
       if (!mounted.current) return;
       setMaterial(result);
+      resetInstallation();
       setAck(review.accepted_ack_stored);
-      setChecked(new Set());
-      setConsent(false);
-      setConfirmRequest(null);
-      setConfirmation(null);
-      setActivation(null);
-      setReceipt(null);
     }, "无法读取原审查材料，未授予安装许可。");
+  }
+
+  function resetInstallation() {
+    setAck(false);
+    setChecked(new Set());
+    setConsent(false);
+    setConfirmRequest(null);
+    setConfirmation(null);
+    setActivation(null);
+    setActivationSubmitted(false);
+    setReceipt(null);
+  }
+
+  function finishInstallation() {
+    if (gate.current || receipt === null) return;
+    resetInstallation();
+    setPendingId("");
+    setMaterial(null);
+    setReviews([]);
+    setCursor(null);
+    setError(null);
   }
 
   async function confirm() {
@@ -571,16 +588,19 @@ function SavedReviewInstallation({
   }
 
   async function activate() {
-    if (gate.current || !confirmation || !ack) return;
+    if (gate.current || !confirmation || !material || !ack) return;
     const request: ModStoreActivateRequest = activation ?? {
       contract_version: 1,
       confirmation_id: confirmation.confirmation_id,
     };
     setActivation(request);
+    setActivationSubmitted(true);
     await perform(async () => {
       const result =
         await modStoreInstallationRuntime.activateConfirmed(request);
       if (!mounted.current) return;
+      if (!matchesReceipt(result, confirmation, material))
+        throw new Error("mod_store.activation_receipt_mismatch");
       setReceipt(result);
       try {
         await onInstalled();
@@ -593,7 +613,15 @@ function SavedReviewInstallation({
     }, "激活结果未确认。原激活编号已保留，请沿同一编号核对，不要重新发起安装。");
   }
 
-  const locked = busy || confirmRequest !== null || confirmation !== null;
+  function matchesReceipt(result: ModStoreActivationReceipt | null, confirmed: ModStoreLocalConfirmation, original: ModStoreReviewMaterial) {
+    return !!result?.activation_id && result.confirmation_id === confirmed.confirmation_id &&
+      result.component_id === original.preview.component_id && result.component_version === original.preview.component_version &&
+      result.version_digest === confirmed.version_digest && result.version_digest === original.preview.version_digest &&
+      Number.isSafeInteger(result.generation) && result.generation >= 1;
+  }
+
+  const selectionLocked = busy || confirmRequest !== null || activationSubmitted;
+  const locked = selectionLocked || confirmation !== null;
   return (
     <section
       className="mod-store-saved-reviews"
@@ -605,9 +633,10 @@ function SavedReviewInstallation({
         <select
           aria-label="选择候选组件的审查历史"
           value={pendingId}
-          disabled={busy || confirmRequest !== null}
+          disabled={selectionLocked}
           onChange={(event) => {
             const id = event.target.value;
+            resetInstallation();
             setPendingId(id);
             setMaterial(null);
             setReviews([]);
@@ -624,7 +653,7 @@ function SavedReviewInstallation({
         </select>
         <button
           type="button"
-          disabled={!pendingId || busy || confirmRequest !== null}
+          disabled={!pendingId || selectionLocked}
           onClick={() => void loadReviews(pendingId, null)}
           {...effectAttributes("press_feedback")}
         >
@@ -634,7 +663,7 @@ function SavedReviewInstallation({
         {cursor && (
           <button
             type="button"
-            disabled={busy || confirmRequest !== null}
+            disabled={selectionLocked}
             onClick={() => void loadReviews(pendingId, cursor)}
             {...effectAttributes("press_feedback")}
           >
@@ -659,7 +688,7 @@ function SavedReviewInstallation({
           </div>
           <button
             type="button"
-            disabled={busy || confirmRequest !== null}
+            disabled={selectionLocked}
             onClick={() => void readMaterial(review)}
             {...effectAttributes("press_feedback")}
           >
@@ -761,6 +790,12 @@ function SavedReviewInstallation({
                 {activation ? "按原编号核对激活" : "安装并激活"}
               </button>
             )}
+            {receipt && (
+              <button type="button" disabled={busy} onClick={finishInstallation} {...effectAttributes("press_feedback")}>
+                <Check size={16} aria-hidden="true" />
+                完成本次安装
+              </button>
+            )}
           </div>
           {confirmation && (
             <p>
@@ -780,7 +815,9 @@ function SavedReviewInstallation({
             </p>
           )}
           {material.confirmations.length > 0 && <strong>原本机确认记录</strong>}
-          {material.confirmations.map((saved) => (
+          {material.confirmations.map((saved) => {
+            const verified = saved.receipt?.activation_id === saved.activation_id && matchesReceipt(saved.receipt, saved.confirmation, material);
+            return (
             <div
               className="mod-store-row"
               key={saved.confirmation.confirmation_id}
@@ -791,21 +828,21 @@ function SavedReviewInstallation({
                     saved.confirmation.confirmed_at_unix_ms,
                   ).toLocaleString()}
                 </strong>
-                <small>{saved.receipt ? "已有原激活回执" : "激活未确认"}</small>
+                <small>{verified ? "已有原激活回执" : "激活未确认"}</small>
                 <small className="mod-store-review-ref">
                   {saved.activation_id}
                 </small>
               </div>
               <button
                 type="button"
-                disabled={busy || confirmRequest !== null}
+                disabled={selectionLocked}
                 onClick={() => {
                   setConfirmation(saved.confirmation);
                   setActivation({
                     contract_version: 1,
                     confirmation_id: saved.confirmation.confirmation_id,
                   });
-                  setReceipt(saved.receipt);
+                  setReceipt(verified ? saved.receipt : null);
                   setConsent(false);
                   setChecked(
                     new Set(
@@ -821,11 +858,11 @@ function SavedReviewInstallation({
                 查看原确认
               </button>
             </div>
-          ))}
+          ); })}
           {material.next_confirmation_cursor && (
             <button
               type="button"
-              disabled={busy || confirmRequest !== null}
+              disabled={selectionLocked}
               onClick={() => {
                 const selected = reviews.find(
                   (review) => review.review_id === material.material.review_id,

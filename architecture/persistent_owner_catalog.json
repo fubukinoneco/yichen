@@ -744,13 +744,13 @@
       "source_id": "s0095",
       "path": "apps/yichen-desktop/src-tauri/src/xingshi_formal.rs",
       "selector": "rust:items:fn.decode_checkpoint,fn.load_checkpoint,fn.load_host_invocation,fn.save_checkpoint,fn.save_host_invocation,struct.FormalFrozenTargetArtifact,struct.FormalModelStepCheckpoint,struct.FormalModelStepTicket,struct.FormalRunCheckpoint,struct.FormalTargetSnapshotCheckpoint,struct.StoredFormalHostInvocation,struct.StoredFormalRunCheckpoint",
-      "sha256": "6d5c828dde89679a520869ea88348bd46c5f495aae1470e4cd941f8b07034283"
+      "sha256": "5f23bdcb6aa1756751dc3e80ae25d4bdebc6bfcd2700c8a8001f776ae7da771c"
     },
     {
       "source_id": "s0096",
       "path": "apps/yichen-desktop/src-tauri/src/xingshi_formal.rs",
       "selector": "rust:impl:FormalHostArtifactStore",
-      "sha256": "d22d560f1f263e67a7dd92eabab7fa476cc5a3dacf4c9768ff436b727486eff7"
+      "sha256": "b0836464229a5b70d973377b9a4ecee045894cf1f35350e75d13c856db21f460"
     },
     {
       "source_id": "s0097",
@@ -1020,21 +1020,21 @@
     {
       "source_id": "s0141",
       "path": "crates/yichen-notebook/src/lib.rs",
-      "selector": "rust:items:const.STORE_VERSION,fn.bounded_json,fn.checkpoint_clear_guarded,fn.checkpoint_guarded,fn.checkpoints,fn.commit_fingerprint,fn.commit_guarded,fn.decode_recovery_intent,fn.existing_store_version,fn.fingerprint,fn.get,fn.initialize_or_migrate_store,fn.list,fn.load_checkpoint,fn.next_revision,fn.office_commit_fingerprint,fn.open,fn.operation,fn.parse,fn.record_operation,fn.replay,fn.template_commit_guarded,fn.template_delete_guarded,fn.templates,fn.validate_checkpoint,fn.validate_document,fn.validate_existing_document,fn.validate_existing_owner_before_write,fn.validate_key,fn.validate_operation_document,fn.validate_operation_result,fn.validate_recovery_intent,fn.validate_revision,fn.validate_stored_payloads",
-      "sha256": "56eb360781cc6f66a8052657ab73aa8030b624f15bd9fed96db535fea7e7894b"
+      "selector": "rust:items:const.DATABASE_NAME,const.STORE_VERSION,fn.bounded_json,fn.checkpoint_clear_guarded,fn.checkpoint_guarded,fn.checkpoints,fn.commit_fingerprint,fn.commit_guarded,fn.database_path,fn.decode_recovery_intent,fn.ensure_private_directory,fn.existing_store_version,fn.fingerprint,fn.get,fn.initialize_store,fn.inspect,fn.inspect_guarded,fn.list,fn.load_checkpoint,fn.next_revision,fn.office_commit_fingerprint,fn.open,fn.operation,fn.parse,fn.record_operation,fn.reject_link,fn.replay,fn.template_commit_guarded,fn.template_delete_guarded,fn.templates,fn.validate_checkpoint,fn.validate_document,fn.validate_existing_document,fn.validate_existing_owner_before_write,fn.validate_key,fn.validate_operation_document,fn.validate_operation_result,fn.validate_recovery_intent,fn.validate_revision,fn.validate_stored_payloads,fn.workspace_directory",
+      "sha256": "4bc38aeac1a65eba0aa1948e2576df42d57441b3c9070d227618b8b9a94e67ff"
     },
     {
       "source_id": "s0142",
       "path": "crates/yichen-notebook/src/lib.rs",
       "selector": "rust:const:STORE_VERSION",
-      "sha256": "73fa82e4e7a8fa5ed5d34e41b955509961ad1496e28a2df1a62002313c8e01f2",
-      "value": 2
+      "sha256": "326b6c23c4dd07609936dd7415a93363d42fe46184456c1db60ae71c4b65ff99",
+      "value": 3
     },
     {
       "source_id": "s0143",
       "path": "apps/yichen-desktop-ui/src/modules/notebook/repository.ts",
       "selector": "typescript:items:CheckpointInput,NotebookRepository,SaveOptions,legacyDocument",
-      "sha256": "49dd9a84be2cabef40ac5dc09b5cd2e1365f800fe3d789b22a4511a67cee0145"
+      "sha256": "ccc813cdfe14775561180cd400626e9bb3d3804d5cb3af068ed3122d103db9e1"
     },
     {
       "source_id": "s0144",
@@ -1058,7 +1058,7 @@
       "source_id": "s0147",
       "path": "apps/yichen-desktop-ui/src/modules/notebook/instance-service.ts",
       "selector": "typescript:items:NotebookInstanceBinding,NotebookSourceOpenInput,NotebookSourceOpenOutcome,OpenCommon,SourceEntry,closeNotebookSource,enabledCapabilities,exportNotebookBytes,inputReferences,openNotebookSource,releaseSourceReferences,scopeKey,scopeVersion,showSource",
-      "sha256": "60daee917e4de348ae41279c2b290dd2ece93f0de801aee44692e7b9948b6d45"
+      "sha256": "19abdd991ac34af1ae35fc33f3b9e6ac46fe5aef72b8ba19a85222c44b4b3303"
     },
     {
       "source_id": "s0148",
@@ -1417,19 +1417,19 @@
       "source_id": "s0206",
       "path": "apps/yichen-maintenance/src/activation.rs",
       "selector": "rust:items:fn.decode_descriptor,fn.read_active_record,fn.validate_descriptor,fn.write_active_release,struct.ActiveRelease",
-      "sha256": "c8005aa67a1bf3cd10015ebd5b7198ff72c026eeee67309774654d2e18b14860"
+      "sha256": "f0d4aa4e158f835454a0b3d5383d465a43ee7a14a5c648fb56a3bfa32c224155"
     },
     {
       "source_id": "s0207",
       "path": "apps/yichen-maintenance/src/transaction.rs",
       "selector": "rust:items:enum.LegacyBrowserCleanupOutcome,struct.LegacyBrowserCleanupReceipt,struct.MaintenanceJournal,struct.PendingUpdate,struct.ProgramOnlyValidation",
-      "sha256": "91a1c556946717aa89dd817ab15e90082079b4e5a967eb84fcebad67fb32a510"
+      "sha256": "16b7d416fe9dd1bfc9e5a36d94aff16c1ab0b2fcb1a2c42235b79350764458bf"
     },
     {
       "source_id": "s0208",
       "path": "apps/yichen-maintenance/src/transaction.rs",
       "selector": "rust:struct:MaintenanceJournal",
-      "sha256": "49bbfa53942df2728060728a8f9471d67eea91f0c2ac256a3df23edfa775057f"
+      "sha256": "e65fd27b1e7771368c58bd8322cf601fe63c8d1ae05a074eb88b38a135a054d6"
     },
     {
       "source_id": "s0209",
@@ -1634,7 +1634,7 @@
       "source_id": "s0242",
       "path": "apps/yichen-desktop-ui/src/modules/notebook/office-source.ts",
       "selector": "typescript:items:NotebookOfficeSource,NotebookOfficeSourceFormat,PendingSource,PreparedSource",
-      "sha256": "a2f5fc0a3a298dbede148b51bd2e15bbf8f474b397322bac82b0ff20f8887ba1"
+      "sha256": "43768a612814922e193ce4c7fe75cc46e5dc88dcc0feb591365da34a58e64aea"
       },
       {
         "source_id": "s0243",
@@ -2035,19 +2035,19 @@
       "source_id": "s0311",
       "path": "apps/yichen-maintenance/src/managed/download.rs",
       "selector": "rust:module",
-      "sha256": "c796000204bb5e4b6a8b8596cff90e1b3d47afbaf7c5653efb5e5defe6586af1"
+      "sha256": "44af1e3f4383fdefb721090cf577cf1a8e7904baa688b8ff858cfa4cdb79456f"
     },
     {
       "source_id": "s0312",
       "path": "apps/yichen-maintenance/src/updates/github.rs",
       "selector": "rust:items:fn.access_token,fn.authorize,fn.authorize_with_code,fn.reference,fn.refresh_once,fn.store_tokens,fn.token_response,struct.Tokens",
-      "sha256": "3306369480f87207aa1150be22d2a8a1f1473333f6c4f754bc79cf0bf20a6a16"
+      "sha256": "a93b21dfab0e1d5ec4c66d9ef9faa335f03be3220a3aee4f3f4545e146fecc92"
     },
     {
       "source_id": "s0313",
       "path": "apps/yichen-maintenance/src/updates/package.rs",
       "selector": "rust:module",
-      "sha256": "98b4615e9b2665dafb34f079747d872721e350343183bb6d3195974d185f6f90"
+      "sha256": "42593d73745718a39d32fc48b594092bde6910a608f94513a56a05d872ee9047"
     },
     {
       "source_id": "s0314",
@@ -2096,7 +2096,7 @@
       "source_id": "s0321",
       "path": "apps/yichen-maintenance/src/transaction.rs",
       "selector": "rust:items:fn.apply_cold_with_precommit,fn.complete_program_only_update,fn.handoff_base,fn.require_owned_pending,fn.retain_failed_pointer,fn.rollback_short_update,fn.validate_activation_plan",
-      "sha256": "a1b1f58d2cf170c0021dc900f7b416679959631f4c67457817badf0a21f774b1"
+      "sha256": "528f0ef37f055fdfd272f9c8cce8db690a54c723c7d499a2f863a846b012edf0"
     },
     {
       "source_id": "s0322",
@@ -2108,7 +2108,7 @@
       "source_id": "s0323",
       "path": "apps/yichen-maintenance/src/automatic_backup.rs",
       "selector": "rust:module",
-      "sha256": "2da38f5a385c2649d6c4fd2c35713c7d0c551dd3f4c8fdb76e3af34cb2b6de62"
+      "sha256": "3a3bd1816bbe020f5e2b9030911b057675e036c54fb1bf42c4d9b22ff9dc604a"
     },
     {
       "source_id": "s0324",
@@ -2120,7 +2120,7 @@
       "source_id": "s0325",
       "path": "apps/yichen-maintenance/src/manifest.rs",
       "selector": "rust:items:enum.ProgramOnlyTransition,fn.catalog_path,fn.classify_program_only_transition,fn.classify_verified_setup_transition,fn.valid_program_path,fn.validate_previous_support,fn.validate_update_package_profile,impl.ProgramOnlyTransition,struct.ReleaseActivation",
-      "sha256": "6fbe2a460caabf8f88241550ec746ecd3a2e37c3b2fb11a5bfb55f3e9fc3ade1"
+      "sha256": "11c6adcf4b2b845bada7ada6794d8562f69246b2181f42d966f1bfd3564ba4ab"
     },
     {
       "source_id": "s0326",
@@ -2162,37 +2162,37 @@
       "source_id": "s0334",
       "path": "apps/yichen-maintenance/src/transaction/p17_recovery.rs",
       "selector": "rust:module",
-      "sha256": "6038ac8a8a2f3a3a76ff81c14527b4765b1db1f6757ff5d3072a629163dacf64"
+      "sha256": "cd90f90d03da280a1f105c3f336609e8254ce99e88ec4e6b7fce28a182649f11"
     },
     {
       "source_id": "s0335",
       "path": "apps/yichen-maintenance/src/transaction.rs",
       "selector": "rust:items:fn.read_verified_inventory,fn.require_rollback_available,fn.rollback_update_with,struct.DirectoryIdentity,struct.P17BootstrapBinding",
-      "sha256": "942e6838a8414564196c9dda4a6b44fe358b6e3904f0d4566298b36d4bd0a63d"
+      "sha256": "3011f8d72390749b88964cfdd0f336cdad9b71a8df10f6295ae7c929a4f4b40d"
     },
     {
       "source_id": "s0336",
       "path": "apps/yichen-maintenance/src/manifest/p17_bootstrap.rs",
       "selector": "rust:module",
-      "sha256": "a6ffed6317dae5e28859e2460d99d3ad3375b7eabc586d746359d15b36830ead"
+      "sha256": "39663c4cd4888802c389a5836760f0e194264fd7e1034bf93e564a85c7865b41"
     },
     {
       "source_id": "s0337",
       "path": "apps/yichen-maintenance/src/tree.rs",
       "selector": "rust:items:fn.check_post_dat_batch,fn.copy_cold_data_for_p17,fn.copy_tree_scoped,fn.inventory_after_dat,fn.inventory_scoped,fn.inventory_with_file_checks,fn.p17_data_dacl_sha256",
-      "sha256": "c424e92c869f70e10359abc35e4d67fd938e5f5175ef32138962bbac9f8bdefe"
+      "sha256": "eba810efb6cadea0beab19c46e66db1b4c8fd61a7dbac32897b08640f168789f"
     },
     {
       "source_id": "s0338",
       "path": "apps/yichen-maintenance/src/copy_security.rs",
-      "selector": "rust:items:fn.apply_and_verify_durable,fn.apply_and_verify_scoped,fn.member_dacl_sha256",
-      "sha256": "1d8aa00c39e6422996e991672f58271f9c8b347fe811d9cc3dabe5c97eb2f157"
+      "selector": "rust:items:fn.apply_and_verify,fn.capture,fn.member_dacl_sha256",
+      "sha256": "f93f680bafedfc62bd4599ad57c620121966a4b226fe316abe819d0236009c18"
     },
     {
       "source_id": "s0339",
       "path": "crates/yichen-file-native/src/windows/copied_dacl.rs",
-      "selector": "rust:items:fn.apply_to_durable,fn.copy_attributes",
-      "sha256": "4453b016f222067fab72f6c441fecbedeefc128e98a46884f2a85163e7a5600d"
+      "selector": "rust:items:fn.apply,fn.apply_durable,fn.apply_private_copy,fn.apply_to,fn.apply_to_durable,fn.copy_attributes,fn.supported_dacl",
+      "sha256": "6f7df209a0afa79047ad4b02a7da0e440fb93ac4814a32e360d0ad9e02d47f82"
     },
     {
       "source_id": "s0340",
@@ -2210,7 +2210,7 @@
       "source_id": "s0342",
       "path": "apps/yichen-maintenance/src/transaction/retention.rs",
       "selector": "rust:module",
-      "sha256": "466013ec24e5da48562f4baac7824303d4b4985beb5828543e3a1a172a467004"
+      "sha256": "29588be626aeaefeb3446d35a32cae58fa3eca83c29d47c564f147c8ad33cef0"
     },
     {
       "source_id": "s0343",
@@ -2222,19 +2222,19 @@
       "source_id": "s0344",
       "path": "apps/yichen-maintenance/src/installer_program.rs",
       "selector": "rust:items:fn.archive_part_paths,fn.bind_installer_preview,fn.find_asset_root,fn.fresh_from_args,fn.open_archive,fn.open_installer_archive,fn.prepare,fn.prepare_from_args,fn.read_descriptor,fn.require_descriptor_release,fn.require_disjoint_archive_paths,fn.validate_archive,struct.InstallerProgram",
-      "sha256": "527b37adc66a3a0e143b0a4e0d7d3126d85871b5231bb0b38528267009f096b1"
+      "sha256": "0c6b1badf97724325b142dbc738294ddcb7188fcd53dad34e18496ce57080150"
     },
     {
       "source_id": "s0345",
       "path": "crates/yichen-file-native/src/windows/staged_file_writer.rs",
       "selector": "rust:module",
-      "sha256": "f71ecdee1727478eaebf54cfcbdd898865c1e7a68b604d7374b8ab1ed8bc3632"
+      "sha256": "525c4d650627c02b3231f0a88e91d831a144fd1f5199c7036ec5de2c137cdb4e"
     },
     {
       "source_id": "s0346",
       "path": "apps/yichen-maintenance/src/repair.rs",
       "selector": "rust:module",
-      "sha256": "2f0370f10dfa10851f1ff98552cf6c98787c7e778653af3ecc887cd1bb3afa95"
+      "sha256": "7d6d94301d593b59a5efc4ac71e46a9a8c7958e87b5ab91e8ae6ee4e0d513886"
     },
     {
       "source_id": "s0347",
@@ -2245,8 +2245,8 @@
     {
       "source_id": "s0348",
       "path": "apps/yichen-maintenance/src/transaction.rs",
-      "selector": "rust:items:enum.UpdateEntry,fn.apply_cold_with_precommit_approval,fn.apply_installer_update_with_approval,fn.apply_program_update,fn.apply_program_update_deferred,fn.apply_program_update_with_launch,fn.apply_update_with_approval,fn.classify_new_transaction,fn.inspect_installer_request,fn.inspect_owner_data,fn.inspect_request,fn.inspect_signed_desktop_request,fn.inspect_start,fn.read_verified_inventory,fn.recheck_installer_selection,fn.remove_pending_update,fn.require_local_024_backup_plan,fn.require_rollback_available,fn.retains_deferred_owner_backup,fn.validate_inspection,fn.validate_journal_location,fn.validate_local_021_inspection,fn.validate_local_022_inspection,fn.validate_local_024_inspection,fn.validate_owner_forward_inspection,fn.validate_program_only_receipt,struct.Local023To024Binding,struct.MaintenanceJournal",
-      "sha256": "a5dcbdb130156c899daccd97aa26f5f11ee2916d0f002039c3aaf04452b32c07"
+      "selector": "rust:items:enum.UpdateEntry,fn.apply_cold_with_precommit_approval,fn.apply_installer_update_with_approval,fn.apply_program_update,fn.apply_program_update_deferred,fn.apply_program_update_with_launch,fn.apply_update_with_approval,fn.classify_new_transaction,fn.inspect_installer_request,fn.inspect_owner_data,fn.inspect_request,fn.inspect_signed_desktop_request,fn.inspect_start,fn.read_verified_inventory,fn.recheck_installer_selection,fn.remove_pending_update,fn.require_local_024_backup_plan,fn.require_rollback_available,fn.retains_deferred_owner_backup,fn.validate_inspection,fn.validate_journal_binding,fn.validate_journal_location,fn.validate_local_021_inspection,fn.validate_local_022_inspection,fn.validate_local_024_inspection,fn.validate_owner_forward_inspection,fn.validate_program_only_receipt,struct.Local023To024Binding,struct.MaintenanceJournal",
+      "sha256": "015f079b7710ab1775484141ce0088e01e2468c3c5758f7848764be27c3f4845"
     },
     {
       "source_id": "s0349",
@@ -2264,13 +2264,13 @@
       "source_id": "s0351",
       "path": "apps/yichen-maintenance/src/installer_upgrade/cli.rs",
       "selector": "rust:items:fn.parse,fn.preview_ini,fn.result_ini,fn.run",
-      "sha256": "552014a384bcf94053806266e4917b34731d366bb9e4ed60a793b3b82933d220"
+      "sha256": "294f48cbb7857f1b90732a3909dfe01cdcb94c495140954096909aa3cbe8e82c"
     },
     {
       "source_id": "s0352",
       "path": "apps/yichen-maintenance/src/installer_upgrade.rs",
       "selector": "rust:items:fn.execute_installer_upgrade_with_archive,fn.prepare_plan_with_confirmation,fn.preview_with_archive,impl.VerifiedCandidateHelper,struct.InstallerUpgradePlan,struct.VerifiedCandidateHelper",
-      "sha256": "2ac5db07e7fd63eecd04f9b6678d559d86cdd8ac58a6a31ff09e7dac7776937a"
+      "sha256": "d6e2611ec4d3889dd35cdd28efdc37c9f7a6581f61e2573ccaeb47382a53511c"
     },
     {
       "source_id": "s0353",
@@ -2282,7 +2282,7 @@
       "source_id": "s0354",
       "path": "apps/yichen-maintenance/src/cold.rs",
       "selector": "rust:items:enum.Proof,impl.ColdLease",
-      "sha256": "e53e55fbabd92728fd409a72e8fc5e297aa7cba64fe4013649a6fc041993fb37"
+      "sha256": "d5b31f8bbce8a1a425d648054313c2e9c276fdc86f7e4fdcdc401f97ff692444"
     },
     {
       "source_id": "s0355",
@@ -2294,7 +2294,7 @@
       "source_id": "s0356",
       "path": "apps/yichen-maintenance/src/tree.rs",
       "selector": "rust:items:fn.copy_scoped_cold_data,fn.inventory_live_data,fn.inventory_with_evidence,fn.live_cold_data_inventory,fn.live_data_file_inventory,fn.live_data_inventory,fn.live_data_shape,fn.snapshot_data_inventory",
-      "sha256": "46fff38d3f94c1547ca5fa3e3671e5a0180783747b0980b0720502823b90a2c1"
+      "sha256": "917a0be326545b8fc71021f21172394b3cf0b2a0a31d601baccabd0e1594ce2a"
     },
     {
       "source_id": "s0357",
@@ -2663,7 +2663,7 @@
       "source_id": "s0417",
       "path": "apps/yichen-desktop/src-tauri/src/mod_store_owned_archive.rs",
       "selector": "rust:module",
-      "sha256": "356b2862e9241dce719995824289c809b69aa0d98fc42f0f67b7d47d61989f0f"
+      "sha256": "b0ff8e03e5b57e58b6564f9898cdf9d35ae20bca520644b3be2717b48da985ed"
     },
     {
       "source_id": "s0418",
@@ -3043,7 +3043,7 @@
       "source_id": "s0489",
       "path": "apps/yichen-desktop/src-tauri/src/postgres.rs",
       "selector": "rust:items:fn.activate_workspace,fn.activate_workspace_inner",
-      "sha256": "aa69ac60c353398f34f48e14a68f524c838a4a726aa5e2379b7b3810279f7685"
+      "sha256": "fde29b7317aca06c755beee40fd1242a5fa647eb56383cecf391b418fdfb679e"
     },
     {
       "source_id": "s0490",
@@ -3822,7 +3822,7 @@
       "source_id": "s0633",
       "path": "apps/yichen-maintenance/src/manifest/local_021_to_022.rs",
       "selector": "rust:items:fn.admits,fn.affected_items,fn.classify_bound_pair,fn.classify_review,fn.format_uses_changed_source,fn.leaf_uses_changed_source,fn.parse,fn.require_reviewed_pair,fn.reserves,fn.same_database_contract,fn.support_digest,fn.validate_archived_source,struct.Review,struct.ReviewedItem",
-      "sha256": "913460a1214ebf557727828f32fb7009a4f762fb1bdacbf0ec780ada730dc7f0"
+      "sha256": "d08f154b7aa37b82bd8daa9b1ef2a08d293d8dd79453b73f88c306261ffeb89e"
     },
     {
       "source_id": "s0634",
@@ -3900,7 +3900,7 @@
       "source_id": "s0646",
       "path": "core/resource_database/index.py",
       "selector": "python:items:class.DatabaseIndex,definition._SCHEMA,function._visible_error,function.index_key_digest",
-      "sha256": "243b32a29d55e2f5312c4a1931ffc77035ca80e2ded218e99a801c1a7963ed81"
+      "sha256": "141e415c6823e8c8456783e294c2b5c8eff05848c74e24356585b845bfdfd911"
     },
     {
       "source_id": "s0647",
@@ -3918,7 +3918,7 @@
       "source_id": "s0649",
       "path": "core/resource_database/desktop_worker.py",
       "selector": "python:items:class.DesktopDatabaseWorker,class.DesktopWorkbenchPort,function._serve",
-      "sha256": "d8b3e0dd75dee4be6261bef72c3f9cf4b67ba04251433124e9ae9f53d1603147"
+      "sha256": "ca24f8f602e89291a9aac61248ffb1be9e2f3618e6d4a2f96b9a95cea3f63521"
     },
     {
       "source_id": "s0650",
@@ -4022,7 +4022,7 @@
       "source_id": "s0666",
       "path": "core/resource_database/task_receipt.py",
       "selector": "python:module",
-      "sha256": "c07b4d06faecf2c0d6b2296bdfc54ea1532b65b109844cd2cc19473e300003d5"
+      "sha256": "d8c33ffba04793ce8eaf3067f445400e73dd96564313da24aa963433eef86f96"
     },
     {
       "source_id": "s0667",
@@ -4343,7 +4343,7 @@
       "source_id": "s0719",
       "path": "apps/yichen-maintenance/src/main.rs",
       "selector": "rust:items:fn.require_platform,fn.run,fn.run_entry",
-      "sha256": "d8ce9e21817dc9cd4cfb3a6d44a48992cf2ec2ec6d19f6a2703efc504d49fa93"
+      "sha256": "85e508dcf7916f2afe7b3433721ad40fad79f8a62932c03c7ffaaa829d017dc1"
     },
     {
       "source_id": "s0720",
@@ -4447,7 +4447,7 @@
       "source_id": "s0736",
       "path": "apps/yichen-desktop/src-tauri/src/resource_index_slice_tasks.rs",
       "selector": "rust:module",
-      "sha256": "5f606b879c18ba55a52e326ed369631fb66e8b5cfccdd37b9143504629e0ee2c"
+      "sha256": "f753f904534edbae6d39048d7c958821da8d03bf49bfe204fb6f906a91b8ff14"
     },
     {
       "source_id": "s0737",
@@ -4466,6 +4466,126 @@
       "path": "core/conversation_framework/design_materials.py",
       "selector": "python:module",
       "sha256": "86e41153e6055389814ed6ca7a2571ee44d52b1e03a0387ecd812b889b84d64e"
+    },
+    {
+      "source_id": "s0740",
+      "path": "apps/yichen-maintenance/src/updates/network.rs",
+      "selector": "rust:module",
+      "sha256": "913462bc5132b5b902536f892a2581b311cbce66f6d911f7ed6105c51a26f098"
+    },
+    {
+      "source_id": "s0741",
+      "path": "crates/yichen-files/src/local_save/windows.rs",
+      "selector": "rust:module",
+      "sha256": "60a54bb4403293a753d7c7005c2929a327c04d8e2ea4a888dc6a1c2998a783b3"
+    },
+    {
+      "source_id": "s0742",
+      "path": "crates/yichen-notebook/src/receipt_storage.rs",
+      "selector": "rust:module",
+      "sha256": "1c5d0157aa2e6ac52ba09c2349c9da1e96701390802eee5cfe37b79eaa4c58de"
+    },
+    {
+      "source_id": "s0743",
+      "path": "crates/yichen-notebook/src/migration.rs",
+      "selector": "rust:module",
+      "sha256": "568b106d0649a7ebbd5d7b695a6bb58ec31dcb27e9e62d26c1cda109eecaf485"
+    },
+    {
+      "source_id": "s0744",
+      "path": "apps/yichen-desktop/src-tauri/src/notebook/backup.rs",
+      "selector": "rust:module",
+      "sha256": "722f924e09335ab1ba5dafbbd1bfb7b65f4d781a7e9d89c2fdaf315ab2f00c73"
+    },
+    {
+      "source_id": "s0745",
+      "path": "apps/yichen-desktop/src-tauri/src/notebook.rs",
+      "selector": "rust:fn:inspect_local",
+      "sha256": "faab32050faee156467bc30c169652d68bb6c0927bf39d82e3995e67665e77e6"
+    },
+    {
+      "source_id": "s0746",
+      "path": "crates/yichen-file-native/src/windows/private_copy_directory.rs",
+      "selector": "rust:module",
+      "sha256": "c522f0a3478312ad0f7c1e48926566d0ef895413f9da8f75cae035f8f69fd5df"
+    },
+    {
+      "source_id": "s0747",
+      "path": "apps/yichen-maintenance/src/transaction/setup_recovery.rs",
+      "selector": "rust:module",
+      "sha256": "27696634068f4aca0eb2946fe577c28e5fb93eea0dd8235ee74e1e979de8e0e2"
+    },
+    {
+      "source_id": "s0748",
+      "path": "apps/yichen-maintenance/src/manifest/local_026.rs",
+      "selector": "rust:items:fn.admits,fn.classify_bound_pair,fn.notebook_only,fn.proof,fn.source,fn.support_digest,fn.targets,fn.validate_archived_source,struct.Policy,struct.Review,struct.Source",
+      "sha256": "dc39e72ad77810b3aad5358ed5185a020f889479d229c8ee57300dc95260fdb2"
+    },
+    {
+      "source_id": "s0749",
+      "path": "apps/yichen-maintenance/src/automatic_backup/windows/manual.rs",
+      "selector": "rust:module",
+      "sha256": "56313f58f560177256e7a678a9faed64baaad2e0d44ed79d8b0bf6964fd013a9"
+    },
+    {
+      "source_id": "s0750",
+      "path": "apps/yichen-maintenance/src/upgrade_backups.rs",
+      "selector": "rust:module",
+      "sha256": "5dfc41506e29114969d84dd5d58f0ed8531e479d3818641b7c3a38dd3cb6cea4"
+    },
+    {
+      "source_id": "s0751",
+      "path": "apps/yichen-desktop/src-tauri/src/desktop_update/backups.rs",
+      "selector": "rust:module",
+      "sha256": "bd65aea5cd37754706abc62c63e42d0729ea856ae092ef6db7b0276fcb8b29f3"
+    },
+    {
+      "source_id": "s0752",
+      "path": "apps/yichen-maintenance/src/transaction.rs",
+      "selector": "rust:items:fn.inspect_catalog_inventory,fn.ordinary_data_backup,fn.prior_backup_retirement,fn.prior_backup_retirement_status,fn.retains_deferred_owner_backup,fn.validate_journal_binding,fn.validate_journal_location,fn.verify_catalog_recovery",
+      "sha256": "200a07086c5d1f419f1d2e9746f45f8ca512599151e60144035d9845116c1406"
+    },
+    {
+      "source_id": "s0753",
+      "path": "apps/yichen-desktop/src-tauri/src/desktop_update.rs",
+      "selector": "rust:items:enum.UpdateOperation,fn.desktop_update,fn.exact_context,fn.owner_session,fn.verify_caller",
+      "sha256": "ca35fe85d7f54b1068119740f0163e923fb27f6d12a726ae7d305e48674d37c9"
+    },
+    {
+      "source_id": "s0754",
+      "path": "apps/yichen-maintenance/src/cold.rs",
+      "selector": "rust:items:impl.DataWriterLease,struct.DataWriterLease",
+      "sha256": "498804376596307b6369377d76b1656992ea10312f521342eae9763c9b8c5138"
+    },
+    {
+      "source_id": "s0755",
+      "path": "crates/yichen-webview-native/src/save_dialog.rs",
+      "selector": "rust:items:fn.confirm_backup_removal,fn.for_window,fn.owner,fn.show",
+      "sha256": "f8a34b0e30671e1f7de05235b665d4010bf8eb751fded15be8dec56058705f47"
+    },
+    {
+      "source_id": "s0756",
+      "path": "apps/yichen-desktop/src-tauri/src/auth.rs",
+      "selector": "rust:items:fn.authenticated_interconnect_scope,fn.enter_interconnect_commit,fn.interconnect_scope,fn.revoke_for_logout,fn.session_matches_interconnect_scope",
+      "sha256": "c96003b949d498a417695e2a60ebe59889f53b1c35e0beb86ca0e3eae9cfe137"
+    },
+    {
+      "source_id": "s0757",
+      "path": "apps/yichen-maintenance/src/manifest.rs",
+      "selector": "rust:fn:verify_inventory_observed",
+      "sha256": "f766aac071d810d89721634ce1e32e37d398afa19a6d2276aa37bf1a6d7b3aad"
+    },
+    {
+      "source_id": "s0758",
+      "path": "apps/yichen-desktop/src-tauri/src/standard_tasks.rs",
+      "selector": "rust:items:fn.require_local_owner_surface,fn.require_local_owner_webview",
+      "sha256": "b8f4d51811c7ea366cc0f67248c34556ed0c4c0cf9da45fd4f9629b56b46368f"
+    },
+    {
+      "source_id": "s0759",
+      "path": "apps/yichen-desktop/src-tauri/src/ipc_caller.rs",
+      "selector": "rust:fn:is_main_renderer",
+      "sha256": "24b913789fe372a5c9b6268c6973fdb7fc3b271de71edcf523a43da605f97f57"
     }
   ],
   "owners": [
@@ -12208,6 +12328,72 @@
       "owner": "yichen.localfiles",
       "leaves": [
         {
+          "leaf_id": "local-save-recovery",
+          "parent": null,
+          "root_binding": {
+            "root_id": "DATA",
+            "paths": [
+              "local-save-recovery-v1/{hash}/admission",
+              "local-save-recovery-v1/{hash}/slot-{id}-backup.bin",
+              "local-save-recovery-v1/{hash}/slot-{id}-intent.json",
+              "local-save-recovery-v1/{hash}/slot-{id}-ready.json",
+              "local-save-recovery-v1/{hash}/slot-{id}-stage.bin",
+              "local-save-recovery-v1/{hash}/slot-{id}-terminal.json"
+            ],
+            "construction_sources": [
+              "s0741"
+            ]
+          },
+          "scope_binding": "person",
+          "writer_bindings": [
+            "s0741"
+          ],
+          "reader_bindings": [
+            "s0741"
+          ],
+          "format_descriptor": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "name": "control",
+                "descriptor": {
+                  "kind": "integer",
+                  "read_versions": [
+                    1
+                  ],
+                  "write_versions": [
+                    1
+                  ],
+                  "source_bindings": [
+                    "s0741"
+                  ]
+                }
+              },
+              {
+                "name": "payload",
+                "descriptor": {
+                  "kind": "opaque_bytes"
+                }
+              }
+            ]
+          },
+          "codec_bindings": [
+            "s0741"
+          ],
+          "dependencies": [
+            "leaf:yichen.identity/profile"
+          ],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0741"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Device-local identity-bound Save As slots 00-07. Preserve unfinished preimages and progress; synthetic local readback does not prove delivery or authenticated upgrade."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
           "leaf_id": "pending-local-file-refs",
           "parent": null,
           "root_binding": {
@@ -12393,6 +12579,71 @@
             "reader_bindings": ["s0310"],
             "runtime_status": "not_runtime_verified",
             "gap": "One reserved uncommitted cache staging slot, bounded at 4 MiB and never a successful observation or environment authority. The checker holding check.lock alone reclaims it; normal failure removes its own staging. Last successful cache and unknown legacy dependency-check.next.json bytes remain separate and preserved."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "control-staging",
+          "parent": null,
+          "root_binding": {
+            "root_id": "DATA",
+            "paths": [
+              "maintenance-control-staging/{hash}.next.json"
+            ],
+            "construction_sources": [
+              "s0342"
+            ]
+          },
+          "scope_binding": "installation",
+          "writer_bindings": [
+            "s0342",
+            "s0348"
+          ],
+          "reader_bindings": [
+            "s0342"
+          ],
+          "format_descriptor": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "name": "control",
+                "descriptor": {
+                  "kind": "integer",
+                  "read_versions": [
+                    1
+                  ],
+                  "write_versions": [
+                    1
+                  ],
+                  "source_bindings": [
+                    "s0209"
+                  ]
+                }
+              },
+              {
+                "name": "fragment",
+                "descriptor": {
+                  "kind": "opaque_bytes"
+                }
+              }
+            ]
+          },
+          "codec_bindings": [
+            "s0209",
+            "s0340",
+            "s0342",
+            "s0348"
+          ],
+          "dependencies": [
+            "leaf:yichen.runtime/maintenance-pending"
+          ],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0342"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Incomplete control bytes are never adopted or retried. Verify the exact Data volume, inheritance and rollback on the released Setup."
           },
           "admission_status": "same_contract_only"
         },
@@ -12879,6 +13130,55 @@
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "PythonReceipt binds one successful final base attempt, archive hash and Python hash; incomplete base attempts remain separate."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "update-network-policy",
+          "parent": null,
+          "root_binding": {
+            "root_id": "DATA",
+            "paths": [
+              "update-network-v1.json",
+              "update-network-v1.staging/{hash}.next.json"
+            ],
+            "construction_sources": [
+              "s0740"
+            ]
+          },
+          "scope_binding": "installation",
+          "writer_bindings": [
+            "s0740"
+          ],
+          "reader_bindings": [
+            "s0740"
+          ],
+          "format_descriptor": {
+            "kind": "integer",
+            "read_versions": [
+              1
+            ],
+            "write_versions": [
+              1
+            ],
+            "source_bindings": [
+              "s0740"
+            ]
+          },
+          "codec_bindings": [
+            "s0315",
+            "s0740"
+          ],
+          "dependencies": [
+            "leaf:yichen.maintenance/ownership"
+          ],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0740"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Per-installation update network preferences only; existing shipped readers, authenticated reopen and rollback require exact-pair verification."
           },
           "admission_status": "same_contract_only"
         },
@@ -13385,7 +13685,8 @@
             "s0145",
             "s0215",
             "s0240",
-            "s0241"
+            "s0241",
+            "s0743"
           ],
           "reader_bindings": [
             "s0141",
@@ -13394,7 +13695,8 @@
             "s0145",
             "s0215",
             "s0240",
-            "s0241"
+            "s0241",
+            "s0743"
           ],
           "format_descriptor": {
             "kind": "unversioned_codec"
@@ -13406,7 +13708,8 @@
             "s0145",
             "s0215",
             "s0240",
-            "s0241"
+            "s0241",
+            "s0743"
           ],
           "dependencies": [
             "leaf:yichen.notebook/office-record"
@@ -13420,7 +13723,8 @@
               "s0145",
               "s0215",
               "s0240",
-              "s0241"
+              "s0241",
+              "s0743"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
@@ -13448,14 +13752,16 @@
             "s0143",
             "s0144",
             "s0145",
-            "s0215"
+            "s0215",
+            "s0743"
           ],
           "reader_bindings": [
             "s0141",
             "s0143",
             "s0144",
             "s0145",
-            "s0215"
+            "s0215",
+            "s0743"
           ],
           "format_descriptor": {
             "kind": "unversioned_codec"
@@ -13465,7 +13771,8 @@
             "s0143",
             "s0144",
             "s0145",
-            "s0215"
+            "s0215",
+            "s0743"
           ],
           "dependencies": [],
           "preservation": "authoritative",
@@ -13475,7 +13782,8 @@
               "s0143",
               "s0144",
               "s0145",
-              "s0215"
+              "s0215",
+              "s0743"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
@@ -14028,7 +14336,9 @@
             "s0145",
             "s0215",
             "s0240",
-            "s0241"
+            "s0241",
+            "s0742",
+            "s0743"
           ],
           "reader_bindings": [
             "s0141",
@@ -14037,10 +14347,35 @@
             "s0145",
             "s0215",
             "s0240",
-            "s0241"
+            "s0241",
+            "s0742",
+            "s0743"
           ],
           "format_descriptor": {
-            "kind": "unversioned_codec"
+            "kind": "tuple",
+            "fields": [
+              {
+                "name": "chunk_manifest",
+                "descriptor": {
+                  "kind": "integer",
+                  "read_versions": [
+                    1
+                  ],
+                  "write_versions": [
+                    1
+                  ],
+                  "source_bindings": [
+                    "s0742"
+                  ]
+                }
+              },
+              {
+                "name": "inline_json",
+                "descriptor": {
+                  "kind": "unversioned_codec"
+                }
+              }
+            ]
           },
           "codec_bindings": [
             "s0141",
@@ -14049,7 +14384,9 @@
             "s0145",
             "s0215",
             "s0240",
-            "s0241"
+            "s0241",
+            "s0742",
+            "s0743"
           ],
           "dependencies": [
             "leaf:yichen.notebook/office-record"
@@ -14063,10 +14400,100 @@
               "s0145",
               "s0215",
               "s0240",
-              "s0241"
+              "s0241",
+              "s0742",
+              "s0743"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "pre-v3",
+          "parent": null,
+          "root_binding": {
+            "root_id": "IDENTITY",
+            "paths": [
+              "modules/notebook/{workspace}/pre-v3/notebook.sqlite3",
+              "modules/notebook/{workspace}/pre-v3/notebook.sqlite3-journal",
+              "modules/notebook/{workspace}/pre-v3/notebook.sqlite3-shm",
+              "modules/notebook/{workspace}/pre-v3/notebook.sqlite3-wal",
+              "modules/notebook/{workspace}/pre-v3/staged-{id}.sqlite3",
+              "modules/notebook/{workspace}/pre-v3/staged-{id}.sqlite3-journal",
+              "modules/notebook/{workspace}/pre-v3/staged-{id}.sqlite3-shm",
+              "modules/notebook/{workspace}/pre-v3/staged-{id}.sqlite3-wal"
+            ],
+            "construction_sources": [
+              "s0141",
+              "s0743",
+              "s0744"
+            ]
+          },
+          "scope_binding": "workspace",
+          "writer_bindings": [
+            "s0141",
+            "s0743",
+            "s0744",
+            "s0745",
+            "s0746"
+          ],
+          "reader_bindings": [
+            "s0141",
+            "s0743",
+            "s0744",
+            "s0745",
+            "s0746"
+          ],
+          "format_descriptor": {
+            "kind": "tuple",
+            "fields": [
+              {
+                "name": "owner",
+                "descriptor": {
+                  "kind": "integer",
+                  "read_versions": [
+                    1,
+                    2
+                  ],
+                  "write_versions": [
+                    1,
+                    2
+                  ],
+                  "source_bindings": [
+                    "s0743"
+                  ]
+                }
+              },
+              {
+                "name": "staging",
+                "descriptor": {
+                  "kind": "opaque_bytes"
+                }
+              }
+            ]
+          },
+          "codec_bindings": [
+            "s0141",
+            "s0743",
+            "s0744",
+            "s0745",
+            "s0746"
+          ],
+          "dependencies": [
+            "leaf:yichen.notebook/sqlite"
+          ],
+          "preservation": "authoritative",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0141",
+              "s0743",
+              "s0744",
+              "s0745",
+              "s0746"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Pre-v3 owner snapshot and incomplete staging stay private. A snapshot predates later edits and is not a downgrade. Isolated tests do not prove a shipped migration."
           },
           "admission_status": "same_contract_only"
         },
@@ -14137,36 +14564,54 @@
           "scope_binding": "workspace",
           "writer_bindings": [
             "s0141",
-            "s0215"
+            "s0215",
+            "s0742",
+            "s0743",
+            "s0744",
+            "s0745"
           ],
           "reader_bindings": [
             "s0141",
-            "s0215"
+            "s0215",
+            "s0742",
+            "s0743",
+            "s0744",
+            "s0745"
           ],
           "format_descriptor": {
             "kind": "integer",
             "read_versions": [
               1,
-              2
+              2,
+              3
             ],
             "write_versions": [
-              2
+              3
             ],
             "source_bindings": [
               "s0141",
-              "s0142"
+              "s0142",
+              "s0743"
             ]
           },
           "codec_bindings": [
             "s0141",
-            "s0215"
+            "s0215",
+            "s0742",
+            "s0743",
+            "s0744",
+            "s0745"
           ],
           "dependencies": [],
           "preservation": "authoritative",
           "probe_binding": {
             "reader_bindings": [
               "s0141",
-              "s0215"
+              "s0215",
+              "s0742",
+              "s0743",
+              "s0744",
+              "s0745"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
@@ -14194,14 +14639,16 @@
             "s0143",
             "s0144",
             "s0145",
-            "s0215"
+            "s0215",
+            "s0743"
           ],
           "reader_bindings": [
             "s0141",
             "s0143",
             "s0144",
             "s0145",
-            "s0215"
+            "s0215",
+            "s0743"
           ],
           "format_descriptor": {
             "kind": "unversioned_codec"
@@ -14211,7 +14658,8 @@
             "s0143",
             "s0144",
             "s0145",
-            "s0215"
+            "s0215",
+            "s0743"
           ],
           "dependencies": [],
           "preservation": "authoritative",
@@ -14221,7 +14669,8 @@
               "s0143",
               "s0144",
               "s0145",
-              "s0215"
+              "s0215",
+              "s0743"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
@@ -16689,7 +17138,7 @@
           "root_binding": {
             "root_id": "IDENTITY",
             "paths": [
-              "{provider}/{hash}/{filename}"
+              "external-resource-covers/{provider}/{filename}"
             ],
             "construction_sources": [
               "s0188"
@@ -16961,7 +17410,8 @@
             "s0206",
             "s0342",
             "s0346",
-            "s0348"
+            "s0348",
+            "s0747"
           ],
           "format_descriptor": {
             "kind": "integer",
@@ -16981,7 +17431,8 @@
             "s0206",
             "s0327",
             "s0342",
-            "s0348"
+            "s0348",
+            "s0747"
           ],
           "dependencies": [],
           "preservation": "pending_responsibility",
@@ -16990,7 +17441,8 @@
               "s0206",
               "s0342",
               "s0346",
-              "s0348"
+              "s0348",
+              "s0747"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
@@ -17416,7 +17868,20 @@
             "s0356",
             "s0357",
             "s0365",
-            "s0568"
+            "s0568",
+            "s0580",
+            "s0746",
+            "s0749",
+            "s0750",
+            "s0751",
+            "s0752",
+            "s0753",
+            "s0754",
+            "s0755",
+            "s0756",
+            "s0757",
+            "s0758",
+            "s0759"
           ],
           "reader_bindings": [
             "s0321",
@@ -17439,9 +17904,23 @@
             "s0357",
             "s0568",
             "s0570",
+            "s0580",
             "s0633",
             "s0634",
-            "s0718"
+            "s0718",
+            "s0746",
+            "s0747",
+            "s0749",
+            "s0750",
+            "s0751",
+            "s0752",
+            "s0753",
+            "s0754",
+            "s0755",
+            "s0756",
+            "s0757",
+            "s0758",
+            "s0759"
           ],
           "format_descriptor": {
             "kind": "tuple",
@@ -17723,7 +18202,21 @@
             "s0356",
             "s0357",
             "s0568",
-            "s0570"
+            "s0570",
+            "s0580",
+            "s0746",
+            "s0747",
+            "s0749",
+            "s0750",
+            "s0751",
+            "s0752",
+            "s0753",
+            "s0754",
+            "s0755",
+            "s0756",
+            "s0757",
+            "s0758",
+            "s0759"
           ],
           "dependencies": [],
           "preservation": "pending_responsibility",
@@ -17749,12 +18242,142 @@
               "s0357",
               "s0568",
               "s0570",
+              "s0580",
               "s0633",
               "s0634",
-              "s0718"
+              "s0718",
+              "s0746",
+              "s0747",
+              "s0749",
+              "s0750",
+              "s0751",
+              "s0752",
+              "s0753",
+              "s0754",
+              "s0755",
+              "s0756",
+              "s0757",
+              "s0758",
+              "s0759"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "Short-slot V2 keeps scoped Data and original Program. Full historical inventory and V2 points without the optional fields are still readable. Model moves remain separately bound. The optional V1 Local 0.2.4 binding pins the independent helper, backup and DACLs; existing setup edges and explicit retirement approval stay separate. Inert inspection is not installed or authenticated readback."
+          },
+          "admission_status": "same_contract_only"
+        },
+        {
+          "leaf_id": "installer-backup-removal",
+          "parent": "installer-backup",
+          "root_binding": {
+            "root_id": "INSTALLATION",
+            "paths": [
+              ".yu/u-{session}/manual-backup-removal/completed.json",
+              ".yu/u-{session}/manual-backup-removal/intent.json"
+            ],
+            "construction_sources": [
+              "s0323",
+              "s0749"
+            ]
+          },
+          "scope_binding": "installation",
+          "writer_bindings": [
+            "s0323",
+            "s0324",
+            "s0342",
+            "s0348",
+            "s0580",
+            "s0746",
+            "s0749",
+            "s0750",
+            "s0751",
+            "s0752",
+            "s0753",
+            "s0754",
+            "s0755",
+            "s0756",
+            "s0757",
+            "s0758",
+            "s0759"
+          ],
+          "reader_bindings": [
+            "s0323",
+            "s0324",
+            "s0342",
+            "s0348",
+            "s0580",
+            "s0746",
+            "s0749",
+            "s0750",
+            "s0751",
+            "s0752",
+            "s0753",
+            "s0754",
+            "s0755",
+            "s0756",
+            "s0757",
+            "s0758",
+            "s0759"
+          ],
+          "format_descriptor": {
+            "kind": "integer",
+            "read_versions": [
+              1
+            ],
+            "write_versions": [
+              1
+            ],
+            "source_bindings": [
+              "s0749"
+            ]
+          },
+          "codec_bindings": [
+            "s0323",
+            "s0324",
+            "s0342",
+            "s0348",
+            "s0580",
+            "s0746",
+            "s0749",
+            "s0750",
+            "s0751",
+            "s0752",
+            "s0753",
+            "s0754",
+            "s0755",
+            "s0756",
+            "s0757",
+            "s0758",
+            "s0759"
+          ],
+          "dependencies": [
+            "leaf:yichen.runtime/active-release",
+            "leaf:yichen.runtime/installer-backup",
+            "leaf:yichen.runtime/maintenance-pending",
+            "leaf:yichen.runtime/release-slots"
+          ],
+          "preservation": "pending_responsibility",
+          "probe_binding": {
+            "reader_bindings": [
+              "s0323",
+              "s0324",
+              "s0342",
+              "s0348",
+              "s0580",
+              "s0746",
+              "s0749",
+              "s0750",
+              "s0751",
+              "s0752",
+              "s0753",
+              "s0754",
+              "s0755",
+              "s0756",
+              "s0757",
+              "s0758",
+              "s0759"
+            ],
+            "runtime_status": "not_runtime_verified",
+            "gap": "Static receipt binding only; authenticated deletion, interruption and subsequent rotation require native evidence."
           },
           "admission_status": "same_contract_only"
         },
@@ -17785,10 +18408,10 @@
           },
           "scope_binding": "installation",
           "writer_bindings": [
-            "s0334", "s0348", "s0719"
+            "s0334", "s0348", "s0719", "s0746"
           ],
           "reader_bindings": [
-            "s0334", "s0342", "s0348", "s0718", "s0719"
+            "s0334", "s0342", "s0348", "s0718", "s0719", "s0746"
           ],
           "format_descriptor": {
             "kind": "tuple",
@@ -17825,7 +18448,7 @@
             ]
           },
           "codec_bindings": [
-            "s0334", "s0342", "s0348"
+            "s0334", "s0342", "s0348", "s0746"
           ],
           "dependencies": [
             "leaf:yichen.runtime/installer-backup",
@@ -17834,7 +18457,7 @@
           "preservation": "pending_responsibility",
           "probe_binding": {
             "reader_bindings": [
-              "s0334", "s0342", "s0348", "s0718", "s0719"
+              "s0334", "s0342", "s0348", "s0718", "s0719", "s0746"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "Exact Local 0.2.4 Setup only. Retain the independently verified helper, prior snapshot reference, failed scene and matching cold restore receipts until resolved. Never give the old program upgraded Data or treat partial writes as success. Installed rollback and authenticated readback remain unverified."
@@ -17904,7 +18527,8 @@
             "s0337",
             "s0338",
             "s0339",
-            "s0348"
+            "s0348",
+            "s0746"
           ],
           "reader_bindings": [
             "s0321",
@@ -17918,7 +18542,8 @@
             "s0354",
             "s0355",
             "s0356",
-            "s0357"
+            "s0357",
+            "s0746"
           ],
           "format_descriptor": {
             "kind": "tuple",
@@ -18006,7 +18631,8 @@
             "s0354",
             "s0355",
             "s0356",
-            "s0357"
+            "s0357",
+            "s0746"
           ],
           "dependencies": [
             "leaf:yichen.runtime/maintenance-journal"
@@ -18025,7 +18651,8 @@
               "s0354",
               "s0355",
               "s0356",
-              "s0357"
+              "s0357",
+              "s0746"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "Historical Full retains its four-field inventory. Browser-module V2 external backups keep the complete program and scope Data with envelope V3. The old-root pair is for exact a09 launcher recovery. P17 keeps its separate failed scene; the OS protected store is not copied."
@@ -18152,7 +18779,8 @@
             "s0354",
             "s0355",
             "s0356",
-            "s0357"
+            "s0357",
+            "s0747"
           ],
           "format_descriptor": {
             "kind": "integer",
@@ -18178,7 +18806,8 @@
             "s0354",
             "s0355",
             "s0356",
-            "s0357"
+            "s0357",
+            "s0747"
           ],
           "dependencies": [],
           "preservation": "pending_responsibility",
@@ -18193,7 +18822,8 @@
               "s0354",
               "s0355",
               "s0356",
-              "s0357"
+              "s0357",
+              "s0747"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "The program-only V1 fence is published before V2 slot effects. The distinct P17 guard fences a linked Data restoration under its pinned backup scope, preserving exact retained WebView entries and their qualified ancestors in place."
@@ -18267,7 +18897,8 @@
             "s0003",
             "s0343",
             "s0346",
-            "s0347"
+            "s0347",
+            "s0748"
           ],
           "format_descriptor": {
             "kind": "integer",
@@ -18285,7 +18916,8 @@
           "codec_bindings": [
             "s0003",
             "s0343",
-            "s0347"
+            "s0347",
+            "s0748"
           ],
           "dependencies": [],
           "preservation": "authoritative",
@@ -18294,7 +18926,8 @@
               "s0003",
               "s0343",
               "s0346",
-              "s0347"
+              "s0347",
+              "s0748"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "Static owner binding only; normal authenticated nonempty reopen, update and applicable recovery remain unverified."
@@ -18340,7 +18973,8 @@
             "s0349",
             "s0350",
             "s0354",
-            "s0355"
+            "s0355",
+            "s0747"
           ],
           "format_descriptor": {
             "kind": "opaque_bytes"
@@ -18357,7 +18991,8 @@
             "s0347",
             "s0348",
             "s0349",
-            "s0350"
+            "s0350",
+            "s0747"
           ],
           "dependencies": [
             "leaf:yichen.runtime/active-release",
@@ -18378,7 +19013,8 @@
               "s0349",
               "s0350",
               "s0354",
-              "s0355"
+              "s0355",
+              "s0747"
             ],
             "runtime_status": "not_runtime_verified",
             "gap": "V2 materializes the exact held archive once into a newly stamped inactive slot. No unowned, failed or still-needed program slot is implicitly retired."

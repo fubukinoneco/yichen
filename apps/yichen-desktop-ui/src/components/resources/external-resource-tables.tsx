@@ -11,6 +11,7 @@ import {
   ExternalPageControls,
   entryDisplayName,
   entryKey,
+  externalKnowledgeIndexStatus,
   externalSearchAutoExpandedContainers,
   sourceLabel,
   useExternalEntryPage,
@@ -47,7 +48,7 @@ type Column =
   | "select"
   | "database";
 const projectionWidths: Record<Column, readonly [number, number]> = {
-  package: [154, 86], icon: [54, 46], name: [174, 86], source: [108, 64],
+  package: [154, 86], icon: [78, 76], name: [174, 86], source: [108, 64],
   description: [200, 96], comments: [176, 76], view: [56, 48],
   select: [48, 44], database: [104, 72],
 };
@@ -127,7 +128,7 @@ function Cell({
         />
       );
     case "database":
-      return entry.knowledge_indexed ? "已建立" : "未建立";
+      return externalKnowledgeIndexStatus(entry);
   }
 }
 

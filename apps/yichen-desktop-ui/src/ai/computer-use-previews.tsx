@@ -38,7 +38,7 @@ export function ReadOnlyAccessNotice({ scope, ownsRequest }: Readonly<{
   if (notice === null || !ownsRequest(notice.requestId)) return null;
   return <p className="ai-conversation-error" role="status">
     {notice.expired ? "只读截图确认已超时，本次允许未生效。" : "只读截图申请已失效，本次允许未生效。"}
-    如仍需截图，请让北辰重新申请。
+    如仍需截图，请让北辰中枢（AI）重新申请。
   </p>;
 }
 

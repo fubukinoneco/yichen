@@ -203,7 +203,6 @@ import { useResourceLogicStore } from "./resource-logic-store.js";
 import { ResourcePipelineView } from "./resource-pipeline-view.js";
 import {
   resourceItemSelectionKey,
-  resourceManagerContentItemSelected,
   resourceManagerNextItemSelection,
   resourceManagerNextPackageSelection,
   resourceManagerSelectedContentItems,
@@ -1296,8 +1295,8 @@ export function ResourceExecutionBindingPanel({
 
   let defaultStatus =
     state.route_catalog === null
-      ? "LLM 工作台目录暂不可用，仍可保存默认模型模式"
-      : "LLM 工作台尚未设置默认对话模型";
+      ? "对话工作台目录暂不可用，仍可保存默认模型模式"
+      : "对话工作台尚未设置默认对话模型";
   if (defaultRoute !== null) {
     defaultStatus = `当前默认：${executionRouteLabel(defaultRoute)}`;
     if (defaultEntry === undefined) {
@@ -1835,8 +1834,8 @@ export function resourceIndexCommandFailureLabel(
     "resource.manager_storage_conflict": "索引任务保存冲突，请刷新后重试",
     "resource.manager_mixed_automatic_stages":
       "所选资源处于不同索引阶段，请分开选择后重试",
-    "resource.index_pipeline_registry_unavailable": "分类管道目录暂不可用",
-    "resource.index_pipeline_registry_invalid": "分类管道配置未通过校验",
+    "resource.index_pipeline_registry_unavailable": "分类处理流程目录暂不可用",
+    "resource.index_pipeline_registry_invalid": "分类处理流程配置未通过校验",
     "resource.index_fact_rerun_index_active":
       "该资源已有索引任务，请在任务区查看或取消原任务",
     "resource.index_fact_rerun_snapshot_unavailable":
@@ -8252,7 +8251,7 @@ function ResourceManagerIndexView({
         setPipelineCatalogError(null);
       })
       .catch(() => {
-        if (active) setPipelineCatalogError("分类管道目录暂不可用");
+        if (active) setPipelineCatalogError("分类处理流程目录暂不可用");
       });
     return () => {
       active = false;
@@ -8492,8 +8491,8 @@ function ResourceManagerIndexView({
       setPage("pipeline");
     } catch {
       if (requestSequence.current === sequence) {
-        setPipelineCatalogError("分类管道目录暂不可用");
-        setError("分类管道加载失败");
+        setPipelineCatalogError("分类处理流程目录暂不可用");
+        setError("分类处理流程加载失败");
       }
     } finally {
       finishAction(sequence);
@@ -10977,7 +10976,7 @@ function ResourceStructureSettingsPage({
             onClick={onOpenPipelines}
             {...effectAttributes("press_feedback")}
           >
-            查看历史分类管道
+            查看历史分类处理流程
           </button>
         </section>
       </div>
@@ -11139,7 +11138,7 @@ export function ResourceIndexSettingsPage({
       {stage === "knowledge" ? null : (
         <div className="resource-index-settings__global">
           <div className="resource-index-review__direct-value">
-            <strong>分类管道</strong>
+            <strong>分类处理流程</strong>
             <span role={pipelineCatalogError === null ? undefined : "alert"}>
               {pipelineCatalogError ?? "第一、第二阶段引用的分类目录与解释"}
             </span>
@@ -11159,7 +11158,7 @@ export function ResourceIndexSettingsPage({
             ) : (
               <Workflow size={16} aria-hidden="true" />
             )}
-            打开分类管道
+            打开分类处理流程
           </button>
         </div>
       )}
@@ -11189,7 +11188,7 @@ export function ResourceIndexSettingsPage({
                     role={executionBindingError === null ? undefined : "alert"}
                   >
                     {executionBindingLoading
-                      ? "正在读取 LLM 工作台模型配置"
+                      ? "正在读取 对话工作台模型配置"
                       : (executionBindingError ?? "索引执行配置暂不可用")}
                   </span>
                 </div>
@@ -13602,8 +13601,8 @@ function ResourceStage1DirectReviewSheet({
         fieldId,
         displayName: "分类",
         explanation:
-          definition?.explanation ?? "从当前动态分类管道中选择分类。",
-        fillingRequirement: "必填；分类只来自当前分类管道。",
+          definition?.explanation ?? "从当前动态分类处理流程中选择分类。",
+        fillingRequirement: "必填；分类只来自当前分类处理流程。",
         required: true,
         value: selected,
         sources: [],

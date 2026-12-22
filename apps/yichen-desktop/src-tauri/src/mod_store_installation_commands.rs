@@ -223,7 +223,7 @@ pub(crate) async fn mod_store_owned_archive_import_zip(app: AppHandle, caller: W
     local_installation_command(app, caller, request, IMPORT_OWNED_ARCHIVE_COMMAND, version,
         |app, _, captured, input| {
             if !valid_ref(&input.import_request_ref, 192) { return Err(INVALID); }
-            let Some(bytes) = zip_input::pick_archive_bytes(app, captured, "导入对话插件或北辰序轨 ZIP", "modstore.owned_archive.import", 8 * 1024 * 1024)? else {
+            let Some(bytes) = zip_input::pick_archive_bytes(app, captured, "导入对话插件或北辰中枢（AI）工具包（序轨协议）ZIP", "modstore.owned_archive.import", 8 * 1024 * 1024)? else {
                 return Ok(None);
             };
             captured.require_current(app)?;

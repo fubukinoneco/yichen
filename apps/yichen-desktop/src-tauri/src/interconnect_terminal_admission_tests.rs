@@ -52,6 +52,7 @@ fn terminal_freeze_rejects_new_tls_but_ordinary_listener_stop_remains_a_source_f
         "personal_host",
         None,
         Some(runtime.keepalive_stopped.clone()),
+        None,
         move |_, _| {
             observed.fetch_add(1, Ordering::AcqRel);
         },

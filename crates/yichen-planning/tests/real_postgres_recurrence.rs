@@ -409,6 +409,9 @@ fn recurrence_history_and_millisecond_occurrences_survive_restart() {
         remembered_occurrence = moved.occurrence_id;
         elapsed_subsecond_occurrence_boundaries(&service);
         closed_segments_keep_multi_day_occupancy(&service);
+        recurrence_source_pages_find_late_series_and_moved_overrides(
+            &service, &mut catalog.connect(&target).expect("fixture writer"),
+        );
         let foreign = PlanningScope::new("foreign").expect("scope");
         assert!(list(&service, &foreign, &item.item_id).series.is_empty());
         assert!(
@@ -449,6 +452,105 @@ fn recurrence_history_and_millisecond_occurrences_survive_restart() {
     manager
         .stop(StopReason::ApplicationShutdown)
         .expect("shutdown isolated process");
+}
+
+fn recurrence_source_pages_find_late_series_and_moved_overrides(
+    service: &PostgresPlanningService,
+    fixture_writer: &mut postgres::Client,
+) {
+    let scope = PlanningScope::new("recurrence-many-sources").expect("scope");
+    let created_at = now("2026-08-01T00:00:00Z");
+    let late_schedule = day("2026-10-11", "2026-10-12");
+    let late = service.create_event(&scope, created_at, event("late-event", late_schedule.clone()))
+        .expect("late item").receipt.item;
+    let late_series = series(service.set_recurrence(&scope, created_at, PlanningRecurrenceSetRequest {
+        mutation_id: "late-series".into(), item_id: late.item_id.clone(), expected_series_revision: None,
+        rule: rule(PlanningRepeatFrequency::Daily, Some(2)), anchor_schedule: late_schedule,
+        time_zone: "Etc/UTC".into(),
+    }).expect("late series"));
+    let early_start = instant("2026-09-01T00:00:00Z");
+    let early_anchor = serde_json::to_value(day("2026-09-01", "2026-09-02")).expect("anchor");
+    let early_rule = serde_json::to_value(rule(PlanningRepeatFrequency::Daily, Some(1))).expect("rule");
+    let seed = |client: &mut postgres::Client, first: i32, last: i32| {
+        let id = scope.workspace_id();
+        let stamp = created_at as i64;
+        let mut tx = client.transaction().expect("seed transaction");
+        tx.execute("INSERT INTO yichen_planning.items(scope_id,item_id,kind,title,notes,schedule,
+                     created_at_unix_ms,updated_at_unix_ms,revision,schedule_start_date,schedule_end_date,
+                     sort_value,body)
+                    SELECT $1,'bulk-item-'||n,'event','Earlier finite series','',$2,$3,$3,1,
+                     '2026-09-01','2026-09-02',$4,'' FROM generate_series($5::int,$6::int) AS n",
+            &[&id, &early_anchor, &stamp, &early_start, &first, &last]).expect("seed earlier items");
+        tx.execute("INSERT INTO yichen_planning.recurrence_series(scope_id,series_id,item_id,state,revision,payload)
+                    SELECT $1,'bulk-series-'||n,'bulk-item-'||n,'active',1,
+                     jsonb_build_object('series_id','bulk-series-'||n,'item_id','bulk-item-'||n,
+                     'state','active','revision',1,'time_zone','Etc/UTC','anchor_schedule',$2::jsonb,
+                     'rule',$3::jsonb,'created_at_unix_ms',$4::bigint,'updated_at_unix_ms',$4::bigint)
+                    FROM generate_series($5::int,$6::int) AS n",
+            &[&id, &early_anchor, &early_rule, &stamp, &first, &last]).expect("seed earlier series");
+        tx.execute("INSERT INTO yichen_planning.recurrence_segments(scope_id,series_id,segment_id,effective_from_ms,payload)
+                    SELECT $1,'bulk-series-'||n,1,$2,jsonb_build_object('time_zone','Etc/UTC',
+                     'anchor_schedule',$3::jsonb,'rule',$4::jsonb) FROM generate_series($5::int,$6::int) AS n",
+            &[&id, &early_start, &early_anchor, &early_rule, &first, &last]).expect("seed earlier segments");
+        tx.commit().expect("commit isolated recurrence sources");
+    };
+    seed(fixture_writer, 1, 1000);
+    let request = |start, end, limit, item_id| PlanningRecurrenceListRequest {
+        range: range(start,end), limit, item_id, archive: PlanningArchiveFilter::Active,
+    };
+    let listed = service.list_recurrences(&scope, request("2026-10-11", "2026-10-13", 2, None))
+        .expect("read across more than one thousand sources");
+    assert_eq!(listed.occurrences.len(), 2, "the last source must not disappear behind 1000 earlier source IDs");
+    assert!(listed.occurrences.iter().all(|value| value.series_id == late_series.series_id));
+    assert_ne!(listed.occurrences[0].occurrence_id, listed.occurrences[1].occurrence_id);
+    assert!(!listed.has_more);
+    let first = service.list_recurrences(&scope, request("2026-10-11", "2026-10-13", 1, None))
+        .expect("smaller result limit");
+    assert_eq!(first.occurrences.as_slice(), &listed.occurrences[..1]);
+    assert!(first.has_more);
+
+    let old = &listed.occurrences[1];
+    let moved = occurrence(service.change_occurrence(&scope, created_at + 1,
+        change("move-only-this", old, PlanningOccurrenceAction::Reschedule,
+            Some(day("2026-08-29", "2026-08-30"))))
+        .expect("move before every segment's effective start"));
+    let stale_drop = service.change_occurrence(&scope, created_at + 2,
+        change("stale-calendar-drop", old, PlanningOccurrenceAction::Reschedule,
+            Some(day("2026-10-15", "2026-10-16"))))
+        .expect_err("an intervening occurrence write also fences the native drag CAS");
+    assert_eq!(stale_drop.kind(), PlanningErrorKind::RevisionConflict);
+    assert_eq!(stale_drop.current_revision(), Some(moved.revision));
+    assert!(service.schedule_operation(&scope, PlanningOperationGetRequest {
+        mutation_id: "stale-calendar-drop".into(),
+    }).expect("lookup the rejected drag").receipt.is_none());
+    let moved_window = service.list_recurrences(&scope, request("2026-08-29", "2026-08-30", 2, None))
+        .expect("moved exception without an overlapping segment or base item");
+    assert_eq!(moved_window.occurrences, vec![moved]);
+    assert_eq!(moved_window.series, vec![late_series]);
+    assert!(!moved_window.has_more);
+
+    seed(fixture_writer, 1001, 4097);
+    let over_budget = service.list_recurrences(&scope, request("2026-09-01", "2026-09-02", 2, None))
+        .expect_err("more than the bounded candidate budget is explicitly incomplete");
+    assert_eq!(over_budget.kind(), PlanningErrorKind::RecurrenceWindowIncomplete);
+    assert_eq!(over_budget.code(), "planning.recurrence_window_incomplete");
+    let targeted = service.list_recurrences(&scope, request("2026-10-11", "2026-10-13", 2, Some(late.item_id)))
+        .expect("one item unaffected by workspace backlog");
+    assert_eq!(targeted.occurrences.as_slice(), &listed.occurrences[..1]);
+    assert!(!targeted.has_more);
+
+    let template = service.create_event(&scope, created_at, event("template-event", day("2026-08-25", "2026-08-26")))
+        .expect("base item within the calendar range").receipt.item;
+    let template_series = series(service.set_recurrence(&scope, created_at, PlanningRecurrenceSetRequest {
+        mutation_id: "template-series".into(), item_id: template.item_id, expected_series_revision: None,
+        rule: rule(PlanningRepeatFrequency::Daily, Some(1)), anchor_schedule: day("2026-11-01", "2026-11-02"),
+        time_zone: "Etc/UTC".into(),
+    }).expect("rule entirely outside base item's window"));
+    let projection = service.list_recurrences(&scope, request("2026-08-25", "2026-08-26", 2, None))
+        .expect("classify the base item without generating a fake occurrence");
+    assert_eq!(projection.series, vec![template_series]);
+    assert!(projection.occurrences.is_empty());
+    assert!(!projection.has_more);
 }
 
 fn closed_segments_keep_multi_day_occupancy(service: &PostgresPlanningService) {

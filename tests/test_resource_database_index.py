@@ -214,7 +214,8 @@ class NativeBoundary:
             self.ack = self.delivered = None
             self.external = external
             assert external == task["external_task_ref"] == task["caller_idempotency_key"]
-            assert set(args) == {"task", "external_task_ref", "material_ref"}
+            assert set(args) == {"task", "external_task_ref", "material_ref", "runtime_instance_ref"}
+            assert args["runtime_instance_ref"] == getattr(self, "runtime", "one-authorized-runtime")
             assert (self.root / args["material_ref"] / "manifest.json").is_file()
             self.submits += 1
             if self.submit == "lost":
@@ -440,6 +441,87 @@ def test_source_projection_is_frozen_and_unknown_task_never_resubmits(tmp_path):
     assert not enqueue(recovered, "slice")["accepted"]
     assert boundary.submits == 1 and boundary.publish_count == 0
     recovered.close()
+
+
+def test_retired_slice_detaches_only_its_worksheet_and_never_replays(tmp_path):
+    class Restarting(NativeBoundary):
+        runtime = "one-authorized-runtime"
+        interrupted = {}
+
+        def call(self, operation, args, *, timeout=None):
+            if operation == "runtime_instance_ref":
+                return {"runtime_instance_ref": self.runtime}
+            if operation == "database_slice_require":
+                return {"runtime_instance_ref": self.runtime, "interrupted_originals": self.interrupted}
+            return super().call(operation, args, timeout=timeout)
+
+    source = tmp_path / "fixture.txt"
+    source.write_text("Only the original task owns this worksheet.", encoding="utf-8")
+    native = Restarting(tmp_path, source, submit="lost")
+    port = native.workbench = DesktopWorkbenchPort(native, tmp_path)
+    index = DatabaseIndex(tmp_path, native, port, autostart=False)
+    try:
+        assert enqueue(index, "prepare")["accepted"]
+        assert run_queued(index, "prepare")["status"] == "completed"
+        index.bind(tuple(TARGET.values()), "general")
+        assert enqueue(index, "slice")["accepted"]
+        assert run_queued(index, "slice")["recovery"] == "reconcile_original"
+        old = native.external
+        receipt, = (tmp_path / "work").glob(f"**/slice-runs/{old}/receipt.json")
+        original = receipt.read_bytes()
+        assert old in port._worksheets and not enqueue(index, "slice")["accepted"]
+        native.runtime = "replacement"
+        native.interrupted = {old: "unrelated-runtime"}
+        port.require_database_slice_submit()
+        assert old in port._worksheets
+        assert index.invoke("database_reconcile", {"phase": "slice", "items": [TARGET]})["accepted"]
+        assert run_queued(index, "slice")["recovery"] == "fresh_only"
+        assert native.submits == 1 and native.ack is None and native.publish_count == 0
+        native.interrupted = {old: "one-authorized-runtime"}
+        port.require_database_slice_submit()
+        assert old not in port._worksheets
+        assert receipt.read_bytes() == original
+        native.submit = "accepted"
+        assert enqueue(index, "slice")["accepted"]
+        assert run_queued(index, "slice")["status"] == "completed"
+        assert native.external != old and native.submits == 2 and native.publish_count == 1
+        assert receipt.read_bytes() == original and not port._worksheets
+    finally:
+        index.close()
+
+
+@pytest.mark.parametrize("stage", ["submit", "get", "terminal-report.ack"])
+def test_runtime_change_before_dispatch_and_after_adoption_are_not_equivalent(tmp_path, stage):
+    class Restarting(NativeBoundary):
+        def call(self, operation, args, *, timeout=None):
+            if operation == "database_slice_task" and args["task"]["operation"] == "llm.task." + stage:
+                if stage == "submit":
+                    assert args["runtime_instance_ref"] == "one-authorized-runtime"
+                    raise DatabaseIndexError("resource_manager.database_slice_runtime_changed")
+                raise DatabaseIndexError("llm.workbench.module_task_interrupted_by_restart")
+            return super().call(operation, args, timeout=timeout)
+
+    source = tmp_path / "fixture.txt"
+    source.write_text("Keep the original execution attached.", encoding="utf-8")
+    native = Restarting(tmp_path, source)
+    port = native.workbench = DesktopWorkbenchPort(native, tmp_path)
+    index = DatabaseIndex(tmp_path, native, port, autostart=False)
+    try:
+        assert enqueue(index, "prepare")["accepted"]
+        assert run_queued(index, "prepare")["status"] == "completed"
+        index.bind(tuple(TARGET.values()), "general")
+        assert enqueue(index, "slice")["accepted"]
+        status = run_queued(index, "slice")
+        assert native.publish_count == 0 and native.ack is None
+        if stage == "submit":
+            assert not status["outcome_unknown"] and status["status"] == "failed"
+            assert native.submits == 0 and not port._worksheets
+        else:
+            assert status["outcome_unknown"] and status["recovery"] == "fresh_only"
+            assert not index.invoke("database_reconcile", {"phase": "slice", "items": [TARGET]})["accepted"]
+            assert native.submits == 1
+    finally:
+        index.close()
 
 
 def test_unconfirmed_publication_keeps_cold_handoff_and_never_replays(tmp_path):

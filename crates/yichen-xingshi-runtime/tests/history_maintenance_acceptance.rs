@@ -668,6 +668,31 @@ fn history_maintenance_prunes_only_terminal_consumed_bodies_and_serializes_sourc
         )
         .expect("age direct receipts");
 
+    // Copy only synthetic rows. Keep them young through the original tests so
+    // they also prove the batch limit is applied after eligibility filtering.
+    inspect
+        .execute(
+            "INSERT INTO yichen_xingshi.cognition_revision_ledger
+            (workspace_id, revision_id, all_old_refs_json, model_judgment, operations_json,
+             origin_run_id, origin_step_id, origin_item_index, commit_id, created_at_unix_ms)
+         SELECT workspace_id, 'batch-ledger-' || n, all_old_refs_json, model_judgment,
+                operations_json, origin_run_id, origin_step_id, n, commit_id, $2
+         FROM yichen_xingshi.cognition_revision_ledger CROSS JOIN generate_series(1, 521) n
+         WHERE workspace_id = $1 AND revision_id = 'history-ledger-completed'",
+            &[&WORKSPACE_ID, &(now as i64)],
+        )
+        .expect("seed same-timestamp ledger backlog");
+    inspect.execute(
+        "INSERT INTO yichen_xingshi.business_mutation_receipts
+            (workspace_id, mutation_id, request_sha256, dataset, action, record_id, disposition,
+             before_revision, result_revision, request_json, before_row_json, result_json, created_at_unix_ms)
+         SELECT workspace_id, 'batch-mutation-' || n, request_sha256, dataset, action, record_id,
+                disposition, before_revision, result_revision, request_json, before_row_json, result_json, $2
+         FROM yichen_xingshi.business_mutation_receipts CROSS JOIN generate_series(1, 521) n
+         WHERE workspace_id = $1 AND mutation_id = 'history-event-update'",
+        &[&WORKSPACE_ID, &(now as i64)],
+    ).expect("seed same-timestamp receipt backlog");
+
     let result: XingshiHistoryMaintenanceResult = store
         .maintain_expired_history(WORKSPACE_ID, now)
         .expect("history maintenance");
@@ -767,13 +792,6 @@ fn history_maintenance_prunes_only_terminal_consumed_bodies_and_serializes_sourc
         (0, 0, 0, 0),
         "a clean pass must not create redundant backup mutations"
     );
-    store
-        .mutate_business(
-            WORKSPACE_ID,
-            "history-event-delete",
-            &event_request("delete", Some(&created.record_id), updated.revision, None),
-        )
-        .expect("create receipt remains a direct-delete guard after pruning");
     for (table_name, operation) in [
         ("cognition_revision_ledger", "delete"),
         ("business_mutation_receipts", "update"),
@@ -795,9 +813,68 @@ fn history_maintenance_prunes_only_terminal_consumed_bodies_and_serializes_sourc
         );
     }
 
+    inspect
+        .execute(
+            "UPDATE yichen_xingshi.cognition_revision_ledger SET created_at_unix_ms = $2
+         WHERE workspace_id = $1 AND revision_id LIKE 'batch-ledger-%'",
+            &[&WORKSPACE_ID, &(old_at as i64)],
+        )
+        .unwrap();
+    inspect
+        .execute(
+            "UPDATE yichen_xingshi.business_mutation_receipts SET created_at_unix_ms = $2
+         WHERE workspace_id = $1 AND mutation_id LIKE 'batch-mutation-%'",
+            &[&WORKSPACE_ID, &(old_at as i64)],
+        )
+        .unwrap();
+    let mut held = inspect.transaction().unwrap();
+    held.query_one(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))",
+        &[&format!("xingshi-organizer:{WORKSPACE_ID}")],
+    )
+    .unwrap();
+    let contended = thread::scope(|scope| {
+        let (signal, wait) = mpsc::channel();
+        let store = &store;
+        let attempt = scope.spawn(move || {
+            let outcome = store.maintain_expired_history(WORKSPACE_ID, now + 2);
+            let _ = signal.send(());
+            outcome
+        });
+        let bounded = wait.recv_timeout(Duration::from_millis(1600)).is_ok();
+        held.rollback().unwrap();
+        (bounded, attempt.join().unwrap().is_err())
+    });
+    let mut counts = Vec::new();
+    for tick in 3..=5 {
+        let result = store
+            .maintain_expired_history(WORKSPACE_ID, now + tick)
+            .unwrap();
+        counts.push((
+            result.cognition_revision_ledgers_deleted,
+            result.business_mutation_receipts_pruned,
+            result.may_have_more(),
+        ));
+    }
+    // This separate business request uses the real database clock, not the
+    // synthetic history clock. Do not mix it into the 521-row fixture.
+    store
+        .mutate_business(
+            WORKSPACE_ID,
+            "history-event-delete",
+            &event_request("delete", Some(&created.record_id), updated.revision, None),
+        )
+        .expect("create receipt remains a direct-delete guard after pruning");
     drop(store);
     manager
         .stop(StopReason::ApplicationShutdown)
         .expect("stop cluster");
     let _ = fs::remove_dir_all(&root);
+    assert_eq!(
+        (contended, counts),
+        (
+            (true, true),
+            vec![(512, 512, true), (9, 9, false), (0, 0, false)]
+        )
+    );
 }

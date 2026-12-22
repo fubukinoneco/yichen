@@ -31,14 +31,14 @@ function BeichenModelContextWindow({ model, options, disabled, onChange }: Reado
   const value = beichenModelWindowValue(options.entries, model);
   const invalid = value.trim() !== "" && beichenContextWindowTextValue(value) === null;
   const inherited = options.inherited?.toLocaleString("zh-CN");
-  const detail = options.entries === null ? "渠道 options JSON 中的模型窗口不是可编辑的对象。"
+  const detail = options.entries === null ? "连接高级参数（JSON）中的模型上下文窗口配置不是可编辑的对象。"
     : invalid ? `请输入 ${BEICHEN_CONTEXT_WINDOW_MIN} 至 ${BEICHEN_CONTEXT_WINDOW_MAX.toLocaleString("zh-CN")} 的整数。`
-      : value.trim() !== "" ? `只限制此模型渠道，不更改对话窗口。${inherited ? `留空继承 ${inherited} token。` : ""}`
-        : inherited ? `继承渠道配置：${inherited} token。`
-          : "选填。已确认的渠道上限仍有效；没有渠道上限时按对话窗口规划。";
+      : value.trim() !== "" ? `只限制此连接中的模型，不更改对话窗口。${inherited ? `留空时沿用 ${inherited} Token。` : ""}`
+        : inherited ? `沿用连接设置：${inherited} Token。`
+          : "选填。已确认的连接上限仍有效；没有连接上限时按对话窗口规划。";
   return <label className="settings-field llm-settings__field llm-settings__field--wide">
-    <span id={`${id}-label`}>上下文窗口（token）</span>
-    <input type="text" inputMode="numeric" value={value} placeholder={inherited ? "继承渠道配置" : "未设置"}
+    <span id={`${id}-label`}>上下文窗口（Token）</span>
+    <input type="text" inputMode="numeric" value={value} placeholder={inherited ? "沿用连接设置" : "未设置"}
       disabled={disabled || options.entries === null} aria-invalid={invalid || undefined}
       aria-labelledby={`${id}-label`} aria-describedby={`${id}-description`}
       onChange={(event) => onChange(event.target.value)} />
@@ -56,7 +56,7 @@ function OpenAIReasoningFields({ text, model, disabled, onChange }: Readonly<{
     <label className="llm-settings__choice">
       <input type="checkbox" checked={state.enabled} disabled={unavailable}
         onChange={event => onChange(writeOpenAIReasoning(text, event.target.checked, state.effort))} />
-      <span><strong>指定推理档位</strong><small>不接受推理档位的模型可关闭；关闭后不发送此参数。</small></span>
+      <span><strong>自定义推理强度</strong><small>如果模型不支持此选项，请关闭。关闭后不会发送推理强度参数。</small></span>
     </label>
     <label className="settings-field llm-settings__field"><span>推理强度</span>
       <select value={state.effort} disabled={unavailable || !state.enabled}
@@ -65,7 +65,7 @@ function OpenAIReasoningFields({ text, model, disabled, onChange }: Readonly<{
         {!options.includes(state.effort) ? <option value={state.effort}>当前值：{state.effort}</option> : null}
       </select>
       {state.error ? <small role="alert">{state.error}</small> : null}
-      {state.enabled && unsupported ? <small role="alert">请改选此模型支持的档位，或关闭指定档位。</small> : null}
+      {state.enabled && unsupported ? <small role="alert">请选择此模型支持的推理强度，或关闭自定义推理强度。</small> : null}
     </label>
   </div>;
 }
@@ -119,7 +119,7 @@ export function ProviderChannelEditor({
     ["chat", "vision"].includes(draft.channel_role);
   let protocolOptions: Record<string, unknown> | null = null;
   if (hasOpenAIProtocol || showContextWindow) {
-    try { protocolOptions = parseProviderJsonObject(draft.optionsText, "渠道 options"); }
+    try { protocolOptions = parseProviderJsonObject(draft.optionsText, "连接高级参数"); }
     catch { /* Preserve an incomplete advanced draft instead of replacing it. */ }
   }
   const contextWindowOptions = showContextWindow ? beichenContextWindowOptions(protocolOptions) : null;
@@ -150,20 +150,20 @@ export function ProviderChannelEditor({
     <div className="llm-settings__channel-editor">
       <header className="llm-settings__channel-editor-header">
         <div>
-          <h4>{editingNew ? "新增渠道" : draft.channel_id}</h4>
+          <h4>{editingNew ? "新增服务连接" : draft.channel_id}</h4>
           <p>
             {readOnly
-              ? "系统渠道只读；可查看公开模型与渠道 API 密钥（key）状态。"
+              ? "系统连接只读，可查看公开模型和连接的 API 密钥状态。"
               : beichen
                 ? "连接测试只使用已保存的配置。"
-                : "渠道配置用于后续创建的智能体；正在执行的步骤不会被中断。"}
+                : "连接配置用于后续创建的智能体；正在执行的步骤不会被中断。"}
           </p>
         </div>
         {editingNew ? (
           <button
             type="button"
-            aria-label="取消新增渠道"
-            title="取消新增渠道"
+            aria-label="取消新增服务连接"
+            title="取消新增服务连接"
             onClick={onCancelNew}
             disabled={disabled}
             {...effectAttributes("press_feedback")}
@@ -176,7 +176,7 @@ export function ProviderChannelEditor({
       <h4>连接信息</h4>
       <div className="llm-settings__channel-form">
         <label className="settings-field llm-settings__field">
-          <span>渠道 ID</span>
+          <span>连接 ID</span>
           <input
             type="text"
             value={draft.channel_id}
@@ -188,7 +188,7 @@ export function ProviderChannelEditor({
           />
         </label>
         <label className="settings-field llm-settings__field">
-          <span>提供商 ID</span>
+          <span>服务商 ID</span>
           <input
             type="text"
             value={draft.provider_id}
@@ -210,7 +210,7 @@ export function ProviderChannelEditor({
           />
         </label>
         <label className="settings-field llm-settings__field">
-          <span>渠道角色</span>
+          <span>服务类型</span>
           <select
             value={draft.channel_role}
             disabled={disabled || beichen}
@@ -251,7 +251,7 @@ export function ProviderChannelEditor({
             <select
               value={protocolValue}
               disabled={disabled || protocolOptions === null}
-              title={protocolOptions === null ? "请先修正高级选项中的 JSON" : undefined}
+              title={protocolOptions === null ? "请先修正连接高级参数中的 JSON" : undefined}
               onChange={(event) => {
                 if (protocolOptions === null) return;
                 const options = { ...protocolOptions };
@@ -260,7 +260,7 @@ export function ProviderChannelEditor({
                 setDraftValue("optionsText", formattedJsonObject(options));
               }}
             >
-              <option value="">自动（按渠道地址）</option>
+              <option value="">自动（按连接地址）</option>
               <option value="responses">Responses API</option>
               <option value="openai_chat_completions">Chat Completions API</option>
               {!["", "responses", "openai_chat_completions"].includes(protocolValue)
@@ -307,9 +307,9 @@ export function ProviderChannelEditor({
         <section className="llm-settings__credential-editor">
           <header>
             <div>
-              <h4>渠道 API 密钥（key）</h4>
+              <h4>连接的 API 密钥</h4>
               <p>
-                同一渠道下的模型共用此密钥，不是单个模型的配置；仅写入安全存储。
+                此连接下的模型共用同一个密钥。密钥仅写入安全存储，不属于单个模型配置。
               </p>
             </div>
             <KeyRound size={18} aria-hidden="true" />
@@ -329,14 +329,14 @@ export function ProviderChannelEditor({
           <div className="llm-settings__credential-form">
             <input
               type="password"
-              aria-label="渠道 API 密钥（key）"
+              aria-label="连接的 API 密钥"
               value={credentialValue}
               disabled={disabled}
               onChange={(event) => onCredentialValue(event.target.value)}
               placeholder={
                 projection?.credential?.credential_present
                   ? "留空保留现有密钥"
-                  : "输入渠道 API 密钥"
+                  : "输入连接的 API 密钥"
               }
               autoComplete="new-password"
             />
@@ -366,17 +366,17 @@ export function ProviderChannelEditor({
             }
           />
           <span>
-            <strong>允许原生搜索</strong>
-            <small>仅保存渠道声明，不代表搜索请求已完成探测。</small>
+            <strong>使用模型服务自带的联网搜索</strong>
+            <small>此处只记录设置，不会测试搜索是否可用。</small>
           </span>
         </label>
       </div>
 
       <details className="llm-settings__advanced-editor">
-        <summary>渠道高级选项</summary>
+        <summary>连接高级选项</summary>
         <div className="llm-settings__advanced-grid">
           <label className="settings-field llm-settings__field">
-            <span>Headers JSON</span>
+            <span>请求头（Headers JSON）</span>
             <textarea
               value={draft.headersText}
               disabled={disabled}
@@ -387,10 +387,10 @@ export function ProviderChannelEditor({
               }
               spellCheck={false}
             />
-            <small>认证、Cookie 和协议 framing headers 会被后端拒绝。</small>
+            <small>不能在这里填写认证信息、Cookie 或控制消息长度和传输方式的请求头。</small>
           </label>
           <label className="settings-field llm-settings__field">
-            <span>渠道 options JSON</span>
+            <span>连接高级参数（JSON）</span>
             <textarea
               value={draft.optionsText}
               disabled={disabled}
@@ -401,8 +401,8 @@ export function ProviderChannelEditor({
               }
               spellCheck={false}
             />
-            <small>{showContextWindow ? "渠道扩展与本地规划选项；敏感字段会被后端拒绝。"
-              : "仅填写供应商要求的扩展选项；敏感字段会被后端拒绝。"}</small>
+            <small>{showContextWindow ? "可填写连接扩展和本地规划参数，不可填写敏感信息。"
+              : "仅填写服务商要求的扩展选项，不可填写敏感信息。"}</small>
           </label>
         </div>
       </details>
@@ -410,7 +410,7 @@ export function ProviderChannelEditor({
       <section className="llm-settings__models-editor">
         <header>
           <div>
-            <h4>渠道模型</h4>
+            <h4>此连接下的模型</h4>
             <p>
               {beichen || activeRole === undefined
                 ? "连接测试只使用已保存的配置。"
@@ -439,7 +439,7 @@ export function ProviderChannelEditor({
           <p className="llm-settings__muted">
             {beichen || activeRole === undefined
               ? "尚未添加模型。"
-              : `当前渠道尚未添加${activeRole.label}。`}
+              : `此连接尚未添加${activeRole.label}。`}
           </p>
         ) : (
           <div className="llm-settings__model-edit-list">
@@ -472,7 +472,7 @@ export function ProviderChannelEditor({
                 </div>
                 <div className="llm-settings__model-edit-fields">
                   <label className="settings-field llm-settings__field">
-                    <span>模型 ID</span>
+                    <span title="易辰在此连接中用来区分模型的唯一 ID">模型 ID</span>
                     <input
                       type="text"
                       value={model.model_id}
@@ -484,7 +484,7 @@ export function ProviderChannelEditor({
                     />
                   </label>
                   <label className="settings-field llm-settings__field">
-                    <span>提供商模型名</span>
+                    <span title="调用服务时使用的模型名称">服务商模型名</span>
                     <input
                       type="text"
                       value={model.provider_model}
@@ -536,7 +536,7 @@ export function ProviderChannelEditor({
                 <fieldset className="llm-settings__operation-fieldset">
                   <legend>支持的操作</legend>
                   <div className="llm-settings__operation-grid">
-                    {(beichen ? [...MODEL_OPERATION_OPTIONS, ["image_understanding", "视觉"] as const] : MODEL_OPERATION_OPTIONS).map(([value, label]) => {
+                    {(beichen ? [...MODEL_OPERATION_OPTIONS, ["image_understanding", "图像理解"] as const] : MODEL_OPERATION_OPTIONS).map(([value, label]) => {
                       const checked = model.operations.includes(value);
                       return (
                         <label className="llm-settings__operation" key={value}>
@@ -575,8 +575,8 @@ export function ProviderChannelEditor({
                     spellCheck={false}
                   />
                   <small>
-                    {beichen ? "仅填写提供商和模型支持的默认参数。"
-                      : "可设置 temperature、top_p 等 transport 参数；工作台不会发送输出 token 上限。"}
+                    {beichen ? "仅填写服务商和模型支持的默认参数。"
+                      : "可设置 temperature、top_p 等请求参数；工作台不会发送输出 Token 上限。"}
                   </small>
                 </label>
                 </details>
@@ -589,16 +589,16 @@ export function ProviderChannelEditor({
       <footer className="settings-savebar llm-settings__channel-savebar">
         <span className="llm-settings__channel-draft-status" role="status">
           {busy
-            ? "正在保存渠道，输入暂不可修改"
+            ? "正在保存服务连接，输入暂不可修改"
             : reconciliationRequired
               ? "上次保存结果待核对，草稿已保留"
               : locked
                 ? "上次保存结果未确认，草稿已保留"
                 : dirty
-                  ? "渠道修改尚未保存"
+                  ? "服务连接的修改尚未保存"
                   : readOnly
-                    ? "系统渠道只读"
-                    : "当前渠道配置已保存"}
+                    ? "系统连接只读"
+                    : "当前连接配置已保存"}
         </span>
         {!editingNew && !readOnly ? (
           <button
@@ -610,10 +610,10 @@ export function ProviderChannelEditor({
             {...effectAttributes("press_feedback")}
           >
             <Trash2 size={15} aria-hidden="true" />
-            删除渠道
+            删除服务连接
           </button>
         ) : (
-          <span>{readOnly ? "系统渠道只读" : "新渠道尚未保存"}</span>
+          <span>{readOnly ? "系统连接只读" : "新服务连接尚未保存"}</span>
         )}
         {(dirty || locked) && !readOnly ? (
           <button
@@ -621,10 +621,10 @@ export function ProviderChannelEditor({
             onClick={onReload}
             disabled={busy}
             aria-busy={busy}
-            title="放弃草稿并重新读取渠道"
+            title="放弃草稿并重新读取服务连接"
           >
             <RefreshCw size={15} aria-hidden="true" />
-            重新载入
+            重新读取
           </button>
         ) : null}
         <button
@@ -645,7 +645,7 @@ export function ProviderChannelEditor({
             ? "正在保存"
             : locked && !reconciliationRequired
               ? beichen ? "核对原操作" : "重试保存"
-              : "保存渠道"}
+              : "保存服务连接"}
         </button>
       </footer>
     </div>

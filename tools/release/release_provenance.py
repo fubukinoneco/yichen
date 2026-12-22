@@ -214,6 +214,24 @@ def validate_packaging(candidate_root, compiler_path, output_exe, package_profil
     return descriptor(current, path)
 
 
+def compiled_record(candidate_root, installer, compiled, *, root):
+    """Read the pinned producer record without substituting the caller's working tree."""
+    value = compiled.get('packaging_recipe')
+    need(isinstance(value, dict) and set(value) == DESCRIPTOR_KEYS and type(value.get('schema_version')) is int
+         and value['schema_version'] == 1 and value['kind'] == 'candidate_packaging_recipe',
+         'release.provenance_descriptor_invalid')
+    path = scoped(Path(value['record_path']), root, ('build', '.validation', '.tmp'))
+    record = ordinary_json(path)
+    need(value == descriptor(record, path), 'release.provenance_record_binding_changed')
+    parameters = record.get('recipe', {}).get('parameters', {})
+    need(set(parameters) == {'candidate_root', 'compiler_path', 'output_exe', 'package_profile', 'cpu_data_companion', 'assets_local_only'}
+         and parameters['candidate_root'] == str(candidate_root) and parameters['output_exe'] == str(installer)
+         and parameters['package_profile'] == 'internal'
+         and parameters['cpu_data_companion'] is (compiled.get('cpu_data_companion') is not None),
+         'release.provenance_compiled_parameters_mismatch')
+    return record
+
+
 def validate_compiled_packaging(candidate_root, installer, compiled, *, root=None):
     """Publisher enforcement; old receipts only qualify with a full current source-file match."""
     root = Path(root or ROOT).absolute()
@@ -233,18 +251,8 @@ def validate_compiled_packaging(candidate_root, installer, compiled, *, root=Non
                 'candidate_source_snapshot_sha256': snapshot_sha, 'current_source_files_sha256': digest(current['files']),
                 'compiler_provenance_claimed': False}
         return {'binding': binding, 'record': None}
-    need(isinstance(value, dict) and set(value) == DESCRIPTOR_KEYS and type(value.get('schema_version')) is int
-         and value['schema_version'] == 1 and value['kind'] == 'candidate_packaging_recipe',
-         'release.provenance_descriptor_invalid')
-    path = scoped(Path(value['record_path']), root, ('build', '.validation', '.tmp'))
-    record = ordinary_json(path)
-    need(value == descriptor(record, path), 'release.provenance_record_binding_changed')
-    parameters = record.get('recipe', {}).get('parameters', {})
-    need(set(parameters) == {'candidate_root', 'compiler_path', 'output_exe', 'package_profile', 'cpu_data_companion', 'assets_local_only'}
-         and parameters['candidate_root'] == str(candidate_root) and parameters['output_exe'] == str(installer)
-         and parameters['package_profile'] == 'internal'
-         and parameters['cpu_data_companion'] is (compiled.get('cpu_data_companion') is not None),
-         'release.provenance_compiled_parameters_mismatch')
+    record = compiled_record(candidate_root, installer, compiled, root=root)
+    parameters = record['recipe']['parameters']
     current = assess(candidate_root, Path(parameters['compiler_path']), installer, 'internal',
                      parameters['cpu_data_companion'], parameters['assets_local_only'], root=root)
     observed_rows = rows(current['current_source_inputs'])

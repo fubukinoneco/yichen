@@ -185,8 +185,8 @@ export function App({ module, previewEntries, onOpenFiles, onPreviewMutation, on
             </div>
           </section>}
         </main>
-      </div> : <Empty icon={Music2} title="没有打开的多媒体实例">
-        <Command icon={Plus} primary onClick={() => perform(() => module.createInstance())}>新建实例</Command>
+      </div> : <Empty icon={Music2} title="还没有打开播放器">
+        <Command icon={Plus} primary onClick={() => perform(() => module.createInstance())}>打开播放器</Command>
       </Empty>}
     </section>
     </div>

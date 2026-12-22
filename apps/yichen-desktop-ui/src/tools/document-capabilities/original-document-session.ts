@@ -26,6 +26,7 @@ import {
   normalizedSourceText,
   type SourceTextDocument,
 } from "./source-text-codec.js";
+import { SourceSaveNotAppliedError } from "./source-save-outcome.js";
 
 export type OriginalDocumentSource = Readonly<{
   sourceId: string;
@@ -48,6 +49,7 @@ export type OriginalDocumentSnapshot = Readonly<{
   revision: number;
   dirty: boolean;
   saving: boolean;
+  saveResultPending: boolean;
   error: string | null;
   capabilities: DocumentCapabilities;
   officeSession: OfficeSessionDescriptor | null;
@@ -71,7 +73,7 @@ export type OriginalDocumentSession = Readonly<{
   subscribe(listener: () => void): () => void;
   replaceText(text: string, options?: Readonly<{ normalizedNewlines?: boolean }>): void;
   save(): Promise<void>;
-  /** Wait only for the most recently accepted save; never starts a file write. */
+  /** Wait for a running save or report an unresolved effect; never starts a write. */
   waitForPendingSave(): Promise<void>;
   exportDraftBytes(): Promise<OriginalDocumentDraftExport>;
   getReader(): Promise<DocumentReaderSession>;
@@ -97,7 +99,7 @@ export type OriginalDocumentDraftExport = Readonly<{
 export type OriginalDocumentOpenOptions = Readonly<{
   source: OriginalDocumentSource;
   bytes: Uint8Array;
-  write?: (bytes: Uint8Array, expectedBaselineId: string) => Promise<Readonly<{ baselineId: string }>>;
+  write?: (bytes: Uint8Array, expectedBaselineId: string, options: { operationId: string }) => Promise<Readonly<{ baselineId: string }>>;
   office?: OfficeServiceAdapter;
   signal?: AbortSignal;
 }>;
@@ -150,7 +152,7 @@ export async function openOriginalDocumentSession(options: OriginalDocumentOpenO
   });
   let snapshot: OriginalDocumentSnapshot = Object.freeze({
     sourceId: options.source.sourceId, displayName: options.source.displayName, baselineId, format: detection.format, detection,
-    sourceText: text, sourceEncoding: sourceCodec?.encoding ?? null, revision: 0, dirty: false, saving: false,
+    sourceText: text, sourceEncoding: sourceCodec?.encoding ?? null, revision: 0, dirty: false, saving: false, saveResultPending: false,
     error: officeError, capabilities: capabilities(), officeSession: office?.descriptor ?? null, officeTransitioning: false, canUndo: false, canRedo: false,
   });
   const listeners = new Set<() => void>();
@@ -158,6 +160,7 @@ export async function openOriginalDocumentSession(options: OriginalDocumentOpenO
   let readerPromise: Promise<DocumentReaderSession> | null = null;
   let savePromise: Promise<void> | null = null;
   let acceptedSave: Promise<void> | null = null;
+  let saveAttempt: { operationId: string; bytes: Uint8Array; baseline: string; revision: number } | null = null;
   let disposePromise: Promise<void> | null = null;
   let presentationTail: Promise<void> = Promise.resolve();
   let viewState: OriginalDocumentViewState = { anchor: null, selectionStart: 0, selectionEnd: 0, selectionDirection: "none", scrollTop: 0, scrollLeft: 0 };
@@ -190,34 +193,39 @@ export async function openOriginalDocumentSession(options: OriginalDocumentOpenO
     assertOpen();
     assertDocumentAction(snapshot.capabilities, "save");
     if (savePromise !== null) return savePromise;
-    if (!snapshot.dirty) return Promise.resolve();
+    if (!snapshot.dirty && !saveAttempt) return Promise.resolve();
     const capturedText = text;
     const capturedRevision = snapshot.revision;
     const expectedBaselineId = baselineId;
     const codec = sourceCodec;
     const writer = options.write;
     if (writer === undefined) throw new DocumentCapabilityError("permission_denied", "save");
-    publish({ saving: true, error: null });
-    savePromise = (async () => {
+    savePromise = Promise.resolve().then(async () => {
       try {
-        const output = codec !== null && capturedText !== null ? encodeSourceText(codec, capturedText) : office !== null ? await office.exportOriginal(expectedBaselineId) : null;
-        if (output === null) throw new DocumentCapabilityError("feature_not_roundtrippable", "save");
-        if (office !== null) {
-          const exportedFormat = await detectDocumentFormat({ name: "office-export", bytes: output });
-          const expectedFormat = detection.format === "wps_ooxml" ? "docx" : detection.format;
-          if (!exportedFormat.verified || exportedFormat.format !== expectedFormat || detection.features.some((feature) => !exportedFormat.features.includes(feature))) {
-            throw new DocumentCapabilityError("feature_not_roundtrippable", "save");
+        let attempt = saveAttempt;
+        if (!attempt) {
+          const output = codec !== null && capturedText !== null ? encodeSourceText(codec, capturedText) : office !== null ? await office.exportOriginal(expectedBaselineId) : null;
+          if (output === null) throw new DocumentCapabilityError("feature_not_roundtrippable", "save");
+          if (office !== null) {
+            const exportedFormat = await detectDocumentFormat({ name: "office-export", bytes: output });
+            const expectedFormat = detection.format === "wps_ooxml" ? "docx" : detection.format;
+            if (!exportedFormat.verified || exportedFormat.format !== expectedFormat || detection.features.some((feature) => !exportedFormat.features.includes(feature))) {
+              throw new DocumentCapabilityError("feature_not_roundtrippable", "save");
+            }
           }
+          attempt = {operationId: `notebook-save-${crypto.randomUUID()}`, bytes: output, baseline: expectedBaselineId, revision: capturedRevision};
         }
         // Recheck authorization after an asynchronous Office export, before file effects.
         assertDocumentAction(capabilities(), "save");
-        const receipt = await writer(output, expectedBaselineId);
+        saveAttempt = attempt;
+        const receipt = await writer(attempt.bytes, attempt.baseline, {operationId: attempt.operationId});
         if (!receipt.baselineId) throw new Error("document.save_receipt_invalid");
         baselineId = receipt.baselineId;
-        if (codec !== null) sourceCodec = decodeSourceText(output);
-        publish({ baselineId, dirty: snapshot.revision !== capturedRevision || (sourceCodec !== null && text !== sourceCodec.text) });
+        saveAttempt = null;
+        if (codec !== null) sourceCodec = decodeSourceText(attempt.bytes);
+        publish({ baselineId, saveResultPending: false, dirty: sourceCodec !== null ? text !== sourceCodec.text : snapshot.revision !== attempt.revision });
         if (office !== null) {
-          try { await office.acknowledgeSaved(expectedBaselineId, baselineId); }
+          try { await office.acknowledgeSaved(attempt.baseline, baselineId); }
           catch (cause) {
             // The file was committed. Do not relabel it unsaved or retry its old baseline.
             permissions = { ...permissions, versionMatches: false };
@@ -226,19 +234,22 @@ export async function openOriginalDocumentSession(options: OriginalDocumentOpenO
         }
       } catch (cause) {
         const code = errorCode(cause);
+        if (cause instanceof SourceSaveNotAppliedError) saveAttempt = null;
         if (code === "notebook.source_reference_expired") permissions = { ...permissions, referenceValid: false };
         else if (code === "notebook.source_permission_denied" || /(?:authorization|auth)_epoch/iu.test(code)) permissions = { ...permissions, writeAuthorized: false };
-        else if (code === "notebook.source_source_changed") permissions = { ...permissions, versionMatches: false };
+        else if (code === "notebook.source_changed") permissions = { ...permissions, versionMatches: false };
         buffer?.setReadOnly(!capabilities().actions.edit.enabled);
         publish({ error: code });
         throw cause;
       } finally {
         savePromise = null;
-        publish({ saving: false });
+        if (!saveAttempt) acceptedSave = null;
+        publish({ saving: false, saveResultPending: saveAttempt !== null });
       }
-    })();
+    });
     acceptedSave = savePromise;
     void acceptedSave.catch(() => {});
+    publish({ saving: true, error: null });
     return savePromise;
   };
   return Object.freeze({
@@ -324,10 +335,12 @@ export async function openOriginalDocumentSession(options: OriginalDocumentOpenO
       if (office !== null) return Promise.reject(new Error("document.office_uses_controlled_surface"));
       if (readerPromise !== null) return readerPromise;
       const content = sourceCodec !== null && text !== null ? encodeSourceText(sourceCodec, text, { transcodeTo: "utf-8", bom: false }) : bytes.slice();
-      readerPromise = import("../standard-tools/document-reader.js").then(({ requireStandardDocumentReaderTool }) => requireStandardDocumentReaderTool().open({
+      const reading = import("../standard-tools/document-reader.js").then(({ requireStandardDocumentReaderTool }) => requireStandardDocumentReaderTool().open({
         operation: "open", source_bytes: content, source_name: options.source.displayName, mime_type: options.source.mimeType ?? null,
       }, { ownerKey: `original:${options.source.sourceId}` }));
-      return readerPromise;
+      readerPromise = reading;
+      void reading.catch(() => { if (readerPromise === reading) readerPromise = null; });
+      return reading;
     },
     updatePermissions: (patch: Partial<DocumentSourcePermissions>) => {
       assertOpen();

@@ -26,6 +26,7 @@ const authorities = new WeakMap<
 export class ConversationThreadAuthority {
   readonly #listeners = new Set<() => void>();
   readonly #lease = new RemoteMutationKeyLease();
+  #submittedDraft: string | null = null;
   #snapshot: ComposerSnapshot = {
     draft: "",
     replyingTo: null,
@@ -78,10 +79,41 @@ export class ConversationThreadAuthority {
     this.#publish({ ...this.#snapshot, files: this.#snapshot.files.filter((item) => item.file_ref.file_id !== fileId) });
   };
 
-  beginSend(): RemoteMutationKeyLease | null {
-    if (this.#snapshot.sending) return null;
+  beginSend(rendered?: ComposerSnapshot): RemoteMutationKeyLease | null {
+    if (this.#snapshot.sending || (rendered && rendered !== this.#snapshot)) return null;
     this.#publish({ ...this.#snapshot, sending: true });
     return this.#lease;
+  }
+
+  // Only the original submit claims the draft. Refresh and retry can prove
+  // delivery of that mutation, but cannot claim another edit with equal text.
+  keyForSubmittedDraft(signature: string): string {
+    if (!this.#snapshot.sending) throw new Error("No active draft submission");
+    this.#submittedDraft = this.#lease.keyFor(signature);
+    return this.#submittedDraft;
+  }
+
+  finishDraftAttempt(publishedKey: string | undefined): void {
+    if (!this.#snapshot.sending) return;
+    if (publishedKey === undefined) this.finishMutation(false);
+    else this.#confirmDraft(publishedKey, true);
+  }
+
+  reconcileDraft(publishedKey: string): void {
+    this.#confirmDraft(publishedKey, false);
+  }
+
+  #confirmDraft(key: string, finishing: boolean): void {
+    this.#lease.clear(key);
+    const ownsDraft = this.#submittedDraft === key;
+    if (!finishing && !ownsDraft) return;
+    if (ownsDraft) this.#submittedDraft = null;
+    this.#publish({
+      ...this.#snapshot,
+      ...(ownsDraft ? { draft: "", replyingTo: null, attachments: [], files: [] } : {}),
+      sending: finishing ? false : this.#snapshot.sending,
+      commitRevision: this.#snapshot.commitRevision + 1,
+    });
   }
 
   finishSend(
@@ -130,6 +162,10 @@ export class ConversationThreadAuthority {
   }
 
   #publish(snapshot: ComposerSnapshot): void {
+    const current = this.#snapshot;
+    if (current.draft !== snapshot.draft || current.replyingTo !== snapshot.replyingTo ||
+        current.attachments !== snapshot.attachments || current.files !== snapshot.files)
+      this.#submittedDraft = null;
     this.#snapshot = snapshot;
     for (const listener of this.#listeners) listener();
   }
@@ -170,6 +206,7 @@ export function useConversationComposer(
   );
   return {
     ...snapshot,
+    rendered: snapshot,
     authority,
     setDraft: authority.setDraft,
     setReplyingTo: authority.setReplyingTo,

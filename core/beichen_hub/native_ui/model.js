@@ -13,10 +13,10 @@ function readOpenAIReasoning(text) {
     }
     const nested = parameters.reasoning?.effort, legacy = parameters.reasoning_effort;
     if (nested !== undefined && legacy !== undefined && nested !== legacy) {
-      throw new Error("两处推理档位不一致，请检查模型高级参数。");
+      throw new Error("两处推理强度设置不一致，请检查模型高级参数。");
     }
     const effort = nested !== undefined ? nested : legacy;
-    if (effort !== undefined && (typeof effort !== "string" || !effort)) throw new Error("推理档位必须是有效的档位名称。");
+    if (effort !== undefined && (typeof effort !== "string" || !effort)) throw new Error("推理强度必须是有效的档位名称。");
     return { parameters, enabled: effort !== undefined, effort: effort ?? "medium", error: "" };
   } catch (error) {
     return { parameters: null, enabled: false, effort: "medium", error: error instanceof SyntaxError
@@ -80,9 +80,9 @@ function registeredOcrRows(value) {
 }
 
 function renderOcrChannels(rows) {
-  const body = rows === null ? '<p class="settings-status" role="status">无法确认 OCR 渠道登记。</p>'
-    : rows.length === 0 ? '<p class="settings-status" role="status">尚无已登记的 OCR 引擎渠道。</p>'
-      : `<div class="settings-table-scroll"><table aria-label="OCR 引擎渠道">
+  const body = rows === null ? '<p class="settings-status" role="status">还不能确认文字识别服务的登记状态。</p>'
+    : rows.length === 0 ? '<p class="settings-status" role="status">尚未登记文字识别服务。</p>'
+      : `<div class="settings-table-scroll"><table aria-label="文字识别服务（OCR）">
         <thead><tr><th scope="col">本机模型</th><th scope="col">设备</th><th scope="col">模型校验</th><th scope="col">状态</th></tr></thead>
         <tbody>${rows.map(({ channel, routable, unavailable_reason: reason }) => `<tr>
           <td>${escapeHtml(channel.models.map(model => model.provider_model).join("、") || "未登记模型")}</td>
@@ -90,25 +90,25 @@ function renderOcrChannels(rows) {
           <td>${channel.options?.model_presence === "verified" ? "已校验" : "未校验"}</td>
           <td>${reason === "deployment-deferred" ? "暂不部署" : routable ? "可用" : "当前不可用"}</td>
         </tr>`).join("")}</tbody></table></div>`;
-  return `<section class="settings-group"><header class="settings-group-head"><h3>OCR 渠道</h3></header>
+  return `<section class="settings-group"><header class="settings-group-head"><h3>文字识别服务（OCR）</h3></header>
     <div class="settings-group-body">${body}</div></section>`;
 }
 
 async function mountOcrDefault(host, scope, markDirty, markSaving) {
   const endpoint = "/api/llm/ocr/settings";
-  host.innerHTML = `<p class="settings-status" role="status">正在读取 OCR 模型</p>`;
+  host.innerHTML = `<p class="settings-status" role="status">正在读取文字识别模型</p>`;
   const paint = (snapshot, status = "") => {
     if (!scope.isCurrent() || !host.isConnected) return;
     const rows = registeredOcrRows(snapshot);
     const current = snapshot?.default_model_id;
     if (rows === null || typeof current !== "string") {
-      host.innerHTML = '<p class="settings-status" role="alert">无法读取 OCR 模型，请刷新。</p>';
+      host.innerHTML = '<p class="settings-status" role="alert">无法读取文字识别模型，请刷新。</p>';
       return;
     }
     const options = rows.flatMap(({ channel, routable }) => channel.models.map(model => ({ ...model, routable })));
-    host.innerHTML = `<div class="settings-field-grid"><label class="settings-field"><span>OCR 模型</span>
+    host.innerHTML = `<div class="settings-field-grid"><label class="settings-field"><span>文字识别模型（OCR）</span>
       <select data-ocr-model>${options.map(model => `<option value="${escapeHtml(model.model_id)}" ${model.model_id === current ? "selected" : ""} ${model.routable ? "" : "disabled"}>${escapeHtml(model.provider_model)}${model.routable ? "" : "（当前不可用）"}</option>`).join("")}</select>
-      </label></div><div class="settings-actions"><button data-ocr-save type="button" disabled>${memeIcon("save")}保存 OCR 模型</button>
+      </label></div><div class="settings-actions"><button data-ocr-save type="button" disabled>${memeIcon("save")}保存文字识别模型</button>
       <div class="status" role="status">${escapeHtml(status)}</div></div>`;
     const select = host.querySelector("[data-ocr-model]"), save = host.querySelector("[data-ocr-save]");
     const notice = host.querySelector("[role=status]");
@@ -127,9 +127,9 @@ async function mountOcrDefault(host, scope, markDirty, markSaving) {
         const next = await api(endpoint, jsonBody({ model_id: modelId }));
         if (next?.default_model_id !== modelId) throw new Error("ocr_default_not_confirmed");
         markDirty(false);
-        paint(next, "OCR 模型已保存");
+        paint(next, "文字识别模型已保存");
       } catch {
-        notice.textContent = "OCR 模型未确认保存，请检查渠道或刷新后重试。";
+        notice.textContent = "还不能确认文字识别模型是否已保存。请先刷新核对，再决定是否重试。";
         select.disabled = save.disabled = false;
       } finally {
         markSaving(false);
@@ -153,7 +153,7 @@ async function loadForgeChannels() {
     activeTab === "home" ? api("/api/module01/settings") : {},
   ]);
   if (!viewScope.isCurrent()) return;
-  const channelSurfaceName = "模型渠道";
+  const channelSurfaceName = "模型服务";
   let pageDirty = false, saving = false, ocrDirty = false, ocrSaving = false;
   const leaveWarning = () => saving || ocrSaving ? { kind: "block", message: "正在保存并核对设置，请等待结果后再切换页面。" }
     : channelEditor.dirty || pageDirty || ocrDirty ? { kind: "confirm", message: "离开将放弃当前未保存的设置，是否继续？" } : null;
@@ -186,12 +186,12 @@ async function loadForgeChannels() {
     );
   };
   const rolePages = {
-    ...(v3ModelMode ? { home: { label: "首页" } } : {}),
-    chat: { label: "对话渠道" }, vision: { label: "视觉渠道" },
-    tts: { label: "语音合成渠道" }, stt: { label: "语音识别渠道" },
-    embedding: { label: "向量渠道" }, rerank: { label: "重排渠道" },
-    image_generation: { label: "图像生成渠道" }, video_generation: { label: "视频生成渠道" },
-    ocr: { label: "OCR 渠道" },
+    ...(v3ModelMode ? { home: { label: "模型概览" } } : {}),
+    chat: { label: "对话服务" }, vision: { label: "图像理解服务" },
+    tts: { label: "语音合成服务" }, stt: { label: "语音识别服务" },
+    embedding: { label: "向量化服务（Embedding）" }, rerank: { label: "搜索结果重排服务（Rerank）" },
+    image_generation: { label: "图像生成服务" }, video_generation: { label: "视频生成服务" },
+    ocr: { label: "文字识别服务（OCR）" },
   };
   const roleOperationMap = {
     chat: "chat",
@@ -249,7 +249,7 @@ async function loadForgeChannels() {
     };
     app.innerHTML = `<div class="pageShell${v3ModelMode ? " v3ModelPage" : ""}"><header class="${v3ModelMode ? "settings-page-actions" : "pageIntro"}">${v3ModelMode ? "" : `<h2>${escapeHtml(pageDefinition.label)}</h2>`}
       <span id="routeState" class="statusPill"></span></header>
-      <div class="configLayout">${v3ModelMode ? "" : `<aside class="configNav"><header><strong>模型与渠道</strong></header>
+      <div class="configLayout">${v3ModelMode ? "" : `<aside class="configNav"><header><strong>模型与服务连接</strong></header>
         ${Object.entries(rolePages)
           .map(
             ([key, page]) => `
@@ -279,8 +279,8 @@ async function loadForgeChannels() {
     const runnableSelected = !!settings.selected;
     const hasEligible = eligibleRoleRoutes("primary_chat").length > 0;
     const ocr = activeTab === "ocr" ? registeredOcrRows(value) : null;
-    routeState.textContent = activeTab === "ocr" ? (ocr === null ? "OCR 渠道登记不可用" : `已登记 ${ocr.length} 个渠道`)
-      : activeTab !== "home" ? `已配置 ${roleChannels().length} 个渠道` : runnableSelected
+    routeState.textContent = activeTab === "ocr" ? (ocr === null ? "还不能确认文字识别服务的登记状态" : `已登记 ${ocr.length} 个服务连接`)
+      : activeTab !== "home" ? `已配置 ${roleChannels().length} 个服务连接` : runnableSelected
       ? "当前模型可用"
       : current
         ? "已配置，当前模型尚不可用"
@@ -295,27 +295,27 @@ async function loadForgeChannels() {
   };
   const roleBindingFields = (roles) => {
     if (activeTab === "chat") {
-      return `<label class="settings-field"><span>唯一人格对话模型</span><select id="rolePrimary">${roleOptionHtml("primary_chat")}</select></label>`;
+      return `<label class="settings-field"><span>北辰中枢（AI）对话模型</span><select id="rolePrimary">${roleOptionHtml("primary_chat")}</select></label>`;
     }
     if (activeTab === "vision") {
       return visionFields("");
     }
     if (activeTab === "tts") {
       return `<label class="settings-field"><span><input id="ttsRoleEnabled" type="checkbox" ${roles.tts?.enabled === true ? "checked" : ""}> 启用 TTS</span><select id="roleTts">${roleOptionHtml("tts")}</select></label>
-        <p class="muted" style="grid-column:1/-1">音色由各 TTS 渠道自己控制：请在本页下方对应渠道的“默认音色”中填写该渠道官方文档中的音色名。</p>`;
+        <p class="muted" style="grid-column:1/-1">每个语音合成服务连接可单独设置默认音色。请填写对应服务文档中的音色名。</p>`;
     }
     if (activeTab === "stt") {
       return `<label class="settings-field"><span><input id="sttRoleEnabled" type="checkbox" ${roles.stt?.enabled === true ? "checked" : ""}> 启用 STT</span><select id="roleStt">${roleOptionHtml("stt")}</select></label>`;
     }
     if (activeTab === "embedding") {
-      return `<label class="settings-field"><span>Embedding 模型</span><select id="roleEmbedding">${roleOptionHtml("embedding", true)}</select></label>`;
+      return `<label class="settings-field"><span>向量模型（Embedding）</span><select id="roleEmbedding">${roleOptionHtml("embedding", true)}</select></label>`;
     }
-    return `<label class="settings-field"><span>Rerank 模型</span><select id="roleRerank">${roleOptionHtml("rerank", true)}</select></label>`;
+    return `<label class="settings-field"><span>重排模型（Rerank）</span><select id="roleRerank">${roleOptionHtml("rerank", true)}</select></label>`;
   };
   const modelBindingFrom = (id, enabled = true, required = false) => {
     const raw = byId(id).value;
     if (!raw) {
-      if (required) throw new Error("人格对话模型必须选择一条可用路由");
+      if (required) throw new Error("请为北辰中枢（AI）选择一个可用的对话模型");
       return null;
     }
     const [channel_id, model_id] = parseRouteValue(raw);
@@ -339,23 +339,23 @@ async function loadForgeChannels() {
     if (role === "primary_chat") {
       const current = runtimeSettings.personality_model?.binding;
       if (!current) return "未绑定";
-      return `${current.channel_id || "未知渠道"} / ${current.model_id || "未知模型"} · ${runtimeSettings.personality_model?.status || "unknown"}`;
+      return `${current.channel_id || "未知连接"} / ${current.model_id || "未知模型"} · ${runtimeSettings.personality_model?.status || "暂未收到状态"}`;
     }
     const current = (settings.roles || {})[role];
     if (role === "vision" && settings.vision_binding_problem)
       return settings.vision_binding_problem === "binding_unavailable" ? "已启用，模型绑定失效" : "无法读取角色配置";
     if (!current) return "未绑定";
     const state = current.enabled === false ? "已停用" : "已绑定";
-    return `${current.channel_id || "未知渠道"} / ${current.model_id || "未知模型"} · ${state}`;
+    return `${current.channel_id || "未知连接"} / ${current.model_id || "未知模型"} · ${state}`;
   };
   const renderModelHome = (roles) => {
     const box = byId("rolePage");
     box.className = "v3ModelHome";
-    box.innerHTML = `<section class="settings-group"><header class="settings-group-head"><div><h3>人格对话模型</h3>
-        <p>逻辑 Run 并发暂时关闭，当前有效上限固定为 1。</p></div></header>
+    box.innerHTML = `<section class="settings-group"><header class="settings-group-head"><div><h3>北辰中枢（AI）对话模型</h3>
+        <p>这里只设定北辰中枢（AI）使用的对话模型，不更改对话工作台的默认模型。</p></div></header>
         <div class="settings-group-body"><div class="settings-field-grid"><label class="settings-field"><span>选择模型</span><select id="rolePrimaryHome">${roleOptionHtml("primary_chat")}</select></label>
-          <div class="settings-field"><span>当前并发</span><strong>${escapeHtml(runtimeSettings.personality_model?.effective_concurrency ?? 1)}</strong><small>当前固定为 1，不开放修改。</small></div></div>
-        <div class="settings-actions"><button id="savePrimaryModel" type="button">保存人格对话模型</button><div id="primaryModelAction" class="status"></div></div></div>
+          <div class="settings-field"><span>同时运行的任务上限</span><strong>${escapeHtml(runtimeSettings.personality_model?.effective_concurrency ?? 1)}</strong><small>该 AI 目前一次只能运行一个任务，暂不支持调整。</small></div></div>
+        <div class="settings-actions"><button id="savePrimaryModel" type="button">保存对话模型</button><div id="primaryModelAction" class="status"></div></div></div>
       </section>
       <section class="settings-group"><header class="settings-group-head"><div><h3>专用模型与角色控制</h3>
         <p>视觉、语音、向量和重排模型。</p></div></header>
@@ -363,15 +363,15 @@ async function loadForgeChannels() {
           ${visionFields("Home")}
           <label class="settings-field"><span><input id="sttRoleEnabledHome" type="checkbox" ${roles.stt?.enabled === true ? "checked" : ""}> 启用语音识别</span><select id="roleSttHome">${roleOptionHtml("stt", true)}</select></label>
           <label class="settings-field"><span><input id="ttsRoleEnabledHome" type="checkbox" ${roles.tts?.enabled === true ? "checked" : ""}> 启用语音合成</span><select id="roleTtsHome">${roleOptionHtml("tts", true)}</select></label>
-          <label class="settings-field"><span>向量模型</span><select id="roleEmbeddingHome">${roleOptionHtml("embedding", true)}</select></label>
-          <label class="settings-field"><span>重排模型</span><select id="roleRerankHome">${roleOptionHtml("rerank", true)}</select></label>
+          <label class="settings-field"><span>向量模型（Embedding）</span><select id="roleEmbeddingHome">${roleOptionHtml("embedding", true)}</select></label>
+          <label class="settings-field"><span>重排模型（Rerank）</span><select id="roleRerankHome">${roleOptionHtml("rerank", true)}</select></label>
         </div>
         <div class="settings-actions"><button id="saveSpecialistModels" type="button">保存专用模型与角色控制</button><div id="specialistModelAction" class="status"></div></div></div>
       </section>
     <section class="settings-group"><header class="settings-group-head"><div><h3>生效状态</h3></div></header>
         <div class="settings-group-body"><div id="modelHomeSummary" class="summaryGrid">
           ${[
-            ["primary_chat", "人格对话"],
+            ["primary_chat", "北辰中枢（AI）对话"],
             ["vision", "视觉"],
             ["stt", "语音识别"],
             ["tts", "语音合成"],
@@ -384,7 +384,7 @@ async function loadForgeChannels() {
             )
             .join("")}
         </div></div></section>
-      <section class="settings-group"><header class="settings-group-head"><h3>OCR</h3></header>
+      <section class="settings-group"><header class="settings-group-head"><h3>文字识别（OCR）</h3></header>
         <div class="settings-group-body" id="beichenOcrDefault"></div></section>
       <div id="beichenPrimarySearch"></div>
       <section class="v3ReadonlyBlock"><strong>语音收发</strong><span>QQ 语音回复设置位于“消息回复规则”。</span></section>`;
@@ -406,7 +406,7 @@ async function loadForgeChannels() {
       const notice = byId("visionBindingNoticeHome");
       notice.textContent = visionProblemText();
       notice.hidden = !notice.textContent;
-      byId("modelHomeSummary").innerHTML = [["primary_chat", "人格对话"], ["vision", "视觉"], ["stt", "语音识别"], ["tts", "语音合成"], ["embedding", "向量"], ["rerank", "重排"]]
+      byId("modelHomeSummary").innerHTML = [["primary_chat", "北辰中枢（AI）对话"], ["vision", "视觉"], ["stt", "语音识别"], ["tts", "语音合成"], ["embedding", "向量"], ["rerank", "重排"]]
         .map(([role, label]) => `<div class="summaryItem"><span>${label}</span><strong>${escapeHtml(roleSummary(role))}</strong></div>`).join("");
     };
     const lockHomeControls = () => {
@@ -436,12 +436,12 @@ async function loadForgeChannels() {
         button.disabled = true;
         saving = true;
         unlock = lockHomeControls();
-        state.textContent = "正在读取人格模型最新状态...";
+        state.textContent = "正在读取对话模型的最新状态…";
         runtimeSettings = await api("/api/module01/settings");
         const runtime = runtimeSettings.personality_model || {};
         const expected_revision = personalityModelSaveRevision(runtime, previous);
         const user_max_concurrency = runtime.user_max_concurrency;
-        state.textContent = "正在切换人格模型并回读...";
+        state.textContent = "正在切换并核对对话模型…";
         const requestPayload = {
           action: "update_personality_runtime",
           expected_revision,
@@ -463,14 +463,14 @@ async function loadForgeChannels() {
           !sameBinding(primary, savedBinding) ||
           !sameBinding(primary, confirmedBinding)
         )
-          throw new Error("保存校验失败：人格对话模型未按提交内容回读");
+          throw new Error("回读的对话模型与提交的设置不一致");
         runtimeSettings = confirmed;
         settings = await api(settingsEndpoint);
         value = await api("/api/llm/channels");
         if (!viewScope.isCurrent()) return;
         updateHomeReadback("primary");
         const fresh = byId("primaryModelAction");
-        if (fresh) fresh.textContent = "人格对话模型已保存并回读确认";
+        if (fresh) fresh.textContent = "北辰中枢（AI）的对话模型已保存，并已重新读取确认";
       } catch (error) {
         if (!viewScope.isCurrent()) return;
         const current = byId("primaryModelAction") || state;
@@ -560,7 +560,7 @@ async function loadForgeChannels() {
     }
     if (activeTab === "ocr") {
       box.innerHTML = `${renderOcrChannels(registeredOcrRows(value))}
-        <section class="settings-group"><header class="settings-group-head"><h3>默认 OCR 模型</h3></header>
+        <section class="settings-group"><header class="settings-group-head"><h3>默认文字识别模型（OCR）</h3></header>
         <div class="settings-group-body" id="beichenOcrDefault"></div></section>`;
       void bindOcrDefault();
       return;
@@ -571,14 +571,14 @@ async function loadForgeChannels() {
       <div class="settings-actions"><button id="saveRole">保存${escapeHtml(page.label)}绑定</button></div></div>`;
     box.innerHTML = `${v3ModelMode ? '<span id="roleState" hidden></span>' : `<header class="settings-group-head"><div><h3>${escapeHtml(page.label)}</h3></div><span id="roleState" class="statusPill"></span></header>`}
       ${bindingSection}
-      <section class="settings-group channelWorkspace"><header class="settings-group-head"><h3>渠道</h3>
-        <button id="roleNewChannel">新增渠道</button></header>
+      <section class="settings-group channelWorkspace"><header class="settings-group-head"><h3>服务连接</h3>
+        <button id="roleNewChannel">新增服务连接</button></header>
         <div class="settings-group-body"><div class="masterDetail">
           <aside class="masterPane"><div id="roleChannelList" class="masterList"></div><div id="roleChannelPager"></div>
             <div id="roleChannelState" class="status"></div></aside>
           <section class="detailPane"><div id="roleChannelEditor"></div></section></div></div></section>`;
     const state = byId("roleState");
-    state.textContent = v3ModelMode ? "默认模型与角色开关在首页管理" : "未保存";
+    state.textContent = v3ModelMode ? "默认模型与角色开关在“模型概览”中设置" : "未保存";
     state.className = "statusPill " + (v3ModelMode ? "good" : "warn");
     const saveRole = byId("saveRole");
     if (saveRole && activeTab === "vision")

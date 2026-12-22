@@ -178,6 +178,8 @@ export class InspirationInstanceStateStore
   private readonly unregisterHandoff: () => void;
   private readonly draftListeners = new Set<(state: InspirationViewState, revision: number) => void>();
   private readonly lastDraftByWriter = new Map<symbol, { base: number; revision: number }>();
+  private readonly draftWrites = new Map<symbol, Promise<void>>();
+  private draftReadRequired = false;
 
   constructor(
     private readonly runtime: ComponentAuthorRuntimePort,
@@ -255,25 +257,72 @@ export class InspirationInstanceStateStore
       const durable = this.durable;
       const draft = sharedInspirationDraft(cloneViewState(state));
       const previous = this.getDraftRevision();
-      if (inspirationContentFingerprint(draft) === this.semanticViewFingerprint) return Promise.resolve(previous);
+      const fingerprint = inspirationContentFingerprint(draft);
+      if (this.draftReadRequired) {
+        return this.refreshDraft().then(() =>
+          this.updateViewState(state, expectedDraftRevision ?? previous, writer, proof) as Promise<number>);
+      }
+      if (fingerprint === this.semanticViewFingerprint) return Promise.resolve(previous);
       const chain = writer === undefined ? undefined : this.lastDraftByWriter.get(writer);
       const expected = expectedDraftRevision ?? previous;
       const base = chain?.base === expected && chain.revision === previous ? chain.revision : expected;
       return durable.saveDraft(base, draft, proof).then((state) => {
+        if (!state.draft || state.draft_revision !== base + 1 ||
+            inspirationContentFingerprint(state.draft) !== fingerprint) {
+          throw new Error("inspiration.draft_receipt_mismatch");
+        }
         if (writer !== undefined) this.lastDraftByWriter.set(writer, { base: expected, revision: state.draft_revision });
-        if (state.draft) this.acceptDraft(state.draft, state.draft_revision);
+        this.acceptDraft(state.draft, state.draft_revision);
         return state.draft_revision;
-      }, async (error: unknown) => {
-        const current = await durable.refresh();
-        if (current.draft) this.acceptDraft(current.draft, current.draft_revision);
+      }).catch(async (error: unknown) => {
+        this.draftReadRequired = true;
+        await this.refreshDraft();
+        if (this.committedDraftRevision === base + 1 && this.semanticViewFingerprint === fingerprint) {
+          return this.committedDraftRevision;
+        }
         throw error;
       });
     }
     this.setViewState(state);
   }
 
+  async refreshDraft(): Promise<void> {
+    if (!this.durable) return;
+    const current = await this.durable.refresh();
+    if (current.draft) this.acceptDraft(current.draft, current.draft_revision);
+    this.draftReadRequired = false;
+  }
+
+  // A view queues its edit before awaiting projection admission. Only a successful
+  // successor or an explicit discard may clear a refused write during handoff.
+  trackDraftWrite(writer: symbol, pending: Promise<void>): void {
+    this.draftWrites.set(writer, pending);
+    void pending.then(() => {
+      if (this.draftWrites.get(writer) === pending) this.draftWrites.delete(writer);
+    }, () => undefined);
+  }
+
   releaseDraftWriter(writer: symbol): void {
-    this.lastDraftByWriter.delete(writer);
+    const pending = this.draftWrites.get(writer);
+    const retire = () => {
+      if (this.draftWrites.has(writer) && this.draftWrites.get(writer) !== pending) return;
+      this.draftWrites.delete(writer);
+      this.lastDraftByWriter.delete(writer);
+    };
+    if (pending) void pending.then(retire, retire);
+    else retire();
+  }
+
+  private async drainDrafts(): Promise<void> {
+    while (this.draftWrites.size > 0) {
+      await Promise.all(Array.from(this.draftWrites, async ([writer, pending]) => {
+        try {
+          await pending;
+        } catch (error) {
+          if (this.draftWrites.get(writer) === pending) throw error;
+        }
+      }));
+    }
   }
 
   private acceptDraft(draft: SharedInspirationDraft, revision: number): void {
@@ -320,6 +369,7 @@ export class InspirationInstanceStateStore
 
   async flush(): Promise<void> {
     if (!this.initialized || this.disposed) return;
+    await this.drainDrafts();
     if (this.publishTimer !== null) {
       cancelComponentTimeout(this.publishTimer);
       this.publishTimer = null;
@@ -335,6 +385,7 @@ export class InspirationInstanceStateStore
       const attemptedProjectionRevision = this.projectionRevision;
       this.enqueuePublish();
       await this.publishQueue;
+      await this.drainDrafts();
       if (
         attemptedProjectionRevision === this.projectionRevision &&
         this.lastPublishedProjectionRevision !== attemptedProjectionRevision &&
@@ -364,6 +415,7 @@ export class InspirationInstanceStateStore
   private async handleProjectionHandoff(
     context: ComponentProjectionHandoffContext,
   ): Promise<void> {
+    await this.drainDrafts();
     if (context.reason === "instance_destroy") {
       this.controller?.detach();
     }

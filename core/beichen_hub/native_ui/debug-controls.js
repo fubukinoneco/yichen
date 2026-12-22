@@ -6,7 +6,7 @@ async function loadDebugControls() {
   app.innerHTML = `<div class="settings-page-actions">
     <div class="v3RefreshToolbar settings-actions"><button type="button" class="secondary iconButton settings-icon-button" data-refresh-now title="刷新" aria-label="刷新">${typeof settingsNativeIcon === "function" ? settingsNativeIcon("refresh") : "↻"}</button></div></div>
     <section class="settings-group" aria-busy="true">
-      <label class="toggleOption"><input id="xingshiDebugEnabled" type="checkbox" disabled>是否打开星识云图细节报错</label>
+      <label class="toggleOption"><input id="xingshiDebugEnabled" type="checkbox" disabled>显示记忆与认知（星识云图）的详细错误信息</label>
       <div id="xingshiDebugStatus" class="mini" role="status" aria-live="polite">正在读取</div>
     </section>`;
   const control = app.querySelector("#xingshiDebugEnabled");

@@ -1,4 +1,5 @@
 import { ServerWorldRuntimeCore } from "../../../yichen-desktop-ui/src/platform/server-pixel-room-core.js";
+import type { PixelViewAccess } from "../../../yichen-desktop-ui/src/platform/session-pixel-room-views.js";
 import type { ServerPixelRoomMapWriteProgress, ServerPixelRoomRuntimePorts } from "../../../yichen-desktop-ui/src/platform/server-pixel-room-runtime-port.js";
 import type { WorkspaceRemoteCapabilityInvokeResult } from "../../../../.tmp/yichen-contracts/index.js";
 import { native, type PixelRoomMutation, type PixelRoomRead, type Selection } from "./native.js";
@@ -23,7 +24,7 @@ function intent(value: unknown): string { if (typeof value !== "string" || !/^[a
 
 /** This bridge exposes only the native broker's fixed projection commands, not arbitrary invoke. */
 export function createPixelRoomRuntime(selected: Selection, broker: PixelRoomNativePort = native,
-  media: PixelNativeMediaBridge = native): ServerWorldRuntimeCore {
+  media: PixelNativeMediaBridge = native, access: PixelViewAccess = "edit"): ServerWorldRuntimeCore {
   const selection = Object.freeze({ ...selected });
   const capability: ServerPixelRoomRuntimePorts["capability"] = {
     async invoke(request) {
@@ -43,7 +44,7 @@ export function createPixelRoomRuntime(selected: Selection, broker: PixelRoomNat
           return broker.pixelRoomRead(selection, { kind: "presences" });
         }
       }
-      if (request.effect === "mutation" && request.action === "pixel_room.world_presence_update") {
+      if (access === "edit" && request.effect === "mutation" && request.action === "pixel_room.world_presence_update") {
         exact(args, ["mutation_id", "view_id", "actor_kind", "presence", "beichen_placement_intent"]);
         if (args.actor_kind !== "member" || args.beichen_placement_intent != null) throw "remote.capability_forbidden";
         const mutation = intent(args.mutation_id);
@@ -59,7 +60,7 @@ export function createPixelRoomRuntime(selected: Selection, broker: PixelRoomNat
     runtimeKey: `${selection.scope_epoch}:${selection.workspace_id}:${selection.source_revision}`,
     capability,
     resource: { invoke: unavailable },
-  }, () => createPixelNativeMediaPort(selection, media), {
+  }, () => createPixelNativeMediaPort(selection, media), access !== "edit" ? undefined : {
     async writePart(part, signal) {
       signal.throwIfAborted();
       const result = await broker.pixelRoomMutate(selection, { kind: "map_part", part });

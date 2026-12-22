@@ -90,6 +90,36 @@ def test_native_summary_and_exact_names_are_required(raw):
         gate._native_passes(raw)
 
 
+@pytest.mark.parametrize("case", ["ten", "wrong_module", "wrong_total", "nonzero_failure"])
+def test_historical_execution_parses_actual_counts_and_qualified_names(tmp_path, monkeypatch, case):
+    names = [f"transaction::activation_tests::{name}" for name in gate.REQUIRED]
+    names.extend(f"extra::internal_case_{number}" for number in range(7))
+    if case == "wrong_module":
+        names[0] = "other::" + gate.REQUIRED[0]
+    if case != "ten":
+        names.pop()
+    raw = stdout_fixture(names)
+    if case == "wrong_total":
+        raw = raw.replace(b"9 passed", b"8 passed")
+    if case == "nonzero_failure":
+        raw = raw.replace(b"0 failed", b"1 failed")
+
+    def inert_child(evidence, label, command, expected):
+        (evidence / f"{label}.stdout.log").write_bytes(raw)
+        return {"natural_exit_code": 0}
+
+    evidence = tmp_path / "historical"
+    monkeypatch.setattr(gate, "owned", lambda path, _: path)
+    monkeypatch.setattr(gate, "run_step", inert_child)
+    if case == "ten":
+        gate.execute(evidence)
+        assert source.read_json(evidence / "receipt.json")["status"] == "passed"
+    else:
+        with pytest.raises(ValueError, match="required_native_tests_not_executed"):
+            gate.execute(evidence)
+        assert source.read_json(evidence / "receipt.json")["status"] == "HOLD_failed_or_unknown_no_replay"
+
+
 def test_new_split_requires_its_own_transaction_tests_without_invalidating_historical_receipts():
     historical = gate._required({"files": []})
     split = gate._required({"files": [{"path": gate.MODEL_LOCK}]})
@@ -99,6 +129,49 @@ def test_new_split_requires_its_own_transaction_tests_without_invalidating_histo
         with pytest.raises(ValueError, match="required_native_tests_not_executed"):
             gate._native_passes(stdout_fixture([row for row in split if row != name]), split)
     assert gate._native_passes(stdout_fixture(split), split) == len(split)
+
+
+def test_manual_deletion_requires_actual_backup_cases_only_when_shipped():
+    assert source.selected(gate.MANUAL_BACKUP)
+    required = gate._required({"files": [{"path": gate.MANUAL_BACKUP}]})
+    assert required == gate.V2_REQUIRED + gate.MANUAL_REQUIRED
+    assert len(gate.MANUAL_REQUIRED) >= 6
+    assert gate._native_passes(stdout_fixture(required), required) == len(required)
+    for name in gate.MANUAL_REQUIRED:
+        with pytest.raises(ValueError, match="required_native_tests_not_executed"):
+            gate._native_passes(stdout_fixture([row for row in required if row != name]), required)
+    assert gate._required({"files": [{"path": gate.MANUAL_BACKUP, "deleted": True}]}) == gate.V2_REQUIRED
+
+
+def test_rolling_gate_requires_each_native_case_and_seals_the_wire_tools():
+    required = gate._required({"files": [{"path": gate.ROLLING_GATE}]})
+    assert gate.ROLLING_GATE in source.ROLLING_INPUTS
+    assert {"tools/release/collect-online-rehearsal.py", "tools/release/release_online_handoff.py",
+            "tools/release/release_online_upgrade.py"} <= set(source.ROLLING_INPUTS)
+    assert all(source.selected(path) for path in source.ROLLING_INPUTS)
+    assert required == gate.V2_REQUIRED + gate.ROLLING_REQUIRED
+    assert "updates::network::tests::torn_preference_does_not_block_a_new_save_or_damage_the_other_installation" in required
+    assert "updates::network::tests::system_proxy_never_silently_bypasses_automatic_configuration" in required
+    assert any("::system_proxy_uses_https_mapping_and_no_proxy" in name for name in required)
+    assert any("::release_client_uses_the_stored_proxy" in name for name in required)
+    assert any("::signed_older_latest_is_no_signed_successor" in name for name in required)
+    assert any("::release_request_distinguishes_timeout_before_headers" in name for name in required)
+    assert sum("::installer_setup_recovery_" in name for name in required) >= 6
+    assert any("::internal_rolling_delta_setup_026_to_027_to_028" in name for name in required)
+    assert any(name.endswith("::internal_rolling_setup_q1_direct_to_026_without_a25") for name in required)
+    assert any(name.endswith("::internal_rolling_setup_a07_root_retires_022_then_q1_direct_to_026") for name in required)
+    assert any(name.endswith("::internal_rolling_setup_a25_direct_to_026") for name in required)
+    assert sum("::cold_privacy_" in name for name in required) >= 4
+    assert any("::local_setup_026_requires_both_separate_reviews" in name for name in required)
+    assert any("::setup_026_retained_public_listing" in name for name in required)
+    assert any("::setup_026_repair_has_no_remote_lookup" in name for name in required)
+    assert any("retries_a_torn_data_volume_stage" in name for name in required)
+    assert any("rotates_two_full_slots_after_committed_retention_warning" in name for name in required)
+    assert gate._native_passes(stdout_fixture(required), required) == len(required)
+    for name in gate.ROLLING_REQUIRED:
+        with pytest.raises(ValueError, match="required_native_tests_not_executed"):
+            gate._native_passes(stdout_fixture([row for row in required if row != name]), required)
+    assert gate._required({"files": [{"path": gate.ROLLING_GATE, "deleted": True}]}) == gate.V2_REQUIRED
 
 
 @pytest.mark.parametrize("mutation,code", [("old", "v2_pass_required"), ("missing", "receipt_required"),

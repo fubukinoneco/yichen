@@ -54,21 +54,21 @@ const v3Routes = {
 };
 const v3Sections = {
   basic: {
-    label: "基本信息面板",
+    label: "基本信息",
     defaultView: "basic-status",
     groups: [
       {
-        label: "基本信息面板",
+        label: "基本信息",
         items: [
           ["basic-status", "状态概览", 2],
-          ["basic-debug", "debug控制", 2],
-          ["basic-errors", "运行中断与报错日志", 2],
+          ["basic-debug", "调试（debug）设置", 2],
+          ["basic-errors", "运行与错误日志", 2],
         ],
       },
     ],
   },
   forge: {
-    label: "星核熔炉",
+    label: "模型设置（星核熔炉）",
     defaultView: "persona-main",
     groups: [
       {
@@ -76,49 +76,49 @@ const v3Sections = {
         items: [
           ["persona-main", "基础人格", 3],
           ["persona-runtime", "运行参数", 3],
-          ["persona-memes", "表情包库", 3],
+          ["persona-memes", "北辰中枢（AI）表情库", 3],
         ],
       },
       {
-        label: "模型渠道",
+        label: "模型服务",
         items: [
-          ["model-home", "首页", 3],
-          ["model-chat", "对话渠道", 3],
-          ["model-vision", "视觉渠道", 3],
-          ["model-stt", "语音识别渠道", 3],
-          ["model-tts", "语音合成渠道", 3],
-          ["model-embedding", "向量渠道", 3],
-          ["model-rerank", "重排渠道", 3],
-          ["model-image_generation", "图像生成渠道", 3],
-          ["model-video_generation", "视频生成渠道", 3],
-          ["model-ocr", "OCR 渠道", 3],
-          ["model-search", "搜索渠道", 3],
+          ["model-home", "模型概览", 3],
+          ["model-chat", "对话服务", 3],
+          ["model-vision", "图像理解服务", 3],
+          ["model-stt", "语音识别服务", 3],
+          ["model-tts", "语音合成服务", 3],
+          ["model-embedding", "向量化服务（Embedding）", 3],
+          ["model-rerank", "搜索结果重排服务（Rerank）", 3],
+          ["model-image_generation", "图像生成服务", 3],
+          ["model-video_generation", "视频生成服务", 3],
+          ["model-ocr", "文字识别服务（OCR）", 3],
+          ["model-search", "搜索服务", 3],
         ],
       },
-      ...(embedded ? [{ label: "外部智能体", items: [["model-external-cli", "外部cli介入", 3]] }] : []),
+      ...(embedded ? [{ label: "外部智能体", items: [["model-external-cli", "接入命令行助手（CLI）", 3]] }] : []),
     ],
   },
   sequence: {
-    label: "序轨协议",
+    label: "工具与技能（序轨协议）",
     defaultView: "sequence-home",
     groups: [
       {
-        label: "序轨协议",
+        label: "工具与技能（序轨协议）",
         items: [
-          ["sequence-home", "首页", 2],
+          ["sequence-home", "工具与技能概览", 2],
           ["sequence-details", "资源目录", 2],
-          ["sequence-canvas", "Skill", 2],
-          ["sequence-development", "能力发展", 2],
+          ["sequence-canvas", "技能（Skill）", 2],
+          ["sequence-development", "使用记录与提醒", 2],
         ],
       },
     ],
   },
   xingshi: {
-    label: "星识云图",
+    label: "记忆与认知（星识云图）",
     defaultView: "xingshi-overview",
     groups: [
       {
-        label: "星识云图",
+        label: "记忆与认知（星识云图）",
         items: [
           ["xingshi-overview", "认知整理", 2],
           ["xingshi-canvas", "认知流程图", 2],
@@ -133,7 +133,7 @@ const v3Sections = {
         ],
       },
       {
-        label: "认知表",
+        label: "认知与总结",
         items: [
           ["xingshi-cognition-long", "长期认知", 3],
           ["xingshi-cognition-week", "周记", 3],
@@ -142,15 +142,15 @@ const v3Sections = {
         ],
       },
       {
-        label: "社会关系表",
+        label: "人物与关系",
         items: [
-          ["xingshi-social-people", "人物与渠道身份", 3],
+          ["xingshi-social-people", "人物与关联账号", 3],
           ["xingshi-social-relationships", "组织与社会关系", 3],
           ["xingshi-social-permissions", "权限组", 3],
           ["xingshi-social-members", "成员分组", 3],
           ["xingshi-social-admins", "核心管理员", 3],
-          ["xingshi-social-governance", "治理待办", 3],
-          ["xingshi-social-index", "人物关系身份索引", 3],
+          ["xingshi-social-governance", "提案与投票", 3],
+          ["xingshi-social-index", "人物、关系与身份查询", 3],
         ],
       },
       { label: "临时知识", items: [["xingshi-temporary", "临时知识", 2]] },
@@ -160,24 +160,24 @@ const v3Sections = {
     label: "外部渠道",
     defaultView: "external-framework",
     groups: [
-      { label: "易辰框架", items: [["external-framework", "易辰框架", 2]] },
+      { label: "易辰原生框架对话设置", items: [["external-framework", "易辰原生框架对话设置", 2]] },
       {
         label: "QQ",
         items: [
           ["qq-connection", "连接与账号", 3],
           ["qq-reply", "消息回复规则", 3],
-          ["qq-routing", "路由控制", 3],
+          ["qq-routing", "路由（收发与访问）规则", 3],
           ["qq-diagnostics", "运行诊断", 3],
         ],
       },
     ],
   },
   automation: {
-    label: "自动任务模块",
+    label: "自动任务",
     defaultView: "automation-system",
     groups: [
-      { label: "系统任务", items: [["automation-system", "系统任务", 2]] },
-      { label: "自由计划", items: [["automation-free", "自由计划", 2]] },
+      { label: "已登记的系统任务", items: [["automation-system", "已登记的系统任务", 2]] },
+      { label: "自定义计划", items: [["automation-free", "自定义计划", 2]] },
     ],
   },
 };
@@ -218,6 +218,20 @@ const v3Category = () => {
   if (path === "/automation") return "automation";
   return null;
 };
+// Keep the floating chat's page context independent of the visible settings names.
+function settingsDisplayPageLabel() {
+  if (path === "/channels") return v3Sections.forge.label;
+  if (path === "/sequence") return v3Sections.sequence.label;
+  if (path === "/xingshi") return v3Sections.xingshi.label;
+  if (path === "/automation") return v3Sections.automation.label;
+  return {
+    "/": "任务与运行状态",
+    "/settings": "任务与运行状态",
+    "/trace": "运行与错误日志",
+    "/terminal": "运行与错误日志",
+    "/onebot": "易辰原生框架对话设置",
+  }[path] || pageLabels[path] || path;
+}
 const v3Href = (view) => {
   view = canonicalV3View(view);
   const target = v3Routes[view] || "/settings";
@@ -536,7 +550,7 @@ async function navigateSettingsView(view, { replace = false, force = false, from
   v3View = view;
   path = v3Routes[view];
   const floatingLabel = document.getElementById?.("floatPageLabel");
-  if (floatingLabel && typeof pageLabels !== "undefined") floatingLabel.textContent = pageLabels[path] || path;
+  if (floatingLabel && typeof pageLabels !== "undefined") floatingLabel.textContent = settingsDisplayPageLabel();
   if (!fromHistory) {
     if (!replace) settingsNavigationIndex++;
     history[replace ? "replaceState" : "pushState"](settingsHistoryState(settingsNavigationIndex), "", target.href);
@@ -593,7 +607,7 @@ function installSettingsNavigation() {
     if (typeof xingshiExternalAccess !== "undefined") xingshiExternalAccess.presentation?.(false);
     for (const input of document.querySelectorAll('input[type="password"],input[type="file"]')) input.value = "";
     for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
-    app.innerHTML = '<p class="message error" role="alert">北辰身份或后台实例已变更，请重新打开设置。</p>';
+    app.innerHTML = '<p class="message error" role="alert">北辰中枢（AI）的身份或后台实例已变更，请重新打开设置。</p>';
     app.removeAttribute("aria-busy");
     if (settingsNavigationLoadingLabel) settingsNavigationLoadingLabel.textContent = "";
   });

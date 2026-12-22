@@ -2458,6 +2458,26 @@ impl PostgresXingshiFormalStore {
         row_to_run(&row)
     }
 
+    /// An older worker could die after submitting the model but before saving
+    /// its ticket. Check the prior attempt before start_step_fenced replaces it.
+    pub fn get_formal_step(
+        &self,
+        run_id: &str,
+        step_id: &str,
+    ) -> Result<Option<FormalStepRecord>, XingshiFormalError> {
+        validate_identifier(run_id)?;
+        validate_identifier(step_id)?;
+        self.client_for_read()?
+            .query_opt(
+                &format!("{STEP_SELECT} WHERE run_id = $1 AND step_id = $2"),
+                &[&run_id, &step_id],
+            )
+            .map_err(storage)?
+            .as_ref()
+            .map(row_to_step)
+            .transpose()
+    }
+
     pub fn start_step(
         &self,
         request: StartStepRequest,

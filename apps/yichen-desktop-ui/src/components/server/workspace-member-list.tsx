@@ -92,7 +92,7 @@ export function WorkspaceMemberList({
                 {row.software ? (
                   <small>北辰中枢</small>
                 ) : row.assistants.length === 0 ? (
-                  <small>未登记北辰</small>
+                  <small>未登记北辰中枢（AI）</small>
                 ) : (
                   row.assistants.map((ai, index) => (
                     <small key={`${index}:${ai.name}`} title={ai.name}>

@@ -95,8 +95,8 @@ function createSearchSettingsView({ isCurrent, dirty, render, update, reset }) {
       if (!isCurrent()) return;
       view.snapshot = next;
       onConfirmed();
-      setNotice(mutation.mutation_kind === "set_primary" ? "主搜索渠道已保存" :
-        mutation.mutation_kind === "clear_channel_credential" ? "搜索密钥已清除" : "搜索渠道已保存", "success");
+      setNotice(mutation.mutation_kind === "set_primary" ? "主搜索服务已保存" :
+        mutation.mutation_kind === "clear_channel_credential" ? "搜索密钥已清除" : "搜索服务连接已保存", "success");
       render();
     } catch (error) {
       if (!isCurrent()) return;
@@ -104,9 +104,9 @@ function createSearchSettingsView({ isCurrent, dirty, render, update, reset }) {
       const rejected = searchRejectedCodes.has(code);
       view.locked = !rejected || code === "hub.search.revision_conflict";
       setNotice(code === "hub.search.revision_conflict" ? "搜索设置已变化，请刷新核对。"
-        : code === "hub.search.channel_in_use" ? "此渠道正在使用，请先在模型设置中更换主搜索渠道。"
-        : code === "hub.search.channel_unavailable" ? "此渠道目前不可用，请核对渠道配置。"
-        : rejected ? "搜索设置未保存，输入已保留。" : "提交结果尚未确认，请刷新核对。输入已保留，不会自动重提。", "error");
+        : code === "hub.search.channel_in_use" ? "此连接是当前的主搜索服务，请先在模型设置（星核熔炉）中更换主搜索服务。"
+        : code === "hub.search.channel_unavailable" ? "此服务连接当前无法使用，请核对连接配置。"
+        : rejected ? "搜索设置未保存，输入已保留。" : "还不能确认是否已保存。请先刷新核对，当前输入已保留，不会自动重复提交。", "error");
     } finally {
       view.busy = false;
       if (isCurrent()) update();
@@ -131,9 +131,9 @@ async function loadSearchChannels() {
     Number(draft.limit) !== currentRow().default_limit || Number(draft.timeout) !== currentRow().request_timeout_seconds));
   const reset = () => { draft = null; credential = ""; };
   app.innerHTML = `<div class="pageShell v3ModelPage"><header class="settings-page-actions">
-    <div class="v3RefreshToolbar"><button id="searchChannelsRefresh" type="button" class="secondary iconButton settings-icon-button" title="刷新搜索渠道" aria-label="刷新搜索渠道">${memeIcon("refresh")}</button></div></header>
-    <section class="settings-group channelWorkspace" id="searchChannelsBody" aria-label="搜索渠道">
-      <header class="settings-group-head"><h3>搜索渠道</h3></header>
+    <div class="v3RefreshToolbar"><button id="searchChannelsRefresh" type="button" class="secondary iconButton settings-icon-button" title="刷新搜索服务" aria-label="刷新搜索服务">${memeIcon("refresh")}</button></div></header>
+    <section class="settings-group channelWorkspace" id="searchChannelsBody" aria-label="搜索服务">
+      <header class="settings-group-head"><h3>搜索服务</h3></header>
       <div class="settings-group-body"><div id="searchChannelsNotice" class="status" role="status" aria-live="polite"></div>
         <div id="searchChannelsFields"></div></div></section></div>`;
   const body = byId("searchChannelsBody"), fields = byId("searchChannelsFields"), refresh = byId("searchChannelsRefresh");
@@ -150,14 +150,14 @@ async function loadSearchChannels() {
   };
   const render = () => {
     if (!view.snapshot) {
-      fields.innerHTML = `<p class="settings-status">${view.busy ? "正在读取搜索渠道" : "搜索设置不可用"}</p>`;
+      fields.innerHTML = `<p class="settings-status">${view.busy ? "正在读取搜索服务" : "当前无法读取搜索设置"}</p>`;
       update();
       return;
     }
     const row = currentRow();
     if (draft === null) draft = { enabled: row.enabled, limit: String(row.default_limit), timeout: String(row.request_timeout_seconds) };
     fields.innerHTML = `<div class="masterDetail">
-      <aside class="masterPane"><div class="masterList" aria-label="搜索渠道列表">
+      <aside class="masterPane"><div class="masterList" aria-label="搜索服务连接列表">
         ${view.snapshot.channels.map(item => `<button type="button" class="selectChannel${item.channel_id === channelId ? " selected" : ""}" data-search-channel="${item.channel_id}"
           aria-pressed="${item.channel_id === channelId}">${searchChannelNames[item.channel_id]}<span>${searchChannelStates[item.availability]}</span></button>`).join("")}
       </div></aside>
@@ -165,21 +165,21 @@ async function loadSearchChannels() {
         <header class="settings-group-head"><h3>${searchChannelNames[channelId]}</h3></header>
         <form id="searchChannelsForm">
           <div class="settings-group-body"><div class="settings-field-grid">
-            <label class="settings-field"><span><input id="searchChannelsEnabled" type="checkbox" ${draft.enabled ? "checked" : ""}> 启用渠道</span>
-              ${inUse() ? '<small class="muted">主渠道使用中</small>' : ""}</label>
+            <label class="settings-field"><span><input id="searchChannelsEnabled" type="checkbox" ${draft.enabled ? "checked" : ""}> 启用服务连接</span>
+              ${inUse() ? '<small class="muted">当前主搜索服务</small>' : ""}</label>
             <label class="settings-field"><span>默认结果数</span><input id="searchChannelsLimit" type="number" required min="1" max="10" step="1" value="${escapeHtml(draft.limit)}"></label>
             <label class="settings-field"><span>请求超时（秒）</span><input id="searchChannelsTimeout" type="number" required min="2" max="60" step="any" value="${escapeHtml(draft.timeout)}"></label>
             ${channelId === "deepseek_api" ? `<label class="settings-field"><span>DeepSeek API Key</span><input id="searchChannelsKey" type="password" maxlength="8192" autocomplete="off" placeholder="留空保留已保存的密钥"></label>` : ""}
           </div><div class="settings-actions">
             ${channelId === "deepseek_api" ? `<button id="searchChannelsClearKey" type="button" class="secondary">${memeIcon("trash")}清除密钥</button>` : ""}
-            <button id="searchChannelsSave" type="submit">${memeIcon("save")}保存渠道</button>
+            <button id="searchChannelsSave" type="submit">${memeIcon("save")}保存服务连接</button>
           </div></div>
         </form>
       </section></div>`;
     fields.querySelectorAll("[data-search-channel]").forEach(button => {
       button.onclick = () => {
         if (view.busy || view.locked || channelId === button.dataset.searchChannel) return;
-        if (dirty() && !window.confirm("切换渠道将放弃未保存的输入，是否继续？")) return;
+        if (dirty() && !window.confirm("切换服务连接会放弃未保存的输入，是否继续？")) return;
         reset();
         channelId = button.dataset.searchChannel;
         view.notice = ""; view.noticeKind = "";
@@ -213,7 +213,7 @@ async function loadSearchChannels() {
   };
   const { view, read, apply } = createSearchSettingsView({ isCurrent, dirty, render, update, reset });
   const guard = () => view.busy ? { kind: "block", message: "正在读取或保存搜索设置，请等待结果。" }
-    : dirty() || view.locked ? { kind: "confirm", message: "离开会放弃搜索渠道草稿，是否继续？" } : null;
+    : dirty() || view.locked ? { kind: "confirm", message: "离开会放弃搜索服务连接的草稿，是否继续？" } : null;
   viewScope.onBeforeLeave(guard);
   viewScope.onBeforeHostLeave?.(guard);
   viewScope.onCleanup(reset);
@@ -226,8 +226,8 @@ function mountBeichenPrimarySearch(host, viewScope) {
   const isCurrent = () => viewScope.isCurrent() && host.isConnected;
   const dirty = () => draft !== null && draft !== view.snapshot?.primary.beichen;
   const reset = () => { draft = null; };
-  host.innerHTML = `<section class="settings-group"><header class="settings-group-head"><h3>主搜索渠道</h3>
-    <button type="button" class="secondary iconButton settings-icon-button" data-search-refresh title="刷新搜索渠道" aria-label="刷新搜索渠道">${memeIcon("refresh")}</button>
+  host.innerHTML = `<section class="settings-group"><header class="settings-group-head"><h3>主搜索服务</h3>
+    <button type="button" class="secondary iconButton settings-icon-button" data-search-refresh title="刷新搜索服务" aria-label="刷新搜索服务">${memeIcon("refresh")}</button>
     </header><div class="settings-group-body"><div class="status" role="status" aria-live="polite" data-search-notice></div><div data-search-fields></div></div></section>`;
   const fields = host.querySelector("[data-search-fields]"), refresh = host.querySelector("[data-search-refresh]");
   const selected = () => view.snapshot?.channels.find(row => row.channel_id === (draft ?? view.snapshot.primary.beichen));
@@ -241,14 +241,14 @@ function mountBeichenPrimarySearch(host, viewScope) {
   };
   const render = () => {
     if (!view.snapshot) {
-      fields.innerHTML = `<p class="settings-status">${view.busy ? "正在读取搜索渠道" : "搜索设置不可用"}</p>`;
+      fields.innerHTML = `<p class="settings-status">${view.busy ? "正在读取搜索服务" : "当前无法读取搜索设置"}</p>`;
       update();
       return;
     }
     fields.innerHTML = `<form><label class="settings-field"><span>搜索引擎</span><select>
       ${view.snapshot.channels.map(row => `<option value="${row.channel_id}" ${row.availability === "available" ? "" : "disabled"}>
         ${searchChannelNames[row.channel_id]}${row.availability === "available" ? "" : " · " + searchChannelStates[row.availability]}</option>`).join("")}
-      </select></label><div class="settings-actions"><button type="submit">${memeIcon("save")}保存主搜索渠道</button></div></form>`;
+      </select></label><div class="settings-actions"><button type="submit">${memeIcon("save")}保存主搜索服务</button></div></form>`;
     const select = fields.querySelector("select");
     select.value = selected()?.channel_id ?? "";
     select.onchange = () => { draft = select.value; update(); };
@@ -261,8 +261,8 @@ function mountBeichenPrimarySearch(host, viewScope) {
     update();
   };
   const { view, read, apply } = createSearchSettingsView({ isCurrent, dirty, render, update, reset });
-  const guard = () => !isCurrent() ? null : view.busy ? { kind: "block", message: "正在读取或保存主搜索渠道，请等待结果。" }
-    : dirty() || view.locked ? { kind: "confirm", message: "离开会放弃主搜索渠道草稿，是否继续？" } : null;
+  const guard = () => !isCurrent() ? null : view.busy ? { kind: "block", message: "正在读取或保存主搜索服务，请等待结果。" }
+    : dirty() || view.locked ? { kind: "confirm", message: "离开会放弃主搜索服务的草稿，是否继续？" } : null;
   viewScope.onBeforeLeave(guard);
   viewScope.onBeforeHostLeave?.(guard);
   refresh.onclick = read;

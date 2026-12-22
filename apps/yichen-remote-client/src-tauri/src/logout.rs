@@ -3,7 +3,7 @@ use serde_json::Value;
 use yichen_contracts::{RemoteRequestEnvelope, RemoteWireRequest, RemoteWireResponse, ServerAccountManagementRequest};
 use yichen_interconnect::client::*;
 
-use crate::{FeedbackStage, state::{ConnectionStatus, RemoteClient, Scope, SourceSelection}};
+use crate::{FeedbackStage, state::{BeforeScopeChange, ConnectionStatus, RemoteClient, Scope, SourceSelection}};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,6 +106,10 @@ impl RemoteClient {
     }
 
     pub fn logout_account(&self, selection: &SourceSelection) -> Result<(), ClientError> {
+        self.logout_account_before(selection, &|_, _| {})
+    }
+
+    pub(crate) fn logout_account_before(&self, selection: &SourceSelection, before: BeforeScopeChange<'_>) -> Result<(), ClientError> {
         let _work = self.admit()?;
         let scope = self.selected_scope(selection)?;
         {
@@ -119,6 +123,7 @@ impl RemoteClient {
         let session = self.authenticated_session(&scope, None)?;
         let member = session.member_id.as_deref().ok_or("remote.authentication_binding_invalid")?;
         let request = account_management_request(&ServerAccountManagementRequest::Logout { all_devices: false }, &session, unix_time_ms()?)?;
+        before(&scope.epoch, Some(&scope));
         let mut connection = self.checkout(&scope, &session)?;
         let started = std::time::Instant::now();
         self.prepare_logout(&scope, &request, member)?;

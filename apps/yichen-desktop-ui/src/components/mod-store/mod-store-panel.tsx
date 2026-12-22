@@ -120,7 +120,7 @@ export function ModStorePanel({
       setImportNotice(`已取得 ${result.package.display_name} · ${result.package.version_label}，待审阅。`);
       await refreshPending();
     } catch {
-      if (mounted.current) setOperationError("未确认导入结果。请先核对待安装区；未执行安装。");
+      if (mounted.current) setOperationError("还不能确认导入结果。请先核对待安装区；未执行安装。");
     } finally {
       operationGate.current = false;
       if (mounted.current) setBusyPendingId(null);
@@ -273,7 +273,7 @@ export function ModStorePanel({
             导入组件 ZIP
           </button>
           <button type="button" disabled={busyPendingId !== null} onClick={() => void importOwnedArchive()} {...effectAttributes("press_feedback")}>
-            <Upload size={16} aria-hidden="true" />导入插件或序轨 ZIP
+            <Upload size={16} aria-hidden="true" />导入插件或工具包（ZIP）
           </button>
         </div>
       </section>
@@ -283,7 +283,7 @@ export function ModStorePanel({
         <span>{state.handbooks.handbooks.length} 份安装手册</span>
         <span>{state.officialHealth === null ? "未配置远端仓库" : officialHealthLabel(state.officialHealth)}</span>
       </div>
-      {state.catalog === null ? null : <section className="mod-store-catalog" aria-label="仓库目录">
+      {state.catalog === null ? null : <section className="mod-store-catalog" aria-label="扩展仓库目录">
         <div className="mod-store-catalog-toolbar">
           <strong>官方仓库</strong>
           <input
@@ -396,16 +396,16 @@ export function ModStorePanel({
 function officialHealthLabel(
   health: ModOfficialRepositoryHealthResult,
 ): string {
-  if (health.base_url === "") return "仓库地址未设置";
+  if (health.base_url === "") return "尚未设置官方仓库地址";
   switch (health.state) {
     case "reachable":
-      return "官方仓库可达";
+      return "已连接官方仓库";
     case "unreachable":
-      return "官方仓库不可达";
+      return "暂时无法连接官方仓库";
     case "misconfigured":
       return "官方仓库配置异常";
     default:
-      return "官方仓库未检查";
+      return "尚未检查官方仓库连接";
   }
 }
 
@@ -418,11 +418,11 @@ function packageKindLabel(kind: string): string {
     case "component_view_style":
       return "组件窗口样式";
     case "beichen_capability_protocol":
-      return "北辰能力协议";
+      return "北辰中枢（AI）能力协议";
     case "xingshi_graph_design":
-      return "星识设计图";
+      return "记忆与认知设计图（星识）";
     case "sequencer_protocol":
-      return "序轨协议";
+      return "工具与技能包（序轨协议）";
     case "resource_index_data":
       return "资源索引数据";
     default:

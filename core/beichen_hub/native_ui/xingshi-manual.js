@@ -48,7 +48,7 @@ function xingshiManualReason(row, timezone = "Asia/Hong_Kong") {
     runtime_not_ready: "整理流程尚未就绪，请核对流程绑定",
     worker_not_ready: "整理执行器未运行，请核对后台状态",
     scheduler_not_ready: "调度器未就绪或心跳过期，请核对后台状态",
-    model_not_ready: "整理模型尚未就绪，请核对模型渠道",
+    model_not_ready: "整理模型尚未就绪，请核对模型服务连接",
   };
   if (runtimeReasons[row.disabled_reason]) return runtimeReasons[row.disabled_reason];
   return row.can_start ? "可以整理" : "当前不可整理";
@@ -60,7 +60,7 @@ function xingshiManualReadinessReason(health, kind) {
   if (health.runtime_ready === false) return "整理流程尚未就绪，请核对流程绑定";
   if (health.worker_alive === false) return "整理执行器未运行，请核对后台状态";
   if (health.scheduler_alive === false) return "调度器未就绪或心跳过期，请核对后台状态";
-  if (kind !== "monthly_backup" && health.beichen_analysis_ready === false) return "整理模型尚未就绪，请核对模型渠道";
+  if (kind !== "monthly_backup" && health.beichen_analysis_ready === false) return "整理模型尚未就绪，请核对模型服务连接";
   if ((kind === "monthly_backup" ? health.backup_ready : health.analysis_tasks_ready) === true) return null;
   return "后台就绪状态尚未确认，请刷新后重试";
 }
@@ -83,7 +83,7 @@ function xingshiManualAdmissionMessage(error) {
     "xingshi.manual.model_not_ready": "整理模型尚未就绪，本次未建立任务。",
     "xingshi.formal_followup_retry_rejected": "原任务的后续状态已经变化或不可重试，请刷新核对；认知结果仍已保存。",
     "xingshi.formal_followup_completion_unconfirmed": "暂不能核对原任务的保存凭据，未重试后续。请刷新或检查系统日志。",
-    "beichen.personal_mode_required": "当前不是可执行北辰任务的个人模式，本次未提交。请回到个人模式核对原任务。",
+    "beichen.personal_mode_required": "当前模式不能执行北辰中枢（AI）的个人任务，本次未提交。请回到个人模式核对原任务。",
   };
   return messages[String(error?.code || error?.message || error)] || null;
 }
@@ -166,7 +166,7 @@ function xingshiManualRunProblem(run) {
     : xingshiManualPhaseLabel(run) || "认知整理";
   const code = String(run.error_cause_code || run.error_code).toLowerCase();
   const reason = code === "hub-agent-tool-failure-limit" ? "工具调用连续失败，已达到本次任务的失败上限"
-    : /timeout/.test(code) ? "响应超时" : /model|provider|channel/.test(code) ? "模型渠道不可用"
+    : /timeout/.test(code) ? "响应超时" : /model|provider|channel/.test(code) ? "模型服务连接当前无法使用"
     : /source|memory/.test(code) ? "来源未能完整核对" : /hash|integrity|contract|output/.test(code) ? "结果完整性未通过核对"
     : /storage|database|postgres/.test(code) ? "存储暂不可用" : "处理未成功";
   return `；${stage}：${reason}`;
@@ -447,8 +447,8 @@ async function loadXingshiManualOverview() {
     app.innerHTML = `<div class="pageShell xingshiManualPage"><header class="settings-page-actions">${refreshToolbarMarkup()}</header>
       <section class="settings-group xingshiManualGuide"><header class="settings-group-head"><h3>从经历到认知</h3><a href="${v3Href("xingshi-canvas")}">认知流程图</a></header><div class="settings-group-body"><dl>${XINGSHI_MANUAL_CHAINS.map(chain => `<div><dt>${escapeHtml(chain.title)}</dt><dd>${escapeHtml(chain.about)}</dd></div>`).join("")}</dl><p class="xingshiManualInterval">前三项与上次成功整理须相隔超过22小时，为新经历留出积累时间。周记、月记分别整理上周、上月；年记回顾上一年，对应本年度的总结与展望，不重复整理已完成的期间。</p></div></section>
       <section class="settings-group"><header class="settings-group-head"><h3>整理任务</h3>${snapshot ? `<span class="xingshiManualZone">${escapeHtml(snapshot.timezone_name)}</span>` : ""}</header><div class="settings-group-body">${notice ? `<p ${noticeAttrs}>${escapeHtml(notice.message)}</p>` : ""}<ul class="xingshiManualList">${XINGSHI_MANUAL_CHAINS.map(rowMarkup).join("")}</ul></div></section>
-      <section class="settings-group"><header class="settings-group-head"><h3>自动整理</h3><label class="toggleOption"><input id="xingshiManualAutomation" type="checkbox" ${settings?.enabled ? "checked" : ""} ${settings && !settingsBusy ? "" : "disabled"}>启用自动整理</label></header><div class="settings-group-body"><p class="xingshiManualQuiet">自动整理沿用各条认知链的时间安排。关闭后不建立新的定期任务，已领取的后台任务继续处理。</p><details class="xingshiManualDetails" ${detailsOpen ? "open" : ""}><summary>定期安排与运行状态</summary><dl><div><dt>每日整理</dt><dd>00:05，整理原定触发日00:00之前尚未整理的经历</dd></div><div><dt>周记 / 月记 / 年记</dt><dd>周一00:10 / 每月1日00:20 / 每年1月1日00:30</dd></div><div><dt>自动备份</dt><dd>每月2日02:00，不调用模型</dd></div><div><dt>后台</dt><dd>${health?.worker_alive === true ? "运行中" : "未确认运行"}</dd></div></dl></details><p id="xingshiManualSettingsState" class="status" role="status">${settingsBusy ? "正在保存" : ""}</p></div></section>
-      <section class="settings-group xingshiManualBackup"><header class="settings-group-head"><h3>星识云图备份</h3><button data-manual-start="monthly_backup" ${backup.disabled ? "disabled" : ""}>${backup.label}</button></header><div class="settings-group-body" id="xingshiManualBackupState">${backup.state}</div></section></div>`;
+      <section class="settings-group"><header class="settings-group-head"><h3>自动整理记忆与认知</h3><label class="toggleOption"><input id="xingshiManualAutomation" type="checkbox" ${settings?.enabled ? "checked" : ""} ${settings && !settingsBusy ? "" : "disabled"}>启用自动整理</label></header><div class="settings-group-body"><p class="xingshiManualQuiet">关闭后不再启动新的定期整理。后台已接手的任务会继续，已获准的手动整理不受影响。</p><details class="xingshiManualDetails" ${detailsOpen ? "open" : ""}><summary>定期安排与运行状态</summary><dl><div><dt>每日整理</dt><dd>00:05，整理原定触发日00:00之前尚未整理的经历</dd></div><div><dt>周记 / 月记 / 年记</dt><dd>周一00:10 / 每月1日00:20 / 每年1月1日00:30</dd></div><div><dt>自动备份</dt><dd>每月2日02:00，不调用模型</dd></div><div><dt>后台</dt><dd>${health?.worker_alive === true ? "运行中" : "还不能确认是否在运行"}</dd></div></dl></details><p id="xingshiManualSettingsState" class="status" role="status">${settingsBusy ? "正在保存" : ""}</p></div></section>
+      <section class="settings-group xingshiManualBackup"><header class="settings-group-head"><h3>备份星识数据</h3><button data-manual-start="monthly_backup" ${backup.disabled ? "disabled" : ""}>${backup.label}</button></header><div class="settings-group-body" id="xingshiManualBackupState">${backup.state}</div></section></div>`;
     app.querySelectorAll("[data-manual-start]").forEach(button => {
       button.onclick = () => currentRow(button.dataset.manualStart)?.active_run?.in_flight
         && button.dataset.manualStart !== "monthly_backup" ? cancelTask(button.dataset.manualStart) : start(button.dataset.manualStart);

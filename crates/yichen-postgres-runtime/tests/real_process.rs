@@ -113,6 +113,7 @@ fn starts_authenticates_on_loopback_and_stops_normally() {
     else {
         panic!("fresh cluster must launch a child, not adopt an existing process");
     };
+    let first_generation = manager.instance_generation().expect("first generation");
     let witness = (|| {
         if manager.health().map_err(|error| error.to_string())? != PostgresHealth::Healthy
             || manager.start().map_err(|error| error.to_string())?
@@ -167,6 +168,12 @@ fn starts_authenticates_on_loopback_and_stops_normally() {
     eprintln!("postgres_process_listener_witness_stopped port={port} probe={post_stop_connect:?}");
     let witness = witness.expect("complete PostgreSQL loopback startup witness");
     post_stop_connect.expect("owned port is no longer accepting after normal shutdown");
+    assert!(!first_generation.is_current());
+    assert!(matches!(manager.start(), Ok(PostgresStartOutcome::Started { .. })));
+    let second_generation = manager.instance_generation().expect("replacement generation");
+    assert_ne!(first_generation.id(), second_generation.id());
+    assert!(second_generation.is_current() && !first_generation.is_current());
+    assert_eq!(manager.stop(StopReason::ApplicationShutdown).unwrap(), PostgresStopOutcome::Stopped);
     eprintln!(
         "postgres_process_listener_witness runtime={} root={} stopped_normally=true evidence={witness}",
         runtime.display(),

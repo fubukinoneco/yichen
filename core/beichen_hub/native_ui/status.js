@@ -62,11 +62,11 @@ async function loadModule01Activity(host = app, isCurrent = () => true) {
     ...(value.limitations || []),
     ...(value.projection_gaps || []),
   ];
-  host.innerHTML = `<div class="settingsPageHeader"><div><h2>内部活动</h2>
-    <p>只读查看耐久运行投影；排队不等于北辰已经接收，模型输出也不等于可靠发送。</p></div>
+  host.innerHTML = `<div class="settingsPageHeader"><div><h2>任务与运行状态</h2>
+    <p>这里只显示运行记录。已排队不代表北辰中枢（AI）已接收，模型有输出也不代表已成功发送。</p></div>
     <button id="refreshModule01Activity" class="secondary">刷新</button></div>
     <div class="runtimeMetricGrid"><div class="runtimeMetric"><span>运行状态</span><strong>${escapeHtml(
-      runtime.status || runtime.lifecycle_status || "未报告",
+      runtime.status || runtime.lifecycle_status || "暂未收到状态",
     )}</strong></div>
       <div class="runtimeMetric"><span>活动 / 等待</span><strong>${escapeHtml(runtime.active_runs ?? 0)} / ${escapeHtml(
         runtime.waiting_runs ?? 0,
@@ -139,7 +139,7 @@ async function loadStatusOverview() {
   let lastReadAt = "", running = null;
   const fact = (key, value) => {
     const source = sources[key];
-    return source.value != null ? value : source.pending ? "读取中…" : "未报告";
+    return source.value != null ? value : source.pending ? "读取中…" : "暂未收到状态";
   };
   const overviewCards = () => {
     const health = sources.health.value || {},
@@ -153,8 +153,8 @@ async function loadStatusOverview() {
         "常规状态",
         [
           ["名称", assistantName],
-          ["当前工作状态", includeDesktopMode ? fact("health", statusWorkModeLabel(health.desktop_work_mode) ?? "未报告") : "未报告"],
-          ["运行状态", fact("health", hub.status || hub.lifecycle_status || "未报告")],
+          ["当前工作状态", includeDesktopMode ? fact("health", statusWorkModeLabel(health.desktop_work_mode) ?? "暂未收到状态") : "暂未收到状态"],
+          ["运行状态", fact("health", hub.status || hub.lifecycle_status || "暂未收到状态")],
           ["运行 generation", fact("health", hub.generation ?? "未报告")],
         ],
       ],
@@ -170,10 +170,10 @@ async function loadStatusOverview() {
       [
         "连接状态",
         [
-          ["易辰框架", "未报告"],
-          ["北辰中枢", fact("health", hub.status || "未报告")],
-          ["管理界面", fact("health", frontend.status || "未报告")],
-          ["QQ / OneBot", fact("onebot", onebot?.status || "未报告")],
+          ["易辰框架", "暂未收到状态"],
+          ["北辰中枢", fact("health", hub.status || "暂未收到状态")],
+          ["管理界面", fact("health", frontend.status || "暂未收到状态")],
+          ["QQ / OneBot", fact("onebot", onebot?.status || "暂未收到状态")],
           ["QQ 已连接客户端", fact("onebot", onebot?.connected_clients ?? "未报告")],
           ["最近连接错误", fact("onebot", onebot ? onebot.last_error || "无" : "未报告")],
         ],
@@ -181,10 +181,10 @@ async function loadStatusOverview() {
       [
         "核心健康",
         [
-          ["运行核心", fact("health", hub.status || "未报告")],
-          ["星核熔炉", fact("model", roles.selected ? "已选择模型" : "未选择模型")],
-          ["序轨协议", fact("health", statusSequenceHealth(componentHealth))],
-          ["星识云图", fact("health", statusComponentHealth(componentHealth, "xingshi_graph"))],
+          ["运行核心", fact("health", hub.status || "暂未收到状态")],
+          [v3Sections.forge.label, fact("model", roles.selected ? "已选择模型" : "未选择模型")],
+          [v3Sections.sequence.label, fact("health", statusSequenceHealth(componentHealth))],
+          [v3Sections.xingshi.label, fact("health", statusComponentHealth(componentHealth, "xingshi_graph"))],
           ["自动任务", fact("health", statusComponentHealth(componentHealth, "schedule_event_source"))],
         ],
       ],
@@ -204,12 +204,12 @@ async function loadStatusOverview() {
       <div class="status bad hidden" role="alert"></div>
       <div class="v3StatusCards" aria-busy="true">${overviewCards().map(([title, rows]) => `<section class="settings-group v3StatusCard"><header class="settings-group-head"><h3>${escapeHtml(title)}</h3></header><div class="settings-group-body">${rows.map(([label, data]) => `<div class="v3Fact"><span>${escapeHtml(label)}</span><strong>${escapeHtml(data)}</strong></div>`).join("")}</div></section>`).join("")}
       <section class="settings-group v3GuidanceCard"><header class="settings-group-head"><h3>北辰中枢使用指导</h3></header><div class="settings-group-body v3GuidanceGrid">${[
-        ["基本信息面板", "查看运行状态与错误记录", "basic-errors"],
-        ["星核熔炉", "修改人格、运行参数与模型渠道", "persona-main"],
-        ["序轨协议", "查看工具能力与正式协议画布", "sequence-home"],
-        ["星识云图", "查看并维护认知与关系数据", "xingshi-overview"],
-        ["外部渠道", "配置 QQ 并查看易辰连接", "external-framework"],
-        ["自动任务模块", "查看系统任务与自由计划", "automation-system"],
+        ["基本信息", "查看运行状态与错误记录", "basic-errors"],
+        [v3Sections.forge.label, "修改人格、运行参数与模型服务", "persona-main"],
+        [v3Sections.sequence.label, "查看工具能力与正式协议画布", "sequence-home"],
+        [v3Sections.xingshi.label, "查看北辰中枢（AI）的记忆、笔记、人物关系和整理进度", "xingshi-overview"],
+        ["外部渠道", "配置 QQ 和易辰原生框架对话", "external-framework"],
+        [v3Sections.automation.label, "查看已登记的系统任务和自定义计划", "automation-system"],
       ]
         .map(
           ([title, text, view]) =>
@@ -229,7 +229,7 @@ async function loadStatusOverview() {
     const failed = active.filter((source) => source.failed).map((source) => source.label);
     if (includeDesktopMode && sources.health.value && statusWorkModeLabel(sources.health.value.desktop_work_mode) === null)
       failed.push("工作状态");
-    const message = failed.length ? `部分状态读取失败：${failed.join("、")}。未报告不代表已关闭，可稍后刷新。` : "";
+    const message = failed.length ? `未能读取部分状态：${failed.join("、")}。暂未收到状态不代表已关闭，可稍后刷新。` : "";
     if (alert.textContent !== message) alert.textContent = message;
     alert.classList.toggle("hidden", !message);
     grid.setAttribute("aria-busy", String(running !== null || active.some((source) => source.pending)));
@@ -276,7 +276,7 @@ function statusWorkModeLabel(projection) {
 
 function statusComponentHealth(components, componentName) {
   const status = components?.[componentName]?.status;
-  return typeof status === "string" && status ? status : "未报告";
+  return typeof status === "string" && status ? status : "暂未收到状态";
 }
 
 function statusSequenceHealth(components) {
@@ -290,7 +290,7 @@ function statusSequenceHealth(components) {
       return typeof status === "string" && status ? `${label} ${status}` : null;
     })
     .filter(Boolean);
-  return entries.length ? entries.join(" · ") : "未报告";
+  return entries.length ? entries.join(" · ") : "暂未收到状态";
 }
 
 function statusEventSearchText(item) {
@@ -390,7 +390,7 @@ async function loadErrorLog() {
 async function loadSettings(initialSection = "activity") {
   app.innerHTML = `<div class="hubSettingsShell"><aside class="hubSettingsNav" aria-label="模块一页面">
     <header><strong>模块一</strong><span>运行与任务生命周期</span></header>
-    <button data-section="activity">内部活动</button>
+    <button data-section="activity">任务与运行状态</button>
     <button data-section="runtime">运行设置</button>
     <button data-section="persona">人格与工作状态</button>
     </aside><section id="hubSettingsBody" class="hubSettingsBody"></section></div>`;

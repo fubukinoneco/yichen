@@ -491,7 +491,7 @@ function ForumOwnerSettingsReady({
           <Merge size={17} aria-hidden="true" />
           <span>
             <strong>合并版块</strong>
-            <small>主题移入目标版块后，来源版块停止显示。</small>
+            <small>合并后，主题会移到目标版块，原版块不再显示。</small>
           </span>
         </header>
         <label>

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const FILE_WORKER_PROTOCOL_VERSION: u32 = 15;
+pub const FILE_WORKER_PROTOCOL_VERSION: u32 = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,7 +44,7 @@ mod tests {
 
     #[test]
     fn trusted_build_requires_exact_version_architecture_profile_and_no_instrumentation() {
-        assert_eq!(FILE_WORKER_PROTOCOL_VERSION, 15);
+        assert_eq!(FILE_WORKER_PROTOCOL_VERSION, 16);
         let mut valid = FileWorkerBuildInfo::current();
         valid.worker_proof = false;
         valid.read_diagnostics = false;

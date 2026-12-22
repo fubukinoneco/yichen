@@ -55,7 +55,7 @@ export function ExtensionsSidebar({
     <section className="sidebar-surface native-extensions-sidebar" aria-labelledby={`${id}-title`}>
       <header className="sidebar-heading">
         <Puzzle size={18} aria-hidden="true" />
-        <h1 id={`${id}-title`}>北辰中枢扩展</h1>
+        <h1 id={`${id}-title`}>北辰中枢：屏幕视觉与形象</h1>
       </header>
       <div
         className="native-extensions-tabs"
@@ -110,7 +110,7 @@ export function ExtensionsSidebar({
         {!avatarVisited ? null : !avatarAvailable ? (
           <p className="native-extensions-status" role="status">当前模式未启用 AI 形象。</p>
         ) : personId === null ? (
-          <p className="sidebar-error" role="alert">当前身份不可用，无法管理 AI 形象。</p>
+          <p className="sidebar-error" role="alert">当前无法确认登录身份，暂时不能更改 AI 形象。</p>
         ) : (
           <AiAvatarQuickSettings key={personId} personId={personId} />
         )}

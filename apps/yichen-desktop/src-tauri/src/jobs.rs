@@ -40,6 +40,7 @@ pub fn handle_list(
 }
 
 pub fn handle_control(
+    app: &tauri::AppHandle,
     state: &DesktopPostgresState,
     request: CommandEnvelope<JobControlRequest>,
     person_id: Option<&str>,
@@ -60,6 +61,13 @@ pub fn handle_control(
     };
     let now = unix_time_ms()?;
     let queue = state.jobs()?;
+    if request.payload.action == JobControlAction::Cancel
+        && let Err(code) = crate::xingshi_formal::require_formal_cancel_evidence(
+            app, &queue, &request.payload.job_id, request.payload.expected_revision,
+        )
+    {
+        return failed(trace, request.command_id, code, ErrorCategory::Conflict, Retryability::AfterCondition);
+    }
     let result = match request.payload.action {
         JobControlAction::Pause => queue.request_pause(
             &request.payload.job_id,

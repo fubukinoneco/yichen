@@ -96,6 +96,35 @@ test("a cut source failure reloads the same decoder and accepted checkpoint with
   } finally { h.module.dispose(); await h.module.flush(); }
 });
 
+test("a pause issued while the accepted decoder reloads is not overwritten by rollback", async () => {
+  const h = harness();
+  const recovery = deferred<void>();
+  try {
+    await h.use(["a", "c"]);
+    h.module.seek(h.id, 23);
+    h.core.failures.add("b");
+    h.core.gates.set("a", recovery);
+    const rejection = assert.rejects(h.use(["b"]), /decode_failed/);
+    await tick();
+    assert.deepEqual(h.core.loads, ["a", "b", "a"]);
+    assert.equal(h.current().loading, true);
+    await h.module.togglePlay(h.id);
+    assert.equal(h.current().desiredPlaying, false);
+    recovery.resolve();
+    await rejection;
+    assert.equal(h.current().desiredPlaying, false);
+    assert.equal(h.current().media.status, "paused");
+    assert.deepEqual(h.current().queue.map(item => item.id), ["a", "c"]);
+    assert.equal(h.current().media.currentTime, 23);
+    assert.deepEqual(h.accepted, ["a"]);
+    assert.deepEqual(h.released, ["b"]);
+  } finally {
+    recovery.resolve();
+    h.module.dispose();
+    await h.module.flush();
+  }
+});
+
 test("decoder readiness is not commit: old lease and facts survive until the exact acceptance", async () => {
   const h = harness();
   try {

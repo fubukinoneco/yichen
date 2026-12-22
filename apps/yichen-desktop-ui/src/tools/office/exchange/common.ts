@@ -1,4 +1,5 @@
 import { XMLParser, XMLValidator } from "fast-xml-parser";
+import { suggestedExportTarget } from "../../document-io/suggested-export-name.js";
 import {
   openRandomAccessZip,
   type SystemFileByteSource,
@@ -115,12 +116,7 @@ export function uniqueLosses(losses: readonly OfficeConversionLoss[]) {
   return result;
 }
 export function copyName(title: string, extension: string) {
-  const name = Array.from(title, (character) =>
-    character.charCodeAt(0) < 32 || '\\/:*?"<>|'.includes(character)
-      ? "_"
-      : character,
-  ).join("");
-  return `${name.slice(0, 100) || "Document"}-copy.${extension}`;
+  return suggestedExportTarget(`${title || "Document"}-copy`, extension).suggested_name;
 }
 export function xmlParse(text: string): Record<string, any> {
   if (

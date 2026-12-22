@@ -125,12 +125,13 @@ struct QualifiedSharedStore {
 struct DesktopFileAuthorization {
     app: AppHandle,
     scope: AuthenticatedInterconnectScope,
+    storage_generation: crate::postgres::WorkspaceStorageGeneration,
     manager: Mutex<Weak<LocalFileManager>>,
     terminal: Arc<AtomicBool>,
 }
 impl DesktopFileAuthorization {
     fn validate_scope(&self) -> Result<(), FileError> {
-        if self.terminal.load(Ordering::Acquire) {
+        if self.terminal.load(Ordering::Acquire) || !self.storage_generation.is_current() {
             return Err(FileError::Unavailable);
         }
         check_scope(&self.app, &self.scope)

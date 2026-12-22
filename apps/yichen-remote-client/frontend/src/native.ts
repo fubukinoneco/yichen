@@ -166,6 +166,7 @@ export function errorText(error: unknown): string {
     case "transfer.invalid_request": return "传输请求或读取位置不符合要求。";
     case "client.pending_limit": return "当前待确认项较多，请先查看历史并处理已有项。";
     case "client.draft_limit": return "当前草稿较多或内容过长，请先处理已有草稿。";
+    case "client.forum_draft_occupied": return "原位置已有草稿。请先处理现在的草稿，再还原这条未发送内容。";
     case "client.feedback_save_failed": return "反馈文件未保存，请选择一个未存在的文件名。";
     default: return "操作未完成，请查看当前连接状态后重试。";
   }

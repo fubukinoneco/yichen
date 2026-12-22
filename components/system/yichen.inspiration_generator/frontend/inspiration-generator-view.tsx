@@ -13,10 +13,10 @@ import {
 } from "lucide-react";
 import {
   Fragment,
-  type ReactNode,
+  useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -27,6 +27,7 @@ import {
   type CombinationExportDestination,
 } from "./combination-export.js";
 import { InspirationGeneratorController } from "./controller.js";
+import { useDraftPersistence } from "./draft-persistence.js";
 import {
   type ComponentHostPorts,
   type InspirationGeneratorProps,
@@ -51,7 +52,6 @@ import {
   type RichDocument,
   type RoundState,
   recordValue,
-  sharedInspirationDraft,
   sortFields,
   type TemplateDefinition,
 } from "./model.js";
@@ -551,10 +551,6 @@ export function InspirationGeneratorView({
     if (snapshot.session) setSavePreferences(previous => ({ ...previous, fileName: snapshot.session!.template.name }));
   }, [snapshot.session?.generation_session_id, snapshot.session?.template.name]);
   const [errors, setErrors] = useState<string[]>([]);
-  const draftRevision = useRef(statePort?.getDraftRevision?.() ?? 0);
-  const draftWriter = useRef(Symbol("inspiration-draft-view"));
-  const observedDraft = useRef<string | null>(null);
-  const queuedDraft = useRef<Promise<void>>(Promise.resolve());
   const [launching, setLaunching] = useState(false);
   const launchingRef = useRef(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -629,63 +625,18 @@ export function InspirationGeneratorView({
     },
     [],
   );
-  useLayoutEffect(() => {
-    if (!statePort?.subscribeBusinessDraft) return;
-    const writer = draftWriter.current;
-    const unsubscribe = statePort.subscribeDraft?.((next, revision) => {
-      if (revision <= draftRevision.current) return;
-      draftRevision.current = revision;
-      observedDraft.current = inspirationContentFingerprint(sharedInspirationDraft(next));
+  const view = useMemo(() => ({
+    draft, extra_prompt: extraPrompt, rounds_input: rounds, stage,
+    template_library: templateLibrary, selected_template_id: selectedTemplateId,
+  }), [draft, extraPrompt, rounds, stage, templateLibrary, selectedTemplateId]);
+  const persistence = useDraftPersistence({ host, statePort, requireProjectionCurrent }, view, restoredView,
+    useCallback((next) => {
       setDraft(next.draft);
       setExtraPrompt(next.extra_prompt);
       setRounds(next.rounds_input);
       setTemplateLibrary(next.template_library);
       setSelectedTemplateId(next.selected_template_id);
-    });
-    return () => {
-      unsubscribe?.();
-      statePort.releaseDraftWriter?.(writer);
-    };
-  }, [statePort]);
-  useLayoutEffect(() => {
-    const next = {
-      draft,
-      extra_prompt: extraPrompt,
-      rounds_input: rounds,
-      stage,
-      template_library: templateLibrary,
-      selected_template_id: selectedTemplateId,
-    };
-    if (!statePort?.subscribeBusinessDraft) {
-      statePort?.updateViewState(next);
-      return;
-    }
-    const fingerprint = inspirationContentFingerprint(sharedInspirationDraft(next));
-    const previous = observedDraft.current ??
-      (restoredView ? inspirationContentFingerprint(sharedInspirationDraft(restoredView)) : null);
-    observedDraft.current = fingerprint;
-    if (previous === fingerprint) return;
-    const expected = draftRevision.current;
-    queuedDraft.current = queuedDraft.current.catch(() => undefined).then(async () => {
-      const proof = await requireProjectionCurrent?.();
-      const result = await statePort.updateViewState(next, expected, draftWriter.current, proof);
-      if (typeof result === "number") draftRevision.current = Math.max(draftRevision.current, result);
-    }).catch((error: unknown) => {
-      setErrors(["草稿已变化或当前不可保存，已重新读取。请核对后再操作。"]);
-      throw error;
-    });
-    void queuedDraft.current.catch(() => undefined);
-  }, [
-    draft,
-    extraPrompt,
-    rounds,
-    restoredView,
-    selectedTemplateId,
-    stage,
-    statePort,
-    templateLibrary,
-    requireProjectionCurrent,
-  ]);
+    }, []));
   const busy =
     launching ||
     controller.isBusy() ||
@@ -751,7 +702,7 @@ export function InspirationGeneratorView({
     setDraft(copy);
     setSelectedTemplateId(copy.template_id);
     setDeleteConfirmOpen(false);
-    host.notify("已建立模板副本。", "success");
+    persistence.notifyOnCommit("已建立模板副本。");
   };
   const deleteSelectedTemplate = () => {
     if (busy || selectedTemplate?.built_in) return;
@@ -766,7 +717,7 @@ export function InspirationGeneratorView({
     setSetupSection(fallback.row_axis.entries.length ? "rows" : "task");
     setDeleteConfirmOpen(false);
     setErrors([]);
-    host.notify("模板已从当前组件实例删除。", "success");
+    persistence.notifyOnCommit("模板已从当前组件实例删除。");
   };
   const saveDraftTemplate = () => {
     const validation = validateTemplate(draft);
@@ -803,7 +754,7 @@ export function InspirationGeneratorView({
     setDraft(next);
     setSelectedTemplateId(next.template_id);
     setErrors([]);
-    host.notify("模板已保存在当前组件实例中。", "success");
+    persistence.notifyOnCommit("模板已保存在当前组件实例中。");
   };
   const runGenerate = async (count: number) => {
     if (launchingRef.current || controller.isBusy()) return;
@@ -822,9 +773,9 @@ export function InspirationGeneratorView({
     setLaunching(true);
     setErrors([]);
     try {
-      const pendingDraft = queuedDraft.current;
+      const pendingDraft = persistence.pending.current;
       const generate = async () => {
-        await pendingDraft;
+        await pendingDraft.catch(() => { throw new Error("草稿尚未保存，请核对后再生成。"); });
         const committed = statePort?.subscribeBusinessDraft ? statePort.getViewState() : undefined;
         // A one-round action does not change the saved batch preference.
         if (committed && (committed.rounds_input !== rounds ||
@@ -937,6 +888,13 @@ export function InspirationGeneratorView({
         })}
       </div>
       {taskRecovery}
+      {persistence.failure ? (
+        <div className="ig-delete-confirm" role="alert">
+          <span>{persistence.failure}</span>
+          <button className="ig-small-button" type="button" onClick={persistence.retry}>重试保存</button>
+          <button className="ig-small-button danger" type="button" onClick={persistence.discard}>放弃本地修改并重新读取</button>
+        </div>
+      ) : null}
       {tabs.filter(({ id }) => id !== stage).map(({ id }) => (
         <div hidden id={panelId(id)} key={id} />
       ))}

@@ -88,6 +88,12 @@ pub(super) fn classify_bound_pair(target: &PortableRelease, previous: &PortableR
 
 fn classify_review(target: &PortableRelease, previous: &PortableRelease, review: &Review) -> MaintenanceResult<ProgramOnlyTransition> {
     require_reviewed_pair(target, previous, review)?;
+    // Historical approval proves the archived pair, not that this helper may
+    // install it. A current package must still declare this helper's catalog.
+    if target.maintenance.as_ref().and_then(|new| new.persistent_owner_catalog.as_ref())
+        != Some(PersistentOwnerCatalog::bundled()?) {
+        return Err(UNAPPROVED.into());
+    }
     previous.validate_previous_package()?;
     target.validate_update_package()?;
     Ok(ProgramOnlyTransition::ReviewedLocal021To022)
@@ -104,7 +110,6 @@ fn require_reviewed_pair(target: &PortableRelease, previous: &PortableRelease, r
             && release.has_detached_builtin_models())
         || !target.activation.as_ref().is_some_and(|activation| activation.validated_from_build_ids == [SOURCE_BUILD])
         || !validate_archived_source(previous, old)? || !same_database_contract(old, new)
-        || new.persistent_owner_catalog.as_ref() != Some(PersistentOwnerCatalog::bundled()?)
         || !review.admits(old, new) {
         return Err(UNAPPROVED.into());
     }

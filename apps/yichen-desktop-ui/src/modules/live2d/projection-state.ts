@@ -22,11 +22,13 @@ export const emptyLive2dProjection: Live2dProjectionState = {
 export type Live2dControlCursor = Readonly<{
   reply: number;
   status: number;
+  fixedMouth: number;
 }>;
 
 export const emptyLive2dControlCursor: Live2dControlCursor = {
   reply: 0,
   status: 0,
+  fixedMouth: 0,
 };
 
 export function acceptLive2dControlMessage(
@@ -36,13 +38,8 @@ export function acceptLive2dControlMessage(
   cursor: Live2dControlCursor;
   control: Live2dControl | null;
 }> {
-  const lane =
-    message.control.kind === "reply"
-      ? "reply"
-      : message.control.kind === "status"
-        ? "status"
-        : null;
-  if (lane === null) return { cursor, control: message.control };
+  const lane = message.control.kind;
+  if (lane !== "reply" && lane !== "status" && lane !== "fixedMouth") return { cursor, control: message.control };
   if (
     !Number.isSafeInteger(message.sequence) ||
     message.sequence <= cursor[lane]

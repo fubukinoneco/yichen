@@ -3,7 +3,23 @@ use yichen_contracts::{RemoteAuthenticatedSession, RemoteRegistrationSecret,
     ServerAccountAuthentication, WorkspaceInvitation};
 use yichen_interconnect::{ControlLane, PinnedServerCertificate, RemoteControlKey, RemoteControlLease, client::*};
 
-use crate::{FeedbackStage, metadata::SourceRecord, state::{ConnectionStatus, RemoteClient, Scope, SourceSelection}};
+use crate::{FeedbackStage, metadata::SourceRecord, state::{BeforeScopeChange, ConnectionStatus, RemoteClient, Scope, SourceSelection}};
+
+pub(crate) fn is_local_tls_timeout(error: &ClientError) -> bool {
+    matches!(error, ClientError::Local(code)
+        if *code == transport_error_code(yichen_interconnect::RemoteTransportErrorKind::TlsHandshakeTimedOut))
+}
+
+fn failure_status(error: &ClientError) -> ConnectionStatus {
+    if is_local_tls_timeout(error) { return ConnectionStatus::Offline; }
+    match error.code() {
+        "server.account_login_required" => ConnectionStatus::LoginRequired,
+        "remote.effect_unknown" => ConnectionStatus::EffectUnknown,
+        "remote.control_busy" | "remote.request_timeout" | "remote.request_send_failed" | "remote.response_receive_failed" | "remote.connection_failed"
+        | "remote.port_closed_or_unreachable" | "remote.connection_timed_out" | "remote.name_resolution_failed" => ConnectionStatus::Offline,
+        _ => ConnectionStatus::Rejected,
+    }
+}
 
 impl RemoteClient {
     pub fn add_source(&self, expected_epoch: &str, invitation: &str) -> Result<String, &'static str> {
@@ -20,15 +36,26 @@ impl RemoteClient {
         Ok(workspace)
     }
 
-    fn begin_connection(&self, selection: &SourceSelection, explicit_password: bool) -> Result<Scope, &'static str> {
+    fn begin_connection(&self, selection: &SourceSelection, explicit_password: bool, before: BeforeScopeChange<'_>) -> Result<Scope, &'static str> {
         let scope = self.selected_scope(selection)?;
         let workspace = &scope.workspace_id;
+        let check = |inner: &crate::state::Inner| {
+            Self::check_locked(inner, &scope)?;
+            let source = inner.sources.get(workspace).ok_or("client.source_required")?;
+            if source.record.logout_fact.as_ref().is_some_and(|fact| fact.state == crate::LogoutFactStatus::Pending)
+                && !explicit_password { return Err("remote.effect_unknown"); }
+            Ok(())
+        };
+        {
+            let inner = self.core.inner.lock().map_err(|_| "client.state_unavailable")?;
+            check(&inner)?;
+        }
+        let revision = random_hex::<16>()?;
+        before(&scope.epoch, Some(&scope));
         let mut inner = self.core.inner.lock().map_err(|_| "client.state_unavailable")?;
-        Self::check_locked(&inner, &scope)?;
+        check(&inner)?;
         let source = inner.sources.get_mut(workspace).ok_or("client.source_required")?;
-        if source.record.logout_fact.as_ref().is_some_and(|fact| fact.state == crate::LogoutFactStatus::Pending)
-            && !explicit_password { return Err("remote.effect_unknown"); }
-        source.revision = random_hex::<16>()?;
+        source.revision = revision;
         source.status = ConnectionStatus::Connecting;
         self.core.sessions.disconnect(workspace)?;
         self.core.pool.invalidate_source(workspace);
@@ -40,51 +67,60 @@ impl RemoteClient {
     }
 
     pub fn connect(&self, selection: &SourceSelection) -> Result<(), ClientError> {
+        self.connect_before(selection, &|_, _| {})
+    }
+
+    pub(crate) fn connect_before(&self, selection: &SourceSelection, before: BeforeScopeChange<'_>) -> Result<(), ClientError> {
         let _work = self.admit()?;
-        let scope = self.begin_connection(selection, false)?;
+        let scope = self.begin_connection(selection, false, before)?;
         self.complete_connection(&scope, None)
     }
 
     pub fn login(&self, selection: &SourceSelection, account_name: String, password: RemoteRegistrationSecret) -> Result<(), ClientError> {
+        self.login_before(selection, account_name, password, &|_, _| {})
+    }
+
+    pub(crate) fn login_before(&self, selection: &SourceSelection, account_name: String, password: RemoteRegistrationSecret,
+        before: BeforeScopeChange<'_>) -> Result<(), ClientError> {
         let _work = self.admit()?;
         let auth = ServerAccountAuthentication::Password { account_name, password };
         auth.validate().map_err(|_| "server.account_action_invalid")?;
-        let scope = self.begin_connection(selection, true)?;
+        let scope = self.begin_connection(selection, true, before)?;
         self.complete_connection(&scope, Some(auth))
     }
 
     fn complete_connection(&self, scope: &Scope, password: Option<ServerAccountAuthentication>) -> Result<(), ClientError> {
         let started = std::time::Instant::now();
         let result = self.authenticated_session(scope, password).map(|_| ());
-        if let Err(error) = &result { self.record_failure(scope, error.code()); }
+        if let Err(error) = &result { self.record_failure(scope, error); }
         self.core.diagnostics.record(FeedbackStage::Authenticate, result.as_ref().map(|_| ()).map_err(|error| error.code()),
             started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64);
         result
     }
 
-    pub(crate) fn record_failure(&self, scope: &Scope, code: &str) {
+    pub(crate) fn record_failure(&self, scope: &Scope, error: &ClientError) {
         if let Ok(mut inner) = self.core.inner.lock() && Self::check_locked(&inner, scope).is_ok()
             && let Some(source) = inner.sources.get_mut(&scope.workspace_id) {
-            source.status = match code {
-                "server.account_login_required" => ConnectionStatus::LoginRequired,
-                "remote.effect_unknown" => ConnectionStatus::EffectUnknown,
-                "remote.control_busy" | "remote.request_timeout" | "remote.request_send_failed" | "remote.response_receive_failed" | "remote.connection_failed"
-                | "remote.port_closed_or_unreachable" | "remote.connection_timed_out" | "remote.name_resolution_failed" => ConnectionStatus::Offline,
-                _ => ConnectionStatus::Rejected,
-            };
+            source.status = failure_status(error);
         }
     }
 
     pub fn disconnect(&self, selection: &SourceSelection) -> Result<(), &'static str> {
+        self.disconnect_before(selection, &|_, _| {})
+    }
+
+    pub(crate) fn disconnect_before(&self, selection: &SourceSelection, before: BeforeScopeChange<'_>) -> Result<(), &'static str> {
         let scope = self.selected_scope(selection)?;
         let workspace = &scope.workspace_id;
+        let revision = random_hex::<16>()?;
+        before(&scope.epoch, Some(&scope));
         let mut inner = self.core.inner.lock().map_err(|_| "client.state_unavailable")?;
         Self::check_locked(&inner, &scope)?;
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
         let interrupted = yichen_interconnect::binary_data::BinaryRangeTransportEvent::observe_now()
             .and_then(|event| Self::receiver_workspace_interruption_locked(&inner, &scope, None, event));
         let source = inner.sources.get_mut(workspace).ok_or("client.source_required")?;
-        source.revision = random_hex::<16>()?;
+        source.revision = revision;
         source.status = ConnectionStatus::Disconnected;
         self.core.sessions.disconnect(workspace)?;
         self.core.pool.invalidate_source(workspace);
@@ -102,8 +138,13 @@ impl RemoteClient {
     }
 
     pub fn forget(&self, selection: &SourceSelection) -> Result<(), &'static str> {
+        self.forget_before(selection, &|_, _| {})
+    }
+
+    pub(crate) fn forget_before(&self, selection: &SourceSelection, before: BeforeScopeChange<'_>) -> Result<(), &'static str> {
         let scope = self.selected_scope(selection)?;
         let workspace = &scope.workspace_id;
+        before(&scope.epoch, Some(&scope));
         let mut inner = self.core.inner.lock().map_err(|_| "client.state_unavailable")?;
         Self::check_locked(&inner, &scope)?;
         let material = inner.identity.clone().ok_or("client.identity_required")?;
@@ -166,4 +207,43 @@ impl RemoteClient {
         Ok((connection, pinned))
     }
 
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+    use yichen_interconnect::RemoteTransportErrorKind::{TlsHandshakeFailed, TlsHandshakeTimedOut};
+
+    #[test]
+    fn tls_timeout_eligible_for_maintenance_without_retrying_tls_or_account_rejection() {
+        use yichen_contracts::{ErrorCategory, ErrorEnvelope, ErrorSeverity, Retryability};
+        let local = |kind| ClientError::Local(transport_error_code(kind));
+        let rejected = |code: &str| ClientError::Remote(Box::new(ErrorEnvelope::new(code, ErrorCategory::Authorization,
+            format!("error.{code}"), Retryability::Never, ErrorSeverity::Error, "1".repeat(32)).unwrap()));
+        assert!(failure_status(&local(TlsHandshakeTimedOut)) == ConnectionStatus::Offline,
+            "local TLS timeout must reach the maintenance schedule");
+        assert!(failure_status(&local(TlsHandshakeFailed)) == ConnectionStatus::Rejected);
+        assert!(failure_status(&rejected("remote.authentication_rejected")) == ConnectionStatus::Rejected);
+        assert!(failure_status(&rejected(transport_error_code(TlsHandshakeTimedOut))) == ConnectionStatus::Rejected);
+        assert!(failure_status(&"server.account_login_required".into()) == ConnectionStatus::LoginRequired);
+        assert!(failure_status(&"remote.effect_unknown".into()) == ConnectionStatus::EffectUnknown);
+    }
+
+    #[test]
+    fn loopback_tcp_reached_but_tls_stalled_remains_offline() {
+        use std::{net::TcpListener, time::Duration};
+        use yichen_interconnect::{RemoteTlsClient, RemoteTransportTimeouts, generate_tls_identity};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let endpoint = format!("https://{}", listener.local_addr().unwrap());
+        let server_id = "1".repeat(32);
+        let certificate = generate_tls_identity(&server_id).unwrap();
+        let pin = PinnedServerCertificate::new(&server_id, certificate.certificate_der().to_vec(),
+            certificate.fingerprint().clone()).unwrap();
+        let transport = RemoteTlsClient::new(&pin, RemoteTransportTimeouts { read: Duration::from_millis(80),
+            ..RemoteTransportTimeouts::default() }).unwrap();
+        // TCP's accept queue is live, but this owned fixture never speaks TLS.
+        let error = transport.connect_candidates(&[endpoint]).err().expect("stalled loopback handshake");
+        assert_eq!(error.kind(), TlsHandshakeTimedOut);
+        assert!(failure_status(&ClientError::Local(transport_error_code(error.kind()))) == ConnectionStatus::Offline);
+    }
 }

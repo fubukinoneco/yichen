@@ -453,7 +453,7 @@ function IndexControl({
       });
     } catch (cause) {
       setNotice({
-        text: `切片分类更新未确认（${failureCode(cause)}）`,
+        text: `还不能确认内容片段分类是否更新（${failureCode(cause)}）`,
         error: true,
       });
     } finally {
@@ -742,8 +742,8 @@ function IndexControl({
                 scrollKey={pageKey}
                 pager={<WorkListPager {...pager} label="索引控制分页" />}
                 columns={[
-                  { id: "select", label: "勾选", width: 36, min: 32, className: "resource-database__check", heading: (
-                      <input
+                  { id: "select", label: "勾选", width: 48, min: 44, className: "resource-database__check", heading: (
+                      <label><input
                         type="checkbox"
                         aria-label="勾选本页支持的资源项"
                         checked={allVisibleSelected}
@@ -756,11 +756,11 @@ function IndexControl({
                         onChange={(event) =>
                           toggle(visibleSupported, event.currentTarget.checked)
                         }
-                      />
+                      /></label>
                   ) },
                   ...resourceTableColumns([
-                    ["资源项", 218, 104], ["格式", 68, 60], ["切片分类", 152, 104],
-                    ["整理材料", 128, 76], ["切片索引", 128, 76],
+                    ["资源项", 218, 104], ["格式", 68, 60], ["内容片段分类", 152, 120],
+                    ["整理材料", 128, 84], ["切片索引", 128, 84],
                   ]),
                   { id: "view", label: "查看", width: 88, min: 58, className: "resource-database__table-action resource-database__slice-action" },
                 ]}
@@ -784,7 +784,7 @@ function IndexControl({
                       >
                         <td className="resource-database__check">
                           {item.supported ? (
-                            <input
+                            <label><input
                               aria-label={`勾选 ${name}`}
                               type="checkbox"
                               checked={checked}
@@ -792,7 +792,7 @@ function IndexControl({
                               onChange={(event) =>
                                 toggle([item], event.currentTarget.checked)
                               }
-                            />
+                            /></label>
                           ) : null}
                         </td>
                         <th scope="row">
@@ -807,7 +807,7 @@ function IndexControl({
                         <td>
                           {item.supported ? (
                             <select
-                              aria-label={`${name} 的切片分类`}
+                              aria-label={`${name} 的内容片段分类`}
                               value={item.method ?? ""}
                               disabled={
                                 !canWrite || !canReplaceSlice(item.slice)

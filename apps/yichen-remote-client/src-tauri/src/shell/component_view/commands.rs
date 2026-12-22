@@ -38,7 +38,16 @@ pub(crate) async fn client_component_open(
         })
         .await
         .map_err(|_| "component.port_unavailable")?;
-        let port = port.map_err(super::public_error)?;
+        let port = match port {
+            Ok(port) => port,
+            Err(error) => {
+                let id = work.id().to_owned();
+                drop(work);
+                let _ = state.components.retire(&id);
+                super::close_after_drop(&app, vec![id]);
+                return Err(super::public_error(error));
+            }
+        };
         let port_id = port.id.clone();
         let assets = match super::assets(&app, &catalog, &port) {
             Ok(assets) => assets,

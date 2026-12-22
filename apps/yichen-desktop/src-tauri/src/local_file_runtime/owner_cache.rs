@@ -158,7 +158,8 @@ impl DesktopLocalFilesState {
         let captured = {
             let cache = self.cache.lock().map_err(|_| FileError::Unavailable)?;
             cache.owners.get(&owner_key(scope)).filter(|owner|
-                owner.scope.epoch == scope.epoch && owner.scope.profile == scope.profile).map(CachedOwner::captured)
+                owner.scope.epoch == scope.epoch && owner.scope.profile == scope.profile
+                    && owner.authorization.storage_generation.is_current()).map(CachedOwner::captured)
         };
         self.validate(app, scope)?;
         Ok(captured)
@@ -191,7 +192,8 @@ impl DesktopLocalFilesState {
         let result = {
             let mut cache = self.cache.lock().map_err(|_| FileError::Unavailable)?;
             let stale: Vec<_> = cache.owners.iter().filter(|(candidate, owner)| {
-                (**candidate == key && (owner.scope.epoch != scope.epoch || owner.scope.profile != scope.profile))
+                !owner.authorization.storage_generation.is_current()
+                    || (**candidate == key && (owner.scope.epoch != scope.epoch || owner.scope.profile != scope.profile))
                     || (**candidate != key && owner.scope.epoch != scope.epoch && Arc::strong_count(&owner.manager) == 1)
             }).map(|(key, _)| key.clone()).collect();
             for key in stale {
@@ -210,10 +212,15 @@ impl DesktopLocalFilesState {
                 Ok((None, token))
             }
         };
+        for owner in &removed {
+            if !owner.authorization.storage_generation.is_current() {
+                owner.manager.native_lifecycle().request_stop();
+            }
+        }
         drop(removed);
         let (captured, token) = result?;
         if let Some(captured) = captured {
-            self.validate(app, scope)?;
+            captured.validate_current_scope()?;
             return Ok(captured);
         }
         let creating = Creation { state: self, key: key.clone(), token };
@@ -223,7 +230,7 @@ impl DesktopLocalFilesState {
             if let Some(hook) = hook { hook(); }
         }
         let owner = self.create_owner(app, scope, &creating)?;
-        if let Err(error) = self.validate(app, scope) {
+        if let Err(error) = owner.authorization.validate_scope() {
             creating.retire(&owner)?;
             return Err(error);
         }
@@ -239,7 +246,7 @@ impl DesktopLocalFilesState {
         cache.creating.remove(&key);
         cache.owners.insert(key, owner);
         drop(cache);
-        self.validate(app, scope)?;
+        captured.validate_current_scope()?;
         Ok(captured)
     }
     fn create_owner(&self, app: &AppHandle, scope: &AuthenticatedInterconnectScope, creating: &Creation<'_>) -> Result<CachedOwner, FileError> {
@@ -250,10 +257,11 @@ impl DesktopLocalFilesState {
             TrustedBackend::FixtureInProcess(_) => None,
         };
         self.validate(app, scope)?;
-        let (intent, effect) = app.state::<DesktopPostgresState>().connect_local_file_owner_clients_for_scope(scope).map_err(runtime_error)?;
+        let (intent, effect, storage_generation) = app.state::<DesktopPostgresState>()
+            .connect_bound_local_file_owner_clients_for_scope(scope).map_err(runtime_error)?;
         self.validate(app, scope)?;
         let authorization = Arc::new(DesktopFileAuthorization { app: app.clone(), scope: scope.clone(),
-            manager: Mutex::new(Weak::new()), terminal: self.terminal.clone() });
+            storage_generation, manager: Mutex::new(Weak::new()), terminal: self.terminal.clone() });
         let store = Arc::new(PostgresLocalFileStore::new(intent, effect));
         let host = LocalFileHostBinding { owner_person_id: scope.native.owner_person_id.clone(),
             personal_workspace_id: scope.native.personal_workspace_id.clone(), shared_server_workspace_id: None };

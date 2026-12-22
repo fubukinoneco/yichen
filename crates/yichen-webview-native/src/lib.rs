@@ -9,6 +9,10 @@ pub mod runtime;
 pub mod browser_profile;
 #[cfg(windows)]
 pub mod computer_use;
+#[cfg(windows)]
+pub mod system_proxy;
+#[cfg(windows)]
+pub mod save_dialog;
 mod vision_capture_target;
 
 pub use vision_capture_target::{VisionCaptureTargetError, validate_vision_capture_target};

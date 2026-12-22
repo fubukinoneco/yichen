@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import type { subscribeConversationLive } from "../../platform/conversation-live-runtime.js";
 import { LocalConfirmationLayer } from "../../ui/confirmation-layer.js";
 import type { ConversationProjectionTarget } from "../conversation/projection-target.js";
@@ -80,6 +81,7 @@ import { RoomLiveSpeech, type RoomSpeechContext } from "./world-speech.js";
 export type WorldRoomPresentationPorts = Readonly<{
   session: RoomSessionComposition;
   subscribeLive?: typeof subscribeConversationLive;
+  characterGuide?: ReactNode;
 }>;
 
 export type WorldSceneCoreProps = WorldRoomCoreProps & {
@@ -1075,14 +1077,14 @@ export function WorldSceneViewCore(props: WorldSceneCoreProps) {
         {host?.commandBeichen && host.ownBeichenActorId && (
           <>
           {host.mode === "personal" && host.commandManagedBeichen && (host.managedBeichenActors?.length ?? 0) > 0 && (
-            <select aria-label="选择北辰" title="选择北辰" value={host.managedBeichenActors?.some((actor) => actor.id === managedBeichenId) ? managedBeichenId! : host.ownBeichenActorId}
+            <select aria-label="选择北辰中枢（AI）" title="选择北辰中枢（AI）" value={host.managedBeichenActors?.some((actor) => actor.id === managedBeichenId) ? managedBeichenId! : host.ownBeichenActorId}
               disabled={state.editing || beichenCommandBusy} style={{ maxWidth: 220, minWidth: 0 }}
               onChange={(event) => { setManagedBeichenId(event.currentTarget.value === host.ownBeichenActorId ? null : event.currentTarget.value); setBeichenCommandMode(false); }}>
-              <option value={host.ownBeichenActorId}>北辰（本机）</option>
+              <option value={host.ownBeichenActorId}>本机的北辰中枢（AI）</option>
               {host.managedBeichenActors?.map((actor) => <option key={actor.id} value={actor.id}>{actor.label}</option>)}
             </select>
           )}
-          <button type="button" title="让北辰去这里" aria-label="让北辰去这里"
+          <button type="button" title="让北辰中枢（AI）去这里" aria-label="让北辰中枢（AI）去这里"
             aria-pressed={beichenCommandMode}
             disabled={state.editing || beichenCommandBusy}
             onClick={() => { setMenu(null); setBeichenCommandMode((current) => !current); }}>
@@ -1191,7 +1193,7 @@ export function WorldSceneViewCore(props: WorldSceneCoreProps) {
               {host?.commandBeichen && host.ownBeichenActorId && (
                 <button type="button" disabled={beichenCommandBusy}
                   onClick={() => void commandOwnBeichen(menu!.cell, menu!.point)}>
-                  <MapPin size={14} />让北辰去这里
+                  <MapPin size={14} />让北辰中枢（AI）去这里
                 </button>
               )}
             </div>
@@ -1239,6 +1241,7 @@ export function WorldSceneViewCore(props: WorldSceneCoreProps) {
           {tab === "tools" && (
             <RoomTools
               paused={!state.visible}
+              characterGuide={props.presentationPorts.characterGuide}
               document={document}
               map={map}
               actors={actors}

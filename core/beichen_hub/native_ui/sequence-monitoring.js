@@ -3,14 +3,14 @@ const sequenceAlertLabels = {
   token_budget: "Token 超阈值", elapsed_time: "耗时超阈值", version_change: "版本变化",
   coverage_gap: "监控存在缺口", partial_observation: "部分证据",
 };
-const sequenceOutcomeLabels = { succeeded: "完成", failed: "失败", denied: "拒绝", cancelled: "取消", unknown: "未确认" };
+const sequenceOutcomeLabels = { succeeded: "完成", failed: "失败", denied: "拒绝", cancelled: "取消", unknown: "还不能确认结果" };
 const sequenceMetricLabels = { observed_requests: "请求数", actual_total_tokens: "Token", elapsed_ms: "耗时（ms）" };
 
 async function mountSequenceOverviewAlerts(root, isCurrent) {
   if (!root || !isCurrent()) return;
   root.classList.add("settings-group", "sequenceMonitor");
   root.innerHTML = `<header class="settings-group-head"><h3>运行提醒</h3>
-    <a class="secondary" href="${escapeHtml(v3Href("sequence-development"))}">能力发展</a></header>
+    <a class="secondary" href="${escapeHtml(v3Href("sequence-development"))}">使用记录与提醒</a></header>
     <div class="settings-group-body" data-monitor-alerts role="status">正在读取…</div>`;
   const alerts = root.querySelector("[data-monitor-alerts]");
   try {
@@ -22,7 +22,7 @@ async function mountSequenceOverviewAlerts(root, isCurrent) {
       ? `<div class="settings-actions">${categories.map(([kind, count]) =>
           `<span>${escapeHtml(sequenceAlertLabels[kind] || kind)} <strong>${escapeHtml(count)}</strong></span>`).join("")}</div>`
       : `<p>${value.alert_scope_partial ? "已读范围内无提醒" : "暂无提醒"}</p>`)
-      + (value.alert_scope_partial ? '<p class="muted">仅显示有界的可见资源样本</p>' : "")
+      + (value.alert_scope_partial ? '<p class="muted">这里只显示你有权查看的部分资源。</p>' : "")
       + ((value.recent_alerts || []).length ? `<ul>${value.recent_alerts.map((item) => `<li>
           <strong>${escapeHtml(item.title)}</strong>
           ${escapeHtml([...new Set([...item.alerts.map((entry) => sequenceAlertLabels[entry.type]),
@@ -46,7 +46,7 @@ function mountSequenceEditAuthorizations(panel, isCurrent) {
   const button = panel.querySelector("[data-edit-refresh]");
   const call = payload => beichenSettingsHostRequest("sequence_edit", payload);
   const active = () => isCurrent() && panel.isConnected && panel.open;
-  const kinds = { tool: "工具", mcp: "MCP", skill: "Skill", ability: "能力流程" };
+  const kinds = { tool: "工具", mcp: "MCP", skill: "技能（Skill）", ability: "能力流程" };
   let attempt = 0;
   let changing = false;
 
@@ -142,7 +142,7 @@ async function mountSequenceMonitoring(root, resourceProjection, isCurrent) {
   const id = () => [...crypto.getRandomValues(new Uint8Array(16))]
     .map((value) => value.toString(16).padStart(2, "0")).join("");
   const label = sequenceAlertLabels, outcomes = sequenceOutcomeLabels;
-  const categories = { tools: "工具组", mcp: "MCP", skills: "Skill" };
+  const categories = { tools: "工具组", mcp: "MCP", skills: "技能（Skill）" };
   const rules = {
     error_threshold: "单次调用独立错误数", request_threshold: "单次调用请求数",
     token_threshold: "单次调用 Token", duration_ms_threshold: "单次调用耗时（ms）",
@@ -151,17 +151,17 @@ async function mountSequenceMonitoring(root, resourceProjection, isCurrent) {
   };
   root.classList.add("settings-group", "sequenceMonitor");
   let harness = "beichen", view = "tools", offset = 0, expected = null, refresh = 0, editing = false, selectedPane = "records";
-  root.innerHTML = `<header class="settings-group-head"><h3>能力发展</h3>
+  root.innerHTML = `<header class="settings-group-head"><h3>使用记录与提醒</h3>
     <label class="settings-field"><span>执行环境</span><select data-monitor-harness>
-      <option value="beichen">北辰</option><option value="workbench">LLM 工作台</option>
+      <option value="beichen">北辰中枢（AI）</option><option value="workbench">对话工作台</option>
     </select></label><label class="settings-field"><span>资源</span><select data-monitor-view>
       ${Object.entries(categories).map(([kind, name]) => `<option value="${kind}">${name}</option>`).join("")}
     </select></label></header><div class="settings-group-body">
-      <div class="settings-actions" role="group" aria-label="观测视图">
+      <div class="settings-actions" role="group" aria-label="使用记录视图">
         <button type="button" data-monitor-pane="records" aria-pressed="true">记录与版本</button>
-        <button type="button" data-monitor-pane="links" aria-pressed="false">观测链路</button>
+        <button type="button" data-monitor-pane="links" aria-pressed="false">调用过程</button>
       </div><p class="muted" data-monitor-status role="status"></p><div data-monitor-body></div>
-      <details data-sequence-edit-panel><summary>工作台修改授权</summary><div class="settings-group-body">
+      <details data-sequence-edit-panel><summary>对话工作台修改授权</summary><div class="settings-group-body">
         <p class="muted" data-edit-status role="status"></p><div data-edit-body></div>
         <button type="button" data-edit-refresh>刷新授权</button>
       </div></details></div>`;
@@ -197,7 +197,7 @@ async function mountSequenceMonitoring(root, resourceProjection, isCurrent) {
         resources.some((item) => item.retained_invocations) ? "" : "本页未观测到调用";
       const table = resources.length ? `<div class="settings-table-scroll sequenceMonitorRecords"><table><thead><tr><th>资源</th><th>调用结果</th><th>已观测尝试</th><th>可归属请求</th><th>实际 Token</th><th>提醒</th></tr></thead><tbody>
         ${resources.map((item) => `<tr><td><details><summary>${escapeHtml(item.title)}</summary>
-          <p>${escapeHtml(counts(item.origins, { beichen: "北辰发起", workbench: "工作台发起", unknown: "未知来源" }) || "来源未观测")}</p>
+          <p>${escapeHtml(counts(item.origins, { beichen: "北辰中枢（AI）发起", workbench: "对话工作台发起", unknown: "未知来源" }) || "暂未收到来源信息")}</p>
           <p>无请求归属 ${escapeHtml(item.usage_coverage.not_attributed)} / ${escapeHtml(item.usage_coverage.total)}；
           已确认边界 ${escapeHtml(item.usage_coverage.complete_boundary)}；部分边界 ${escapeHtml(item.usage_coverage.partial_boundary)}；
           组合调用 ${escapeHtml(item.composite_invocations)}；审核请求 ${escapeHtml(item.review_requests)}</p>
@@ -236,11 +236,11 @@ async function mountSequenceMonitoring(root, resourceProjection, isCurrent) {
             max="${key.startsWith("relative") ? 100 : key === "minimum_samples" ? 30 : 1000000000}"
             value="${escapeHtml(value.rules[key] ?? "")}" ${["minimum_samples","error_threshold"].includes(key) ? "required" : ""}></label>`).join("")}
           <button type="submit" class="primary">保存阈值</button></form></details>
-          <details><summary>调用环境可用性</summary><div class="settings-table-scroll"><table><thead><tr><th>资源</th><th>北辰默认呈现</th><th>允许工作台借用</th></tr></thead><tbody>
+          <details><summary>调用环境可用性</summary><div class="settings-table-scroll"><table><thead><tr><th>资源</th><th>默认提供给北辰中枢（AI）</th><th>允许对话工作台借用</th></tr></thead><tbody>
             ${(value.management || []).map((item, index) => `<tr><td>${escapeHtml(item.title)}</td>${["beichen", "workbench"].map((kind) =>
-              `<td><input type="checkbox" aria-label="${escapeHtml(`${item.title} ${kind === "beichen" ? "北辰" : "工作台"}`)}"
+              `<td><input type="checkbox" aria-label="${escapeHtml(`${item.title} ${kind === "beichen" ? "北辰中枢（AI）" : "对话工作台"}`)}"
                 data-monitor-resource="${index}" data-monitor-kind="${kind}" ${item.flags[kind] ? "checked" : ""}
-                ${kind === "workbench" && item.workbench_support === "forbidden" ? 'disabled title="仅北辰"' : ""}>
+                ${kind === "workbench" && item.workbench_support === "forbidden" ? 'disabled title="仅北辰中枢（AI）可用"' : ""}>
                 ${kind === "workbench" && item.workbench_support === "unavailable" ? '<small>无借用接口</small>' : ""}</td>`).join("")}</tr>`).join("")}
           </tbody></table></div></details>` : ""}`;
       updatePane();

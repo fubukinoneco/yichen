@@ -16,9 +16,9 @@ import type { useKnowledgeProfile } from "./profile.js";
 const knowledgeStages = [
   [
     "learn",
-    "材料学习",
-    "读材料 → 临时知识库",
-    "材料学习提示词",
+    "从材料提取知识",
+    "从材料提取知识 → 临时知识库",
+    "提取知识的提示词",
     "learn_prompt",
     BookOpenText,
   ],
@@ -56,7 +56,7 @@ export function KnowledgeSettingsPage({
                 value={value.read_window_bytes}
                 min={profileLimits.readMin}
                 max={profileLimits.readMax}
-                note="仅材料学习"
+                note="仅用于从材料提取知识"
                 disabled={disabled}
                 onChange={(read_window_bytes) =>
                   change({ ...value, read_window_bytes })

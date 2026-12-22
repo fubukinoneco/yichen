@@ -9,7 +9,7 @@ use crate::{PostgresXingshiFormalStore, XingshiFormalError, XingshiFormalErrorKi
 /// maintenance only removes terminal historical copies once every direct
 /// organizer route has consumed them.
 pub const XINGSHI_HISTORY_RETENTION_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
-const MAX_HISTORICAL_FORMAL_MEMORY_INPUTS_PER_PASS: i64 = 512;
+const MAX_PER_HISTORY_LANE: i64 = 512;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +20,17 @@ pub struct XingshiHistoryMaintenanceResult {
     pub business_mutation_receipts_pruned: u64,
     pub formal_memory_revisions_deleted: u64,
     pub formal_memory_inputs_deleted: u64,
+}
+
+impl XingshiHistoryMaintenanceResult {
+    /// A full lane needs another bounded pass at the same cutoff. Committed
+    /// deletions/prune markers are the cursor; no offset can skip a survivor.
+    #[must_use]
+    pub fn may_have_more(&self) -> bool {
+        self.cognition_revision_ledgers_deleted >= MAX_PER_HISTORY_LANE as u64
+            || self.business_mutation_receipts_pruned >= MAX_PER_HISTORY_LANE as u64
+            || self.formal_memory_inputs_deleted >= MAX_PER_HISTORY_LANE as u64
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -56,21 +67,31 @@ impl PostgresXingshiFormalStore {
         }
         let cutoff = to_i64(cutoff_unix_ms)?;
         let now = to_i64(now_unix_ms)?;
-        let mut client = self.client()?;
+        let mut client = self.try_client()?;
         let mut transaction = client.transaction().map_err(storage)?;
+        transaction
+            .batch_execute("SET LOCAL lock_timeout='100ms'; SET LOCAL statement_timeout='1s'")
+            .map_err(storage)?;
         organizer_advisory_lock(&mut transaction, workspace_id)?;
 
         // Ledger records are proposal/audit history. Failed and still-active
         // runs are deliberately retained because they can still be repaired.
         let cognition_revision_ledgers_deleted = transaction
             .execute(
-                "DELETE FROM yichen_xingshi.cognition_revision_ledger AS ledger
-                 USING yichen_xingshi.formal_runs AS run
+                "WITH batch AS (
+                     SELECT ledger.revision_id
+                     FROM yichen_xingshi.cognition_revision_ledger AS ledger
+                     JOIN yichen_xingshi.formal_runs AS run ON run.run_id = ledger.origin_run_id
+                     WHERE ledger.workspace_id = $1 AND run.workspace_id = $1
+                       AND ledger.created_at_unix_ms < $2
+                       AND run.status IN ('completed', 'completed_noop', 'cancelled')
+                     ORDER BY ledger.created_at_unix_ms, ledger.revision_id
+                     LIMIT $3 FOR UPDATE OF ledger
+                 )
+                 DELETE FROM yichen_xingshi.cognition_revision_ledger AS ledger USING batch
                  WHERE ledger.workspace_id = $1
-                   AND ledger.created_at_unix_ms < $2
-                   AND run.run_id = ledger.origin_run_id
-                   AND run.status IN ('completed', 'completed_noop', 'cancelled')",
-                &[&workspace_id, &cutoff],
+                   AND ledger.revision_id = batch.revision_id",
+                &[&workspace_id, &cutoff, &MAX_PER_HISTORY_LANE],
             )
             .map_err(storage)?;
 
@@ -79,7 +100,19 @@ impl PostgresXingshiFormalStore {
         // from an unexplained missing result after its old body is pruned.
         let business_mutation_receipts_pruned = transaction
             .execute(
-                "UPDATE yichen_xingshi.business_mutation_receipts
+                "WITH batch AS (
+                     SELECT mutation_id FROM yichen_xingshi.business_mutation_receipts
+                     WHERE workspace_id = $1
+                       AND created_at_unix_ms < $2
+                       AND (
+                           (before_row_json IS NOT NULL
+                            AND before_row_json ->> 'history_payload_pruned' IS DISTINCT FROM 'true')
+                           OR request_json ->> 'history_payload_pruned' IS DISTINCT FROM 'true'
+                       )
+                     ORDER BY created_at_unix_ms, mutation_id
+                     LIMIT $4 FOR UPDATE
+                 )
+                 UPDATE yichen_xingshi.business_mutation_receipts AS receipt
                  SET before_row_json = CASE
                          WHEN action = 'delete' AND disposition = 'deleted'
                           AND dataset IN ('weekly_journals', 'monthly_journals', 'yearly_journals')
@@ -99,14 +132,9 @@ impl PostgresXingshiFormalStore {
                          'request_sha256', request_sha256,
                          'pruned_at_unix_ms', $3::bigint
                      )
-                 WHERE workspace_id = $1
-                   AND created_at_unix_ms < $2
-                   AND (
-                       (before_row_json IS NOT NULL
-                        AND before_row_json ->> 'history_payload_pruned' IS DISTINCT FROM 'true')
-                       OR request_json ->> 'history_payload_pruned' IS DISTINCT FROM 'true'
-                   )",
-                &[&workspace_id, &cutoff, &now],
+                 FROM batch
+                 WHERE receipt.workspace_id = $1 AND receipt.mutation_id = batch.mutation_id",
+                &[&workspace_id, &cutoff, &now, &MAX_PER_HISTORY_LANE],
             )
             .map_err(storage)?;
 
@@ -157,11 +185,7 @@ impl PostgresXingshiFormalStore {
                  ORDER BY input.created_at_unix_ms, input.organizer_input_seq
                  LIMIT $3
                  FOR UPDATE OF revision, input",
-                &[
-                    &workspace_id,
-                    &cutoff,
-                    &MAX_HISTORICAL_FORMAL_MEMORY_INPUTS_PER_PASS,
-                ],
+                &[&workspace_id, &cutoff, &MAX_PER_HISTORY_LANE],
             )
             .map_err(storage)?
             .into_iter()
@@ -181,17 +205,35 @@ impl PostgresXingshiFormalStore {
             })
             .collect::<Result<Vec<_>, XingshiFormalError>>()?;
 
-        let mut formal_memory_revisions_deleted = 0_u64;
-        let mut formal_memory_inputs_deleted = 0_u64;
-        for candidate in candidates {
-            let deleted_revision = transaction
+        let mut formal_memory_revisions_deleted = 0;
+        let mut formal_memory_inputs_deleted = 0;
+        if !candidates.is_empty() {
+            // Reuse the same locked identities for both deletes. Unnest in
+            // parallel (not four IN lists) so keys from different rows cannot mix.
+            let ids: Vec<_> = candidates
+                .iter()
+                .map(|c| c.canonical_memory_id.as_str())
+                .collect();
+            let revisions: Vec<_> = candidates.iter().map(|c| c.revision).collect();
+            let inputs: Vec<_> = candidates
+                .iter()
+                .map(|c| c.organizer_input_revision)
+                .collect();
+            let hashes: Vec<_> = candidates
+                .iter()
+                .map(|c| c.organizer_input_sha256.as_str())
+                .collect();
+            let expected = u64::try_from(candidates.len()).map_err(|_| integrity())?;
+            formal_memory_revisions_deleted = transaction
                 .execute(
                     "DELETE FROM yichen_xingshi.formal_memory_revisions AS revision
+                     USING unnest($2::text[], $3::bigint[], $4::bigint[], $5::text[])
+                         AS batch(id, rev, input_rev, hash)
                      WHERE revision.workspace_id = $1
-                       AND revision.canonical_memory_id = $2
-                       AND revision.revision = $3
-                       AND revision.organizer_input_revision = $4
-                       AND revision.organizer_input_sha256 = $5
+                       AND revision.canonical_memory_id = batch.id
+                       AND revision.revision = batch.rev
+                       AND revision.organizer_input_revision = batch.input_rev
+                       AND revision.organizer_input_sha256 = batch.hash
                        AND NOT EXISTS (
                            SELECT 1
                            FROM yichen_xingshi.formal_memory_records AS current_memory
@@ -199,29 +241,20 @@ impl PostgresXingshiFormalStore {
                              AND current_memory.canonical_memory_id = revision.canonical_memory_id
                              AND current_memory.revision = revision.revision
                        )",
-                    &[
-                        &workspace_id,
-                        &candidate.canonical_memory_id,
-                        &candidate.revision,
-                        &candidate.organizer_input_revision,
-                        &candidate.organizer_input_sha256,
-                    ],
+                    &[&workspace_id, &ids, &revisions, &inputs, &hashes],
                 )
                 .map_err(storage)?;
-            if deleted_revision != 1 {
+            if formal_memory_revisions_deleted != expected {
                 return Err(conflict());
             }
-            formal_memory_revisions_deleted = formal_memory_revisions_deleted
-                .checked_add(deleted_revision)
-                .ok_or_else(integrity)?;
-
-            let deleted_input = transaction
+            formal_memory_inputs_deleted = transaction
                 .execute(
                     "DELETE FROM yichen_xingshi.formal_memory_organizer_inputs AS input
+                     USING unnest($2::text[], $3::bigint[], $4::text[]) AS batch(id, input_rev, hash)
                      WHERE input.workspace_id = $1
-                       AND input.canonical_memory_id = $2
-                       AND input.input_revision = $3
-                       AND input.organizer_input_sha256 = $4
+                       AND input.canonical_memory_id = batch.id
+                       AND input.input_revision = batch.input_rev
+                       AND input.organizer_input_sha256 = batch.hash
                        AND NOT EXISTS (
                            SELECT 1
                            FROM yichen_xingshi.formal_memory_revisions AS revision
@@ -230,20 +263,12 @@ impl PostgresXingshiFormalStore {
                              AND revision.organizer_input_revision = input.input_revision
                              AND revision.organizer_input_sha256 = input.organizer_input_sha256
                        )",
-                    &[
-                        &workspace_id,
-                        &candidate.canonical_memory_id,
-                        &candidate.organizer_input_revision,
-                        &candidate.organizer_input_sha256,
-                    ],
+                    &[&workspace_id, &ids, &inputs, &hashes],
                 )
                 .map_err(storage)?;
-            if deleted_input != 1 {
+            if formal_memory_inputs_deleted != expected {
                 return Err(conflict());
             }
-            formal_memory_inputs_deleted = formal_memory_inputs_deleted
-                .checked_add(deleted_input)
-                .ok_or_else(integrity)?;
         }
 
         transaction.commit().map_err(storage)?;

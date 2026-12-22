@@ -39,10 +39,10 @@ const loadAuthenticatedDesktop = () => import("./ui/authenticated-desktop.js");
 export const authAnnouncements = [
   {
     id: `internal-v${buildInfo.uiVersion}`,
-    title: "内部正式版公告",
+    title: "笔记格式升级",
     version: `易辰 v${displayVersion}`,
     message:
-      `当前为易辰 v${displayVersion} 内部正式版。本版从全新工作区开始，不接管旧测试版数据。后续更新将逐版本说明支持来源；涉及数据结构变化时，会先说明转换、备份与验证要求。感谢您的反馈。`,
+      "升级安装会保留原工作区。首次访问旧笔记时，易辰会先备份并核验，再转换格式。旧版无法读取新格式。",
   },
 ] as const;
 const personalSystemLoadingCopy = {

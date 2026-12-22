@@ -9,7 +9,6 @@ import {
 } from "react";
 import {
   BookOpen,
-  FolderOpen,
   FileText,
   Plus,
   ChevronRight,
@@ -18,32 +17,15 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
-  Undo2,
-  Redo2,
   Save,
   Download,
-  Upload,
-  Printer,
-  MoreHorizontal,
-  Bold,
-  Italic,
-  Underline,
-  Strikethrough,
-  AlignLeft,
-  AlignCenter,
-  AlignRight,
-  List,
-  ListOrdered,
   Table2,
   ImagePlus,
   Link2,
   Search,
   X,
   Check,
-  CheckCheck,
-  FilePlus2,
   LayoutTemplate,
-  MessageSquareText,
   Shapes,
   Braces,
   Settings2,
@@ -51,21 +33,16 @@ import {
   Copy,
   Trash2,
   UnfoldVertical,
-  ArrowDownToLine,
   AlertCircle,
   Eye,
   TextCursorInput,
-  CornerDownRight,
-  Paintbrush,
   ChevronDown,
   Square,
-  Palette,
   Minus,
   ZoomIn,
   ZoomOut,
   Maximize2,
   Columns3,
-  RotateCcw,
   ClipboardCheck,
 } from "lucide-react";
 import { corrections, openQuestions, requirements } from "./review-data.js";
@@ -81,7 +58,6 @@ import {
   uid,
   type NotebookDocument,
   type ElementData,
-  type PageTemplate,
   type FlowData,
   type PageSpec,
   type EditorStatus,
@@ -104,26 +80,21 @@ import type {
 import { NativeExportPanel } from "./native-export-dialog.js";
 import {
   newLeaf,
-  encodeNative,
   getFullSnapshot,
   validateDocument,
 } from "../../tools/document-core/document-model.js";
 import { useNotebook } from "./use-notebook.js";
 import {
-  diagramImage,
   duplicateObject,
   elementText,
   leafOf,
-  leafIdFromUrl,
   makeLeafAnchor,
   makeSemantic,
   makeSymbol,
-  mechanicalOutput,
   semanticOf,
   symbolOf,
   walkElements,
   hasLeafReferences,
-  type DiagramLayout,
   type SemanticObject,
 } from "../../tools/document-core/objects.js";
 import {
@@ -135,7 +106,6 @@ import { NotesSidebar } from "./notes-sidebar.js";
 import {
   anchorState,
   withoutAnnotationAnchors,
-  isHiddenDocumentElement,
 } from "../../tools/document-core/annotation-anchors.js";
 import {
   blankPageUnit,
@@ -184,6 +154,7 @@ import {
   mechanicalRule,
 } from "../../tools/document-core/semantic-construction.js";
 import { requireStandardTextEditorTool } from "../../tools/standard-tools/text-editor.js";
+import { suggestedExportTarget } from "../../tools/document-io/suggested-export-name.js";
 import {
   createDocumentEditorInteractionState,
   type DocumentEditorInteractionState,
@@ -207,8 +178,6 @@ import { NotebookImportDialog } from "./notebook-import-dialog.js";
 import { useNotebookFileImport } from "./use-notebook-import.js";
 import "./file-workspace.css";
 
-const safeName = (name: string) =>
-  name.replace(/[\\/:*?"<>|]/g, "_").slice(0, 100) || "未命名文档";
 const flowOf = (doc: NotebookDocument, id: string) =>
   id === "main"
     ? doc.content
@@ -2994,6 +2963,7 @@ function NotebookWorkspace({
                     <button
                       type="button"
                       onClick={() => switchFlow("main")}
+                      aria-current={flowId === "main" ? "page" : undefined}
                       className={flowId === "main" ? "active" : ""}
                     >
                       {activeDoc.kind === "canvas" ? "主画布" : "主文档"}
@@ -3001,7 +2971,7 @@ function NotebookWorkspace({
                     {activeLeaf && (
                       <>
                         <ChevronRight size={14} />
-                        <span className="leaf-label">{activeLeaf.title}</span>
+                        <span className="leaf-label" title={activeLeaf.title}>{activeLeaf.title}</span>
                         <span className="quiet-tag">活页本</span>
                       </>
                     )}
@@ -3242,6 +3212,7 @@ function NotebookWorkspace({
                   <button
                     type="button"
                     title="自动适合整页"
+                    aria-label={`自动适合整页，当前缩放 ${Math.round(zoom * 100)}%`}
                     onClick={() => setFit("page")}
                   >
                     {`${Math.round(zoom * 100)}%`}
@@ -4062,7 +4033,7 @@ function NotebookWorkspace({
                           : "application/json",
                     },
                   ),
-                  `${safeName(activeDoc.title)}-${snapshotTab}.${snapshotTab === "text" ? "txt" : "json"}`,
+                  suggestedExportTarget(`${activeDoc.title}-${snapshotTab}`, snapshotTab === "text" ? "txt" : "json").suggested_name,
                 )
               }
             >

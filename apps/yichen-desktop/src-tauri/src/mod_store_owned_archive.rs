@@ -402,10 +402,10 @@ fn deliver(app: &AppHandle, scope: &AuthenticatedInterconnectScope, store: &Post
     let pending = store.pending_install_record(&input.pending_id).map_err(store_error)?;
     if pending.status != ModPendingInstallStatus::AwaitingUserConfirmation { return Err(INVALID); }
     let label = if review.binding.package_kind == ModPackageKind::ConversationPlugin { "对话插件（初始停用）" }
-        else { "北辰序轨（不授予新的执行权限）" };
-    let confirmed = app.dialog().message(format!("{}\n{} · {}\nZIP：{}\n内容：{}\n审阅：{}\n\n确认按以上原始审阅登记这个本机副本？",
+        else { "北辰中枢（AI）工具包（序轨协议），不授予新的执行权限" };
+    let confirmed = app.dialog().message(format!("{}\n{} · {}\nZIP：{}\n内容：{}\n审阅：{}\n\n确认按以上审阅结果在本机登记这个副本？",
         label, review.binding.package_id, review.binding.version, review.binding.zip_sha256, review.binding.owner_content_sha256,
-        review.material.review_id)).title("批准仓库本机交付").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::YesNo).blocking_show();
+        review.material.review_id)).title("确认将扩展登记到本机").kind(MessageDialogKind::Warning).buttons(MessageDialogButtons::YesNo).blocking_show();
     if !confirmed { return Ok(ArchiveDeliveryView { state: "cancelled", reviews: Vec::new(), receipt: None }); }
     app.state::<DesktopIdentityState>().check_interconnect_scope(scope)?;
     let captured = capture(app, scope, store, &pending)?;

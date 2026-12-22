@@ -47,6 +47,65 @@ fn public_parent(root: &NativeDirectory, inherit: bool) -> NativeDirectory {
 }
 
 #[test]
+fn ordinary_child_derivation_tracks_auto_inheritance_without_relaxing_the_readback() {
+    let token = current_user().unwrap();
+    for (mode, expected) in [("P", 0), ("PAI", SE_DACL_AUTO_INHERITED)] {
+        let parent = descriptor(&format!("D:{mode}(A;OICI;FA;;;SY)"));
+        for directory in [false, true] {
+            let child = ordinary_child_security(parent.0, &token, directory).unwrap();
+            assert_eq!(inheritance_control(child.0).unwrap(), expected);
+            if directory {
+                let nested = ordinary_child_security(child.0, &token, true).unwrap();
+                assert_eq!(inheritance_control(nested.0).unwrap(), expected);
+            }
+        }
+    }
+
+    let plain = descriptor("O:SYG:SYD:(A;;FA;;;SY)");
+    let auto = descriptor("O:SYG:SYD:AI(A;;FA;;;SY)");
+    assert_eq!(dacl_evidence(plain.0).unwrap().1, dacl_evidence(auto.0).unwrap().1);
+    assert!(!same_child_security(plain.0, auto.0).unwrap());
+    let request = descriptor("D:PAR(A;OICI;FA;;;SY)");
+    assert!(matches!(ordinary_child_security(request.0, &token, false), Err(NativeError::Unavailable)));
+}
+
+#[test]
+fn ordinary_child_derivation_matches_ntfs_create_under_protected_roots() {
+    let (_, root, _) = fixture();
+    let user = current_user().unwrap();
+    let mut text = null_mut();
+    // SAFETY: valid retained token and LocalFree-owned SID text.
+    assert_ne!(unsafe { ConvertSidToStringSidW(user.sid(), &mut text) }, 0);
+    let allocation = LocalAllocation(text.cast());
+    let sid = allocated_string(allocation.0.cast()).unwrap();
+    for (name, extra, automatic) in [("private", "", false), ("setup", "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", false),
+        ("automatic", "", true)] {
+        let sd = descriptor(&format!("O:{sid}D:P{extra}(A;OICI;FA;;;{sid})"));
+        let file = nt_open_with_access(Some(root.handle().unwrap()), &format!("parent-{name}").encode_utf16().collect::<Vec<_>>(),
+            FILE_CREATE, true, READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | FILE_TRAVERSE
+                | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, sd.0).unwrap();
+        if automatic {
+            let dacl = dacl_evidence(sd.0).unwrap().0;
+            // SAFETY: only this freshly created empty fixture, before any child exists.
+            assert_eq!(unsafe { SetSecurityInfo(file.as_raw_handle(), SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, null_mut(), null_mut(), dacl, null()) }, NO_ERROR);
+        }
+        let mut parent = NativeDirectory::from_file(file, Some(root.clone())).unwrap();
+        let input = read_security(parent.strict_file().unwrap(), DACL_SECURITY_INFORMATION).unwrap();
+        assert_eq!(inheritance_control(input.0).unwrap(), SE_DACL_PROTECTED
+            | if automatic { SE_DACL_AUTO_INHERITED } else { 0 });
+        for _ in 0..2 {
+            let file = parent.create_file("control.json").unwrap();
+            let folder = parent.create_directory("program").unwrap();
+            assert!(parent.matches_new_file_security(&file).unwrap(), "{name}: file");
+            assert!(parent.matches_new_directory_security(&folder).unwrap(), "{name}: directory");
+            assert!(folder.same_new_directory_security(&parent, true).unwrap(), "{name}: nested");
+            parent = folder;
+        }
+    }
+}
+
+#[test]
 fn server_creator_owner_and_group_come_from_server_stage_not_local_token() {
     let owner = "S-1-5-21-111-222-333-500";
     let group = "S-1-5-21-111-222-333-513";

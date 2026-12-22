@@ -12,6 +12,7 @@ use yichen_contracts::{
 };
 
 pub mod local_save;
+pub mod staged_publication;
 pub mod resource_save;
 pub mod media_range;
 pub mod source_session;
@@ -190,6 +191,41 @@ struct RegistryState {
 #[derive(Default)]
 pub struct ControlledFileRegistry {
     state: Mutex<RegistryState>,
+}
+
+/// A native Save As selection used within one synchronous operation. Windows
+/// retains the dialog qualification outside the shared registry.
+pub struct ScopedUserSaveTarget<'a> {
+    registry: &'a ControlledFileRegistry,
+    reference: FileReference,
+    #[cfg(windows)]
+    selection: local_save::LocalSaveTarget,
+}
+
+impl ScopedUserSaveTarget<'_> {
+    pub fn reference(&self) -> &FileReference {
+        &self.reference
+    }
+
+    pub fn registry(&self) -> &ControlledFileRegistry {
+        self.registry
+    }
+
+    #[cfg(windows)]
+    pub fn create_target(&self) -> Option<&staged_publication::NewFileTarget> {
+        self.selection.new_target()
+    }
+
+    #[cfg(windows)]
+    pub fn selected_target(&self) -> &local_save::LocalSaveTarget {
+        &self.selection
+    }
+}
+
+impl Drop for ScopedUserSaveTarget<'_> {
+    fn drop(&mut self) {
+        let _ = self.registry.revoke_reference(&self.reference.reference_id);
+    }
 }
 
 impl ControlledFileRegistry {
@@ -376,6 +412,64 @@ impl ControlledFileRegistry {
         now_unix_ms: u64,
         expires_at_unix_ms: u64,
     ) -> Result<FileReference, FileError> {
+        self.register_user_save_target_with(scope, target_path, now_unix_ms, expires_at_unix_ms,
+            |_| Ok(()))
+    }
+
+    pub fn register_scoped_user_save_target(
+        &self,
+        scope: FileAccessScope,
+        target_path: &Path,
+        now_unix_ms: u64,
+        expires_at_unix_ms: u64,
+    ) -> Result<ScopedUserSaveTarget<'_>, FileError> {
+        #[cfg(windows)]
+        {
+            let selection = local_save::LocalSaveTarget::create_only(target_path.to_owned())
+                .map_err(|_| FileError::new(FileErrorKind::InvalidRoot))?;
+            self.register_qualified_user_save_target(scope, selection, now_unix_ms, expires_at_unix_ms)
+        }
+        #[cfg(not(windows))]
+        {
+            let reference = self.register_user_save_target_with(
+                scope, target_path, now_unix_ms, expires_at_unix_ms, |_| Ok(()),
+            )?;
+            Ok(ScopedUserSaveTarget { registry: self, reference })
+        }
+    }
+
+    /// Carries the original trusted host's dialog selection, including any
+    /// bound create parent or explicit existing entity, through publication.
+    #[cfg(windows)]
+    pub fn register_qualified_user_save_target(
+        &self,
+        scope: FileAccessScope,
+        selection: local_save::LocalSaveTarget,
+        now_unix_ms: u64,
+        expires_at_unix_ms: u64,
+    ) -> Result<ScopedUserSaveTarget<'_>, FileError> {
+        if !selection.can_register() {
+            return Err(FileError::new(FileErrorKind::AccessDenied));
+        }
+        let reference = self.register_user_save_target_with(
+            scope, selection.path(), now_unix_ms, expires_at_unix_ms, |prospective| {
+                if prospective != selection.new_target().is_some() {
+                    return Err(FileError::new(FileErrorKind::AccessDenied));
+                }
+                Ok(())
+            },
+        )?;
+        Ok(ScopedUserSaveTarget { registry: self, reference, selection })
+    }
+
+    fn register_user_save_target_with(
+        &self,
+        scope: FileAccessScope,
+        target_path: &Path,
+        now_unix_ms: u64,
+        expires_at_unix_ms: u64,
+        qualify_mode: impl FnOnce(bool) -> Result<(), FileError>,
+    ) -> Result<FileReference, FileError> {
         if !target_path.is_absolute() || contains_parent_component(target_path) {
             return Err(FileError::new(FileErrorKind::InvalidRoot));
         }
@@ -396,6 +490,7 @@ impl ControlledFileRegistry {
         validate_relative_path(&relative_path, false)?;
         let resolved = parent.join(&relative_path);
         let prospective = !resolved.exists();
+        qualify_mode(prospective)?;
         if !prospective {
             let canonical = resolved
                 .canonicalize()

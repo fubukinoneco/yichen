@@ -34,7 +34,7 @@ function policy(row: DependencyArtifact): string {
   if (row.id === "ocr-runtime" || row.startup_required || row.required_for_core) return "启动必需 · 随包";
   if (row.kind === "driver_guidance") return "系统驱动 · 独立维护";
   if (row.packaging_preference === "must_bundle") return row.kind === "model_weights" ? "内置模型" : "随包环境";
-  if (row.packaging_preference === "optional_external") return "可选 · 独立补全";
+  if (row.packaging_preference === "optional_external") return "可选 · 单独安装";
   return "当前发行文件";
 }
 function failure(error: unknown): { message: string; code: string | null } {
@@ -43,18 +43,18 @@ function failure(error: unknown): { message: string; code: string | null } {
   const code = settingsDiagnosticCode(candidate.split(":", 1)[0]);
   const raw = code ?? (candidate === "identity.authentication_required" ? candidate : "");
   const message = /not_configured|lock_missing|plan_missing|control_not_sealed|not_admitted/.test(raw)
-    ? "当前发行尚未提供可用的依赖下载方案。现有环境不变。"
-    : /unsealed_installation/.test(raw) ? "当前是开发运行目录，不能补全发行依赖。"
+    ? "当前版本尚未提供可用的运行环境下载方案。现有环境不变。"
+    : /unsealed_installation/.test(raw) ? "当前是开发运行目录，不能安装发行版的运行环境。"
     : /manifest_|catalog_|source_binding_invalid|package_|control_integrity_failed|program_file_changed/.test(raw)
       ? "无法核验当前发行文件。请使用对应版本的完整安装包修复。"
     : /state_create_failed|directory_failed|record_invalid|cache_invalid|path_unavailable/.test(raw)
-      ? "无法读取或保存依赖记录，请检查安装位置是否可读写。"
-    : /program_(update|exit)_in_progress/.test(raw) ? "易辰正在退出或升级，无法开始补全。"
-    : /busy|in_progress|locked/.test(raw) ? "已有依赖任务正在处理，请稍后手动检查。"
+      ? "无法读取或保存运行环境记录，请检查安装位置是否可读写。"
+    : /program_(update|exit)_in_progress/.test(raw) ? "易辰正在退出或升级，无法开始安装运行环境。"
+    : /busy|in_progress|locked/.test(raw) ? "已有运行环境任务正在处理，请稍后手动检查。"
     : /authentication|local_surface|owner/.test(raw) ? "请在本机工作区登录后操作。"
-    : raw === INSTALL_SHUTDOWN_UNCONFIRMED ? "无法确认依赖补全的子进程已结束。已保留原环境及本次现场，请勿重试或清理。"
-    : raw === "maintenance.dependencies.install_timeout_old_environment_preserved" ? "依赖补全超时，已确认子进程结束。原环境保留，可以重试。"
-    : /launch_failed/.test(raw) ? "未能启动依赖补全，请重试。"
+    : raw === INSTALL_SHUTDOWN_UNCONFIRMED ? "还不能确认安装进程已经结束。已保留原环境和本次安装留下的文件，请勿重试或清理。"
+    : raw === "maintenance.dependencies.install_timeout_old_environment_preserved" ? "安装运行环境超时，已确认安装进程结束。原环境保留，可以重试。"
+    : /launch_failed/.test(raw) ? "未能开始安装运行环境，请重试。"
     : "本次操作未完成。";
   return { message, code };
 }
@@ -73,7 +73,7 @@ function DependencyTerminal({ job }: Readonly<{ job: DependencyJob }>) {
     <div className="deps-terminal-head"><Terminal size={15} aria-hidden="true" /><span>运行日志</span>
       {job.exit_code !== null ? <small>退出代码 {job.exit_code}</small> : null}
     </div>
-    <pre ref={output} tabIndex={0} aria-label="依赖补全日志" onScroll={event => {
+    <pre ref={output} tabIndex={0} aria-label="运行环境安装日志" onScroll={event => {
       const { scrollTop, clientHeight, scrollHeight } = event.currentTarget;
       follow.current = scrollHeight - scrollTop - clientHeight < 24;
     }}>{job.output || "尚无输出。"}</pre>
@@ -210,13 +210,13 @@ function OwnerDependencySettings({ personId }: Readonly<{ personId: string | nul
   return <div className="dependencies-settings" aria-busy={busy !== null}>
     <SettingsGroup title="检查记录" actions={
       <button className="settings-button" type="button" disabled={busy !== null || running || !personId} onClick={() => void run("check")}>
-        <RefreshCw size={16} aria-hidden="true" />{checkedAt ? "重新检查" : "检查依赖"}
+        <RefreshCw size={16} aria-hidden="true" />{checkedAt ? "重新检查" : "检查运行环境"}
       </button>
     }>
     {unsealed ? <p className="settings-status">当前是开发运行目录，只检查关键文件是否存在，不验证发行包或推理环境。</p> : null}
     {checkedAt ? <p className="settings-status">最近检查：{new Date(checkedAt).toLocaleString()}</p> : null}
     {busy ? <p role="status" className="deps-progress"><LoaderCircle size={16} />
-      {busy === "cache" ? "正在读取检查记录" : busy === "check" ? "正在检查，已有结果保留显示" : "正在启动依赖补全"}</p> : null}
+      {busy === "cache" ? "正在读取检查记录" : busy === "check" ? "正在检查，已有结果保留显示" : "正在准备安装运行环境"}</p> : null}
     {last && cache?.stale ? <p role="status" className="deps-warning">此记录属于之前的程序版本，请手动重新检查。</p> : null}
     {cache?.last_error ? <div role="alert" className="deps-warning">
       <p>{last ? "最近一次检查未完成，下方保留上次成功记录。" : "最近一次检查未完成，尚无可用检查记录。"}</p>
@@ -226,8 +226,8 @@ function OwnerDependencySettings({ personId }: Readonly<{ personId: string | nul
       {last && !cache?.last_error ? <p>下方保留上次成功记录。</p> : null}
     </div> : null}
     {last ? <div className="settings-table-scroll deps-list" tabIndex={0}>
-      <table role="table" aria-label="依赖检查记录">
-        <thead><tr><th scope="col">依赖</th><th scope="col">版本</th><th scope="col">检查结果</th></tr></thead>
+      <table role="table" aria-label="运行环境检查记录">
+        <thead><tr><th scope="col">检查项</th><th scope="col">版本</th><th scope="col">检查结果</th></tr></thead>
         <tbody>{last.report.artifacts.map(row => <tr key={row.id}>
           <th scope="row">{names[row.id] ?? row.id}<small>{policy(row)}</small></th>
           <td>{row.declared_version ?? "未声明"}{row.observed_version && row.observed_version !== row.declared_version ? <small>检测到 {row.observed_version}</small> : null}</td>
@@ -237,21 +237,21 @@ function OwnerDependencySettings({ personId }: Readonly<{ personId: string | nul
       </table>
     </div> : unsealed?.last_check ? <div className="settings-table-scroll deps-list" tabIndex={0}>
       <table aria-label="开发文件检查记录">
-        <thead><tr><th scope="col">依赖</th><th scope="col">文件状态</th></tr></thead>
+        <thead><tr><th scope="col">检查项</th><th scope="col">文件状态</th></tr></thead>
         <tbody>{unsealed.last_check.artifacts.map(row => <tr key={row.id}>
           <th scope="row">{names[row.id] ?? row.id}</th>
           <td>{row.state === "present_unverified" ? "文件存在，未核验" : row.state === "missing" ? "未找到关键文件" : "状态未确认"}</td>
         </tr>)}</tbody>
       </table>
-    </div> : !busy && !error && !cache?.last_error ? <p className="settings-empty">尚未检查依赖。</p> : null}
+    </div> : !busy && !error && !cache?.last_error ? <p className="settings-empty">尚未检查运行环境。</p> : null}
     </SettingsGroup>
     {last && last.managed.length > 0 ? <SettingsGroup title="独立环境">
       <div className="settings-table-scroll deps-list" tabIndex={0}><table aria-label="独立环境记录">
         <thead><tr><th scope="col">环境</th><th scope="col">准备状态</th><th scope="col">待确认项</th></tr></thead>
         <tbody>{last.managed.map(environment => <tr key={environment.family}>
         <th scope="row">{environment.family === "shared-gpu" ? "SoVITS CPU / GPU 共用环境" : "旧版 SoVITS CPU 兼容环境"}</th>
-        <td>{({ restart_required: "已准备，重启后启用", prepared_not_inference_verified: "环境已准备，推理未验证",
-          not_configured: "下载方案尚未就绪", not_installed: "尚未补全", incompatible: "与当前程序不兼容",
+        <td>{({ restart_required: "已准备，重启后启用", prepared_not_inference_verified: "环境已准备好，语音合成还没测试",
+          not_configured: "下载方案尚未就绪", not_installed: "尚未安装", incompatible: "与当前程序不兼容",
           repair_required: "无法验证环境记录" } as Record<string, string>)[environment.state] ?? "状态未确认"}</td>
         <td>{environment.blockers.map(code => settingsDiagnosticCode(code)
           ? <SettingsDiagnostic key={code} code={code} /> : <small key={code}>{blockers[code] ?? "当前环境仍有待确认项"}</small>)}</td>
@@ -259,23 +259,23 @@ function OwnerDependencySettings({ personId }: Readonly<{ personId: string | nul
       </table></div>
     </SettingsGroup> : null}
     {cache && personId ? <OptionalHiyori person={personId} disabled={busy !== null || running || retryBlocked} /> : null}
-    <SettingsGroup title="补全依赖">
-      {unsealed ? <p className="settings-status">仅完整发行包支持补全 SoVITS CPU / GPU 共用环境。</p> : <>
+    <SettingsGroup title="安装缺少的运行环境">
+      {unsealed ? <p className="settings-status">只有完整安装版能安装 SoVITS 的运行环境。CPU 和 GPU 使用同一套环境。</p> : <>
         <p>SoVITS CPU / GPU 共用环境</p>
         <p className="settings-status">环境包含 PyTorch CUDA 12.8 和 cuDNN 9.10.2（仅用 CPU 也会准备），不修改系统 Python 或显卡驱动。</p>
-        <p className="settings-status deps-terms">点击补全前，请阅读并确认你有权且同意适用的第三方条款：
+        <p className="settings-status deps-terms">安装前，请阅读并确认你有权且同意适用的第三方条款：
           <a href="https://github.com/pytorch/pytorch/blob/v2.10.0/LICENSE" target="_blank" rel="noreferrer">PyTorch</a>
           <a href="https://docs.nvidia.com/cuda/archive/12.8.0/eula/index.html" target="_blank" rel="noreferrer">CUDA</a>
           <a href="https://docs.nvidia.com/deeplearning/cudnn/backend/v9.10.2/reference/eula.html" target="_blank" rel="noreferrer">cuDNN</a>
         </p>
         <button className="settings-button" type="button" disabled={busy !== null || running || retryBlocked || !personId} onClick={() => void run("start")}>
-          <Download size={16} aria-hidden="true" />{job?.phase === "failed" && !retryBlocked ? "重试补全" : "补全依赖"}
+          <Download size={16} aria-hidden="true" />{job?.phase === "failed" && !retryBlocked ? "重试安装" : "安装运行环境"}
         </button>
-        {running ? <p role="status" className="deps-notice">正在后台补全依赖，离开设置页不会中断任务。</p> : null}
-        {job?.phase === "succeeded" ? <p role="status" className="deps-notice">环境准备完成，尚未验证语音合成。如有新环境待启用，重启易辰后生效。</p> : null}
+        {running ? <p role="status" className="deps-notice">正在后台安装运行环境，离开设置页不会中断任务。</p> : null}
+        {job?.phase === "succeeded" ? <p role="status" className="deps-notice">运行环境已准备好，语音合成还没测试。如需启用新环境，请重启易辰。</p> : null}
         {job?.phase === "failed" ? <div role="alert" className="deps-warning">
           {job.code === "maintenance.dependencies.install_failed"
-            ? <p>依赖补全未完成。现有环境保留，可以根据日志处理后重试。</p>
+            ? <p>运行环境未安装完成。现有环境保留，可以根据日志处理后重试。</p>
             : <DependencyProblem problem={failure(job.code)} />}
         </div> : null}
         {jobError ? <div role="alert" className="deps-warning"><DependencyProblem problem={jobError} /></div> : null}

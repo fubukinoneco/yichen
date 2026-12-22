@@ -59,7 +59,7 @@ export function IdentityCredentialExport({ authenticated }: Readonly<{ authentic
         {pending ? "正在导出" : "导出身份凭证"}
       </button>
     </div>
-    {saved ? <p className="settings-status" data-tone="success" role="status">已保存身份凭证副本。</p> : null}
+    {saved ? <p className="settings-status" data-tone="success" role="status">已导出身份凭证。请妥善保管这份文件。</p> : null}
     {error === null ? null : <p className="settings-status" data-tone="error" role="alert">{error}</p>}
   </>;
 }

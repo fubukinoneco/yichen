@@ -142,9 +142,20 @@ class DesktopWorkbenchPort:
         return value
 
     def require_database_slice_submit(self):
-        self._channel.call("database_slice_require", {})
+        preflight = self._channel.call("database_slice_require", {})
+        interrupted = preflight.get("interrupted_originals", {})
+        current = preflight.get("runtime_instance_ref")
+        if not isinstance(interrupted, dict) or not isinstance(current, str) or not current:
+            return
+        # Retire only callbacks tied to a native interruption proof. The original
+        # receipt still records an unknown effect, not a successful ACK or return.
+        with self._lock:
+            for external, runtime in interrupted.items():
+                original = self._worksheets.get(external)
+                if original is not None and original[0] == runtime and runtime != current:
+                    del self._worksheets[external]
 
-    def database_slice_task(self, task, *, external_task_ref, worksheet=None):
+    def database_slice_task(self, task, *, external_task_ref, worksheet=None, runtime_instance_ref=None):
         allowed = {feature.replace("terminal_report", "terminal-report") for feature in FEATURES}
         external = external_task_ref
         if (task.get("operation") not in allowed or not isinstance(external, str)
@@ -152,9 +163,11 @@ class DesktopWorkbenchPort:
             raise DatabaseIndexError("resource_manager.database_slice_request_invalid")
         wrapper = {"external_task_ref": external, "task": task}
         if worksheet is not None:
-            if (task["operation"] != "llm.task.submit" or task.get("caller_idempotency_key") != external
+            if (not isinstance(runtime_instance_ref, str) or not runtime_instance_ref
+                    or task["operation"] != "llm.task.submit" or task.get("caller_idempotency_key") != external
                     or task.get("external_task_ref") != external):
                 raise DatabaseIndexError("resource_manager.database_slice_request_invalid")
+            wrapper["runtime_instance_ref"] = runtime_instance_ref
             try:
                 wrapper["material_ref"] = worksheet.material.relative_to(self._root).as_posix()
             except ValueError as error:
@@ -162,13 +175,13 @@ class DesktopWorkbenchPort:
             with self._lock:
                 if external in self._worksheets:
                     raise DatabaseIndexError("resource_manager.database_slice_request_invalid")
-                self._worksheets[external] = worksheet
-        elif task["operation"] == "llm.task.submit":
+                self._worksheets[external] = (runtime_instance_ref, worksheet)
+        elif task["operation"] == "llm.task.submit" or runtime_instance_ref is not None:
             raise DatabaseIndexError("resource_manager.database_slice_request_invalid")
         try:
             reply = self._channel.call("database_slice_task", wrapper)
         except DatabaseIndexError as error:
-            if worksheet is not None and refused_submission(error.code):
+            if worksheet is not None and refused_submission(error.code) and not error.outcome_unknown:
                 with self._lock:
                     self._worksheets.pop(external, None)
             raise
@@ -232,9 +245,10 @@ class DesktopWorkbenchPort:
         if not is_ocr and not EXTERNAL.fullmatch(external):
             raise DatabaseIndexError(_INVALID)
         with self._lock:
-            worksheet = self._worksheets.get(external)
-        if worksheet is None:
+            original = self._worksheets.get(external)
+        if original is None:
             raise DatabaseIndexError("resource_manager.database_slice_draft_unavailable")
+        _, worksheet = original
         check = self._validate[is_ocr].get(handler)
         if not isinstance(arguments, dict) or check is None or not check.is_valid(arguments):
             if is_ocr:

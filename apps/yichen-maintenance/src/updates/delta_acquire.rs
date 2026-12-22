@@ -115,6 +115,7 @@ impl<R: Read, F: FnMut(&str, u64, u64) -> MaintenanceResult<R>> Range<'_, R, F> 
                     Ok(0) => INTEGRITY_FAILED.into(),
                     Ok(count) if count <= buf.len() => { self.start += count as u64; return Ok(count); }
                     Ok(_) => return Err(INTEGRITY_FAILED.into()),
+                    Err(error) if download::body_timed_out(&error) => download::RESPONSE_TIMEOUT.into(),
                     Err(error) if is_body_interruption(&error) => READ_FAILED.into(),
                     Err(_) => return Err(READ_FAILED.into()),
                 }
@@ -140,6 +141,7 @@ impl<R: Read, F: FnMut(&str, u64, u64) -> MaintenanceResult<R>> Range<'_, R, F> 
         match self.response.take().ok_or(INTEGRITY_FAILED)?.read(&mut extra) {
             Ok(0) => Ok(()),
             Ok(_) => Err(INTEGRITY_FAILED.into()),
+            Err(error) if download::body_timed_out(&error) => Err(download::RESPONSE_TIMEOUT.into()),
             Err(_) => Err(READ_FAILED.into()),
         }
     }

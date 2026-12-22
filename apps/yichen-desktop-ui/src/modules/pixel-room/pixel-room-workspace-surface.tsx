@@ -1,4 +1,4 @@
-import { Eye, Power, RotateCw, Undo2 } from "lucide-react";
+import { Eye, Power, RotateCw, Trash2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { WorkspacePageDeclaration } from "../../../../../.tmp/yichen-contracts/index.js";
@@ -585,6 +585,7 @@ function ServerPixelRoomView(
   const [connection, setConnection] = useState<Readonly<{
     runtime: ServerWorldRuntimeCore;
     lease: PixelViewLease;
+    signal: AbortSignal;
     assets: WorldAssetPort;
     member: WorldMember;
     displayName: string;
@@ -625,7 +626,7 @@ function ServerPixelRoomView(
     setRoomClock(null);
     memberPresence.current = null;
     void views.open(props.workspacePage.workspace_id,
-      `${props.viewId ?? "primary-room"}:${inspect ? "current" : "draft"}`, controller.signal)
+      props.viewId ?? "primary-room", controller.signal, inspect ? "inspect" : "edit")
       .then((opened) => {
         if (!active) { opened.detach(); return; }
         lease = opened;
@@ -638,6 +639,7 @@ function ServerPixelRoomView(
         setConnection({
           runtime,
           lease: opened,
+          signal: controller.signal,
           assets: opened.assets,
           member,
           displayName: runtime.memberDisplayName,
@@ -844,8 +846,14 @@ function ServerPixelRoomView(
     inspect,
     view?.status,
   ]);
+  const inspectButton = (disabled = false) => (
+    <button type="button" title={inspect ? "返回草稿" : "查看当前房间"} aria-label={inspect ? "返回草稿" : "查看当前房间"}
+      disabled={disabled} onClick={() => setInspect((current) => !current)}>
+      {inspect ? <Undo2 size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+    </button>
+  );
   if (connection === null || host === null) {
-    return (
+    const state = (
       <ServerRoomState
         code={
           error === null
@@ -858,30 +866,44 @@ function ServerPixelRoomView(
           : { retry: () => setRefreshRevision((revision) => revision + 1) })}
       />
     );
+    return inspect ? <div className="pixel-room-scene">
+      <div className="world-toolbar">{inspectButton()}</div>{state}
+    </div> : state;
   }
   const retryOriginal = async () => {
     setError(null);
+    const signal = AbortSignal.any([connection.signal, AbortSignal.timeout(120_000)]);
     try {
-      await connection.lease.retryOriginal(AbortSignal.timeout(120_000));
-      setRestoredRevision((revision) => revision + 1);
+      await connection.lease.retryOriginal(signal);
+      if (!connection.signal.aborted) setRestoredRevision((revision) => revision + 1);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "原保存暂时无法确认。");
+      if (!connection.signal.aborted) setError(cause instanceof Error ? cause.message : "原保存暂时无法确认。");
+    }
+  };
+  const discardConflict = async () => {
+    if (inspect || connection.signal.aborted || connection.lease.snapshot()?.status !== "conflict") return;
+    if (!window.confirm("放弃未保存的房间草稿，并从当前发布的房间重新开始？已保存的内容不会被撤回。")) return;
+    try {
+      await connection.lease.discardConflict(AbortSignal.any([connection.signal, AbortSignal.timeout(30_000)]));
+      if (!connection.signal.aborted) setError(null);
+    } catch {
+      // The lease retains the draft and exposes the recovery error while attached.
     }
   };
   return (
     <div className="pixel-room-scene" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
       <div className="world-toolbar">
-        <button type="button" title={inspect ? "返回草稿" : "查看当前房间"} aria-label={inspect ? "返回草稿" : "查看当前房间"}
-          disabled={view?.status === "saving"} onClick={() => setInspect((current) => !current)}>
-          {inspect ? <Undo2 size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
-        </button>
+        {inspectButton(view?.status === "saving" || view?.status === "reloading")}
         {view?.status === "unknown" && <button type="button" title="重试原保存" aria-label="重试原保存"
           onClick={() => void retryOriginal()}><RotateCw size={16} aria-hidden="true" /></button>}
+        {!inspect && view?.status === "conflict" && <button type="button" title="放弃草稿并重新编辑" aria-label="放弃草稿并重新编辑"
+          onClick={() => void discardConflict()}><Trash2 size={16} aria-hidden="true" /></button>}
         {(view?.error ?? error) && <span role="status">{view?.error ?? error}</span>}
         {view?.status === "saving" && <span role="status">正在保存房间</span>}
+        {view?.status === "reloading" && <span role="status">正在重新读取房间</span>}
       </div>
       <div style={{ flex: 1, minHeight: 0 }}>
-        <WorldRoom key={restoredRevision}
+        <WorldRoom key={`${view?.editorGeneration ?? 0}:${restoredRevision}`}
           personId={connection.source.ownerPersonId}
           preferenceId={props.preferenceId}
           userDisplayName={connection.displayName}

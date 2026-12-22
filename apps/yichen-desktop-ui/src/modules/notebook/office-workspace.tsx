@@ -7,6 +7,8 @@ import type { OfficePagedImportResult } from "../../tools/office/exchange/index.
 import { encodeNativeOfficeDocument } from "../../tools/office/index.js";
 import type { SafeRichDocument } from "../../tools/document-io/index.js";
 import { requireStandardTextEditorTool } from "../../tools/standard-tools/text-editor.js";
+import { sourceExtension } from "../../tools/document-capabilities/document-capabilities.js";
+import { suggestedExportTarget } from "../../tools/document-io/suggested-export-name.js";
 import { LibrarySurface } from "./workspace-chrome.js";
 import { IconButton, Modal } from "./ui-controls.js";
 import { OfficeRecoveryList } from "./office-recovery.js";
@@ -18,7 +20,6 @@ const ExchangePanel = lazy(async () => {
   return { default: (await exchange.loadExchangePanel()).ExchangePanel };
 });
 type ImportResult = OfficeImportResult | OfficeTextImportResult;
-const safeName = (name: string) => name.replace(/[\\/:*?"<>|]/gu, "_").slice(0, 100) || "未命名文档";
 
 export function NotebookOfficeWorkspace({ book, presentation, onTitleChange, onImportFile }: NotebookViewProps & {
   book: ReturnType<typeof useNotebook>;
@@ -65,7 +66,8 @@ export function NotebookOfficeWorkspace({ book, presentation, onTitleChange, onI
   });
   const exportNative = () => void run(async () => {
     const document = await book.readOfficeSnapshot();
-    const result = await book.exportBytes(encodeNativeOfficeDocument(document), `${safeName(document.title)}.ycoffice`, "application/vnd.yichen.office+json", "ycoffice");
+    const name = suggestedExportTarget(document.title, "ycoffice").suggested_name;
+    const result = await book.exportBytes(encodeNativeOfficeDocument(document), name, "application/vnd.yichen.office+json", "ycoffice");
     setNotice(result === "saved" ? "原生副本已保存。" : "已取消导出，当前文档未改变。");
   });
   const exportOffice = async (result: OfficeExportResult) => {
@@ -152,7 +154,7 @@ export function NotebookOfficeWorkspace({ book, presentation, onTitleChange, onI
           <footer className="notebook-office-footer">{!full && <span role="status">{saveLabel}</span>}<span>{source ? "原文件 · 本会话草稿" : `当前身份文档库${office.revision ? ` · r${office.revision}` : ""}`}</span>
             {retained.last?.id === office.documentId && <button type="button" disabled={busy} onClick={() => void run(async () => {
               const source = retained.last!.source;
-              const saved = await book.exportBytes(source.bytes, source.name, source.mime, source.name.split(".").at(-1) ?? "bin");
+              const saved = await book.exportBytes(source.bytes, source.name, source.mime, sourceExtension(source.name) || "bin");
               setNotice(saved === "saved" ? "原始文件副本已保存。" : "已取消另存原始文件。");
             })}>另存原始文件副本</button>}</footer>
         </section>}

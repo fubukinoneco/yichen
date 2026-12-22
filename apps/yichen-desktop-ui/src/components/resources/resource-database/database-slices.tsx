@@ -625,9 +625,9 @@ export function DatabaseSlicesDialog({
     >
       <div className="resource-database-slices__toolbar">
         <label>
-          切片分类
+          内容片段分类
           <select
-            aria-label="切片分类"
+            aria-label="内容片段分类"
             value={position.method}
             onChange={(event) =>
               setPosition({

@@ -144,6 +144,61 @@ test("parent detach admits only the same turn's child draft capture, never a lat
   fresh.detach(); owner.dispose();
 });
 
+test("inspect cannot publish through the lease or the independent runtime broker", async () => {
+  const source = fixture(), owner = new SessionPixelRoomViews(source.broker); owner.select([A]);
+  const inspect = await owner.open(A, "current-room", signal(), "inspect");
+  const draft = structuredClone(inspect.composition.viewState.restore().world);
+  draft.maps[0].name = "never publish";
+  assert.equal(inspect.persistence.saveShared, undefined);
+  assert.equal(inspect.runtime.persistence.saveShared, undefined);
+  await assert.rejects(inspect.persistence.save(draft, 0, signal()), (error) => error === "pixel_room.published_projection_read_only");
+  await assert.rejects(inspect.runtime.persistence.save(draft, 0, signal()), (error) => error.code === "pixel_room.published_projection_read_only");
+  assert.equal(source.calls.filter((call) => call.mutation).length, 0);
+  inspect.detach(); owner.dispose();
+});
+
+test("conflict recovery revalidates the independent client's active source and never replays a rejected map", async () => {
+  const source = fixture();
+  let current = A, online = true;
+  const snapshot = async () => ({ scope_epoch: current.scope_epoch, identity: { person_id: "d".repeat(64) },
+    sources: [{ ...current, status: online ? "connected" : "offline", pixel_room_available: online }] });
+  const owner = new SessionPixelRoomViews(source.broker, snapshot); owner.select([A]);
+  const edit = await owner.open(A, "primary", signal(), "edit");
+  const state = edit.composition.viewState.restore(), draft = structuredClone(state.world);
+  const staleEditor = edit.persistence;
+  draft.maps[0].name = "Preserve on refusal";
+  const mutate = source.broker.pixelRoomMutate;
+  source.broker.pixelRoomMutate = async (selection, mutation) => {
+    source.calls.push({ selection, mutation });
+    throw "pixel_room.revision_conflict";
+  };
+  await assert.rejects(edit.persistence.save(draft, 0, signal()), /房间已有变更/);
+  source.broker.pixelRoomMutate = mutate;
+  assert.equal(edit.snapshot().status, "conflict");
+  source.world(A).revision += 1;
+  source.world(A).maps[0].name = "Current remote room";
+  for (const [selection, connected] of [[B, true], [{ ...A, scope_epoch: "new" }, true],
+    [{ ...A, source_revision: "0".repeat(32) }, true], [A, false]]) {
+    current = selection; online = connected;
+    await assert.rejects(edit.discardConflict(signal()));
+    assert.equal(edit.snapshot().status, "conflict");
+    assert.equal(edit.composition.viewState.restore().world.maps[0].name, "Preserve on refusal");
+  }
+  current = A; online = true;
+  await edit.discardConflict(signal());
+  assert.equal(edit.snapshot().status, "ready");
+  assert.equal(edit.snapshot().editorGeneration, 1);
+  const fresh = edit.composition.viewState.restore();
+  assert.equal(fresh.world.maps[0].name, "Current remote room");
+  await assert.rejects(staleEditor.save(draft, 0, signal()), (error) => error === "remote.request_context_changed");
+  assert.equal(source.calls.filter((call) => call.mutation).length, 1);
+  const next = structuredClone(fresh.world);
+  next.maps[0].name = "New intent";
+  await edit.persistence.save(next, fresh.committedWorld.revision, signal());
+  assert.equal(source.world(A).maps[0].name, "New intent");
+  edit.detach(); owner.dispose();
+});
+
 test("retained pixel views have a finite internal budget and clean views release it without deleting pending drafts", async () => {
   const source = fixture(), owner = new SessionPixelRoomViews(source.broker); owner.select([A]);
   for (let index = 0; index < 8; index += 1) {

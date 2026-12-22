@@ -14,6 +14,31 @@ def _catalog():
     ))
 
 
+@pytest.mark.parametrize("change", ["root", "path", "version", "authorization", "survivor"])
+def test_removal_receipts_are_installation_local_and_require_the_original_recovery_chain(change):
+    catalog = _catalog()
+    runtime = next(owner for owner in catalog["owners"] if owner["owner"] == "yichen.runtime")
+    control = next(leaf for leaf in runtime["leaves"] if leaf["leaf_id"] == "installer-backup-removal")
+    assert control["parent"] == "installer-backup"
+    assert control["root_binding"]["paths"] == [
+        ".yu/u-{session}/manual-backup-removal/completed.json",
+        ".yu/u-{session}/manual-backup-removal/intent.json",
+    ]
+    if change == "root":
+        control["root_binding"]["root_id"] = "SYSTEM"
+    elif change == "path":
+        control["root_binding"]["paths"].pop()
+    elif change == "version":
+        descriptor = control["format_descriptor"]
+        descriptor["read_versions"] = descriptor["write_versions"] = [2]
+    elif change == "authorization":
+        control["writer_bindings"].remove("s0751")
+    else:
+        control["dependencies"].remove("leaf:yichen.runtime/release-slots")
+    with pytest.raises(ValueError, match="footprint|exact versioned owner contract"):
+        catalog_gate.validate_catalog_coverage(catalog_gate.validate_persistent_catalog(catalog))
+
+
 def test_setup_024_cold_recovery_controls_keep_their_own_roots_and_versions():
     catalog = _catalog()
     catalog_gate.validate_catalog_coverage(catalog)

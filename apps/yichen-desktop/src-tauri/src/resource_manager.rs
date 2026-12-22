@@ -14,7 +14,8 @@ use crate::mode::DesktopModeState;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, Webview};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use yichen_contracts::{
     CommandEnvelope, CommandResponseEnvelope, ErrorCategory, ErrorEnvelope, ErrorSeverity,
     FileReferenceKind, LLM_WORKBENCH_RUN_GET_OPERATION, LLM_WORKBENCH_RUN_SCHEMA_VERSION,
@@ -161,7 +162,8 @@ use yichen_contracts::{
     ExternalIndexV2LoginLogoutRequest, ExternalIndexV2LoginPollRequest,
     ExternalIndexV2LoginPollResult, ExternalIndexV2LoginStartRequest,
     ExternalIndexV2LoginStartResult, ExternalIndexV2LoginStatusRequest,
-    ExternalIndexV2LoginStatusResult, ExternalIndexV2MergeRequest, ExternalIndexV2MutationResult,
+    ExternalIndexV2LoginStatusResult, ExternalIndexV2MergeRequest, ExternalIndexV2ModuleStatus,
+    ExternalIndexV2MutationResult,
     ExternalIndexV2PrepareLaunchRequest, ExternalIndexV2ProbeWebPageRequest,
     ExternalIndexV2ProbeWebPageResult, ExternalIndexV2Role, ExternalIndexV2SearchRequest,
     ExternalIndexV2SearchResult, ExternalIndexV2SplitRequest, ExternalIndexV2UpdateEntryRequest,
@@ -171,8 +173,10 @@ use yichen_files::{ControlledFileRegistry, FileAccessScope, FileService};
 use yichen_platform_windows::WindowsResourceLocationOpener;
 use yichen_resource::external_collection::{
     ExternalCollectEntryRequest, ExternalConnectionAuth, ExternalConnectionMethod,
+    ExternalIndexV2RebuildError,
     ExternalConnectionResponseKind, ExternalEntryListFilter, ExternalEntryRole,
-    ExternalRemoteStatus, ExternalResourceEntry, PostgresExternalCollectionStore,
+    ExternalIndexV2KnowledgeSubjects, ExternalRemoteStatus, ExternalResourceEntry,
+    PostgresExternalCollectionStore,
     builtin_external_module_registry,
 };
 use yichen_resource::fact_stage::{
@@ -360,6 +364,7 @@ pub const RESOURCE_MANAGER_EXTERNAL_INDEX_LOAD_COMMAND: &str =
 pub const RESOURCE_MANAGER_EXTERNAL_INDEX_IMPORT_COMMAND: &str =
     "resource.manager_external_index_import";
 pub const RESOURCE_MANAGER_EXTERNAL_V2_LIST_COMMAND: &str = "resource.manager_external_v2_list";
+const RESOURCE_MANAGER_EXTERNAL_V2_REBUILD_COMMAND: &str = "resource.manager_external_v2_rebuild";
 pub const RESOURCE_MANAGER_EXTERNAL_V2_GET_DETAIL_COMMAND: &str =
     "resource.manager_external_v2_get_detail";
 pub const RESOURCE_MANAGER_EXTERNAL_V2_CATALOG_COMMAND: &str =
@@ -920,93 +925,70 @@ pub(crate) fn stage3_external_knowledge_material_identity(
     let content = stage3_external_material_text(&entry.source_fields)
         .map(String::into_bytes)
         .unwrap_or_else(|| serde_json::to_vec(&entry.source_fields).unwrap_or_default());
-    let content_sha256 = format!("{:x}", Sha256::digest(&content));
+    external_knowledge_identity(&entry.module_id, entry.module_resource_id, &content)
+}
+
+fn external_knowledge_identity(
+    module_id: &str,
+    resource_id: u64,
+    content: &[u8],
+) -> yichen_contracts::XingshiKnowledgeMaterialIdentity {
+    let content_sha256 = format!("{:x}", Sha256::digest(content));
     external_item_knowledge_material_identity_from_content_sha256(
-        &entry.module_id,
-        entry.module_resource_id,
+        module_id,
+        resource_id,
         &content_sha256,
     )
 }
 
-fn project_external_knowledge_indexed(
+fn project_external_knowledge_indexed<E>(
     entries: &mut [ExternalIndexV2Entry],
-    knowledge: &PostgresXingshiKnowledgeStore,
-    workspace_id: &str,
+    subjects: Vec<ExternalIndexV2KnowledgeSubjects>,
+    mut read_completion: impl FnMut(
+        &[XingshiKnowledgeMaterialCompletionProbe],
+    ) -> Result<Vec<XingshiKnowledgeMaterialCompletion>, E>,
 ) {
-    for entry in entries.iter_mut() {
-        entry.knowledge_indexed = false;
-    }
-    let leaf_probes = entries
-        .iter()
-        .filter(|entry| {
-            entry.role == ExternalIndexV2Role::Item
-                && stage3_external_material_text(&entry.source_fields).is_some()
-        })
-        .map(external_knowledge_completion_probe)
-        .collect::<Vec<_>>();
-    if leaf_probes.is_empty() {
-        return;
-    }
-    let completed = batched_knowledge_completion_heads(knowledge, workspace_id, &leaf_probes);
-    let mut package_members = BTreeMap::<u64, Vec<bool>>::new();
-    for entry in entries.iter_mut() {
-        if entry.role != ExternalIndexV2Role::Item {
-            continue;
-        }
-        if stage3_external_material_text(&entry.source_fields).is_none() {
-            continue;
-        }
-        let probe = external_knowledge_completion_probe(entry);
-        entry.knowledge_indexed = completed.contains(&(probe.source_key, probe.source_revision));
-        if let Some(package_id) = entry.parent_module_resource_id {
-            package_members
-                .entry(package_id)
-                .or_default()
-                .push(entry.knowledge_indexed);
+    let mut groups = BTreeMap::new();
+    let mut probes = BTreeMap::new();
+    for subject in subjects {
+        if let Some(leaves) = subject.leaves {
+            let members = leaves
+                .into_iter()
+                .filter_map(|(id, fields)| {
+                    let text = stage3_external_material_text(&fields)?;
+                    let identity = external_knowledge_identity(&subject.module_id, id, text.as_bytes());
+                    probes.entry(identity.source_key.clone()).or_insert_with(|| identity.completion_probe());
+                    Some((identity.source_key, identity.source_revision))
+                })
+                .collect::<Vec<_>>();
+            groups.insert((subject.module_id, subject.module_resource_id), members);
         }
     }
-    for entry in entries.iter_mut() {
-        if entry.role == ExternalIndexV2Role::Package {
-            entry.knowledge_indexed =
-                package_members
-                    .get(&entry.module_resource_id)
-                    .is_some_and(|members| {
-                        !members.is_empty() && members.iter().all(|completed| *completed)
-                    });
+    let probes = probes.into_values().collect::<Vec<_>>();
+    let mut completion = BTreeMap::new();
+    for chunk in probes.chunks(XINGSHI_KNOWLEDGE_MATERIAL_MAX_ENTRIES) {
+        if let Ok(known) = read_completion(chunk) {
+            completion.extend(known.into_iter().map(|entry| {
+                ((entry.source_key, entry.source_revision), entry.completed)
+            }));
         }
+    }
+    for entry in entries {
+        entry.knowledge_indexed = groups
+            .get(&(entry.module_id.clone(), entry.module_resource_id))
+            .and_then(|members| external_knowledge_group_completion(members, &completion));
     }
 }
 
-fn external_knowledge_completion_probe(
-    entry: &ExternalIndexV2Entry,
-) -> XingshiKnowledgeMaterialCompletionProbe {
-    stage3_external_knowledge_material_identity(entry).completion_probe()
-}
-
-fn best_effort_knowledge_completion_heads<E>(
-    completion: Result<Vec<XingshiKnowledgeMaterialCompletion>, E>,
-) -> BTreeSet<(String, String)> {
-    completion
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|completion| completion.completed)
-        .map(|completion| (completion.source_key, completion.source_revision))
-        .collect()
-}
-
-fn batched_knowledge_completion_heads(
-    knowledge: &PostgresXingshiKnowledgeStore,
-    workspace_id: &str,
-    probes: &[XingshiKnowledgeMaterialCompletionProbe],
-) -> BTreeSet<(String, String)> {
-    probes
-        .chunks(XINGSHI_KNOWLEDGE_MATERIAL_MAX_ENTRIES)
-        .flat_map(|chunk| {
-            best_effort_knowledge_completion_heads(
-                knowledge.knowledge_material_completion(workspace_id, chunk),
-            )
-        })
-        .collect()
+fn external_knowledge_group_completion(
+    members: &[(String, String)],
+    completion: &BTreeMap<(String, String), bool>,
+) -> Option<bool> {
+    let mut complete = !members.is_empty();
+    for member in members {
+        complete &= completion.get(member)?;
+    }
+    Some(complete)
 }
 
 fn force_postgres_reactivation(app: &AppHandle, _person_id: &str) -> Result<(), &'static str> {
@@ -21908,35 +21890,12 @@ pub async fn resource_manager_external_v2_list(
         let mut result = store
             .external_index_v2_list_view(&person_id, &payload)
             .map_err(|error| v2_storage_failure_fields(&error))?;
-        let modules = result
-            .entries
-            .iter()
-            .map(|entry| entry.module_id.clone())
-            .collect::<BTreeSet<_>>();
-        let mut projected = BTreeMap::<(String, u64), bool>::new();
-        for module_id in modules {
-            let Ok(mut entries) =
-                store.external_index_v2_list_all_for_logic(&person_id, &module_id)
-            else {
-                // Completion is a read-only hint. Failure to build its
-                // package projection must not hide the authoritative table.
-                continue;
-            };
-            if let Some(knowledge) = knowledge.as_deref() {
-                project_external_knowledge_indexed(&mut entries, knowledge, &workspace_id);
-            }
-            projected.extend(entries.into_iter().map(|entry| {
-                (
-                    (entry.module_id, entry.module_resource_id),
-                    entry.knowledge_indexed,
-                )
-            }));
-        }
-        for entry in &mut result.entries {
-            entry.knowledge_indexed = projected
-                .get(&(entry.module_id.clone(), entry.module_resource_id))
-                .copied()
-                .unwrap_or(false);
+        if let Some(knowledge) = knowledge.as_deref()
+            && let Ok(subjects) = store.external_index_v2_knowledge_subjects(&person_id, &result.entries)
+        {
+            project_external_knowledge_indexed(&mut result.entries, subjects, |probes| {
+                knowledge.knowledge_material_completion(&workspace_id, probes)
+            });
         }
         Ok(result)
     })
@@ -21949,6 +21908,106 @@ pub async fn resource_manager_external_v2_list(
         }
         Err(_) => runtime_unavailable(trace, command_id),
     }
+}
+
+#[tauri::command]
+pub(crate) async fn resource_manager_external_v2_rebuild(
+    caller: Webview,
+    app: AppHandle,
+    identity: State<'_, DesktopIdentityState>,
+    request: CommandEnvelope<ExternalIndexV2RebuildRequest>,
+) -> Result<CommandResponseEnvelope<Option<ExternalIndexV2ModuleStatus>>, &'static str> {
+    require_external_index_rebuild_surface(&caller)?;
+    let trace = validate_request(&request, RESOURCE_MANAGER_EXTERNAL_V2_REBUILD_COMMAND)?;
+    let scope = match identity.authenticated_interconnect_scope() {
+        Ok(Some(scope)) => scope,
+        Ok(None) => return authentication_required(trace, request.command_id),
+        Err(_) => return identity_unavailable(trace, request.command_id),
+    };
+    let CommandEnvelope { command_id, payload, .. } = request;
+    let module_name = match payload.module_id.as_str() {
+        "netmusic_music" => "网络音乐",
+        "bilibili" => "Bilibili",
+        "web_page" => "网页",
+        _ => return external_index_rebuild_failure(trace, command_id, ExternalIndexV2RebuildError::InvalidTarget),
+    };
+    let store = match authenticated_external_collection_store(&app, &scope.native.owner_person_id).await {
+        Ok(store) => store,
+        Err(error) => return storage_readiness_failure(trace, command_id, error),
+    };
+    let worker_app = app.clone();
+    let worker_scope = scope.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        let identity = worker_app.state::<DesktopIdentityState>();
+        let require_current = || {
+            require_external_index_rebuild_surface(&caller)
+                .and_then(|()| identity.check_interconnect_scope(&worker_scope))
+                .map_err(|_| ExternalIndexV2RebuildError::AuthorityChanged)
+        };
+        require_current()?;
+        let person_id = &worker_scope.native.owner_person_id;
+        let revision = store.external_index_v2_observe_error_revision(person_id, &payload.module_id)?;
+        require_current()?;
+        let approved = worker_app.dialog().message(format!(
+            "当前本机账号：{}\n\n从现存原始记录重建「{module_name}」在外部资源总表中的索引？不会修改原始记录或其他模块。",
+            worker_scope.native.account_name,
+        ))
+        .title("重建外部资源总表")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom("重建总表".to_owned(), "取消".to_owned()))
+        .blocking_show();
+        if !approved {
+            return Ok(None);
+        }
+        require_current()?;
+        store.external_index_v2_rebuild_failed_module(person_id, &payload.module_id, revision, || {
+            identity.enter_interconnect_commit(&worker_scope).map_err(|_| ())
+        }).map(Some)
+    }).await;
+    match outcome {
+        Ok(Ok(result)) => {
+            if identity.check_interconnect_scope(&scope).is_err() {
+                return external_index_rebuild_failure(trace, command_id, ExternalIndexV2RebuildError::AuthorityChanged);
+            }
+            if result.is_some() {
+                emit_external_index_changed(&app);
+            }
+            CommandResponseEnvelope::succeeded(trace, command_id, result)
+                .map_err(|_| "desktop.response_envelope_unavailable")
+        }
+        Ok(Err(error)) => external_index_rebuild_failure(trace, command_id, error),
+        Err(_) => runtime_unavailable(trace, command_id),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExternalIndexV2RebuildRequest {
+    module_id: String,
+}
+
+fn require_external_index_rebuild_surface<R: tauri::Runtime>(caller: &Webview<R>) -> Result<(), &'static str> {
+    const DENIED: &str = "resource.external_index.rebuild_local_required";
+    crate::standard_tasks::require_local_owner_webview(caller, DENIED).map_err(|_| DENIED)
+}
+
+fn external_index_rebuild_failure<T>(
+    trace: TraceContext,
+    command_id: String,
+    error: ExternalIndexV2RebuildError,
+) -> Result<CommandResponseEnvelope<T>, &'static str> {
+    use ExternalIndexV2RebuildError as Error;
+    let (code, category, retry) = match error {
+        Error::InvalidTarget => ("resource.external_index_request_invalid", ErrorCategory::Validation, Retryability::Never),
+        Error::StateChanged => ("resource.external_index.rebuild_state_changed", ErrorCategory::Conflict, Retryability::AfterCondition),
+        Error::SourcesMissing => ("resource.external_index.rebuild_sources_missing", ErrorCategory::Integrity, Retryability::Never),
+        Error::SourcesInvalid => ("resource.external_index.rebuild_sources_invalid", ErrorCategory::Integrity, Retryability::Never),
+        Error::VerificationFailed => ("resource.external_index.rebuild_verification_failed", ErrorCategory::Integrity, Retryability::Never),
+        Error::StorageUnavailable => ("resource.external_index.rebuild_storage_unavailable", ErrorCategory::DependencyUnavailable, Retryability::AfterCondition),
+        Error::AuthorityChanged => ("resource.external_index.rebuild_account_changed", ErrorCategory::Authorization, Retryability::Never),
+        Error::CommitUnknown => ("resource.external_index.rebuild_commit_unknown", ErrorCategory::Integrity, Retryability::Manual),
+    };
+    failed(trace, command_id, code, category, retry)
 }
 
 #[tauri::command]
@@ -23149,6 +23208,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn external_index_rebuild_admits_only_the_local_top_level_app_renderer() {
+        use tauri::test::{mock_builder, mock_context, noop_assets};
+
+        let app = mock_builder().build(mock_context(noop_assets())).expect("mock desktop");
+        let (main, child) = crate::ipc_caller::mock_main_with_child(&app);
+        let denied = Err("resource.external_index.rebuild_local_required");
+        assert_eq!(require_external_index_rebuild_surface(main.as_ref()), Ok(()));
+        assert_eq!(require_external_index_rebuild_surface(&child), denied);
+        main.navigate("https://projection.invalid/".parse().expect("projection URL"))
+            .expect("navigate mock main");
+        assert_eq!(require_external_index_rebuild_surface(main.as_ref()), denied);
+
+        assert!(serde_json::from_value::<ExternalIndexV2RebuildRequest>(serde_json::json!({
+            "module_id": "bilibili",
+        })).is_ok());
+        for forbidden in ["owner_id", "workspace_id", "confirmed", "status", "sync_revision"] {
+            let mut payload = serde_json::json!({ "module_id": "bilibili" });
+            payload[forbidden] = serde_json::json!("overridden");
+            assert!(serde_json::from_value::<ExternalIndexV2RebuildRequest>(payload).is_err());
+        }
+    }
+
+    #[test]
     fn structure_admission_rejects_retired_modes_and_fact_item_targets() {
         let mut request = ResourceManagerIndexRequest {
             scan_scope_id: "scope-structure".into(),
@@ -23203,9 +23285,17 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_knowledge_completion_projects_no_heads() {
-        let heads = best_effort_knowledge_completion_heads::<&'static str>(Err("unavailable"));
-        assert!(heads.is_empty());
+    fn external_knowledge_completion_distinguishes_missing_evidence_from_false() {
+        let a = ("a".to_owned(), "1".to_owned());
+        let b = ("b".to_owned(), "2".to_owned());
+        let members = vec![a.clone(), b.clone()];
+        let mut completion = BTreeMap::from([(a.clone(), false)]);
+        assert_eq!(external_knowledge_group_completion(&[], &completion), Some(false));
+        assert_eq!(external_knowledge_group_completion(&members, &completion), None);
+        completion.insert(b, true);
+        assert_eq!(external_knowledge_group_completion(&members, &completion), Some(false));
+        completion.insert(a, true);
+        assert_eq!(external_knowledge_group_completion(&members, &completion), Some(true));
     }
 
     #[test]
@@ -24707,7 +24797,7 @@ mod tests {
                 row_revision: 1,
                 created_at_unix_ms: 1,
                 updated_at_unix_ms: 1,
-                knowledge_indexed: false,
+                knowledge_indexed: None,
             }
         }
 

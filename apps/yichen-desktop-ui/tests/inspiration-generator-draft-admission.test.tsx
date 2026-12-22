@@ -58,6 +58,8 @@ async function fixture(t: TestContext, previousGeneration = false, persistedDraf
   const notices: string[] = [];
   let nextDraftReply: ReturnType<typeof gate> | undefined;
   let nextProjectionProof: ReturnType<typeof gate> | undefined;
+  let rejectNextDraft = false;
+  let loseNextReceipt = false;
   let waitedForProof = false;
   const unused = async (): Promise<never> => { throw new Error("unused fixture operation"); };
   const port: InspirationSessionPort<SharedInspirationDraft, ComponentSnapshot> = {
@@ -80,8 +82,16 @@ async function fixture(t: TestContext, previousGeneration = false, persistedDraf
         document = { ...document, revision: document.revision + 1, result_revision: document.result_revision + 1, result: change.result };
         return document;
       }
+      if (rejectNextDraft) {
+        rejectNextDraft = false;
+        throw new Error("fixture.write_refused");
+      }
       document = { ...document, revision: document.revision + 1, draft_revision: document.draft_revision + 1, draft: ownerJson(change.draft) };
       const receipt = document;
+      if (loseNextReceipt) {
+        loseNextReceipt = false;
+        throw new Error("fixture.reply_lost");
+      }
       const pause = nextDraftReply;
       nextDraftReply = undefined;
       await pause?.wait;
@@ -100,8 +110,13 @@ async function fixture(t: TestContext, previousGeneration = false, persistedDraf
     createRequestId: () => "fixture-request", selectPromptImages: unused, wait: unused,
     notify: (message) => { notices.push(message); },
   };
+  type Handoff = Parameters<ComponentAuthorRuntimePort["registerProjectionHandoff"]>[0];
+  let handoff!: Handoff;
   const runtime = {
-    instanceId: "instance-fixture", registerProjectionHandoff: () => () => undefined,
+    instanceId: "instance-fixture", registerProjectionHandoff: (handler: Handoff) => {
+      handoff = handler;
+      return () => undefined;
+    },
     getStatus: async () => ({ instance: { revision: 0 } }),
     publishStatus: async (revision: number) => ({ instance: { revision: revision + 1 } }),
   } as unknown as ComponentAuthorRuntimePort;
@@ -138,6 +153,10 @@ async function fixture(t: TestContext, previousGeneration = false, persistedDraf
   return {
     controller, store, begins, submits, notices, doc,
     owner: () => document,
+    handoff: async () => handoff({ reason: "desktop_switch", executionDisposition: "continue", resourceDisposition: "release" }),
+    refuseDraft: () => { rejectNextDraft = true; },
+    loseReceipt: () => { loseNextReceipt = true; },
+    name: () => [...doc.querySelectorAll("label")].find((item) => item.firstChild?.textContent?.trim() === "模板名称")?.querySelector("input")?.value,
     holdDraftReply: () => (nextDraftReply = gate()),
     holdProjectionProof: () => (nextProjectionProof = gate()),
     waitedForProof: () => waitedForProof,
@@ -209,6 +228,90 @@ test("one-round generation does not consume or overwrite the saved five-round pr
   assert.equal(view.owner().draft?.rounds_input, 5);
   assert.equal(view.owner().draft_revision, 1);
   assert.deepEqual(view.notices, []);
+});
+
+test("template success and projection release wait for the exact draft, including admission", async (t) => {
+  const view = await fixture(t);
+  const proof = view.holdProjectionProof();
+  const reply = view.holdDraftReply();
+  await view.click("保存模板");
+  assert.ok(view.waitedForProof());
+  let released = false;
+  const closing = view.handoff().then(() => { released = true; });
+  try {
+    await act(async () => {});
+    assert.deepEqual(view.notices, []);
+    assert.equal(released, false);
+    await act(async () => proof.release());
+    assert.equal(view.owner().draft_revision, 2);
+    assert.equal(released, false);
+    assert.deepEqual(view.notices, []);
+  } finally {
+    await act(async () => { proof.release(); reply.release(); await closing; });
+  }
+  assert.deepEqual(view.notices, ["模板已保存在当前组件实例中。"]);
+});
+
+test("an old receipt cannot overwrite the edit waiting behind it or release the view early", async (t) => {
+  const view = await fixture(t);
+  const first = view.holdDraftReply();
+  await view.changeTemplateName("A");
+  let released = false;
+  const closing = view.handoff().then(() => { released = true; });
+  const second = view.holdDraftReply();
+  await view.changeTemplateName("B");
+  try {
+    await act(async () => first.release());
+    assert.equal(view.name(), "B");
+    assert.equal(released, false);
+    await view.changeTemplateName("C");
+  } finally {
+    await act(async () => { second.release(); await closing; });
+  }
+  assert.equal(view.name(), "C");
+  assert.equal(view.owner().draft?.draft.name, "C");
+  assert.equal(view.owner().draft_revision, 4);
+});
+
+test("a rejected draft blocks handoff and never earns a success notice; retry keeps the edit", async (t) => {
+  const view = await fixture(t);
+  view.refuseDraft();
+  await view.click("保存模板");
+  assert.deepEqual(view.notices, []);
+  await assert.rejects(view.handoff());
+  assert.equal(view.owner().draft_revision, 1);
+  await view.click("重试保存");
+  await view.handoff();
+  assert.equal(view.owner().draft_revision, 2);
+  assert.equal(view.owner().draft?.template_library.length, 2);
+});
+
+test("conflicting projection cannot be silently rebased over or discard the local text", async (t) => {
+  const view = await fixture(t);
+  const proof = view.holdProjectionProof();
+  await view.changeTemplateName("local");
+  const remote = view.store.getViewState();
+  remote.draft.name = "other view";
+  await act(async () => { await view.store.updateViewState(remote, 1, Symbol(), "remote"); });
+  await act(async () => proof.release());
+  assert.equal(view.name(), "local");
+  await assert.rejects(view.handoff());
+  await view.changeTemplateName("keep this text");
+  assert.equal(view.owner().draft?.draft.name, "other view");
+  await view.click("放弃本地修改并重新读取");
+  await view.handoff();
+  assert.equal(view.name(), "other view");
+  assert.equal(view.owner().draft_revision, 2);
+});
+
+test("a lost reply is reconciled by exact owner readback, without another revision", async (t) => {
+  const view = await fixture(t);
+  view.loseReceipt();
+  await view.click("保存模板");
+  await view.handoff();
+  assert.equal(view.owner().draft_revision, 2);
+  assert.deepEqual(view.notices, ["模板已保存在当前组件实例中。"]);
+  assert.equal(view.doc.querySelector('[role="alert"]'), null);
 });
 
 test("batch generation waits for the edited draft and ignores native object key order", async (t) => {

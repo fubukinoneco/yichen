@@ -44,6 +44,7 @@ const definiteRejections = new Set([
   "planning.reference_not_found",
   "planning.reference_archived",
   "planning.state_conflict",
+  "planning.recurrence_window_incomplete",
   "planning.scope_denied",
   "planning.scope_closed",
 ]);
@@ -149,6 +150,7 @@ export function planningErrorMessage(error: unknown): string {
     "planning.request_invalid": "内容不符合要求，请检查填写项",
     "planning.item_not_found": "这条记录不存在或已不可访问",
     "planning.revision_conflict": "记录已在其他位置更新，你的输入仍保留",
+    "planning.drag_revision_conflict": "这条安排已更新或不再显示，请重新拖动",
     "planning.mutation_conflict":
       "这次操作的内容与已提交内容不一致，请先确认原操作结果",
     "planning.item_kind_mismatch": "记录类型与操作不匹配",
@@ -158,6 +160,7 @@ export function planningErrorMessage(error: unknown): string {
     "planning.reference_archived": "关联任务已归档",
     "planning.state_conflict": "记录状态已改变，请查看最新内容",
     "planning.cursor_expired": "列表已发生变化，请刷新后继续",
+    "planning.recurrence_window_incomplete": "重复日程来源过多，未能完整读取，请缩小日期范围",
     "planning.storage_unavailable": "计划数据暂时不可用，请重试",
     "planning.storage_integrity": "计划数据校验失败，未覆盖你的输入",
     "planning.effect_uncertain":

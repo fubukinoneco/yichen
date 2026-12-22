@@ -77,6 +77,69 @@ test("controller preparation freezes real targets before recording their origina
   await f.controller.dispose();
 });
 
+test("queued preparation binds the requested input, not a later unsent edit", async () => {
+  const f = await fixture();
+  try {
+    const draft = f.controller.getSnapshot().taskDraft;
+    f.controller.setTaskDraft({ ...draft, goal: "original goal" });
+    const pending = f.controller.prepareReadingTask();
+    f.controller.setTaskDraft({ ...draft, goal: "next goal" });
+    const entry = await pending;
+    const loaded = await f.controller.taskDocumentRegistry().load(entry);
+    if (loaded.document.kind !== "reading") throw new Error("test.kind");
+    assert.equal(loaded.document.target.input.profile.goal, "original goal");
+    assert.equal(loaded.document.target.input.identity.expectedHeadRevision, f.pkg.meta.revision);
+    assert.equal(f.controller.getSnapshot().taskDraft.goal, "next goal");
+    assert.equal(f.taskCalls(), 0);
+  } finally { await f.controller.dispose(); }
+});
+
+test("a double click while submission is pending cannot create a second target or request", async () => {
+  const f = await fixture();
+  const unused = async (): Promise<never> => { throw new Error("unexpected workbench call"); };
+  f.setPrivateTools({ prepare: unused, recoverPrepare: unused, releaseUnused: unused });
+  const submitted: string[] = [];
+  let accepted!: () => void;
+  const acceptance = new Promise<void>(resolve => { accepted = resolve; });
+  let atSubmit!: () => void;
+  const reached = new Promise<void>(resolve => { atSubmit = resolve; });
+  f.controller.submitPreparedTask = async requestRef => {
+    submitted.push(requestRef);
+    atSubmit();
+    if (submitted.length === 1) await acceptance;
+  };
+  const draft = f.controller.getSnapshot().taskDraft;
+  await assert.rejects(f.controller.generate({ ...draft, externalResearch: true }), /external_research_not_granted/);
+  assert.equal(submitted.length, 0);
+  const first = f.controller.generate(draft);
+  try {
+    const duplicate = f.controller.generate(draft).then(() => "duplicate", (err: Error) => err.message);
+    await reached;
+    assert.equal(await duplicate, "reader.task.already_submitting");
+    await assert.rejects(f.controller.generate(draft), /already_submitting/);
+    assert.equal(f.controller.getSnapshot().taskOwner.entries.length, 1);
+    accepted();
+    await first;
+    await f.controller.generate({ ...draft, goal: "next submission" });
+    assert.equal(new Set(submitted).size, 2);
+    assert.equal(f.controller.getSnapshot().taskOwner.entries.length, 2);
+  } finally { accepted(); await first; await f.controller.dispose(); }
+});
+
+test("a managed question keeps the question and reading baseline selected at the click", async () => {
+  const f = await fixture();
+  try {
+    f.controller.setQuestionDraft("original question");
+    const pending = f.controller.prepareQuestionTask();
+    f.controller.setQuestionDraft("later text");
+    const loaded = await f.controller.taskDocumentRegistry().load(await pending);
+    if (loaded.document.kind !== "question") throw new Error("test.kind");
+    assert.equal(loaded.document.target.question.questionText, "original question");
+    assert.equal(loaded.document.target.question.packageRevision, f.pkg.meta.revision);
+    assert.equal(f.controller.getSnapshot().questionDraft, "later text");
+  } finally { await f.controller.dispose(); }
+});
+
 test("an unconfirmed scope fails before any target or submit is created", async () => {
   const f = await fixture();
   f.controller.setTaskDraft({ ...f.controller.getSnapshot().taskDraft, scope: { sourceVersions: f.pkg.meta.sourceVersions, overviewBlockIds: [], detailBlockIds: [], allowedGapBlockIds: [] } });

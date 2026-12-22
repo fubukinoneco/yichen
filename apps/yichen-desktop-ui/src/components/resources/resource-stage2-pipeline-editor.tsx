@@ -176,7 +176,7 @@ function resourceStage2BoundResearchTools(
 
 const executorLabel = (node: ResourceStage2PipelineNode) =>
   node.kind === "llm" || node.config.kind === "prompt_step"
-    ? "LLM 工作台"
+    ? "对话工作台"
     : "脚本工具";
 
 export function resourceStage2VisibleNodes(
@@ -453,7 +453,7 @@ export function ResourceStage2PipelineEditor({
                   </p>
                 </div>
                 <span className="stage2-pipeline-node__executor">
-                  {executorLabel(node) === "LLM 工作台" ? (
+                  {executorLabel(node) === "对话工作台" ? (
                     <Braces size={14} aria-hidden="true" />
                   ) : (
                     <TerminalSquare size={14} aria-hidden="true" />
@@ -570,15 +570,15 @@ export function ResourceStage2PipelineCatalogView({
   if (selected === undefined) {
     return (
       <div className="stage2-pipeline-catalog__empty" role="alert">
-        没有可展示的第二阶段分类管道。
+        没有可展示的第二阶段分类处理流程。
       </div>
     );
   }
 
   return (
-    <section className="stage2-pipeline-catalog" aria-label="第二阶段分类管道">
+    <section className="stage2-pipeline-catalog" aria-label="第二阶段分类处理流程">
       <label className="stage2-pipeline-catalog__selector">
-        <span>分类管道</span>
+        <span>分类处理流程</span>
         <select
           value={selected.classification.classification_id}
           disabled={busy}

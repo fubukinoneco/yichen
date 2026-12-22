@@ -31,6 +31,7 @@ import type {
   ExternalIndexV2LoginStatusRequest,
   ExternalIndexV2LoginStatusResult,
   ExternalIndexV2MergeRequest,
+  ExternalIndexV2ModuleStatus,
   ExternalIndexV2MutationResult,
   ExternalIndexV2PrepareLaunchRequest,
   ExternalIndexV2ProbeWebPageRequest,
@@ -828,6 +829,9 @@ export interface ResourceManagerRuntimePort {
   externalV2List(
     request: ExternalIndexV2ListRequest,
   ): Promise<ExternalIndexV2ListResult>;
+  externalV2Rebuild?(
+    request: Readonly<{ module_id: string }>,
+  ): Promise<ExternalIndexV2ModuleStatus | null>;
   externalV2Import(
     request: ExternalIndexV2ImportRequest,
   ): Promise<ExternalIndexV2ImportResult>;
@@ -1607,6 +1611,13 @@ export const resourceManagerRuntime: ResourceManagerRuntimePort = {
     return invokeDesktopCommand(
       "resource_manager_external_v2_list",
       "resource.manager_external_v2_list",
+      request,
+    );
+  },
+  externalV2Rebuild(request) {
+    return invokeDesktopCommand(
+      "resource_manager_external_v2_rebuild",
+      "resource.manager_external_v2_rebuild",
       request,
     );
   },

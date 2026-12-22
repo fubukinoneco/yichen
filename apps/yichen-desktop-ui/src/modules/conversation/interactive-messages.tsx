@@ -54,7 +54,7 @@ export function interactiveTurnStatus(turn: InteractiveTurn, context?: Interacti
   if (turn.state === "failed") {
     if (turn.code === "llm.interactive.external_cli_invalid_prompt") return "这条消息超出官方 CLI 的文本输入限制。";
     if (turn.code === "llm.interactive.external_cli_not_started" || turn.code === "llm.interactive.external_cli_disabled" ||
-        turn.code === "llm.interactive.external_cli_not_installed") return "官方 CLI 未能启动，请在星核熔炉检查设置。";
+        turn.code === "llm.interactive.external_cli_not_installed") return "官方命令行助手（CLI）未能启动。请在「模型设置（星核熔炉）→ 接入命令行助手（CLI）」中检查设置。";
     if (turn.code === "llm.interactive.external_cli_timed_out") return "官方 CLI 超时，未交付最终回复。";
     if (turn.code?.startsWith("llm.interactive.external_cli_")) return "官方 CLI 未交付最终回复。";
     if (turn.code === "llm.provider_context_length_unsupported") {
@@ -186,7 +186,7 @@ function compactionText(row: Extract<InteractiveTranscriptRow, { kind: "compacti
 
 function MessageAuthor({ self, source, userAvatar, children }: Readonly<{ self: boolean;
   source?: InteractiveFinalRow["message"]["inputSource"]; userAvatar?: ReactNode; children?: ReactNode }>) {
-  const name = self ? "我" : source === "beichen" ? "北辰代答" : source === "unconfirmed" ? "会话输入" : "工作台";
+  const name = self ? "我" : source === "beichen" ? "北辰中枢（AI）代答" : source === "unconfirmed" ? "会话输入" : "工作台";
   const avatar = source !== undefined ? null : <span className="interactive-message__avatar" aria-hidden="true">{self ? userAvatar ?? <User size={13} /> :
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
       <path d="M5 11 4.5 4l5 3a9 9 0 0 1 5 0l5-3-.5 7a7 7 0 1 1-14 0Z" />

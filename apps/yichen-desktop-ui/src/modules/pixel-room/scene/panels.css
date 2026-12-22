@@ -1977,9 +1977,19 @@
 }
 
 .pixel-tools-detail-header h2 {
+  min-width: 0;
   margin: 0;
-  font-size: 14px;
+  font-size: var(--ui-section-size, 16px);
   font-weight: 650;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.pixel-tools-detail-header > .pixel-tools-icon-button {
+  width: var(--ui-action-height, 34px);
+  height: var(--ui-action-height, 34px);
+  flex-basis: var(--ui-action-height, 34px);
+  align-self: flex-start;
 }
 
 .pixel-tools-detail-scroll {

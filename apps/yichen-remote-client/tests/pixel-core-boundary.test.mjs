@@ -53,7 +53,7 @@ test("core binds member map scope to its selected published workspace and refuse
 
 test("display suspension releases old media and a late presence or image cannot populate the resumed factory", async () => {
   const workspace = "a".repeat(32), member = "b".repeat(32), owner = "c".repeat(64);
-  const displays = [], effects = [];
+  const displays = [], effects = [], reads = [];
   let finishPresence, finishImage, holdPresence = true;
   const presence = { actors: [], world_revision: 0, current_member_id: member,
     server_beichen_activity: null, server_beichen_status_text: null, server_beichen_updated_at_unix_ms: null };
@@ -61,6 +61,7 @@ test("display suspension releases old media and a late presence or image cannot 
     runtimeKey: "synthetic-display-generation",
     capability: { async invoke(request) {
       if (request.effect !== "read_only") effects.push(request);
+      else reads.push(request.action);
       const data = request.action === "pixel_room.world_read" ? { range: {
         revision: 0, source_revision: 0, source_channel: "published", fragment: "x", next_byte_offset: null,
         total_byte_length: 1, current_member_id: member, current_member_display_name: "Synthetic member", role_kind: "member",
@@ -97,6 +98,8 @@ test("display suspension releases old media and a late presence or image cannot 
   holdPresence = false;
   await runtime.readPresence(signal);
   assert.equal(displays[1].retained, 1);
+  assert.deepEqual(reads, ["pixel_room.world_read", "pixel_room.world_presence_list", "pixel_room.world_presence_list"]);
+  assert.deepEqual(runtime.publicConversationIds(), [], "no public thread can appear without an injected directory reader");
   assert.deepEqual(effects, [], "display lifecycle must not replay map, presence or resource effects");
   runtime.dispose();
 });

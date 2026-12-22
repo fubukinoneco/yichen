@@ -20,11 +20,11 @@ export function BeichenSettingsToolbar({
   const failed = restartState === "failed";
   const pending = restartState === "restarting";
   const detail = failed
-    ? `重新加载失败（错误码：${restartErrorCode ?? "beichen.restart_failed"}）`
+    ? `未能重新加载配置（错误码：${restartErrorCode ?? "beichen.restart_failed"}）`
     : pending
-      ? "正在热重载北辰中枢"
+      ? "正在重新加载北辰中枢的配置"
       : restartState === "completed"
-        ? "北辰中枢已重新加载"
+        ? "北辰中枢的配置已重新加载"
         : "运行正常";
   return (
     <div className="beichen-settings-toolbar">
@@ -38,9 +38,9 @@ export function BeichenSettingsToolbar({
         <span className="beichen-settings-status-dot" aria-hidden="true" />
         <span>
           {failed
-            ? "重载失败"
+            ? "未能重新加载"
             : pending
-              ? "正在重载"
+              ? "正在重新加载"
               : restartState === "completed"
                 ? "已重新加载"
                 : "运行正常"}
@@ -63,7 +63,7 @@ export function BeichenSettingsToolbar({
             ) : (
               <RotateCw size={16} aria-hidden="true" />
             )}
-            热重载
+            重新加载配置（热重载）
           </button>
           <BeichenRepairModeControl
             disabled={busy}

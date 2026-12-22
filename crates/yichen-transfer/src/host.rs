@@ -1,19 +1,30 @@
 #![forbid(unsafe_code)]
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
+#[cfg(not(windows))]
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(any(test, not(windows)))]
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::UNIX_EPOCH;
 
+#[cfg(not(windows))]
 use getrandom::fill;
 use yichen_contracts::{
     ErrorCategory, ErrorEnvelope, ErrorSeverity, FileReferenceCapability, FileReferenceKind,
     JobState, LocalTransferRequest, RemoteDownloadRequest, Retryability, TRANSFER_CHUNK_BYTES,
     TRANSFER_DEFAULT_CONCURRENCY, TaskProgress, TransferRecord,
 };
-use yichen_files::{ControlledFileRegistry, FileAccessScope};
+use yichen_files::{ControlledFileRegistry, FileAccessScope, ScopedUserSaveTarget};
+#[cfg(not(windows))]
+use yichen_files::staged_publication::{NewPublicationError, publish_adjacent_new_file};
+#[cfg(windows)]
+use yichen_files::staged_publication::{NewFileStage, NewFileTarget, NewPublicationError};
+#[cfg(windows)]
+use yichen_files::local_save::{LocalOverwriteGate, LocalSaveOutcome, LocalSaveOwner, publish_new_with_gate};
 use yichen_jobs::{
     JobCleanupReason, JobControl, JobExecutionContext, JobStepHandler, JobStepOutcome,
 };
@@ -396,13 +407,15 @@ pub fn copy_local_file(
         scope,
         request,
         now_unix_ms,
-        FileReferenceCapability::Create,
-        false,
+        LocalCopyTarget::Create,
+        #[cfg(windows)]
+        None,
         safe_point,
     )
 }
 
-/// Replaces a file explicitly selected and overwrite-confirmed by a system save dialog.
+/// Legacy non-Windows replacement. A Windows registry reference alone never
+/// supplies the original native dialog and recovery proof for an overwrite.
 pub fn replace_local_file(
     registry: &ControlledFileRegistry,
     scope: &FileAccessScope,
@@ -410,15 +423,64 @@ pub fn replace_local_file(
     now_unix_ms: u64,
     safe_point: impl FnMut(TaskProgress) -> Result<bool, TransferError>,
 ) -> Result<LocalCopyOutcome, TransferError> {
+    #[cfg(windows)]
+    {
+        let _ = (registry, scope, request, now_unix_ms, safe_point);
+        Err(TransferError::new(TransferErrorKind::ReferenceRejected))
+    }
+    #[cfg(not(windows))]
     copy_local_file_with_mode(
         registry,
         scope,
         request,
         now_unix_ms,
-        FileReferenceCapability::Write,
-        true,
+        LocalCopyTarget::Replace,
         safe_point,
     )
+}
+
+pub(crate) fn copy_to_scoped_user_save_target(
+    scope: &FileAccessScope,
+    request: &LocalTransferRequest,
+    target: &ScopedUserSaveTarget<'_>,
+    now_unix_ms: u64,
+    safe_point: impl FnMut(TaskProgress) -> Result<bool, TransferError>,
+) -> Result<LocalCopyOutcome, TransferError> {
+    copy_local_file_with_mode(
+        target.registry(), scope, request, now_unix_ms, LocalCopyTarget::Selected(target),
+        #[cfg(windows)]
+        None,
+        safe_point,
+    )
+}
+
+#[cfg(windows)]
+struct NativeSaveAuthority<'a> {
+    owner: Option<&'a LocalSaveOwner>,
+    operation: &'a str,
+    gate: &'a mut dyn LocalOverwriteGate,
+}
+
+#[cfg(windows)]
+fn copy_to_native_user_save_target(
+    scope: &FileAccessScope,
+    request: &LocalTransferRequest,
+    target: &ScopedUserSaveTarget<'_>,
+    now_unix_ms: u64,
+    authority: NativeSaveAuthority<'_>,
+    safe_point: impl FnMut(TaskProgress) -> Result<bool, TransferError>,
+) -> Result<LocalCopyOutcome, TransferError> {
+    copy_local_file_with_mode(
+        target.registry(), scope, request, now_unix_ms, LocalCopyTarget::Selected(target),
+        Some(authority), safe_point,
+    )
+}
+
+enum LocalCopyTarget<'a> {
+    Create,
+    #[cfg(not(windows))]
+    Replace,
+    Selected(&'a ScopedUserSaveTarget<'a>),
 }
 
 fn copy_local_file_with_mode(
@@ -426,13 +488,31 @@ fn copy_local_file_with_mode(
     scope: &FileAccessScope,
     request: &LocalTransferRequest,
     now_unix_ms: u64,
-    target_capability: FileReferenceCapability,
-    replace: bool,
+    mode: LocalCopyTarget<'_>,
+    #[cfg(windows)]
+    authority: Option<NativeSaveAuthority<'_>>,
     mut safe_point: impl FnMut(TaskProgress) -> Result<bool, TransferError>,
 ) -> Result<LocalCopyOutcome, TransferError> {
     request
         .validate()
         .map_err(|_| TransferError::new(TransferErrorKind::InvalidRequest))?;
+    let target_capability = match &mode {
+        LocalCopyTarget::Create => FileReferenceCapability::Create,
+        #[cfg(not(windows))]
+        LocalCopyTarget::Replace => FileReferenceCapability::Write,
+        LocalCopyTarget::Selected(selected) => {
+            let reference = selected.reference();
+            if reference.reference_id != request.target_reference_id {
+                return Err(TransferError::new(TransferErrorKind::ReferenceRejected));
+            }
+            if reference.capabilities.contains(&FileReferenceCapability::Create) {
+                FileReferenceCapability::Create
+            } else {
+                FileReferenceCapability::Write
+            }
+        }
+    };
+    let replace = target_capability == FileReferenceCapability::Write;
     let source = registry
         .resolve(
             &request.source_reference_id,
@@ -452,6 +532,26 @@ fn copy_local_file_with_mode(
     if source.kind() != FileReferenceKind::File || target.kind() != FileReferenceKind::File {
         return Err(TransferError::new(TransferErrorKind::FileRequired));
     }
+    #[cfg(windows)]
+    if replace {
+        let (LocalCopyTarget::Selected(selected), Some(NativeSaveAuthority { owner: Some(owner), operation, gate }))
+            = (&mode, authority) else {
+            return Err(TransferError::new(TransferErrorKind::ReferenceRejected));
+        };
+        return overwrite_selected_copy(source.as_path(), selected, owner, operation, gate, safe_point);
+    }
+    #[cfg(windows)]
+    let task_create_target;
+    #[cfg(windows)]
+    let new_target = match &mode {
+        LocalCopyTarget::Selected(selected) => selected.create_target()
+            .ok_or_else(|| TransferError::new(TransferErrorKind::ReferenceRejected))?,
+        LocalCopyTarget::Create => {
+            task_create_target = NewFileTarget::bind(target.as_path())
+                .map_err(|_| TransferError::new(TransferErrorKind::ReferenceRejected))?;
+            &task_create_target
+        }
+    };
     let initial = source_fingerprint(source.as_path())?;
     let progress = TaskProgress::new(0, Some(initial.size_bytes), None)
         .map_err(|_| TransferError::new(TransferErrorKind::InvalidRequest))?;
@@ -459,36 +559,14 @@ fn copy_local_file_with_mode(
         return Ok(LocalCopyOutcome::Stopped);
     }
 
-    let temporary = TemporaryTarget::create(target.as_path())?;
-    let mut input = File::open(source.as_path())
-        .map_err(|_| TransferError::new(TransferErrorKind::IoFailure))?;
-    let mut output = temporary.open()?;
-    let mut buffer = vec![0_u8; TRANSFER_CHUNK_BYTES as usize];
-    let mut completed = 0_u64;
-    loop {
-        let read = input
-            .read(&mut buffer)
-            .map_err(|_| TransferError::new(TransferErrorKind::IoFailure))?;
-        if read == 0 {
-            break;
-        }
-        output
-            .write_all(&buffer[..read])
-            .map_err(|_| TransferError::new(TransferErrorKind::IoFailure))?;
-        completed = completed
-            .checked_add(read as u64)
-            .ok_or_else(|| TransferError::new(TransferErrorKind::SourceChanged))?;
-        let progress = TaskProgress::new(completed, Some(initial.size_bytes), None)
-            .map_err(|_| TransferError::new(TransferErrorKind::SourceChanged))?;
-        if !safe_point(progress)? {
-            return Ok(LocalCopyOutcome::Stopped);
-        }
-    }
-    output
-        .flush()
-        .and_then(|()| output.sync_all())
-        .map_err(|_| TransferError::new(TransferErrorKind::IoFailure))?;
-    drop(output);
+    #[cfg(windows)]
+    let mut output = CopyStage::Bound(new_target.stage(initial.size_bytes)
+        .map_err(|_| TransferError::new(TransferErrorKind::IoFailure))?);
+    #[cfg(not(windows))]
+    let mut output = CopyStage::path(target.as_path())?;
+    let Some(completed) = stream_local_source(source.as_path(), initial,
+        |bytes| output.write_chunk(bytes), &mut safe_point)? else { return Ok(LocalCopyOutcome::Stopped); };
+    output.sync()?;
     if source_fingerprint(source.as_path())? != initial || completed != initial.size_bytes {
         return Err(TransferError::new(TransferErrorKind::SourceChanged));
     }
@@ -497,17 +575,97 @@ fn copy_local_file_with_mode(
     if !safe_point(final_progress)? {
         return Ok(LocalCopyOutcome::Stopped);
     }
-    if replace {
-        temporary.commit_replace(target.as_path())?;
-    } else {
-        temporary.commit(target.as_path())?;
-        registry
-            .commit_created(&request.target_reference_id, scope, now_unix_ms)
-            .map_err(|_| TransferError::new(TransferErrorKind::CommitFailed))?;
+    #[cfg(test)]
+    if !replace { tests::create_competing_target_at_publish(target.as_path()); }
+    #[cfg(windows)]
+    let _published = {
+        let CopyStage::Bound(stage) = output;
+        let result = match authority {
+            Some(authority) => publish_new_with_gate(stage, authority.gate),
+            None => stage.publish(),
+        };
+        result.map_err(|error| match error {
+            NewPublicationError::Rejected => TransferError::new(TransferErrorKind::CommitFailed),
+            NewPublicationError::EffectUncertain => TransferError::uncertain_commit(),
+        })?
+    };
+    #[cfg(not(windows))]
+    match output {
+        CopyStage::Path { target: stage, .. } if replace => stage.commit_replace(target.as_path())?,
+        CopyStage::Path { target: stage, .. } => stage.commit(target.as_path())?,
+    }
+    if !replace {
+        registry.commit_created(&request.target_reference_id, scope, now_unix_ms).map_err(|_| {
+            #[cfg(windows)]
+            { TransferError::uncertain_commit() }
+            #[cfg(not(windows))]
+            { TransferError::new(TransferErrorKind::CommitFailed) }
+        })?;
     }
     Ok(LocalCopyOutcome::Completed {
         size_bytes: completed,
     })
+}
+
+fn stream_local_source(
+    source: &Path,
+    initial: SourceFingerprint,
+    mut write_chunk: impl FnMut(&[u8]) -> Result<(), TransferError>,
+    safe_point: &mut impl FnMut(TaskProgress) -> Result<bool, TransferError>,
+) -> Result<Option<u64>, TransferError> {
+    let mut input = File::open(source).map_err(|_| TransferError::new(TransferErrorKind::IoFailure))?;
+    let mut buffer = vec![0_u8; TRANSFER_CHUNK_BYTES as usize];
+    let mut completed = 0_u64;
+    loop {
+        let read = input.read(&mut buffer).map_err(|_| TransferError::new(TransferErrorKind::IoFailure))?;
+        if read == 0 { return Ok(Some(completed)); }
+        write_chunk(&buffer[..read])?;
+        completed = completed.checked_add(read as u64).ok_or_else(|| TransferError::new(TransferErrorKind::SourceChanged))?;
+        let progress = TaskProgress::new(completed, Some(initial.size_bytes), None)
+            .map_err(|_| TransferError::new(TransferErrorKind::SourceChanged))?;
+        if !safe_point(progress)? { return Ok(None); }
+    }
+}
+
+#[cfg(windows)]
+fn overwrite_selected_copy(
+    source: &Path,
+    target: &ScopedUserSaveTarget<'_>,
+    owner: &LocalSaveOwner,
+    operation: &str,
+    gate: &mut dyn LocalOverwriteGate,
+    mut safe_point: impl FnMut(TaskProgress) -> Result<bool, TransferError>,
+) -> Result<LocalCopyOutcome, TransferError> {
+    let initial = source_fingerprint(source)?;
+    let progress = TaskProgress::new(0, Some(initial.size_bytes), None)
+        .map_err(|_| TransferError::new(TransferErrorKind::InvalidRequest))?;
+    if !safe_point(progress)? { return Ok(LocalCopyOutcome::Stopped); }
+    let mut stopped = false;
+    let outcome = target.selected_target().overwrite_with(owner, operation, initial.size_bytes, |writer| {
+        let completed = stream_local_source(source, initial,
+            |bytes| writer.write_all(bytes).map_err(|_| TransferError::new(TransferErrorKind::IoFailure)),
+            &mut safe_point)?;
+        if completed.is_none() {
+            stopped = true;
+            return Err(TransferError::new(TransferErrorKind::ControlUnavailable));
+        }
+        if completed != Some(initial.size_bytes) || source_fingerprint(source)? != initial {
+            return Err(TransferError::new(TransferErrorKind::SourceChanged));
+        }
+        let progress = TaskProgress::new(initial.size_bytes, Some(initial.size_bytes), None)
+            .map_err(|_| TransferError::new(TransferErrorKind::SourceChanged))?;
+        if !safe_point(progress)? {
+            stopped = true;
+            return Err(TransferError::new(TransferErrorKind::ControlUnavailable));
+        }
+        Ok(())
+    }, gate);
+    if stopped { return Ok(LocalCopyOutcome::Stopped); }
+    match outcome? {
+        LocalSaveOutcome::Saved { .. } => Ok(LocalCopyOutcome::Completed { size_bytes: initial.size_bytes }),
+        LocalSaveOutcome::Failed(_) => Err(TransferError::new(TransferErrorKind::CommitFailed)),
+        LocalSaveOutcome::EffectUncertain => Err(TransferError::uncertain_commit()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -531,13 +689,54 @@ fn source_fingerprint(path: &Path) -> Result<SourceFingerprint, TransferError> {
     })
 }
 
-struct TemporaryTarget {
-    path: PathBuf,
-    committed: bool,
+enum CopyStage {
+    #[cfg(not(windows))]
+    Path { output: Option<File>, target: TemporaryTarget },
+    #[cfg(windows)]
+    Bound(NewFileStage),
 }
 
+impl CopyStage {
+    #[cfg(not(windows))]
+    fn path(target: &Path) -> Result<Self, TransferError> {
+        let (target, output) = TemporaryTarget::create(target)?;
+        Ok(Self::Path { target, output: Some(output) })
+    }
+
+    fn write_chunk(&mut self, bytes: &[u8]) -> Result<(), TransferError> {
+        let io_failure = || TransferError::new(TransferErrorKind::IoFailure);
+        match self {
+            #[cfg(not(windows))]
+            Self::Path { output, .. } => output.as_mut().ok_or_else(io_failure)?
+                .write_all(bytes).map_err(|_| io_failure()),
+            #[cfg(windows)]
+            Self::Bound(stage) => stage.write_chunk(bytes).map_err(|_| io_failure()),
+        }
+    }
+
+    fn sync(&mut self) -> Result<(), TransferError> {
+        let io_failure = || TransferError::new(TransferErrorKind::IoFailure);
+        match self {
+            #[cfg(not(windows))]
+            Self::Path { output, .. } => {
+                let mut output = output.take().ok_or_else(io_failure)?;
+                output.flush().and_then(|()| output.sync_all()).map_err(|_| io_failure())
+            }
+            #[cfg(windows)]
+            Self::Bound(stage) => stage.sync().map_err(|_| io_failure()),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct TemporaryTarget {
+    path: PathBuf,
+    keep_on_drop: bool,
+}
+
+#[cfg(not(windows))]
 impl TemporaryTarget {
-    fn create(target: &Path) -> Result<Self, TransferError> {
+    fn create(target: &Path) -> Result<(Self, File), TransferError> {
         let parent = target
             .parent()
             .ok_or_else(|| TransferError::new(TransferErrorKind::InvalidRequest))?;
@@ -555,11 +754,10 @@ impl TemporaryTarget {
             let path = parent.join(name);
             match OpenOptions::new().write(true).create_new(true).open(&path) {
                 Ok(file) => {
-                    drop(file);
-                    return Ok(Self {
+                    return Ok((Self {
                         path,
-                        committed: false,
-                    });
+                        keep_on_drop: false,
+                    }, file));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(_) => return Err(TransferError::new(TransferErrorKind::IoFailure)),
@@ -568,22 +766,19 @@ impl TemporaryTarget {
         Err(TransferError::new(TransferErrorKind::RandomUnavailable))
     }
 
-    fn open(&self) -> Result<File, TransferError> {
-        OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&self.path)
-            .map_err(|_| TransferError::new(TransferErrorKind::IoFailure))
-    }
-
+    #[cfg(not(windows))]
     fn commit(mut self, target: &Path) -> Result<(), TransferError> {
-        if target.exists() {
-            return Err(TransferError::new(TransferErrorKind::CommitFailed));
+        match publish_adjacent_new_file(&self.path, target) {
+            Ok(()) => {
+                self.keep_on_drop = true;
+                Ok(())
+            }
+            Err(NewPublicationError::Rejected) => Err(TransferError::new(TransferErrorKind::CommitFailed)),
+            Err(NewPublicationError::EffectUncertain) => {
+                self.keep_on_drop = true;
+                Err(TransferError::new(TransferErrorKind::CommitFailed))
+            }
         }
-        fs::rename(&self.path, target)
-            .map_err(|_| TransferError::new(TransferErrorKind::CommitFailed))?;
-        self.committed = true;
-        Ok(())
     }
 
     fn commit_replace(mut self, target: &Path) -> Result<(), TransferError> {
@@ -614,7 +809,7 @@ impl TemporaryTarget {
                 let _ = fs::rename(&backup, target);
                 return Err(TransferError::new(TransferErrorKind::CommitFailed));
             }
-            self.committed = true;
+            self.keep_on_drop = true;
             let _ = fs::remove_file(backup);
             return Ok(());
         }
@@ -622,9 +817,10 @@ impl TemporaryTarget {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for TemporaryTarget {
     fn drop(&mut self) {
-        if !self.committed {
+        if !self.keep_on_drop {
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -651,16 +847,27 @@ pub enum TransferErrorKind {
 
 pub struct TransferError {
     kind: TransferErrorKind,
+    effect_uncertain: bool,
 }
 
 impl TransferError {
     pub(crate) const fn new(kind: TransferErrorKind) -> Self {
-        Self { kind }
+        Self { kind, effect_uncertain: false }
     }
 
     #[must_use]
     pub const fn kind(&self) -> TransferErrorKind {
         self.kind
+    }
+
+    #[cfg(windows)]
+    const fn uncertain_commit() -> Self {
+        Self { kind: TransferErrorKind::CommitFailed, effect_uncertain: true }
+    }
+
+    #[must_use]
+    pub const fn effect_uncertain(&self) -> bool {
+        self.effect_uncertain
     }
 }
 
@@ -669,6 +876,7 @@ impl fmt::Debug for TransferError {
         formatter
             .debug_struct("TransferError")
             .field("kind", &self.kind)
+            .field("effect_uncertain", &self.effect_uncertain)
             .finish()
     }
 }
@@ -682,7 +890,9 @@ impl fmt::Display for TransferError {
 impl std::error::Error for TransferError {}
 
 fn transfer_error(context: &JobExecutionContext, error: TransferError) -> ErrorEnvelope {
-    let retryability = if matches!(
+    let retryability = if error.effect_uncertain() {
+        Retryability::Never
+    } else if matches!(
         error.kind,
         TransferErrorKind::NetworkInterrupted | TransferErrorKind::ConcurrencyUnavailable
     ) {
@@ -790,6 +1000,20 @@ mod tests {
     use super::*;
 
     static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+    thread_local! {
+        static COMPETING_TARGET: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn create_competing_target_at_publish(target: &Path) {
+        COMPETING_TARGET.with(|path| {
+            if path.borrow().as_deref() == Some(target) {
+                path.take();
+                let mut file = File::create_new(target).expect("publish competitor");
+                file.write_all(b"other writer's bytes").expect("competitor content");
+                file.sync_all().expect("competitor sync");
+            }
+        });
+    }
 
     fn fixture() -> (
         PathBuf,
@@ -877,6 +1101,103 @@ mod tests {
         assert_eq!(observations.last(), Some(&(content.len() as u64)));
         assert!(observations.len() >= 4);
         assert_no_partial_files(&root);
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn local_copy_never_replaces_a_name_occupied_at_publication() {
+        let (root, scope, registry, request, _content) = fixture();
+        let destination = root.join("target.bin");
+        COMPETING_TARGET.with(|target| target.replace(Some(destination.clone())));
+        let result = copy_local_file(&registry, &scope, &request, 2, |_| Ok(true));
+        assert!(fs::read(&destination).expect("competitor survived") == b"other writer's bytes", "losing copy wrote the competitor's name");
+        assert_eq!(result.expect_err("no create authority for the competitor").kind(), TransferErrorKind::CommitFailed);
+        assert!(registry.resolve(&request.target_reference_id, &scope, FileReferenceCapability::Read, 2).is_err());
+        assert_no_partial_files(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_copy_keeps_the_authorized_parent_and_created_stage_handles() {
+        let (root, scope, registry, request, content) = fixture();
+        let moved_parent = root.with_extension("moved");
+        let moved_stage = root.join("moved-stage.bin");
+        let mut witnessed = false;
+        let result = copy_local_file(&registry, &scope, &request, 2, |progress| {
+            if progress.completed_units > 0 && !witnessed {
+                let stage = fs::read_dir(&root).unwrap().filter_map(Result::ok)
+                    .find(|entry| entry.path().extension().is_some_and(|ext| ext == "partial")).unwrap();
+                assert!(fs::rename(&root, &moved_parent).is_err());
+                assert!(fs::rename(stage.path(), &moved_stage).is_err());
+                witnessed = true;
+            }
+            Ok(true)
+        }).unwrap();
+        assert!(witnessed);
+        assert_eq!(result, LocalCopyOutcome::Completed { size_bytes: content.len() as u64 });
+        assert!(fs::read(root.join("target.bin")).unwrap() == content);
+        assert!(!moved_parent.exists());
+        assert!(!moved_stage.exists());
+        assert_no_partial_files(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scoped_user_save_keeps_its_parent_from_registration_through_publication() {
+        let (root, scope, registry, mut request, content) = fixture();
+        let parent = root.join("selected-parent");
+        let moved = root.join("moved-parent");
+        fs::create_dir(&parent).unwrap();
+        let path = parent.join("result.bin");
+        let target = registry.register_scoped_user_save_target(scope.clone(), &path, 2, 10).unwrap();
+        request.target_reference_id = target.reference().reference_id.clone();
+
+        // The copy has not started. A path-only selection lets this rename succeed.
+        assert!(fs::rename(&parent, &moved).is_err(), "ready Create target lost the selected parent before copy");
+        assert!(matches!(
+            copy_to_scoped_user_save_target(&scope, &request, &target, 2, |_| Ok(true)),
+            Ok(LocalCopyOutcome::Completed { size_bytes }) if size_bytes == content.len() as u64,
+        ));
+        assert_eq!(fs::read(&path).unwrap(), content);
+        assert!(!moved.exists());
+        assert_no_partial_files(&parent);
+
+        drop(target);
+        assert!(matches!(registry.resolve(&request.target_reference_id, &scope, FileReferenceCapability::Read, 2),
+            Err(error) if error.kind() == yichen_files::FileErrorKind::ReferenceNotFound));
+        fs::rename(&parent, &moved).expect("terminal copy must release its parent");
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scoped_user_save_rejection_and_cancellation_release_the_target() {
+        let (root, scope, registry, mut request, _) = fixture();
+        for competing_leaf in [true, false] {
+            let parent = root.join(format!("selected-{competing_leaf}"));
+            fs::create_dir(&parent).unwrap();
+            let path = parent.join("result.bin");
+            {
+                let target = registry.register_scoped_user_save_target(scope.clone(), &path, 2, 10).unwrap();
+                request.target_reference_id = target.reference().reference_id.clone();
+                if competing_leaf {
+                    fs::write(&path, b"independent writer").unwrap();
+                }
+                let result = copy_to_scoped_user_save_target(&scope, &request, &target, 2,
+                    |progress| Ok(progress.completed_units == 0));
+                if competing_leaf {
+                    assert!(matches!(result, Err(error) if error.kind() == TransferErrorKind::ReferenceRejected));
+                    assert_eq!(fs::read(&path).unwrap(), b"independent writer");
+                } else {
+                    assert_eq!(result.unwrap(), LocalCopyOutcome::Stopped);
+                    assert!(!path.exists());
+                }
+                assert_no_partial_files(&parent);
+            }
+            assert!(matches!(registry.resolve(&request.target_reference_id, &scope, FileReferenceCapability::Create, 2),
+                Err(error) if error.kind() == yichen_files::FileErrorKind::ReferenceNotFound));
+            fs::rename(&parent, parent.with_extension("moved")).expect("terminal copy must release its parent");
+        }
         fs::remove_dir_all(root).expect("cleanup");
     }
 

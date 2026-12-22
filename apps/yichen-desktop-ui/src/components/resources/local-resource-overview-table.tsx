@@ -134,7 +134,7 @@ const longColumns = new Set<LocalResourceOverviewColumn>([
 const overviewWidths: Partial<Record<LocalResourceOverviewColumn, readonly [number, number]>> = {
   package: [136, 76],
   containment: [144, 82],
-  icon: [52, 46],
+  icon: [86, 86],
   name: [172, 94],
   responsible: [92, 60],
   summary: [196, 94],

@@ -59,14 +59,14 @@ const nodeKindLabels = {
 } as const;
 
 const registryDiagnosticLabels: Record<string, string> = {
-  "resource.index_pipeline_definition_contract_invalid": "管道定义不符合契约",
-  "resource.index_pipeline_definition_invalid": "管道文件格式无效",
-  "resource.index_pipeline_definition_unavailable": "管道文件无法读取",
+  "resource.index_pipeline_definition_contract_invalid": "处理流程定义不符合要求",
+  "resource.index_pipeline_definition_invalid": "处理流程文件格式无效",
+  "resource.index_pipeline_definition_unavailable": "处理流程文件无法读取",
   "resource.index_pipeline_operation_kind_mismatch": "操作类型与节点不匹配",
   "resource.index_pipeline_operation_not_registered": "使用了未注册的操作",
-  "resource.index_pipeline_registry_file_limit_exceeded": "发现的管道文件过多",
-  "resource.index_pipeline_registry_full": "管道目录已达到容量上限",
-  "resource.index_pipeline_registry_role_unsupported": "暂不支持该管道角色",
+  "resource.index_pipeline_registry_file_limit_exceeded": "发现的处理流程文件过多",
+  "resource.index_pipeline_registry_full": "处理流程目录已达到容量上限",
+  "resource.index_pipeline_registry_role_unsupported": "暂不支持该处理流程角色",
 };
 
 const classificationIdPattern = /^[a-z0-9][a-z0-9._-]{0,127}$/;
@@ -200,7 +200,7 @@ export function ResourcePipelineView({
         </button>
         <div className="resource-pipeline__title">
           <Workflow size={19} aria-hidden="true" />
-          <h1 id="resource-pipeline-title">分类管道</h1>
+          <h1 id="resource-pipeline-title">分类处理流程</h1>
         </div>
         {readOnly || onOpenPromptSettings === undefined ? null : (
           <button
@@ -263,12 +263,12 @@ export function ResourcePipelineView({
           <div className="resource-pipeline__sidebar-heading">
             <div>
               <strong>分类目录</strong>
-              <span>{localDraft.length} 项{readOnly ? " · 历史管道，只读" : ""}</span>
+              <span>{localDraft.length} 项{readOnly ? " · 历史处理流程，只读" : ""}</span>
             </div>
             <div className="resource-pipeline__classification-actions">
               <button
                 type="button"
-                title={readOnly ? "历史分类管道只读" : "新建分类"}
+                title={readOnly ? "历史分类处理流程只读" : "新建分类"}
                 aria-label="新建分类"
                 disabled={busy || readOnly}
                 onClick={createClassification}
@@ -278,7 +278,7 @@ export function ResourcePipelineView({
               </button>
               <button
                 type="button"
-                title={readOnly ? "历史分类管道只读" : "删除当前分类"}
+                title={readOnly ? "历史分类处理流程只读" : "删除当前分类"}
                 aria-label="删除当前分类"
                 disabled={busy || readOnly || selectedClassification === null}
                 onClick={deleteClassification}
@@ -288,7 +288,7 @@ export function ResourcePipelineView({
               </button>
               <button
                 type="button"
-                title={readOnly ? "历史分类管道只读" : "保存分类目录"}
+                title={readOnly ? "历史分类处理流程只读" : "保存分类目录"}
                 aria-label="保存分类目录"
                 disabled={
                   busy || readOnly || onSave === undefined || validationErrors.length > 0
@@ -303,7 +303,7 @@ export function ResourcePipelineView({
           {localDraft.length === 0 ? (
             <div className="resource-pipeline__sidebar-empty">
               <p>尚未登记分类。</p>
-              {readOnly ? null : <span>新建分类后，可填写标准解释并选择分类管道。</span>}
+              {readOnly ? null : <span>新建分类后，可填写标准解释并选择分类处理流程。</span>}
             </div>
           ) : (
             <>
@@ -395,23 +395,23 @@ export function ResourcePipelineView({
             </div>
           )}
           <section className="resource-pipeline__pipeline-info">
-            <h2>管道信息</h2>
+            <h2>处理流程信息</h2>
             {selectedClassification === null ? (
-              <p>{readOnly ? "暂无可查看的历史分类管道。" : "选择或新建分类后，可在这里查看对应的分类管道。"}</p>
+              <p>{readOnly ? "暂无可查看的历史分类处理流程。" : "选择或新建分类后，可在这里查看对应的分类处理流程。"}</p>
             ) : pipeline === undefined ? (
               <p className="resource-pipeline__unbound">
-                当前分类尚未绑定管道。分类仍可保存，但不能运行后续分类管道。
+                当前分类还没有设置处理流程。可以保存分类，但暂时不能继续处理。
               </p>
             ) : (
               <>
                 <strong>{pipelineDisplayName(pipeline)}</strong>
                 <p>{pipelineDescription(pipeline)}</p>
                 <dl>
-                  <dt>管道 ID</dt>
+                  <dt>处理流程 ID</dt>
                   <dd>{pipeline.pipeline_id}</dd>
                   <dt>版本</dt>
                   <dd>
-                    管道 v{pipeline.pipeline_version} · 包 v
+                    处理流程 v{pipeline.pipeline_version} · 包 v
                     {pipeline.package_version}
                   </dd>
                 </dl>
@@ -427,11 +427,11 @@ export function ResourcePipelineView({
               <span>{fieldRegistry.length} 个字段</span>
             </div>
             <p className="resource-pipeline__field-registry-note">
-              只读汇聚所有分类管道的动态字段；字段编辑在分类管道内完成。
+              这里汇总了各分类处理流程的动态字段。要编辑字段，请打开对应的处理流程。
             </p>
             {fieldRegistry.length === 0 ? (
               <p className="resource-pipeline__field-registry-empty">
-                当前管道目录没有字段定义。
+                当前处理流程目录没有字段定义。
               </p>
             ) : (
               <ul className="resource-pipeline__field-registry-list">
@@ -539,8 +539,8 @@ export function ResourcePipelineView({
             <div className="resource-pipeline__empty-state">
               <p className="resource-pipeline__empty">
                 {selectedClassification === null
-                  ? readOnly ? "暂无历史分类管道" : "新建分类并绑定管道后显示画布"
-                  : "当前分类尚未绑定管道"}
+                  ? readOnly ? "暂无历史分类处理流程" : "新建分类并绑定处理流程后显示画布"
+                  : "当前分类尚未绑定处理流程"}
               </p>
             </div>
           ) : (
@@ -791,11 +791,11 @@ function PipelineRegistryDiagnostics({
   return (
     <section
       className="resource-pipeline__diagnostics"
-      aria-label="未载入的管道文件"
+      aria-label="未载入的处理流程文件"
     >
       <div className="resource-pipeline__diagnostics-heading">
         <TriangleAlert size={16} aria-hidden="true" />
-        <strong>部分管道文件未载入</strong>
+        <strong>部分处理流程文件未载入</strong>
         <span>{diagnostics.length} 项</span>
       </div>
       <ul>
@@ -842,7 +842,7 @@ function operationLabel(operation: string): string {
     "resource.index.read_folder_snapshot": "读取文件夹快照",
     "resource.index.build_item_candidates": "构建资源项候选",
     "resource.index.classify_and_resolve_items": "分类并确认资源项边界",
-    "resource.index.dispatch_item_pipelines": "分派资源项分类管道",
+    "resource.index.dispatch_item_pipelines": "分派资源项分类处理流程",
     "resource.index.aggregate_package_semantics": "汇总资源包语义",
     "resource.index.materialize_text_artifacts": "生成文本资料工件",
     "resource.index.validate_and_stage": "校验并暂存索引",
@@ -932,7 +932,7 @@ function nodeDescription(node: ResourceIndexPipelineNode): string {
     "resource.index.classify_and_resolve_items":
       "选择已登记的资源分类并确认资源项边界；无法确认的情况保持显式待审。",
     "resource.index.dispatch_item_pipelines":
-      "依据分类和索引深度选择已登记的资源项管道，不在此节点选择模型。",
+      "依据分类和索引深度选择已登记的资源项处理流程，不在此节点选择模型。",
     "resource.index.aggregate_package_semantics":
       "在保留资源项边界和来源的前提下，汇总已校验的资源项结果。",
     "resource.index.materialize_text_artifacts":
@@ -998,16 +998,16 @@ function pipelineDisplayName(
   pipeline: ResourceIndexPipelineDefinition,
 ): string {
   const classificationLabels: Record<string, string> = {
-    "resource.game": "游戏索引管道",
-    "resource.software": "软件索引管道",
+    "resource.game": "游戏索引处理流程",
+    "resource.software": "软件索引处理流程",
   };
   const labels: Record<string, string> = {
-    document_text: "文档与书籍索引管道",
-    image_collection: "图像与图集索引管道",
-    audio_music: "音乐与音频索引管道",
-    video_av: "视频与视听索引管道",
-    software_game: "软件与游戏索引管道",
-    mixed_collection: "混合资源索引管道",
+    document_text: "文档与书籍索引处理流程",
+    image_collection: "图像与图集索引处理流程",
+    audio_music: "音乐与音频索引处理流程",
+    video_av: "视频与视听索引处理流程",
+    software_game: "软件与游戏索引处理流程",
+    mixed_collection: "混合资源索引处理流程",
   };
   return (
     classificationLabels[pipeline.applicability.classification_id] ??
@@ -1037,7 +1037,7 @@ function pipelineDescription(
     software_game:
       "在不执行资源程序的前提下提取本地事实，再按索引深度补充发行、使用和评价信息。",
     mixed_collection:
-      "依据已确认的资源项边界分别执行适用管道，并保留各项来源。",
+      "依据已确认的资源项边界分别执行适用处理流程，并保留各项来源。",
   };
   return (
     classificationLabels[pipeline.applicability.classification_id] ??

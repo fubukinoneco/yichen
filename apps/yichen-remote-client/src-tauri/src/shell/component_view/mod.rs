@@ -112,18 +112,17 @@ fn assets(
 
 // Must be called on the UI thread before the parent Window can be destroyed.
 // Display revocation precedes removal. The original instance Close never cancels accepted work.
-pub(super) fn retire_all_on_ui(app: &tauri::AppHandle) -> Result<(), String> {
+pub(super) fn retire_all_on_ui(app: &tauri::AppHandle, terminal: bool) -> Result<Vec<String>, String> {
     check_ui_thread()?;
     let state = app.state::<super::ShellState>();
     let owner = &state.components;
-    let ids = owner.retire_all().map_err(str::to_owned)?;
+    let ids = owner.retire_all(terminal).map_err(str::to_owned)?;
     #[cfg(windows)]
     windows::drop_all();
     #[cfg(target_os = "macos")]
     macos::drop_all()?;
     owner.complete_drop(&ids).map_err(str::to_owned)?;
-    close_after_drop(app, ids);
-    Ok(())
+    Ok(ids)
 }
 
 pub(super) fn close_after_drop(app: &tauri::AppHandle, ids: Vec<String>) {
@@ -182,6 +181,15 @@ fn execute_admitted(
 #[cfg(any(windows, target_os = "macos"))]
 struct NativeDialogs<'a>(&'a tauri::AppHandle);
 
+#[cfg(windows)]
+impl NativeDialogs<'_> {
+    fn save_modal(&self) -> Option<yichen_webview_native::save_dialog::SaveDialog> {
+        let window = self.0.get_webview_window("main")?;
+        let native = window.hwnd().ok()?;
+        yichen_webview_native::save_dialog::SaveDialog::for_window(native.0 as isize)
+    }
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 impl crate::component_file_assets::NativeFileDialogs for NativeDialogs<'_> {
     fn select(
@@ -218,6 +226,31 @@ impl crate::component_file_assets::NativeFileDialogs for NativeDialogs<'_> {
             .add_filter(request.format.to_ascii_uppercase(), &[request.format.as_str()])
             .blocking_save_file().map(|path| path.into_path()
                 .map_err(|_| "file_picker.reference_invalid")).transpose()
+    }
+
+    #[cfg(windows)]
+    fn local_recovery_base(&self) -> Result<std::path::PathBuf, &'static str> {
+        self.0.path().app_local_data_dir().map_err(|_| "file_picker.native_unavailable")
+    }
+
+    #[cfg(windows)]
+    fn confirm_overwrite(&mut self, path: &std::path::Path) -> bool {
+        self.save_modal().is_some_and(|dialog| dialog.confirm_overwrite(path))
+    }
+
+    #[cfg(windows)]
+    fn show_overwrite_readback(&mut self, prior: &yichen_files::local_save::LocalSaveReadback) {
+        use yichen_files::local_save::LocalSaveReadbackState as S;
+        use yichen_webview_native::save_dialog::OverwriteReadback as R;
+        if let Some(dialog) = self.save_modal() {
+            let state = match prior.state() {
+                S::OriginalBytesPresent => R::Original,
+                S::SavedBytesPresent => R::Requested,
+                S::VerifiedOriginalCopy => R::BackupVerified,
+                S::Uncertain => R::Unknown,
+            };
+            dialog.show_readback(state, prior.verified_backup());
+        }
     }
 }
 
